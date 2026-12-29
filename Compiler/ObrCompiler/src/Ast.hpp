@@ -43,6 +43,11 @@ struct Expr {
   bool ctorChain = false;
   long long integer = 0;
   double number = 0;
+  /** binary32 literal bits (low 32 bits) for TypeKind::Float32. */
+  unsigned int float32Bits = 0;
+  /** binary128 literal bits for TypeKind::LongDouble. */
+  unsigned long long float128Lo = 0;
+  unsigned long long float128Hi = 0;
   /** 方向 A：lambda/绑定方法表达式的定义（函数体、签名、捕获）。 */
   std::shared_ptr<LambdaDef> lambda;
   std::vector<Expr> kids;

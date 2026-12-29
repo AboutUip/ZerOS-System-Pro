@@ -1,6 +1,7 @@
 #include "ParserImpl.hpp"
 
 #include "../Diagnostic.hpp"
+#include "../type/SoftFloat.hpp"
 #include "../type/Type.hpp"
 
 #include <initializer_list>
@@ -247,8 +248,18 @@ namespace parse {
       const Token token = take();
       Expr expr;
       expr.kind = Expr::Kind::LitFloat;
-      expr.number = token.number;
-      expr.type = token.text == "D" ? TypeKind::Double : TypeKind::Float;
+      if (token.text == "F32") {
+        expr.type = TypeKind::Float32;
+        expr.float32Bits = obr::softfloat::parseF32Decimal(token.literal);
+      } else if (token.text == "LD") {
+        expr.type = TypeKind::LongDouble;
+        const Float128Bits bits = obr::softfloat::parseF128Decimal(token.literal);
+        expr.float128Lo = bits.lo;
+        expr.float128Hi = bits.hi;
+      } else {
+        expr.number = token.number;
+        expr.type = token.text == "D" ? TypeKind::Double : TypeKind::Float;
+      }
       return expr;
     }
     if (check(Tok::True) || check(Tok::False)) {

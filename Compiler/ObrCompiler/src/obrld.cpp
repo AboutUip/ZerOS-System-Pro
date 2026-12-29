@@ -368,7 +368,7 @@ int main(int argc, char** argv) {
     } else {
       obr::applySlot(slot);
     }
-    obr::Unit unit = obr::combine(std::move(sources), headers);
+    obr::Unit unit = obr::combine(std::move(sources), headers, false, zbin);
     unit.shared = shared;
     unit.pie = pie;
     obr::check(unit);

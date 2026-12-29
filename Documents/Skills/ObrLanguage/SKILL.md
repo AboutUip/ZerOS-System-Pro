@@ -104,7 +104,7 @@ Objective-R 原仓库太远，不作为本方言的权威。那里的草案和�
 
 数组在堆上先放长度，元素从后面每 64 位一个。普通数组下标的元素位地址用客程序也能写的 `aidx`：成功时结果寄存器是数组对象加 64 再加下标乘 64，下一条能执行就表示这次成功。空指针停机且不改结果。下标为负或大于等于长度时不写元素地址；没人接失败就停机且 `rax` 为 -1；有 `try` 或 `@Fails` 接住时，编译器发出 `aidx r0, r0, r1, 1`，成功时 `r1` 为 0，失败时 `r1` 为 1，再走原来的失败对象。热路径不再 `call obrcidx`。列表下标仍调用 `obrlidx`。列表再放容量和缓冲区指针，满了就加倍。集合和映射用开放寻址：头上是个数、容量和槽指针，槽里是状态、键，映射再加值。状态 0 是空，1 是在用，2 是删过。整数键按位混合，字符串键按码点累加，其余按引用相等。
 
-`byte` 是 8 位无符号八位组，不与其他数值隐式混合。关系运算两侧必须是同一有符号整数类型、都是 char，或两侧都是无符号整数（无符号可不同宽度，按无符号语义比较）；有符号与无符号比较拒绝；`==` 两侧类型相同（两侧均为无符号整数时允许不同宽度），有符号与无符号不能比较。两侧都是 `string` 时，`==` 和 `!=` 按 Unicode 标量内容比较：同一引用相等；两份空字符串相等；标量序列不同为假。字符串可以是空引用：未写初值的 `string` 是 0，`undefined` 赋给 `string` 也是 0。空引用与空引用相等，空引用与任何字符串对象不相等，包括空字符串 `""`。`null` 字面量不能赋给 `string`，也不能和 `string` 比较。类引用、接口引用、函数指针、整数、枚举和集合的 `==` 仍按原来的规则。正例是 `examples/string-eq.obr`。`+` 碰到 `string` 或 `char` 是拼接。`&&` 与 `||` 短路。`?:` 右结合。有符号移位先把值收成 32 位，计数对 32 取模；无符号左值 `ushort`/`uint` 的移位计数沿用 mod 32，`ulong`/`usize` 用 mod 64，结果保持无符号左值类型并按位宽掩码（常量折叠、ZCP3、legacy 一致）；无符号算术/位运算按位宽回绕，比较、`/`、`%`、`>>`、`>>>` 按无符号语义，有符号与无符号禁止隐式混用。整数 `/` 和 `%` 除以 0 是运行时错误（常量折叠报错）。浮点 `/` 除以 0 失败。浮点 `%` 是 `fmod`。`int` 可以加宽成 `long`，`short` 可以加宽成 `int/long/float/double`，`char` 可以加宽成 `int` 或 `long`；无符号只允许安全加宽 `ushort → uint → ulong`，二元算术取更宽的无符号类型。赋值时有符号存量收窄 `long` 可以收窄成 `int` 或 `short`、`int` 可以收窄成 `short`，按目标位宽截断；无符号窄化与有符号↔无符号改变都必须显式转换。`byte` 仍不与别的数值混用。其它缩窄、浮点转整数、布尔与数值互转都必须写显式转换。不带后缀的整数字面量按值落 `int`（放得进 32 位有符号）/`long`（放得进 64 位有符号）/`ulong`（更大），含 `0x`；`U` 是 `uint`，`L` 是有符号 `long`，`UL`/`LU`/`ULL` 是 `ulong`，后缀大小写不敏感，越界在词法阶段带 `line N:` 报错。无后缀字面量在无符号目标/运算中若值落在目标范围可按目标无符号类型适配；带 `U`/`UL` 的字面量类型固定，不能隐式收窄。`long` 比较要用 `0L`。当前后端把 `float` 和 `double` 都存成二进制 64；`float` 与 `double` 之间的显式转换不改变位型。
+`byte` 是 8 位无符号八位组，不与其他数值隐式混合。关系运算两侧必须是同一有符号整数类型、都是 char，或两侧都是无符号整数（无符号可不同宽度，按无符号语义比较）；有符号与无符号比较拒绝；`==` 两侧类型相同（两侧均为无符号整数时允许不同宽度），有符号与无符号不能比较。两侧都是 `string` 时，`==` 和 `!=` 按 Unicode 标量内容比较：同一引用相等；两份空字符串相等；标量序列不同为假。字符串可以是空引用：未写初值的 `string` 是 0，`undefined` 赋给 `string` 也是 0。空引用与空引用相等，空引用与任何字符串对象不相等，包括空字符串 `""`。`null` 字面量不能赋给 `string`，也不能和 `string` 比较。类引用、接口引用、函数指针、整数、枚举和集合的 `==` 仍按原来的规则。正例是 `examples/string-eq.obr`。`+` 碰到 `string` 或 `char` 是拼接。`&&` 与 `||` 短路。`?:` 右结合。有符号移位先把值收成 32 位，计数对 32 取模；无符号左值 `ushort`/`uint` 的移位计数沿用 mod 32，`ulong`/`usize` 用 mod 64，结果保持无符号左值类型并按位宽掩码（常量折叠、ZCP3、legacy 一致）；无符号算术/位运算按位宽回绕，比较、`/`、`%`、`>>`、`>>>` 按无符号语义，有符号与无符号禁止隐式混用。整数 `/` 和 `%` 除以 0 是运行时错误（常量折叠报错）。浮点 `/` 除以 0 失败。浮点 `%` 是 `fmod`。`int` 可以加宽成 `long`，`short` 可以加宽成 `int/long/float/double`，`char` 可以加宽成 `int` 或 `long`；无符号只允许安全加宽 `ushort → uint → ulong`，二元算术取更宽的无符号类型。赋值时有符号存量收窄 `long` 可以收窄成 `int` 或 `short`、`int` 可以收窄成 `short`，按目标位宽截断；无符号窄化与有符号↔无符号改变都必须显式转换。`byte` 仍不与别的数值混用。其它缩窄、浮点转整数、布尔与数值互转都必须写显式转换。不带后缀的整数字面量按值落 `int`（放得进 32 位有符号）/`long`（放得进 64 位有符号）/`ulong`（更大），含 `0x`；`U` 是 `uint`，`L` 是有符号 `long`，`UL`/`LU`/`ULL` 是 `ulong`，后缀大小写不敏感，越界在词法阶段带 `line N:` 报错。无后缀字面量在无符号目标/运算中若值落在目标范围可按目标无符号类型适配；带 `U`/`UL` 的字面量类型固定，不能隐式收窄。`long` 比较要用 `0L`。当前后端把 `float` 和 `double` 都存成二进制 64；`float` 与 `double` 之间的显式转换不改变位型。新增的 `float32`/`long double` 为真 binary32/binary128，见「float32 与 long double（真 IEEE binary32 / binary128）」。
 
 未写初值的局部变量是 0。`undefined` 可以赋给基础类型，布尔上下文为假。`null` 在布尔上下文为假。`static` 只在第一次执行到声明时赋初值。`public static` 与 `private static` 只是写出 `static` 的两种前缀，不检查可见性。
 
@@ -410,13 +410,21 @@ class 派生 : 基类 { }
 
 `import obr.<组>.*;` 等于把该组下一层的全部直接子模块各写一次 `import`，按模块名排序。只取搜索路径里 `obr/<组>/` 目录中的 `*.mr`，模块名是 `obr.<组>` 加上文件主名。子目录里的更深头文件留在原处，不进入这次 import。这一层没有 `*.mr` 时报「星号导入没有子模块」。源码库的函数体仍按现有清单并进链接。动态库仍由调用方写 `#DYN`，函数体不链进程序。星号只写在模块名末尾。`import obr.*.b;` 报「星号不能出现在模块名中间」。`import *;` 报「不能写成 import *;」。同一个子模块被点名 `import` 和星号各带一次时，只算一次。用户写的 `import` 不带 `.mr`。正例是 `examples/lib-form/use-stat.obr` 的 `import obr.stat.*;`，只展开 `lib/obr/stat/` 里的直接头文件。同目录 `obr/stat/nest/` 里的头不进入这次 import。每个库模块提供什么见 `Documents/Skills/ObrLibrary/SKILL.md`。本技能不罗列库函数。
 
+## float32 与 long double（真 IEEE binary32 / binary128）
+
+- 类型语法：`float32` 是单记号类型名；`long double` 是两个记号组成的一个类型名，规范文本和 mangle 都写 `long double`。字面量后缀 `F32`/`f32` 是 `float32`，`LD`/`ld` 是 `long double`；不带后缀的浮点仍按既有 `float`/`double`（binary64）处理。十进制字面量支持十进制文本与科学计数法 `e/E`，解析和 `const` 折叠使用真实目标精度并最近偶数舍入。
+- 两种类型只在默认 ZCP3/ZBIN 后端支持，`--legacy` 对类型、字面量和函数签名明确编译失败并带诊断。它们支持类型别名、`const` 标量与结构体常量、重载、泛型函数/类、`namespace`/`using`、接口、函数指针 `fn(...)`、闭包、调试侧车、`sizeof`/`alignof`/`offsetof`、显式转换 `(float32)`/`(long double)`、算术四则、比较、复合赋值、`++`/`--`、一元正负号与逻辑非、三元表达式、参数/返回值、局部变量、结构体、`@Packed` 结构体、union、数组、列表、`span`、指针、`set` 和 `map` 值。普通结构体里的 `float32` 字段占 1 个 64 位槽，`long double` 字段占 2 个槽并在类字段中明确拒绝。`map` 只支持 `float32` 键，`set` 不接受 `long double`，`map` 的键不接受 `long double`，`static long double` 和 `volatile long double*` 不支持；`long double` 的 map 值、数组、列表、`span` 和结构体成员按值 16 字节完整复制。
+- 提升顺序固定为 `long double > double > float > float32 > long > int`（无符号仍只与无符号混合）。赋值、参数、返回和显式转换按目标类型归一：`float32` 值只保留低 32 位 IEEE 位型且高 32 位清零，`long double` 是 binary128 128 位位型，低字在前、高字在后。`float32` 的 `sizeof` 为 32 位，`alignof` 为 32 位，packed 字段宽 32 位，`span[float32]` 与 `float32*` 步长 4 字节，普通局部/参数仍占 64 位槽。`long double` 的 `sizeof` 为 128 位，二字的 Obr 值规则让 `alignof` 为 64 位，packed 字段宽 128 位，`span[long double]` 与 `long double*` 步长 16 字节，参数占两个 64 位字，返回走隐藏目的槽 ABI。
+- 运算语义按 IEEE 754 binary32 / binary128：最近偶数舍入，保留次正规数和有符号零。NaN 结果规范为 binary32 `0x7fc00000`、binary128 `0x7fff8000000000000000000000000000`。比较有序，NaN 使 `==`/`<`/`<=` 为假，`!=` 由 `!eq` 得到真。浮点除零按 IEEE 754 得到 INF 或 NaN，不陷入。浮点向有符号整数转换向零截断，NaN/非有限为运行时 INVALID，越界为 OVERFLOW。向无符号整数转换拒绝负数、NaN/非有限和越界（运行时 OVERFLOW/INVALID），正值按无符号结果归一。
+- 明确限制：`float32`/`long double` 的 `%` 和 `**` 编译期拒绝（未实现 fmod/fpow）。`switch` 的 `case` 常量仍要求整数常量，所以浮点 case 不支持。`map` 和 `span` 下标仍只支持 `=`。`@Packed` 结构体的常量聚合字面量沿用既有拒绝规则，运行时字段赋值可用。ZCP3 扩展指令 `f32op`（opcode 54，子操作 0..12）和 `f128op`（opcode 55，子操作 0..14）是唯一执行面，详见 `Documents/Protocol/PhysicalHardware/Cpu/ZCP3.md` 与 `Toolchain/obr-float-types.test.mjs`。
+
 ## 布局常量
 
 `sizeof(T)`、`offsetof(T, 字段名)`、`alignof(T)` 是编译期内建调用（不是函数，没有函数体，也不新增 CPU 指令）。类型实参走类型语法：`long`、`Pair`、`Pair*`、`array[long]` 都行；`offsetof` 的第二参是字段名标识符，不是表达式。三个名字保留给编译期内建，用户函数和常量不得同名（同名编译失败）；因参数是类型不是表达式，普通调用形态本就无法解析，不做可遮蔽设计。求值在 Sema 期折成 `long` 编译期常量：普通表达式、`const` 初值、`case` 标签、枚举值、聚合字面量里是同一结果，零运行时、不占槽、不增指令，ABI 零变化。单位是位（bit），与手算布局字面量（`home + 128`、任务步长 1216）同一尺，可直接替换这些手算值。
 
-- `sizeof(T)` 是**存储跨度（槽粒度）**：标量、指针、字符串引用、集合引用、接口引用都是一槽 64 位；`struct` 是字段数×64（嵌套就地展开）；`class` 是（对象头 + 字段数）×64，即 `new` 的分配跨度、含对象头——`#VERSION 2` 有 1 字头、`#VERSION 1` 无头，跨版本 sizeof 不同。`@Packed` 结构体是各字段宽度和上取整到 8 位（位），union 是成员 sizeof 最大值。字符串和集合的内容/容量跨度是运行时值，不归 sizeof。`sizeof(void)`、`类名*`、`接口*` 这类非法形态编译失败。
+- `sizeof(T)` 是**存储跨度（槽粒度）**：标量、指针、字符串引用、集合引用、接口引用都是一槽 64 位（例外：`sizeof(float32)=32`、`sizeof(long double)=128`）；`struct` 是字段数×64（嵌套就地展开）；`class` 是（对象头 + 字段数）×64，即 `new` 的分配跨度、含对象头——`#VERSION 2` 有 1 字头、`#VERSION 1` 无头，跨版本 sizeof 不同。`@Packed` 结构体是各字段宽度和上取整到 8 位（位），union 是成员 sizeof 最大值。字符串和集合的内容/容量跨度是运行时值，不归 sizeof。`sizeof(void)`、`类名*`、`接口*` 这类非法形态编译失败。
 - `offsetof(T, 字段名)` 是字段的**位偏移**，T 限 struct/union/class，class 的偏移含对象头（`#VERSION 2` 首字段是 64），union 的成员全是 0。只接受直接字段名；嵌套用两级相加 `offsetof(Outer, 内嵌) + offsetof(内嵌, 字段)`，没有路径语法。字段不存在编译失败。
-- `alignof(T)` 是值在八位组区的**自然宽度/对齐（位）**：`byte` 8、`short` 16、`int` 32、`char` 32、`boolean` 8、`ushort` 16、`uint` 32、`long`/`ulong`/`float`/`double`/指针/引用 64；struct/class 是各字段 alignof 的最大值，`@Packed` 结构体恒 8，union 是成员最大值；枚举是底层整数的宽度（`int` 32、`long` 64、`ushort` 16、`uint` 32、`ulong` 64）。
+- `alignof(T)` 是值在八位组区的**自然宽度/对齐（位）**：`byte` 8、`short` 16、`int` 32、`char` 32、`boolean` 8、`ushort` 16、`uint` 32、`long`/`ulong`/`float`/`double`/指针/引用 64、`float32` 32、`long double` 64；struct/class 是各字段 alignof 的最大值，`@Packed` 结构体恒 8，union 是成员最大值；枚举是底层整数的宽度（`int` 32、`long` 64、`ushort` 16、`uint` 32、`ulong` 64）。
 - **sizeof 是槽跨度（byte 的 sizeof=64），alignof 是值自然宽度（byte 的 alignof=8）**——两者之别就是「槽密度 vs 八位组区」之别：变量、字段、集合元素按槽占位用 sizeof；raw 八位组区（协议头、描述符、NAS 帧、字符串码点区）的布局与步长用 alignof。
 - 泛型模板里写 `sizeof(T)` / `alignof(T)` / `offsetof(T, 字段名)`（含 `T*`）：单态化文本替换后按实例布局求值，同一 sizeof 按实参出不同结果；没实例化的类型参数是编译失败。
 
@@ -491,7 +499,7 @@ long seen = *cell;
 ```
 
 - `volatile T*` 是指向 volatile 的指针，经 `*p` 的每一次读写都是 volatile 访问，编译器承诺逐条真实发出。
-  点类型只接受单字标量（byte/short/int/long/float/double/boolean/char），`volatile` 只能修饰指针类型，
+  点类型只接受单字标量（byte/short/int/long/float/double/float32/boolean/char；long double 不支持 volatile 指针），`volatile` 只能修饰指针类型，
   写成 `volatile T*`（`volatile long x`、`volatile string*` 这类形态编译失败）。
 - **转换规则**：volatile 指针与普通指针不能隐式互转——赋值、初值、实参、返回都编译失败
   「volatile 指针和普通指针不能隐式互转，要显式转换」；同点类型写显式转换才放行

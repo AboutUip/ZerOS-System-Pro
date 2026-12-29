@@ -131,6 +131,9 @@ export namespace ZerOS {
 
       /** 操作码字符串换成内部编号。不认识的本地以外指令返回 0。 */
       function codeOf(name: string): number {
+        /* f32op/f128op are deliberately not local opcodes: they pack as LocalNone
+           and the burst stops safely so the host executes the object instruction
+           through CoreDispatch's explicit f32op/f128op command path. */
         const code = codeByName[name];
         if (code === undefined) {
           return LocalNone;

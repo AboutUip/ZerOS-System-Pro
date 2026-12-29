@@ -401,9 +401,17 @@ deRfun main(): int {
   return 0;
 }
 `,
+  f32op: `#VERSION 2
+deRfun f(float32 a, float32 b): float32 { return a + b; }
+deRfun main(): int { return (int)f(1.0F32, 2.0F32); }
+`,
+  f128op: `#VERSION 2
+deRfun f(long double a, long double b): long double { return a + b; }
+deRfun main(): int { return (int)f(1.0LD, 2.0LD); }
+`,
 };
 const registry = JSON.parse(run(zcp3Tool, ["registry", "--json"]).stdout);
-assert.equal(registry.length, 54);
+assert.equal(registry.length, 56);
 assert.deepEqual(registry.map((item) => item.name).sort(), Object.keys(snippets).sort(),
   "W40 coverage table must contain every registered opcode exactly once");
 
@@ -505,8 +513,8 @@ for (const info of registry) {
   covered += 1;
   void helperOnly;
 }
-assert.equal(covered, 54);
-console.log(`w40 opcode coverage: ${covered}/54 registered opcodes have writable Obr form + asm/disasm/step + located debug/error mapping`);
+assert.equal(covered, 56);
+console.log(`w40 opcode coverage: ${covered}/56 registered opcodes have writable Obr form + asm/disasm/step + located debug/error mapping`);
 
 /* ---------------------------------------------------------------------- */
 /* 2. W35 language gaps fixture: deterministic compile + ZbinRuntime run.  */
@@ -620,4 +628,4 @@ const libraryOnlyRuntime = new Runtime.ZbinRuntime();
 assert.equal(libraryOnlyRuntime.installLibrary("w40lib", libBytes), null);
 assert.ok(libraryOnlyRuntime.libraryNames().includes("w40lib"));
 
-console.log("w40-c1close: 54/54 opcode coverage, W40 language gaps runtime, archive debug sidecars, reproducible archive/shared and read-only mapping ok");
+console.log("w40-c1close: 56/56 opcode coverage, W40 language gaps runtime, archive debug sidecars, reproducible archive/shared and read-only mapping ok");

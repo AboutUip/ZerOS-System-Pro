@@ -14728,6 +14728,14 @@ export namespace ZerOS {
               destination: step.Destination,
               source: step.Source,
             });
+          } else if (step.Op === "f32op" || step.Op === "f128op") {
+            await beginCommand(ordinal, {
+              kind: step.Op,
+              destination: step.Destination,
+              left: step.Left,
+              right: step.Right,
+              subop: step.Subop,
+            });
           } else if (step.Op === "ldi") {
             const address = await peekRegister(ordinal, step.Address);
             const host = globalThis as { __ldi0?: number };

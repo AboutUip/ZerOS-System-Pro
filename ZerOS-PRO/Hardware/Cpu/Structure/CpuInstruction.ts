@@ -120,6 +120,8 @@ export namespace ZerOS {
         | { readonly Op: "scanv"; readonly Result: number; readonly Address: number; readonly Count: number; readonly State: number; readonly Needle: number }
         | { readonly Op: "compare"; readonly Result: number; readonly Left: number; readonly Right: number; readonly Count: number }
         | { readonly Op: "sum16"; readonly Result: number; readonly Address: number; readonly Count: number; readonly Seed: number }
+        | { readonly Op: "f32op"; readonly Destination: number; readonly Left: number; readonly Right: number; readonly Subop: number }
+        | { readonly Op: "f128op"; readonly Destination: number; readonly Left: number; readonly Right: number; readonly Subop: number }
         | { readonly Op: "carry"; readonly Destination: number; readonly Port: number; readonly Handle: number; readonly Offset: number; readonly Address: number; readonly Count: number }
         | { readonly Op: "offer"; readonly Destination: number; readonly Port: number; readonly Request: number; readonly Length: number; readonly Reply: number; readonly Limit: number }
         | { readonly Op: "port.state"; readonly Destination: number; readonly Port: number }
@@ -567,6 +569,25 @@ export namespace ZerOS {
           }
           return { Op: "sum16", Result: result, Address: address, Count: count, Seed: seed };
         }
+        if ((head === "f32op" || head === "f128op") && parts.length === 5) {
+          const destination = registerOf(parts[1] ?? "");
+          const left = registerOf(parts[2] ?? "");
+          const right = registerOf(parts[3] ?? "");
+          const subop = integerOf(parts[4] ?? "");
+          if (
+            destination === null || left === null || right === null
+            || subop === null || subop < 0n || subop > 255n
+          ) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return {
+            Op: head === "f32op" ? "f32op" : "f128op",
+            Destination: destination,
+            Left: left,
+            Right: right,
+            Subop: Number(subop),
+          };
+        }
         if (head === "move" && parts.length === 5) {
           const result = registerOf(parts[1] ?? "");
           const to = registerOf(parts[2] ?? "");
@@ -971,6 +992,9 @@ export namespace ZerOS {
         }
         if (instruction.Op === "sub" || instruction.Op === "udiv" || instruction.Op === "umod" || instruction.Op === "mul" || instruction.Op === "div" || instruction.Op === "mod" || instruction.Op === "and" || instruction.Op === "or" || instruction.Op === "xor" || instruction.Op === "shl" || instruction.Op === "shr" || instruction.Op === "fadd" || instruction.Op === "fsub" || instruction.Op === "fmul" || instruction.Op === "fdiv" || instruction.Op === "fpow" || instruction.Op === "fmod" || instruction.Op === "lt" || instruction.Op === "le" || instruction.Op === "gt" || instruction.Op === "ge" || instruction.Op === "feq") {
           return `${instruction.Op} r${String(instruction.Destination)}, r${String(instruction.Left)}, r${String(instruction.Right)}`;
+        }
+        if (instruction.Op === "f32op" || instruction.Op === "f128op") {
+          return `${instruction.Op} r${String(instruction.Destination)}, r${String(instruction.Left)}, r${String(instruction.Right)}, ${String(instruction.Subop)}`;
         }
         if (instruction.Op === "not" || instruction.Op === "itof") {
           return `${instruction.Op} r${String(instruction.Destination)}, r${String(instruction.Source)}`;

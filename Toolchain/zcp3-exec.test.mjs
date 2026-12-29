@@ -2,7 +2,7 @@
  * W22 ZCP3 executor + ZBIN runtime loader regression.
  *
  * Covers:
- * - the 54 registered ZCP3 opcodes/names against InstructionRegistry.md,
+ * - the 56 registered ZCP3 opcodes/names against InstructionRegistry.md,
  *   strict 16 B encode/decode and located negative decode cases;
  * - 64-bit register/PC/arithmetic/float/branch/link semantics and faults;
  * - RAM/RO/RX/MMIO memory rules, atomics, block instructions with prevalidation;
@@ -290,16 +290,18 @@ function expectStatus(outcome, kind) {
     assert.ok(match, `cannot parse registry row: ${line}`);
     rows.push({ anchor: Number(match[1]), code: Number(match[2]), name: match[3] });
   }
-  assert.equal(rows.length, 54);
-  assert.equal(Zcp3Opcodes.length, 54);
-  for (let index = 0; index < 54; index += 1) {
+  assert.equal(rows.length, 56);
+  assert.equal(Zcp3Opcodes.length, 56);
+  for (let index = 0; index < 56; index += 1) {
     assert.equal(Zcp3Opcodes[index].opcode, index);
     assert.equal(Zcp3Opcodes[index].opcode, rows[index].code);
     assert.equal(Zcp3Opcodes[index].name, rows[index].name);
   }
   assert.equal(findZcp3Opcode(52)?.name, "trapset");
   assert.equal(findZcp3Opcode(53)?.name, "sum16");
-  assert.equal(findZcp3Opcode(54), null);
+  assert.equal(findZcp3Opcode(54)?.name, "f32op");
+  assert.equal(findZcp3Opcode(55)?.name, "f128op");
+  assert.equal(findZcp3Opcode(56), null);
 
   const exampleBytes = Uint8Array.from([
     0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -309,7 +311,7 @@ function expectStatus(outcome, kind) {
   assert.deepEqual([...encodedExample], [...exampleBytes]);
   assert.deepEqual(decodeZcp3(encodedExample), instr(1, 1, 0, 0, 0, 0, 42n));
 
-  /* All 54 sample instructions encode/decode byte-roundtrip. */
+  /* All 56 sample instructions encode/decode byte-roundtrip. */
   for (const info of Zcp3Opcodes) {
     const reg = (mask, value) => ((info.uses & mask) !== 0 ? value : 0);
     const D = reg(Core.Zcp3UsesD, 1);
@@ -341,7 +343,7 @@ function expectStatus(outcome, kind) {
     });
   }
   const unknown = new Uint8Array(16);
-  unknown[0] = 54;
+  unknown[0] = 56;
   expectFault(() => decodeZcp3(unknown), {
     status: Zcp3Status.Unsupported,
     statusName: "UNSUPPORTED",
@@ -633,7 +635,7 @@ function expectStatus(outcome, kind) {
   expectOutcomeFault(unmappedCore.step(), { status: Zcp3Status.Fault, statusName: "FAULT", pc: 0x90000n });
 
   const badCode = new Uint8Array(16);
-  badCode[0] = 54;
+  badCode[0] = 56;
   const decodeEnv = makeEnv();
   decodeEnv.code.set(badCode, 0);
   const decodeCore = new Zcp3Core(decodeEnv.memory(), { pc: 0n, codeBase: 0n });
@@ -1067,6 +1069,171 @@ function bitsDouble(bits) {
     expectOutcomeFault(outcome.outcome, { status });
     assert.equal(outcome.core.getRegister(2), SEED);
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 4b. f32op / f128op extension instructions                                  */
+/* -------------------------------------------------------------------------- */
+
+{
+  const f32 = runProgram([
+    instr(1, 0, 0, 0, 0, 0, 0x3fc00000n), // 1.5
+    instr(1, 1, 0, 0, 0, 0, 0x40100000n), // 2.25
+    instr(54, 2, 0, 1, 0, 0, 0n), // add 3.75
+    instr(54, 3, 0, 1, 0, 0, 1n), // sub -0.75
+    instr(54, 4, 0, 1, 0, 0, 2n), // mul 3.375
+    instr(54, 5, 0, 1, 0, 0, 3n), // div 2/3
+    instr(54, 6, 0, 1, 0, 0, 4n), // eq 0
+    instr(54, 7, 0, 1, 0, 0, 5n), // lt 1
+    instr(54, 8, 1, 0, 0, 0, 6n), // le 0
+    instr(1, 9, 0, 0, 0, 0, 0n),
+    instr(54, 10, 9, 9, 0, 0, 3n), // 0/0 canonical NaN
+    instr(1, 11, 0, 0, 0, 0, 0x3f800000n),
+    instr(54, 12, 11, 9, 0, 0, 3n), // 1/0 +inf
+    instr(1, 13, 0, 0, 0, 0, 0x80000000n),
+    instr(54, 14, 13, 13, 0, 0, 0n), // -0 + -0 = -0
+    instr(1, 15, 0, 0, 0, 0, 1n),
+    instr(54, 16, 15, 15, 0, 0, 0n), // min subnormal + itself
+    instr(1, 17, 0, 0, 0, 0, BigInt.asUintN(64, -5n)),
+    instr(54, 18, 17, 17, 0, 0, 7n), // i64 -> binary32
+    instr(1, 19, 0, 0, 0, 0, 0xc079999an), // -3.9f
+    instr(54, 20, 19, 19, 0, 0, 9n), // f32 -> i64 trunc
+    instr(1, 21, 0, 0, 0, 0, doubleBits(1.5)),
+    instr(54, 22, 21, 21, 0, 0, 11n), // binary64 -> binary32
+    instr(54, 23, 22, 22, 0, 0, 12n), // binary32 -> binary64
+    instr(40),
+  ]);
+  expectStatus(f32.result, "halt");
+  assert.equal(f32.core.getRegister(2), 0x40700000n);
+  assert.equal(f32.core.getRegister(3), 0xbf400000n);
+  assert.equal(f32.core.getRegister(4), 0x40580000n);
+  assert.equal(f32.core.getRegister(5), 0x3f2aaaabn);
+  assert.equal(f32.core.getRegister(6), 0n);
+  assert.equal(f32.core.getRegister(7), 1n);
+  assert.equal(f32.core.getRegister(8), 0n);
+  assert.equal(f32.core.getRegister(10), 0x7fc00000n);
+  assert.equal(f32.core.getRegister(12), 0x7f800000n);
+  assert.equal(f32.core.getRegister(14), 0x80000000n);
+  assert.equal(f32.core.getRegister(16), 2n);
+  assert.equal(f32.core.getRegister(18), 0xc0a00000n);
+  assert.equal(f32.core.getRegister(20), BigInt.asUintN(64, -3n));
+  assert.equal(f32.core.getRegister(22), 0x3fc00000n);
+  assert.equal(f32.core.getRegister(23), doubleBits(1.5));
+
+  for (const [subop, bits, status] of [
+    [9, 0x7fc00000n, Zcp3Status.Invalid],
+    [9, 0x7f800000n, Zcp3Status.Invalid],
+    [9, 0x5f000000n, Zcp3Status.Overflow],
+    [10, 0xbf400000n, Zcp3Status.Overflow],
+  ]) {
+    const outcome = runSingle(
+      instr(54, 2, 1, 1, 0, 0, BigInt(subop)),
+      (core) => {
+        core.setRegister(1, bits);
+        core.setRegister(2, SEED);
+      },
+    );
+    expectOutcomeFault(outcome.outcome, { status });
+    assert.equal(outcome.core.getRegister(2), SEED);
+  }
+
+  expectFault(() => encodeZcp3(instr(54, 1, 2, 3, 0, 0, 13n)), {
+    status: Zcp3Status.Invalid,
+    code: "FieldConstraint",
+    field: "I",
+  });
+}
+
+{
+  const f128 = runProgram([
+    instr(1, 0, 0, 0, 0, 0, 0n),
+    instr(1, 1, 0, 0, 0, 0, 0x3fff800000000000n), // 1.5
+    instr(1, 2, 0, 0, 0, 0, 0n),
+    instr(1, 3, 0, 0, 0, 0, 0x4000000000000000n), // 2.0
+    instr(55, 4, 0, 2, 0, 0, 0n), // add 3.5
+    instr(1, 6, 0, 0, 0, 0, 0n),
+    instr(1, 7, 0, 0, 0, 0, 0x3fff000000000000n), // 1.0
+    instr(1, 8, 0, 0, 0, 0, 0n),
+    instr(1, 9, 0, 0, 0, 0, 0x4000800000000000n), // 3.0
+    instr(55, 10, 6, 8, 0, 0, 3n), // 1/3
+    instr(55, 12, 0, 2, 0, 0, 4n), // eq 0
+    instr(55, 14, 0, 2, 0, 0, 5n), // lt 1
+    instr(55, 16, 2, 0, 0, 0, 6n), // le 0
+    instr(1, 18, 0, 0, 0, 0, doubleBits(1.5)),
+    instr(55, 20, 18, 18, 0, 0, 11n), // binary64 -> binary128
+    instr(55, 22, 20, 20, 0, 0, 12n), // binary128 -> binary64
+    instr(1, 24, 0, 0, 0, 0, 0n),
+    instr(1, 25, 0, 0, 0, 0, 0n),
+    instr(55, 26, 6, 24, 0, 0, 3n), // 1/0 +inf
+    instr(55, 28, 24, 24, 0, 0, 3n), // 0/0 canonical NaN
+    instr(1, 30, 0, 0, 0, 0, 0x3fc00000n),
+    instr(55, 32, 30, 32, 0, 0, 13n), // f32 -> binary128
+    instr(55, 34, 32, 34, 0, 0, 14n), // binary128 -> f32
+    instr(1, 36, 0, 0, 0, 0, BigInt.asUintN(64, -5n)),
+    instr(55, 38, 36, 38, 0, 0, 7n), // i64 -> binary128
+    instr(1, 40, 0, 0, 0, 0, 0x3333333333333333n),
+    instr(1, 41, 0, 0, 0, 0, 0xc000f33333333333n), // -3.9
+    instr(55, 42, 40, 44, 0, 0, 9n), // binary128 -> i64 trunc
+    instr(40),
+  ]);
+  expectStatus(f128.result, "halt");
+  assert.equal(f128.core.getRegister(4), 0n);
+  assert.equal(f128.core.getRegister(5), 0x4000c00000000000n);
+  assert.equal(f128.core.getRegister(10), 0x5555555555555555n);
+  assert.equal(f128.core.getRegister(11), 0x3ffd555555555555n);
+  assert.equal(f128.core.getRegister(12), 0n);
+  assert.equal(f128.core.getRegister(13), 0n);
+  assert.equal(f128.core.getRegister(14), 1n);
+  assert.equal(f128.core.getRegister(15), 0n);
+  assert.equal(f128.core.getRegister(16), 0n);
+  assert.equal(f128.core.getRegister(17), 0n);
+  assert.equal(f128.core.getRegister(20), 0n);
+  assert.equal(f128.core.getRegister(21), 0x3fff800000000000n);
+  assert.equal(f128.core.getRegister(22), doubleBits(1.5));
+  assert.equal(f128.core.getRegister(23), 0n);
+  assert.equal(f128.core.getRegister(26), 0n);
+  assert.equal(f128.core.getRegister(27), 0x7fff000000000000n);
+  assert.equal(f128.core.getRegister(28), 0n);
+  assert.equal(f128.core.getRegister(29), 0x7fff800000000000n);
+  assert.equal(f128.core.getRegister(32), 0n);
+  assert.equal(f128.core.getRegister(33), 0x3fff800000000000n);
+  assert.equal(f128.core.getRegister(34), 0x3fc00000n);
+  assert.equal(f128.core.getRegister(35), 0n);
+  assert.equal(f128.core.getRegister(38), 0n);
+  assert.equal(f128.core.getRegister(39), 0xc001400000000000n);
+  assert.equal(f128.core.getRegister(42), BigInt.asUintN(64, -3n));
+  assert.equal(f128.core.getRegister(43), 0n);
+
+  const edgePair = instr(55, 62, 0, 2, 0, 0, 0n);
+  assert.deepEqual(decodeZcp3(encodeZcp3(edgePair)), edgePair);
+
+  for (const [opcode, D, A, B, I, field] of [
+    [55, 63, 2, 4, 0n, "D"],
+    [55, 2, 63, 4, 0n, "A"],
+    [55, 2, 4, 63, 0n, "B"],
+  ]) {
+    expectFault(() => encodeZcp3(instr(opcode, D, A, B, 0, 0, I)), {
+      status: Zcp3Status.Invalid,
+      code: "RegisterOutOfRange",
+      field,
+    });
+  }
+  expectFault(() => encodeZcp3(instr(55, 2, 4, 6, 0, 0, 15n)), {
+    status: Zcp3Status.Invalid,
+    code: "FieldConstraint",
+    field: "I",
+  });
+
+  const unsignedTrap = runSingle(instr(55, 10, 4, 6, 0, 0, 10n), (core) => {
+    core.setRegister(4, 0n);
+    core.setRegister(5, 0xbfff000000000000n); // -1.0
+    core.setRegister(6, 0n);
+    core.setRegister(7, 0n);
+    core.setRegister(10, SEED);
+  });
+  expectOutcomeFault(unsignedTrap.outcome, { status: Zcp3Status.Overflow });
+  assert.equal(unsignedTrap.core.getRegister(10), SEED);
+  assert.equal(unsignedTrap.core.getRegister(11), 0n);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -3217,6 +3384,6 @@ for (const info of Zcp3Opcodes) {
 assert.deepEqual(missingOpcodes, [], `unexercised opcodes: ${missingOpcodes.join(",")}`);
 
 console.log(
-  `zcp3-exec: 54/54 opcodes exercised; encoder/decoder, memory/MMIO/atomics, blocks, traps, ` +
+  `zcp3-exec: 56/56 opcodes exercised; encoder/decoder, memory/MMIO/atomics, blocks, traps, ` +
     `queue hooks, and ZBIN runtime loader ok`,
 );

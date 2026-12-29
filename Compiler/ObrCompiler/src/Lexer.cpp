@@ -346,24 +346,43 @@ static void lexDecimal(const std::string& source, std::size_t& index, int& line,
         if (end >= source.size() || !std::isdigit(static_cast<unsigned char>(source[end]))) fail("小数点后面没有数字");
         while (end < source.size() && std::isdigit(static_cast<unsigned char>(source[end]))) end += 1;
       }
+      if (end < source.size() && (source[end] == 'e' || source[end] == 'E')) {
+        std::size_t exponent = end + 1;
+        if (exponent < source.size() && (source[exponent] == '+' || source[exponent] == '-')) exponent += 1;
+        if (exponent < source.size() && std::isdigit(static_cast<unsigned char>(source[exponent]))) {
+          end = exponent + 1;
+          while (end < source.size() && std::isdigit(static_cast<unsigned char>(source[end]))) end += 1;
+          fractional = true;
+        }
+      }
       std::string suffix;
-      while (end < source.size() && std::isalpha(static_cast<unsigned char>(source[end]))) {
+      while (end < source.size() && std::isalnum(static_cast<unsigned char>(source[end]))) {
         suffix.push_back(source[end]);
         end += 1;
       }
       const std::string digits = source.substr(index, end - index - suffix.size());
       const std::string text = source.substr(index, end - index);
+      std::string upperSuffix = suffix;
+      for (char& ch : upperSuffix) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+      const bool newFloatSuffix = upperSuffix == "F32" || upperSuffix == "LD";
       Token token;
       token.text = text;
-      if (fractional || (!suffix.empty() && (suffix == "F" || suffix == "f" || suffix == "D" || suffix == "d"))) {
+      if (fractional || newFloatSuffix || (!suffix.empty() && (upperSuffix == "F" || upperSuffix == "D"))) {
         token.kind = Tok::Float;
-        token.number = std::stod(digits);
-        if (!suffix.empty()) {
-          const char marker = suffix.size() > 1 ? suffix[1] : suffix[0];
-          if (marker == 'D' || marker == 'd') token.text = "D";
-          else token.text = "F";
+        token.literal = digits;
+        if (upperSuffix == "LD") {
+          token.text = "LD";
+        } else if (upperSuffix == "F32") {
+          token.text = "F32";
         } else {
-          token.text = "F";
+          token.number = std::stod(digits);
+          if (!suffix.empty()) {
+            const char marker = suffix.size() > 1 ? suffix[1] : suffix[0];
+            if (marker == 'D' || marker == 'd') token.text = "D";
+            else token.text = "F";
+          } else {
+            token.text = "F";
+          }
         }
       } else {
         token.kind = Tok::Int;

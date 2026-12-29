@@ -420,6 +420,10 @@ const std::array<Zcp3OpcodeInfo, kZcp3OpcodeCount> kZcp3Opcodes = {{
      "仅监督态，登记 A 为本核陷入入口，B 为该核陷入栈顶"},
     {53, "sum16", DABC, false, 0, kMaxU64, 0, 0,
      "A 起 B 字节按大端 16 位字一补码累加并折叠进位到 C 种子，D=16 位校验和"},
+    {54, "f32op", static_cast<std::uint8_t>(DAB | kI), false, 0, 12, 0, 0,
+     "I 子操作 0..12 的 binary32 运算/转换；D/A/B 为寄存器，binary32 位型在低 32 位、高 32 位清零"},
+    {55, "f128op", static_cast<std::uint8_t>(DAB | kI), false, 0, 14, 0, 0,
+     "I 子操作 0..14 的 binary128 运算/转换；D/A/B 为寄存器对低字基址（高字在 rN+1，N≤62）"},
 }};
 
 const Zcp3OpcodeInfo* findZcp3Opcode(std::uint16_t opcode) noexcept {
@@ -523,6 +527,19 @@ bool tryValidateZcp3(const Zcp3Instruction& instruction, Zcp3ErrorInfo& error, c
                         std::string("unused field ") + zcp3FieldName(registerFields[index]) + " must be zero",
                         loc);
       return false;
+    }
+  }
+  if (instruction.opcode == 55) {
+    static constexpr Zcp3Field pairFields[3] = {Zcp3Field::D, Zcp3Field::A, Zcp3Field::B};
+    const std::uint8_t pairRegisters[3] = {instruction.D, instruction.A, instruction.B};
+    for (std::size_t index = 0; index < 3; ++index) {
+      if (zcp3UsesField(*info, pairFields[index]) && pairRegisters[index] > 62) {
+        error = makeError(Zcp3ErrorCode::RegisterOutOfRange, pairFields[index],
+                          std::string("f128op register pair base r") +
+                              std::to_string(pairRegisters[index]) + " is outside r0..r62",
+                          loc);
+        return false;
+      }
     }
   }
   if (zcp3UsesField(*info, Zcp3Field::W)) {

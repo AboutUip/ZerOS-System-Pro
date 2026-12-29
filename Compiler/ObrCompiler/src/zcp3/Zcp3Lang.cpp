@@ -201,7 +201,8 @@ void Generator::emitClassNew(const Expr& expr) {
       if (aggregateType(param.type)) {
         const int paramWords = valueWords(param.type, param.typeName);
         const std::size_t srcTemp = reserveTemp();
-        compileAggregateSource(argument, paramWords * 8);
+        if (longDoubleType(param.type)) compileLongDoubleSource(argument);
+        else compileAggregateSource(argument, paramWords * 8);
         storeTemp(srcTemp, 0);
         for (int word = 0; word < paramWords; word += 1) {
           const std::size_t slot = reserveTemp();
@@ -288,7 +289,8 @@ void Generator::emitVirtualCall(const Expr& expr) {
     } else if (aggregateType(param.type)) {
       const int words = valueWords(param.type, param.typeName);
       const std::size_t srcTemp = reserveTemp();
-      compileAggregateSource(argument, words * 8);
+      if (longDoubleType(param.type)) compileLongDoubleSource(argument);
+      else compileAggregateSource(argument, words * 8);
       storeTemp(srcTemp, 0);
       for (int word = 0; word < words; word += 1) {
         const std::size_t slot = reserveTemp();
@@ -402,7 +404,8 @@ void Generator::emitDispatchCall(const Expr& expr, const std::string& ifaceName,
     } else if (aggregateType(param.type)) {
       const int words = valueWords(param.type, param.typeName);
       const std::size_t srcTemp = reserveTemp();
-      compileAggregateSource(argument, words * 8);
+      if (longDoubleType(param.type)) compileLongDoubleSource(argument);
+      else compileAggregateSource(argument, words * 8);
       storeTemp(srcTemp, 0);
       for (int word = 0; word < words; word += 1) {
         const std::size_t slot = reserveTemp();
@@ -592,6 +595,7 @@ void Generator::compileSpanElementAddress(const Expr& expr) {
 static int collectionKeyMode(TypeKind key) {
   if (key == TypeKind::String) return 1;
   if (key == TypeKind::Float || key == TypeKind::Double) return 2;
+  if (key == TypeKind::Float32) return 3;
   return 0;
 }
 
@@ -642,7 +646,8 @@ void Generator::emitMapPutValue(const Expr& valueExpr, const Expr& keyExpr, cons
     const int bytes = aggregateTypeBytes(valueType, valueTypeName);
     if (bytes <= 0) failAt("map aggregate value has no size");
     const std::size_t srcTemp = reserveTemp();
-    compileAggregateSource(valueExpr, bytes);
+    if (longDoubleType(valueType)) compileLongDoubleSource(valueExpr);
+    else compileAggregateSource(valueExpr, bytes);
     storeTemp(srcTemp, 0);
     emitConst(1, static_cast<uint64_t>(bytes));
     helperCallSymbol("__zcp3_alloc");

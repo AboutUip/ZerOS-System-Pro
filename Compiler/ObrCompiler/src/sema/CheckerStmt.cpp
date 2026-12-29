@@ -199,12 +199,17 @@ void Checker::checkStmtForIn(Stmt& stmt) {
         || stmt.expr.type == TypeKind::Span) {
         if (stmt.expr.typeName.empty()) fail("for-in 的集合缺少元素类型");
         fillDesc(element, stmt.expr.typeName);
-        if ((stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map)
-          && (element.type == TypeKind::Struct || element.type == TypeKind::Union
-            || element.type == TypeKind::Span)) {
+        const bool keyed = stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map;
+        if (keyed && (element.type == TypeKind::Struct || element.type == TypeKind::Union
+          || element.type == TypeKind::Span)) {
           fail(stmt.expr.type == TypeKind::Map
             ? "map for-in 的键不能是 struct、union 或 span"
             : "set for-in 的元素不能是 struct、union 或 span");
+        }
+        if (keyed && element.type == TypeKind::LongDouble) {
+          fail(stmt.expr.type == TypeKind::Map
+            ? "map for-in 的键不能是 long double"
+            : "set for-in 的元素不能是 long double");
         }
       } else {
         const InterfaceDecl* iterable = findInterface("Iterable");
@@ -299,6 +304,7 @@ void Checker::checkStmtDecl(Stmt& stmt) {
       if (stmt.type == TypeKind::Union && stmt.isStatic) fail("union 不能是 static");
       if (stmt.type == TypeKind::Span && stmt.isStatic) fail("span 不能是 static");
       if (stmt.type == TypeKind::Closure && stmt.isStatic) fail("闭包不能是 static");
+      if (stmt.type == TypeKind::LongDouble && stmt.isStatic) fail("static long double 不支持（两字值请用局部变量或 const）");
       const int count = valueWords(stmt.type, stmt.typeName);
       stmt.words = count;
       if (hasInit) {

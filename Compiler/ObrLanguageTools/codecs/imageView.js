@@ -240,6 +240,13 @@ function decodeStep(bytes, at, index) {
     const flag = code === 93 ? ", 1" : "";
     return { index, text: `aidx ${parts.join(", ")}${flag}`, next: cursor + 3 };
   }
+  if (code === 106 || code === 107) {
+    const parts = regs(bytes, cursor, 3);
+    need(bytes, cursor + 3, 1, "子操作");
+    const subop = bytes[cursor + 3];
+    const name = code === 106 ? "f32op" : "f128op";
+    return { index, text: `${name} ${parts.join(", ")}, ${subop}`, next: cursor + 4 };
+  }
   const named = NAMED[code];
   if (!named) {
     throw new Error(`指令编号 ${code} 无法识别`);

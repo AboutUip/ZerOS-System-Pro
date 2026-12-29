@@ -187,8 +187,9 @@ void markSeparateExports(Unit& unit, const std::vector<SourceFile>& sources,
   }
 }
 
-Unit combine(std::vector<SourceFile> sources, std::vector<HeaderFile> headers, bool linkMode) {
-  resolveTypeAliases(sources, headers);
+Unit combine(std::vector<SourceFile> sources, std::vector<HeaderFile> headers, bool linkMode,
+             bool allowNewFloatTypes) {
+  resolveTypeAliases(sources, headers, allowNewFloatTypes);
   Unit unit;
   for (const HeaderFile& header : headers) {
     for (const UsingDecl& original : header.usings) {

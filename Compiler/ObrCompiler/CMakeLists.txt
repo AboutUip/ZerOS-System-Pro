@@ -32,6 +32,7 @@ set(OBR_CORE_SOURCES
   src/sema/CheckerClosure.cpp
   src/type/Type.cpp
   src/type/Alias.cpp
+  src/type/SoftFloat.cpp
   src/intrinsic/Intrinsic.cpp
   src/codegen/Generate.cpp
   src/codegen/Emit.cpp

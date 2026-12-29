@@ -199,8 +199,8 @@ int main() {
   {
     const std::vector<RegistryRow> rows = readRegistryRows(ZCP3_INSTRUCTION_REGISTRY_MD);
     registryRows = rows.size();
-    require(rows.size() == kZcp3OpcodeCount, "registry row count must be 54");
-    require(kZcp3Opcodes.size() == kZcp3OpcodeCount, "metadata count must be 54");
+    require(rows.size() == kZcp3OpcodeCount, "registry row count must be 56");
+    require(kZcp3Opcodes.size() == kZcp3OpcodeCount, "metadata count must be 56");
     std::set<std::string> names;
     for (std::uint16_t index = 0; index < kZcp3OpcodeCount; ++index) {
       const Zcp3OpcodeInfo& info = kZcp3Opcodes[index];
@@ -221,12 +221,12 @@ int main() {
       require(byName != nullptr && byName->opcode == index, "findZcp3OpcodeByName " + std::string(info.name));
       require(findZcp3Opcode(index) == &kZcp3Opcodes[index], "findZcp3Opcode valid");
     }
-    require(findZcp3Opcode(54) == nullptr, "opcode 54 unknown");
+    require(findZcp3Opcode(56) == nullptr, "opcode 56 unknown");
     require(findZcp3Opcode(65535) == nullptr, "opcode 65535 unknown");
     require(findZcp3OpcodeByName("bogus") == nullptr, "unknown mnemonic null");
-    expectThrowsContains([]() { (void)zcp3OpcodeInfo(54); },
+    expectThrowsContains([]() { (void)zcp3OpcodeInfo(56); },
                          {"UnknownOpcode", "field=opcode", "instruction #0", "pc=0x0000000000000000"},
-                         "zcp3OpcodeInfo(54) throws located error");
+                         "zcp3OpcodeInfo(56) throws located error");
     for (std::uint16_t opcode = 0; opcode < kZcp3OpcodeCount; ++opcode) {
       const bool expectSigned = opcode == 18 || opcode == 19 || opcode == 23 || opcode == 24 ||
                                 opcode == 25 || opcode == 26;
@@ -299,9 +299,10 @@ int main() {
       if (zcp3UsesField(info, Zcp3Field::C)) low.C = info.minC;
       roundtripInstruction(low, "opcode " + std::to_string(opcode) + " " + info.name + " r0 boundary");
       Zcp3Instruction high = sample;
-      if (zcp3UsesField(info, Zcp3Field::D)) high.D = 63;
-      if (zcp3UsesField(info, Zcp3Field::A)) high.A = 63;
-      if (zcp3UsesField(info, Zcp3Field::B)) high.B = 63;
+      const std::uint8_t highRegister = opcode == 55 ? 62 : 63;
+      if (zcp3UsesField(info, Zcp3Field::D)) high.D = highRegister;
+      if (zcp3UsesField(info, Zcp3Field::A)) high.A = highRegister;
+      if (zcp3UsesField(info, Zcp3Field::B)) high.B = highRegister;
       if (zcp3UsesField(info, Zcp3Field::C)) high.C = 63;
       roundtripInstruction(high, "opcode " + std::to_string(opcode) + " " + info.name + " r63 boundary");
     }
@@ -593,10 +594,10 @@ int main() {
   {
     Zcp3ErrorInfo error;
     std::array<std::uint8_t, 16> bytes{};
-    bytes[0] = 54;
+    bytes[0] = 56;
     Zcp3Instruction decoded;
     checkError(tryDecodeZcp3(bytes, decoded, error), error, Zcp3ErrorCode::UnknownOpcode, Zcp3Field::Opcode,
-               "decode unknown opcode 54");
+               "decode unknown opcode 56");
     bytes = kZcp3ExampleConstR1;
     bytes[0] = 0xff;
     bytes[1] = 0xff;
@@ -611,10 +612,10 @@ int main() {
     checkError(tryDecodeZcp3(bytes, decoded, error), error, Zcp3ErrorCode::ReservedByteNonZero,
                Zcp3Field::Reserved, "decode nop reserved byte");
     Zcp3Instruction invalid;
-    invalid.opcode = 54;
+    invalid.opcode = 56;
     std::array<std::uint8_t, 16> out{};
     checkError(tryEncodeZcp3(invalid, out, error), error, Zcp3ErrorCode::UnknownOpcode, Zcp3Field::Opcode,
-               "encode unknown opcode 54");
+               "encode unknown opcode 56");
     invalid.opcode = 65535;
     checkError(tryEncodeZcp3(invalid, out, error), error, Zcp3ErrorCode::UnknownOpcode, Zcp3Field::Opcode,
                "encode unknown opcode 65535");
@@ -808,7 +809,7 @@ int main() {
     }
     text = "; header comment\n" + text + "\n# trailing comment\n";
     const std::vector<Zcp3Instruction> assembled = assembleZcp3(text, 0x8000);
-    require(assembled == instructions, "multi-line assemble matches 54 instructions");
+    require(assembled == instructions, "multi-line assemble matches 56 instructions");
     const std::vector<std::uint8_t> bytes = assembleZcp3Bytes(text, 0x8000);
     require(bytes.size() == instructions.size() * kZcp3InstructionBytes, "assembled bytes size");
     const std::vector<Zcp3Instruction> disassembled = disassembleZcp3Bytes(bytes, 0x8000);

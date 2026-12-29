@@ -475,7 +475,8 @@ void Generator::compileDecl(const Stmt& stmt) {
     if (hasInitializer(stmt)) {
       const std::size_t base = nextTemp_;
       const std::size_t srcTemp = reserveTemp();
-      compileAggregateSource(stmt.expr, bytes);
+      if (longDoubleType(stmt.type)) compileLongDoubleSource(stmt.expr);
+      else compileAggregateSource(stmt.expr, bytes);
       storeTemp(srcTemp, 0);
       emitMov(0, 63);
       const uint64_t offset = frameOffset(stmt.slot);
@@ -762,9 +763,10 @@ void Generator::compileForIn(const Stmt& stmt) {
 
 void Generator::compileSpanForIn(const Stmt& stmt) {
   if (stmt.slot < 0) failAt("span for-in variable has no stack slot");
-  if (aggregateType(stmt.type) || !supportedValueType(stmt.type)) {
-    failAt("span for-in variable must be a scalar or pointer value");
+  if ((aggregateType(stmt.type) && !longDoubleType(stmt.type)) || !supportedValueType(stmt.type)) {
+    failAt("span for-in variable must be a scalar, pointer or long double value");
   }
+  const bool isAggregate = longDoubleType(stmt.type);
   const int stride = spanStrideBytes(stmt.expr.pointee);
   const std::size_t base = nextTemp_;
   const std::size_t spanTemp = reserveTemp();
@@ -800,9 +802,19 @@ void Generator::compileSpanForIn(const Stmt& stmt) {
   emitConst(11, static_cast<uint64_t>(stride));
   emitRegOp(op::kMul, 10, 10, 11);
   emitRegOp(op::kAdd, 9, 9, 10);
-  emitLoad(0, 9, typeWidth(stmt.type), 0);
-  normalizeType(stmt.type);
-  storeSlot(stmt.slot, 0);
+  if (isAggregate) {
+    emitMov(10, 63);
+    const uint64_t offset = frameOffset(stmt.slot);
+    if (offset != 0) {
+      emitConst(11, offset);
+      emitRegOp(op::kAdd, 10, 10, 11);
+    }
+    emitCopyBytes(10, 9, 16);
+  } else {
+    emitLoad(0, 9, typeWidth(stmt.type), 0);
+    normalizeType(stmt.type);
+    storeSlot(stmt.slot, 0);
+  }
 
   loops_.push_back(LoopTarget{endLabel, stepLabel, true, scopes_.size()});
   pushScope();
@@ -970,7 +982,8 @@ void Generator::compileReturn(const Stmt& stmt) {
     const std::size_t base = nextTemp_;
     const std::size_t srcTemp = reserveTemp();
     const int bytes = aggregateTypeBytes(currentFn_->ret, currentFn_->retName);
-    compileAggregateSource(stmt.expr, bytes);
+    if (longDoubleType(currentFn_->ret)) compileLongDoubleSource(stmt.expr);
+    else compileAggregateSource(stmt.expr, bytes);
     storeTemp(srcTemp, 0);
     if (currentFn_->retSlot < 0) failAt("aggregate return has no destination slot");
     loadSlot(9, currentFn_->retSlot);
@@ -1016,7 +1029,7 @@ void Generator::compileDefer(const Stmt& stmt) {
 
 void Generator::compileAssert(const Stmt& stmt) {
   compileExpr(stmt.expr);
-  if (floatingType(stmt.expr.type)) emitFloatTruth();
+  if (floatingType(stmt.expr.type) || longDoubleType(stmt.expr.type)) emitConditionValue(stmt.expr.type);
   else emitTruth();
   const int ok = newLabel();
   emitBranchIfNonZero(0, ok);

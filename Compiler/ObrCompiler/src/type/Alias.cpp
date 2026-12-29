@@ -46,8 +46,8 @@ struct Context {
 bool builtinName(const std::string& name) {
   return name == "byte" || name == "short" || name == "int" || name == "long"
     || name == "ushort" || name == "uint" || name == "ulong" || name == "usize" || name == "isize"
-    || name == "float" || name == "double" || name == "boolean" || name == "char"
-    || name == "string" || name == "void";
+    || name == "float" || name == "double" || name == "float32" || name == "long double"
+    || name == "boolean" || name == "char" || name == "string" || name == "void";
 }
 
 TypeKind builtinKind(const std::string& name) {
@@ -60,6 +60,8 @@ TypeKind builtinKind(const std::string& name) {
   if (name == "ulong" || name == "usize") return TypeKind::ULong;
   if (name == "float") return TypeKind::Float;
   if (name == "double") return TypeKind::Double;
+  if (name == "float32") return TypeKind::Float32;
+  if (name == "long double") return TypeKind::LongDouble;
   if (name == "boolean") return TypeKind::Boolean;
   if (name == "char") return TypeKind::Char;
   if (name == "string") return TypeKind::String;
@@ -186,6 +188,7 @@ bool parsePointerDesc(const std::string& text, TypeDesc& out, int line, bool isC
       || out.pointee == TypeKind::Int || out.pointee == TypeKind::Long
       || out.pointee == TypeKind::UShort || out.pointee == TypeKind::UInt || out.pointee == TypeKind::ULong
       || out.pointee == TypeKind::Float || out.pointee == TypeKind::Double
+      || out.pointee == TypeKind::Float32
       || out.pointee == TypeKind::Boolean || out.pointee == TypeKind::Char;
     if (!word) fail("volatile 指针的点类型只能是单字标量");
   }
@@ -230,6 +233,8 @@ bool parseTypeDesc(const std::string& raw, TypeDesc& out, int line) {
 
 class AliasResolver {
  public:
+  explicit AliasResolver(bool allowNewFloatTypes) : allowNewFloatTypes_(allowNewFloatTypes) {}
+
   void run(std::vector<SourceFile>& sources, std::vector<HeaderFile>& headers) {
     collect(sources, headers);
     checkConflicts();
@@ -239,6 +244,7 @@ class AliasResolver {
   }
 
  private:
+  bool allowNewFloatTypes_ = true;
   std::vector<AliasInfo> aliases_;
   std::map<std::string, std::vector<int>> aliasesByFull_;
   std::map<std::string, std::vector<std::string>> typeFiles_;
@@ -615,6 +621,14 @@ class AliasResolver {
     ctx.line = info.line;
     const std::string raw = typeDescText(aliasTypeDesc(info.decl));
     const std::string expanded = expandDesc(raw, ctx, info.line, true);
+    if (!allowNewFloatTypes_) {
+      if (expanded.find("float32") != std::string::npos) {
+        failAt(info.file, info.line, "float32 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
+      }
+      if (expanded.find("long double") != std::string::npos) {
+        failAt(info.file, info.line, "long double 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
+      }
+    }
     info.resolvedDesc = expanded;
     info.resolved = true;
     info.resolving = false;
@@ -701,7 +715,8 @@ class AliasResolver {
       else if (isVolatile) result = "volatile " + result;
       if (isVolatile && pointee != "byte" && pointee != "short" && pointee != "int" && pointee != "long"
         && pointee != "ushort" && pointee != "uint" && pointee != "ulong"
-        && pointee != "float" && pointee != "double" && pointee != "boolean" && pointee != "char") {
+        && pointee != "float" && pointee != "double" && pointee != "float32"
+        && pointee != "boolean" && pointee != "char") {
         failAt(ctx.file, line, "volatile 指针的点类型只能是单字标量");
       }
       return result;
@@ -966,8 +981,9 @@ void AliasResolver::filterAliasUsings(std::vector<SourceFile>& sources, std::vec
 
 }  // namespace
 
-void resolveTypeAliases(std::vector<SourceFile>& sources, std::vector<HeaderFile>& headers) {
-  AliasResolver resolver;
+void resolveTypeAliases(std::vector<SourceFile>& sources, std::vector<HeaderFile>& headers,
+                        bool allowNewFloatTypes) {
+  AliasResolver resolver(allowNewFloatTypes);
   resolver.run(sources, headers);
 }
 

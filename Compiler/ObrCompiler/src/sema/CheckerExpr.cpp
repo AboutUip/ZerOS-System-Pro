@@ -32,6 +32,8 @@ namespace sema {
       case TypeKind::ULong:
       case TypeKind::Float:
       case TypeKind::Double:
+      case TypeKind::Float32:
+      case TypeKind::LongDouble:
       case TypeKind::Boolean:
       case TypeKind::Char:
       case TypeKind::Ptr:
@@ -125,6 +127,10 @@ namespace sema {
     if (expr.kind == Expr::Kind::Lambda) {
       checkExprLambda(expr);
       return;
+    }
+    if (expr.kind == Expr::Kind::LitFloat
+      && (expr.type == TypeKind::Float32 || expr.type == TypeKind::LongDouble) && !zcp3_) {
+      fail(std::string(nameOf(expr.type)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
     }
     if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitFloat || expr.kind == Expr::Kind::LitBool || expr.kind == Expr::Kind::LitChar || expr.kind == Expr::Kind::LitString || expr.kind == Expr::Kind::LitNull || expr.kind == Expr::Kind::LitUndefined) return;
     if (expr.kind == Expr::Kind::Name) {
@@ -280,6 +286,7 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         if (keyed && object.pointee == TypeKind::Struct) fail("集合的键不能是结构体");
         /* M-G：union 同结构体——键按装箱引用散列会失去裸重解释的值语义。 */
         if (keyed && object.pointee == TypeKind::Union) fail("集合的键不能是 union");
+        if (keyed && object.pointee == TypeKind::LongDouble) fail("集合的键不能是 long double");
         if (keyed && method == "has" && expr.kids.size() == 2) {
           Expr want;
           fillDesc(want, object.typeName);
@@ -908,9 +915,11 @@ void Checker::checkExprCast(Expr& expr) {
         return;
       }
       const bool sourceInteger = integral(source) || source == TypeKind::Char || source == TypeKind::Boolean;
-      const bool sourceFloat = source == TypeKind::Float || source == TypeKind::Double;
+      const bool sourceFloat = source == TypeKind::Float || source == TypeKind::Double
+        || source == TypeKind::Float32 || source == TypeKind::LongDouble;
       const bool sourcePtr = source == TypeKind::Ptr;
-      if (target == TypeKind::Float || target == TypeKind::Double) {
+      if (target == TypeKind::Float || target == TypeKind::Double
+        || target == TypeKind::Float32 || target == TypeKind::LongDouble) {
         if (!sourceInteger && !sourceFloat) fail("转成浮点的来源必须是数值、char 或 boolean");
       } else if (target == TypeKind::Boolean) {
         if (!sourceInteger && !sourceFloat && !sourcePtr) fail("转成 boolean 的来源必须是数值、char、boolean 或指针");
@@ -1075,6 +1084,17 @@ void Checker::checkExprAssign(Expr& expr) {
       } else if (!numeric(expr.kids[0].type) || (expr.kids[0].type == TypeKind::Byte && expr.kids[1].type != TypeKind::Byte)) {
         fail("复合赋值的类型不合法");
       }
+      if (expr.op == Tok::PercentEq
+        && (expr.kids[0].type == TypeKind::Float32 || expr.kids[0].type == TypeKind::LongDouble)) {
+        fail("float32/long double 不支持 % 运算（ZCP3 后端未实现 fmod）");
+      }
+      if ((expr.kids[0].type == TypeKind::Float32 || expr.kids[0].type == TypeKind::LongDouble
+          || expr.kids[1].type == TypeKind::Float32 || expr.kids[1].type == TypeKind::LongDouble)
+        && !fits(expr.kids[1], expr.kids[0].type, expr.kids[0].typeName, expr.kids[0].alt,
+                 expr.kids[0].altName, ParamMode::None, expr.kids[0].pointee,
+                 expr.kids[0].volatilePointee, expr.kids[0].constPointee)) {
+        fail("复合赋值右侧类型必须能加宽到目标 float32/long double 类型");
+      }
       if (!zcp3_ && (expr.op == Tok::SlashEq || expr.op == Tok::PercentEq)
         && expr.kids[0].type == TypeKind::ULong) {
         fail("无符号 64 位除法/取余只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
@@ -1139,6 +1159,7 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
       if (left == TypeKind::Map) {
         if (expr.kids[0].pointee == TypeKind::Struct) fail("集合的键不能是结构体");
         if (expr.kids[0].pointee == TypeKind::Union) fail("集合的键不能是 union");
+        if (expr.kids[0].pointee == TypeKind::LongDouble) fail("集合的键不能是 long double");
         Expr key;
         fillDesc(key, expr.kids[0].typeName);
         if (!fits(expr.kids[1], key.type, key.typeName, key.alt, key.altName,
@@ -1194,7 +1215,7 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
       if (left != right && !(isUnsigned(left) && isUnsigned(right))) {
         fail("== 的两侧类型必须相同，并且是数值、char、string 或同一个集合");
       }
-      if (!integral(left) && left != TypeKind::Float && left != TypeKind::Double && left != TypeKind::Char && left != TypeKind::String) {
+      if (!integral(left) && !floating(left) && left != TypeKind::Char && left != TypeKind::String) {
         fail("== 的两侧类型必须相同，并且是数值、char、string 或同一个集合");
       }
       expr.type = TypeKind::Boolean;
@@ -1202,8 +1223,7 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
     }
     if (expr.op == Tok::Lt || expr.op == Tok::Le || expr.op == Tok::Gt || expr.op == Tok::Ge) {
       const bool sameChar = left == TypeKind::Char && right == TypeKind::Char;
-      const bool floatRelational = zcp3_ && left == right
-        && (left == TypeKind::Float || left == TypeKind::Double);
+      const bool floatRelational = zcp3_ && left == right && floating(left);
       const bool sameUnsigned = isUnsigned(left) && isUnsigned(right);
       if (!sameChar && !floatRelational && !sameUnsigned && (left != right || !integral(left))) {
         fail("关系运算只能比较相同的整数类型");
@@ -1212,6 +1232,10 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
       return;
     }
     if (expr.op == Tok::Pow) {
+      if (left == TypeKind::Float32 || left == TypeKind::LongDouble
+        || right == TypeKind::Float32 || right == TypeKind::LongDouble) {
+        fail("float32/long double 不支持 ** 幂运算（ZCP3 后端未实现 fpow）");
+      }
       expr.type = promote(left, right) == TypeKind::Byte ? TypeKind::Byte : TypeKind::Double;
       return;
     }
@@ -1309,6 +1333,11 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
       return;
     }
     if (!numeric(left) || !numeric(right)) fail("算术运算只能用于数值");
+    if (expr.op == Tok::Percent
+      && (left == TypeKind::Float32 || left == TypeKind::LongDouble
+        || right == TypeKind::Float32 || right == TypeKind::LongDouble)) {
+      fail("float32/long double 不支持 % 运算（ZCP3 后端未实现 fmod）");
+    }
     if (!zcp3_) {
       if ((expr.op == Tok::Slash || expr.op == Tok::Percent)
         && (left == TypeKind::ULong || right == TypeKind::ULong)) {

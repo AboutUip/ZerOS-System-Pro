@@ -9,7 +9,13 @@ namespace obr {
 bool numeric(TypeKind type) {
   return type == TypeKind::Byte || type == TypeKind::Short || type == TypeKind::Int || type == TypeKind::Long
     || type == TypeKind::UShort || type == TypeKind::UInt || type == TypeKind::ULong
-    || type == TypeKind::Float || type == TypeKind::Double;
+    || type == TypeKind::Float || type == TypeKind::Double
+    || type == TypeKind::Float32 || type == TypeKind::LongDouble;
+}
+
+bool floating(TypeKind type) {
+  return type == TypeKind::Float || type == TypeKind::Double
+    || type == TypeKind::Float32 || type == TypeKind::LongDouble;
 }
 
 bool integral(TypeKind type) {
@@ -33,8 +39,10 @@ int rank(TypeKind type) {
   if (type == TypeKind::Short) return 1;
   if (type == TypeKind::Int) return 2;
   if (type == TypeKind::Long) return 3;
-  if (type == TypeKind::Float) return 4;
-  if (type == TypeKind::Double) return 5;
+  if (type == TypeKind::Float32) return 4;
+  if (type == TypeKind::Float) return 5;
+  if (type == TypeKind::Double) return 6;
+  if (type == TypeKind::LongDouble) return 7;
   return 0;
 }
 
@@ -58,8 +66,10 @@ TypeKind promote(TypeKind left, TypeKind right) {
     return unsignedRank(left) > unsignedRank(right) ? left : right;
   }
   if (left == right) return left;
+  if (left == TypeKind::LongDouble || right == TypeKind::LongDouble) return TypeKind::LongDouble;
   if (left == TypeKind::Double || right == TypeKind::Double) return TypeKind::Double;
   if (left == TypeKind::Float || right == TypeKind::Float) return TypeKind::Float;
+  if (left == TypeKind::Float32 || right == TypeKind::Float32) return TypeKind::Float32;
   if (left == TypeKind::Long || right == TypeKind::Long) return TypeKind::Long;
   if (left == TypeKind::Int || right == TypeKind::Int) return TypeKind::Int;
   return TypeKind::Int;
@@ -100,6 +110,8 @@ const char* nameOf(TypeKind type) {
   if (type == TypeKind::ULong) return "ulong";
   if (type == TypeKind::Float) return "float";
   if (type == TypeKind::Double) return "double";
+  if (type == TypeKind::Float32) return "float32";
+  if (type == TypeKind::LongDouble) return "long double";
   if (type == TypeKind::Boolean) return "boolean";
   if (type == TypeKind::Char) return "char";
   if (type == TypeKind::String) return "string";

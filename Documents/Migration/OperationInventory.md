@@ -9,7 +9,7 @@
 | 类别 | 数量 |
 | --- | ---: |
 | withdrawn protocols | 21 |
-| new registered operations | 246 |
+| new registered operations | 248 |
 | legacy SyscallNo entries | 92 |
 | legacy kernel services | 50 |
 | legacy unimplemented service call sites | 50 |
@@ -55,7 +55,7 @@
 
 | 分类 | 数量 |
 | --- | ---: |
-| cpu-instruction | 54 |
+| cpu-instruction | 56 |
 | device-operation | 108 |
 | draw-compute | 10 |
 | status | 18 |
@@ -241,7 +241,7 @@
 | --- | ---: | ---: | ---: |
 | `ZMP2` | 1 | 57 | 1 |
 | `ZVHP2` | 1 | 18 | 0 |
-| `ZCP3` | 1 | 65 | 1 |
+| `ZCP3` | 1 | 68 | 1 |
 | `ZGP2` | 1 | 22 | 2 |
 | `ZDP2` | 1 | 8 | 0 |
 | `ZKP2` | 2 | 20 | 2 |

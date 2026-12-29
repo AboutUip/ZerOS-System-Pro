@@ -30,6 +30,7 @@ import { ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfPro
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
 import { ZerOS as RamPagePoolRoot } from "../../Memory/Space/RamPagePool";
 import { ZerOS as ScanvRoot } from "../Structure/Scanv";
+import { ZerOS as FloatRoot } from "../Native/FloatOps";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -49,6 +50,7 @@ export namespace ZerOS {
       const detachPerfProbePage = PerfProbeRoot.Hardware.Diagnostics.detachPerfProbePage;
       const perfCounter = PerfProbeRoot.Hardware.Diagnostics.perfCounter;
       const PerfProbeKind = PerfProbeEntryRoot.Hardware.Diagnostics.PerfProbeKind;
+      const FloatOps = FloatRoot.Hardware.Cpu;
       const scanvBytes = ScanvRoot.Hardware.Cpu.scanvBytes;
       const scanCountLines = ScanvRoot.Hardware.Cpu.scanCountLines;
       const scanCountOther = ScanvRoot.Hardware.Cpu.scanCountOther;
@@ -6386,6 +6388,109 @@ export namespace ZerOS {
         reply(true, false, bits, "");
       }
 
+      function onF32Op(record: Record<string, unknown>): void {
+        const destination = registerIndex(record["destination"]);
+        const left = registerIndex(record["left"]);
+        const right = registerIndex(record["right"]);
+        const subop = record["subop"];
+        if (destination === null || left === null || right === null) {
+          fail("f32op register is outside 0 to 7");
+          return;
+        }
+        if (typeof subop !== "number" || !Number.isInteger(subop) || subop < 0 || subop > 12) {
+          fail("f32op sub-operation is outside 0..12");
+          return;
+        }
+        const source = BigInt.asUintN(64, readRegister(left));
+        const low = source & 0xffffffffn;
+        const other = BigInt.asUintN(64, readRegister(right)) & 0xffffffffn;
+        let result = 0n;
+        if (subop === 0) result = FloatOps.f32Add(low, other);
+        else if (subop === 1) result = FloatOps.f32Sub(low, other);
+        else if (subop === 2) result = FloatOps.f32Mul(low, other);
+        else if (subop === 3) result = FloatOps.f32Div(low, other);
+        else if (subop === 4) result = FloatOps.f32Eq(low, other) ? 1n : 0n;
+        else if (subop === 5) result = FloatOps.f32Lt(low, other) ? 1n : 0n;
+        else if (subop === 6) result = FloatOps.f32Le(low, other) ? 1n : 0n;
+        else if (subop === 7) result = FloatOps.f32FromSigned64(BigInt.asIntN(64, source));
+        else if (subop === 8) result = FloatOps.f32FromUnsigned64(source);
+        else if (subop === 9 || subop === 10) {
+          const converted = subop === 9 ? FloatOps.f32ToSigned64(low) : FloatOps.f32ToUnsigned64(low);
+          if (!converted.ok) {
+            fail(`f32op conversion failed: ${converted.reason ?? "invalid"}`);
+            return;
+          }
+          result = BigInt.asUintN(64, converted.value);
+        } else if (subop === 11) result = FloatOps.f64ToF32(source);
+        else result = FloatOps.f32ToF64(low);
+        const bits = BigInt.asUintN(64, result);
+        registers[destination] = bits;
+        reply(true, false, bits, "");
+      }
+
+      function onF128Op(record: Record<string, unknown>): void {
+        const destination = registerIndex(record["destination"]);
+        const left = registerIndex(record["left"]);
+        const right = registerIndex(record["right"]);
+        const subop = record["subop"];
+        if (destination === null || left === null || right === null) {
+          fail("f128op register is outside 0 to 7");
+          return;
+        }
+        if (destination > RegisterCount - 2 || left > RegisterCount - 2 || right > RegisterCount - 2) {
+          fail("f128op register pair base is outside the legacy register file");
+          return;
+        }
+        if (typeof subop !== "number" || !Number.isInteger(subop) || subop < 0 || subop > 14) {
+          fail("f128op sub-operation is outside 0..14");
+          return;
+        }
+        const readPair = (base: number): bigint => {
+          const low = BigInt.asUintN(64, readRegister(base));
+          const high = BigInt.asUintN(64, readRegister(base + 1));
+          return (high << 64n) | low;
+        };
+        const writePair = (base: number, value: bigint): void => {
+          const bits = BigInt.asUintN(128, value);
+          registers[base] = bits & 0xffffffffffffffffn;
+          registers[base + 1] = (bits >> 64n) & 0xffffffffffffffffn;
+        };
+        let result = 0n;
+        if (subop <= 3) {
+          const lhs = readPair(left);
+          const rhs = readPair(right);
+          if (subop === 0) result = FloatOps.f128Add(lhs, rhs);
+          else if (subop === 1) result = FloatOps.f128Sub(lhs, rhs);
+          else if (subop === 2) result = FloatOps.f128Mul(lhs, rhs);
+          else result = FloatOps.f128Div(lhs, rhs);
+        } else if (subop <= 6) {
+          const lhs = readPair(left);
+          const rhs = readPair(right);
+          if (subop === 4) result = FloatOps.f128Eq(lhs, rhs) ? 1n : 0n;
+          else if (subop === 5) result = FloatOps.f128Lt(lhs, rhs) ? 1n : 0n;
+          else result = FloatOps.f128Le(lhs, rhs) ? 1n : 0n;
+        } else {
+          const lowSource = BigInt.asUintN(64, readRegister(left));
+          if (subop === 7) result = FloatOps.f128FromSigned64(BigInt.asIntN(64, lowSource));
+          else if (subop === 8) result = FloatOps.f128FromUnsigned64(lowSource);
+          else if (subop === 9 || subop === 10) {
+            const source = readPair(left);
+            const converted = subop === 9 ? FloatOps.f128ToSigned64(source) : FloatOps.f128ToUnsigned64(source);
+            if (!converted.ok) {
+              fail(`f128op conversion failed: ${converted.reason ?? "invalid"}`);
+              return;
+            }
+            result = BigInt.asUintN(64, converted.value);
+          } else if (subop === 11) result = FloatOps.f64ToF128(lowSource);
+          else if (subop === 12) result = FloatOps.f128ToF64(readPair(left));
+          else if (subop === 13) result = FloatOps.f32ToF128(lowSource & 0xffffffffn);
+          else result = FloatOps.f128ToF32(readPair(left));
+        }
+        writePair(destination, result);
+        const low = BigInt.asUintN(64, result);
+        reply(true, false, low, "");
+      }
+
       function readU64(register: number): bigint | null {
         const value = readRegister(register);
         if (value < 0n || value > 0xffffffffffffffffn) {
@@ -7876,7 +7981,7 @@ export namespace ZerOS {
         if (kind === "pass" || kind === "take") {
           return;
         }
-        if (kind !== "place" && kind !== "place2" && kind !== "places" && kind !== "add" && kind !== "eq" && kind !== "sub" && kind !== "udiv" && kind !== "umod" && kind !== "mul" && kind !== "div" && kind !== "mod" && kind !== "and" && kind !== "or" && kind !== "xor" && kind !== "shl" && kind !== "shr" && kind !== "lt" && kind !== "le" && kind !== "gt" && kind !== "ge" && kind !== "not" && kind !== "itof" && kind !== "fadd" && kind !== "fsub" && kind !== "fmul" && kind !== "fdiv" && kind !== "fpow" && kind !== "fmod" && kind !== "feq" && kind !== "load" && kind !== "store" && kind !== "gpu" && kind !== "inbox" && kind !== "xchg" && kind !== "fill" && kind !== "carry" && kind !== "offer" && kind !== "mmap" && kind !== "munmap" && kind !== "port-state" && kind !== "port-char" && kind !== "port-byte" && kind !== "query" && kind !== "host" && kind !== "mem-hertz" && kind !== "mem-metric") {
+        if (kind !== "place" && kind !== "place2" && kind !== "places" && kind !== "add" && kind !== "eq" && kind !== "sub" && kind !== "udiv" && kind !== "umod" && kind !== "mul" && kind !== "div" && kind !== "mod" && kind !== "and" && kind !== "or" && kind !== "xor" && kind !== "shl" && kind !== "shr" && kind !== "lt" && kind !== "le" && kind !== "gt" && kind !== "ge" && kind !== "not" && kind !== "itof" && kind !== "fadd" && kind !== "fsub" && kind !== "fmul" && kind !== "fdiv" && kind !== "fpow" && kind !== "fmod" && kind !== "feq" && kind !== "f32op" && kind !== "f128op" && kind !== "load" && kind !== "store" && kind !== "gpu" && kind !== "inbox" && kind !== "xchg" && kind !== "fill" && kind !== "carry" && kind !== "offer" && kind !== "mmap" && kind !== "munmap" && kind !== "port-state" && kind !== "port-char" && kind !== "port-byte" && kind !== "query" && kind !== "host" && kind !== "mem-hertz" && kind !== "mem-metric") {
           return;
         }
         if (!running) {
@@ -7925,6 +8030,14 @@ export namespace ZerOS {
         }
         if (kind === "fadd" || kind === "fsub" || kind === "fmul" || kind === "fdiv" || kind === "fpow" || kind === "fmod") {
           onFloat(record, kind);
+          return;
+        }
+        if (kind === "f32op") {
+          onF32Op(record);
+          return;
+        }
+        if (kind === "f128op") {
+          onF128Op(record);
           return;
         }
         if (kind === "feq") {

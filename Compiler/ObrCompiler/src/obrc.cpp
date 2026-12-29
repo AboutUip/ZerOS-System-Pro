@@ -506,7 +506,7 @@ int main(int argc, char** argv) {
     const std::string objectSourceText = compileOnly ? sources[0].text : std::string();
     const std::string objectSourcePath = compileOnly ? sources[0].path : std::string();
     const int objectLanguageVersion = compileOnly ? sources[0].version : 0;
-    obr::Unit unit = obr::combine(std::move(sources), headers);
+    obr::Unit unit = obr::combine(std::move(sources), headers, false, zbin);
     unit.shared = shared;
     unit.pie = pie;
     unit.compileOnly = compileOnly;

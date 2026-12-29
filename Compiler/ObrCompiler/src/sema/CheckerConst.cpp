@@ -3,9 +3,11 @@
 #include "../Diagnostic.hpp"
 #include "../Utf8.hpp"
 #include "../intrinsic/Intrinsic.hpp"
+#include "../type/SoftFloat.hpp"
 #include "../type/Type.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -20,7 +22,9 @@ namespace sema {
   bool Checker::constScalar(TypeKind type) const {
     return type == TypeKind::Byte || type == TypeKind::Short || type == TypeKind::Int || type == TypeKind::Long
       || type == TypeKind::UShort || type == TypeKind::UInt || type == TypeKind::ULong
-      || type == TypeKind::Float || type == TypeKind::Double || type == TypeKind::Boolean || type == TypeKind::Char
+      || type == TypeKind::Float || type == TypeKind::Double
+      || type == TypeKind::Float32 || type == TypeKind::LongDouble
+      || type == TypeKind::Boolean || type == TypeKind::Char
       || type == TypeKind::String || type == TypeKind::Struct || type == TypeKind::Ptr;
   }
 
@@ -40,6 +44,23 @@ namespace sema {
     return expr;
   }
 
+  Expr Checker::makeFloat32Constant(std::uint32_t bits) {
+    Expr expr;
+    expr.kind = Expr::Kind::LitFloat;
+    expr.type = TypeKind::Float32;
+    expr.float32Bits = bits;
+    return expr;
+  }
+
+  Expr Checker::makeLongDoubleConstant(Float128Bits bits) {
+    Expr expr;
+    expr.kind = Expr::Kind::LitFloat;
+    expr.type = TypeKind::LongDouble;
+    expr.float128Lo = bits.lo;
+    expr.float128Hi = bits.hi;
+    return expr;
+  }
+
   Expr Checker::makeBoolConstant(bool value) {
     Expr expr;
     expr.kind = Expr::Kind::LitBool;
@@ -51,7 +72,13 @@ namespace sema {
   bool Checker::constantTrue(const Expr& expr) {
     if (expr.kind == Expr::Kind::LitBool) return expr.integer != 0;
     if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitChar) return expr.integer != 0;
-    if (expr.kind == Expr::Kind::LitFloat) return expr.number != 0.0;
+    if (expr.kind == Expr::Kind::LitFloat) {
+      if (expr.type == TypeKind::Float32) return (expr.float32Bits & 0x7fffffffu) != 0;
+      if (expr.type == TypeKind::LongDouble) {
+        return (expr.float128Lo | (expr.float128Hi & 0x7fffffffffffffffULL)) != 0;
+      }
+      return expr.number != 0.0;
+    }
     fail("常量条件必须是标量");
   }
 
@@ -61,12 +88,66 @@ namespace sema {
   }
 
   double Checker::constantDouble(const Expr& expr) {
-    if (expr.kind == Expr::Kind::LitFloat) return expr.number;
-    if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitChar) {
+    if (expr.kind == Expr::Kind::LitFloat) {
+      if (expr.type == TypeKind::Float32) {
+        const std::uint64_t converted = softfloat::f32ToF64(expr.float32Bits);
+        return std::bit_cast<double>(converted);
+      }
+      if (expr.type == TypeKind::LongDouble) {
+        const std::uint64_t converted =
+            softfloat::f128ToF64(Float128Bits{expr.float128Lo, expr.float128Hi});
+        return std::bit_cast<double>(converted);
+      }
+      return expr.number;
+    }
+    if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitChar
+      || expr.kind == Expr::Kind::LitBool) {
       if (isUnsigned(expr.type)) return static_cast<double>(static_cast<unsigned long long>(expr.integer));
       return static_cast<double>(expr.integer);
     }
     fail("常量这里需要数值");
+  }
+
+  std::uint32_t Checker::constantToF32Bits(const Expr& expr) {
+    if (expr.type == TypeKind::Float32 && expr.kind == Expr::Kind::LitFloat) return expr.float32Bits;
+    if (expr.kind == Expr::Kind::LitFloat && (expr.type == TypeKind::Float || expr.type == TypeKind::Double)) {
+      return softfloat::f64ToF32(std::bit_cast<std::uint64_t>(expr.number));
+    }
+    if (expr.kind == Expr::Kind::LitFloat && expr.type == TypeKind::LongDouble) {
+      return softfloat::f128ToF32(Float128Bits{expr.float128Lo, expr.float128Hi});
+    }
+    if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitChar
+      || expr.kind == Expr::Kind::LitBool) {
+      if (isUnsigned(expr.type)) {
+        return softfloat::f32FromUnsigned64(static_cast<std::uint64_t>(expr.integer));
+      }
+      return softfloat::f32FromSigned64(static_cast<std::uint64_t>(expr.integer));
+    }
+    fail("常量不能转成 float32");
+  }
+
+  Float128Bits Checker::constantToF128Bits(const Expr& expr) {
+    if (expr.type == TypeKind::LongDouble && expr.kind == Expr::Kind::LitFloat) {
+      return Float128Bits{expr.float128Lo, expr.float128Hi};
+    }
+    if (expr.kind == Expr::Kind::LitFloat && expr.type == TypeKind::Float32) {
+      return softfloat::f32ToF128(expr.float32Bits);
+    }
+    if (expr.kind == Expr::Kind::LitFloat && (expr.type == TypeKind::Float || expr.type == TypeKind::Double)) {
+      return softfloat::f64ToF128(std::bit_cast<std::uint64_t>(expr.number));
+    }
+    if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitChar
+      || expr.kind == Expr::Kind::LitBool) {
+      if (isUnsigned(expr.type)) {
+        return softfloat::f128FromUnsigned64(static_cast<std::uint64_t>(expr.integer));
+      }
+      return softfloat::f128FromSigned64(static_cast<std::uint64_t>(expr.integer));
+    }
+    fail("常量不能转成 long double");
+  }
+
+  double Checker::constantToBinary64(const Expr& expr) {
+    return constantDouble(expr);
   }
 
   bool Checker::stringConstantText(const Expr& expr, std::string& text) const {
@@ -96,6 +177,27 @@ namespace sema {
 
   long long Checker::constantAsInteger(const Expr& expr) {
     if (expr.kind == Expr::Kind::LitFloat) {
+      if (expr.type == TypeKind::Float32) {
+        const FloatToIntResult result = softfloat::f32ToSigned64(expr.float32Bits);
+        if (!result.ok) {
+          if (result.reason == FloatToIntResult::Reason::Nan || result.reason == FloatToIntResult::Reason::Inf) {
+            fail("浮点常量不是有限数");
+          }
+          fail("浮点常量超出 64 位整数范围");
+        }
+        return static_cast<long long>(result.bits);
+      }
+      if (expr.type == TypeKind::LongDouble) {
+        const FloatToIntResult result =
+            softfloat::f128ToSigned64(Float128Bits{expr.float128Lo, expr.float128Hi});
+        if (!result.ok) {
+          if (result.reason == FloatToIntResult::Reason::Nan || result.reason == FloatToIntResult::Reason::Inf) {
+            fail("浮点常量不是有限数");
+          }
+          fail("浮点常量超出 64 位整数范围");
+        }
+        return static_cast<long long>(result.bits);
+      }
       if (!std::isfinite(expr.number)) fail("浮点常量不是有限数");
       const double truncated = std::trunc(expr.number);
       if (truncated < -9223372036854775808.0 || truncated >= 9223372036854775808.0) {
@@ -108,8 +210,23 @@ namespace sema {
 
   Expr Checker::castConstant(Expr value, TypeKind target) {
     if (target == TypeKind::Boolean) return makeBoolConstant(constantTrue(value));
+    if (target == TypeKind::Float32) return makeFloat32Constant(constantToF32Bits(value));
+    if (target == TypeKind::LongDouble) return makeLongDoubleConstant(constantToF128Bits(value));
     if (target == TypeKind::Float || target == TypeKind::Double) {
       return makeFloatConstant(constantDouble(value), target);
+    }
+    if (isUnsigned(target) && value.kind == Expr::Kind::LitFloat
+      && (value.type == TypeKind::Float32 || value.type == TypeKind::LongDouble)) {
+      const FloatToIntResult result = value.type == TypeKind::Float32
+        ? softfloat::f32ToUnsigned64(value.float32Bits)
+        : softfloat::f128ToUnsigned64(Float128Bits{value.float128Lo, value.float128Hi});
+      if (!result.ok) {
+        if (result.reason == FloatToIntResult::Reason::Nan || result.reason == FloatToIntResult::Reason::Inf) {
+          fail("浮点常量不是有限值");
+        }
+        fail("浮点常量超出目标无符号整数范围");
+      }
+      return makeIntConstant(wrapBits(static_cast<long long>(result.bits), intBits(target), false), target);
     }
     if (target == TypeKind::Long) return makeIntConstant(constantAsInteger(value), target);
     if (target == TypeKind::ULong) return makeIntConstant(wrapBits(constantAsInteger(value), 64, false), target);
@@ -159,7 +276,25 @@ namespace sema {
         result = op == Tok::Eq ? leftText == rightText : leftText != rightText;
         return makeBoolConstant(result);
       }
-      if (l.type == TypeKind::Float || l.type == TypeKind::Double) {
+      if (l.type == TypeKind::Float32) {
+        const std::uint32_t lv = constantToF32Bits(l);
+        const std::uint32_t rv = constantToF32Bits(r);
+        if (op == Tok::Eq) result = softfloat::f32Eq(lv, rv);
+        else if (op == Tok::Ne) result = !softfloat::f32Eq(lv, rv);
+        else if (op == Tok::Lt) result = softfloat::f32Lt(lv, rv);
+        else if (op == Tok::Le) result = softfloat::f32Le(lv, rv);
+        else if (op == Tok::Gt) result = softfloat::f32Lt(rv, lv);
+        else result = softfloat::f32Le(rv, lv);
+      } else if (l.type == TypeKind::LongDouble) {
+        const Float128Bits lv = constantToF128Bits(l);
+        const Float128Bits rv = constantToF128Bits(r);
+        if (op == Tok::Eq) result = softfloat::f128Eq(lv, rv);
+        else if (op == Tok::Ne) result = !softfloat::f128Eq(lv, rv);
+        else if (op == Tok::Lt) result = softfloat::f128Lt(lv, rv);
+        else if (op == Tok::Le) result = softfloat::f128Le(lv, rv);
+        else if (op == Tok::Gt) result = softfloat::f128Lt(rv, lv);
+        else result = softfloat::f128Le(rv, lv);
+      } else if (l.type == TypeKind::Float || l.type == TypeKind::Double) {
         const double lv = constantDouble(l);
         const double rv = constantDouble(r);
         if (op == Tok::Eq) result = lv == rv;
@@ -268,6 +403,38 @@ namespace sema {
     }
     if (!numeric(l.type) || !numeric(r.type)) fail("常量算术只能用于数值");
     const TypeKind result = promote(l.type, r.type);
+    if (result == TypeKind::Float32) {
+      if (op == Tok::Percent) fail("float32 不支持 % 运算（ZCP3 后端未实现 fmod）");
+      if (op == Tok::Pow) fail("float32 不支持 ** 幂运算（ZCP3 后端未实现 fpow）");
+      const std::uint32_t lv = constantToF32Bits(l);
+      const std::uint32_t rv = constantToF32Bits(r);
+      std::uint32_t out = 0;
+      if (op == Tok::Plus) out = softfloat::f32Add(lv, rv);
+      else if (op == Tok::Minus) out = softfloat::f32Sub(lv, rv);
+      else if (op == Tok::Star) out = softfloat::f32Mul(lv, rv);
+      else if (op == Tok::Slash) {
+        out = softfloat::f32Div(lv, rv);
+      } else {
+        fail("常量还不支持这个运算符");
+      }
+      return makeFloat32Constant(out);
+    }
+    if (result == TypeKind::LongDouble) {
+      if (op == Tok::Percent) fail("long double 不支持 % 运算（ZCP3 后端未实现 fmod）");
+      if (op == Tok::Pow) fail("long double 不支持 ** 幂运算（ZCP3 后端未实现 fpow）");
+      const Float128Bits lv = constantToF128Bits(l);
+      const Float128Bits rv = constantToF128Bits(r);
+      Float128Bits out{};
+      if (op == Tok::Plus) out = softfloat::f128Add(lv, rv);
+      else if (op == Tok::Minus) out = softfloat::f128Sub(lv, rv);
+      else if (op == Tok::Star) out = softfloat::f128Mul(lv, rv);
+      else if (op == Tok::Slash) {
+        out = softfloat::f128Div(lv, rv);
+      } else {
+        fail("常量还不支持这个运算符");
+      }
+      return makeLongDoubleConstant(out);
+    }
     if (op == Tok::Pow || result == TypeKind::Float || result == TypeKind::Double) {
       const double lv = constantDouble(l);
       const double rv = constantDouble(r);
@@ -334,6 +501,9 @@ namespace sema {
   }
 
   Expr Checker::foldLayoutBuiltin(const Expr& expr) {
+    if (!zcp3_ && (expr.type == TypeKind::Float32 || expr.type == TypeKind::LongDouble)) {
+      fail(std::string(nameOf(expr.type)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
+    }
     /* M-A：sizeof/offsetof/alignof 的唯一求值点：普通表达式与常量上下文都从这里走，
        同一结果（Sema 期折成 LitInt(long)，零运行时、零新指令）。单位是位。 */
     if (expr.text == "offsetof") {
@@ -360,6 +530,8 @@ namespace sema {
     /* M-B：span 是两字值（元素位地址 + 元素个数），槽跨度 2×64。
        方向 A：closure 是两字值（代码入口 + 环境指针），同 128。 */
     if (kind == TypeKind::Span || kind == TypeKind::Closure) return 128;
+    if (kind == TypeKind::Float32) return 32;
+    if (kind == TypeKind::LongDouble) return 128;
     if (kind == TypeKind::Ptr && !typeName.empty() && pointee != TypeKind::Void) {
       const ClassDecl* decl = findClass(typeName);
       if (decl != nullptr) return static_cast<long long>(decl->headerWords + decl->fields.size()) * 64;
@@ -437,6 +609,8 @@ namespace sema {
     if (kind == TypeKind::Short || kind == TypeKind::UShort) return 16;
     if (kind == TypeKind::Int || kind == TypeKind::Char || kind == TypeKind::UInt) return 32;
     if (kind == TypeKind::Long || kind == TypeKind::ULong || kind == TypeKind::Float || kind == TypeKind::Double) return 64;
+    if (kind == TypeKind::Float32) return 32;
+    if (kind == TypeKind::LongDouble) return 64;
     /* M-B：span 两字各 64 位，值宽度 64。 */
     if (kind == TypeKind::Span || kind == TypeKind::Closure) return 64;
     if (kind == TypeKind::None) fail("alignof 缺少类型");
@@ -570,6 +744,10 @@ namespace sema {
     Expr expr = source;
     /* M-A：布局内建在常量上下文与普通表达式折出同一结果。 */
     if (layoutBuiltinCall(expr)) return foldLayoutBuiltin(expr);
+    if (expr.kind == Expr::Kind::LitFloat
+      && (expr.type == TypeKind::Float32 || expr.type == TypeKind::LongDouble) && !zcp3_) {
+      fail(std::string(nameOf(expr.type)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
+    }
     if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitFloat
       || expr.kind == Expr::Kind::LitBool || expr.kind == Expr::Kind::LitChar
       || expr.kind == Expr::Kind::LitString || expr.kind == Expr::Kind::LitStringStatic
@@ -689,7 +867,11 @@ namespace sema {
       }
       if (expr.op == Tok::Minus) {
         if (!numeric(child.type)) fail("常量一元 - 只能用于数值");
-        if (child.kind == Expr::Kind::LitFloat) child.number = -child.number;
+        if (child.kind == Expr::Kind::LitFloat) {
+          if (child.type == TypeKind::Float32) child.float32Bits ^= 0x80000000u;
+          else if (child.type == TypeKind::LongDouble) child.float128Hi ^= 0x8000000000000000ULL;
+          else child.number = -child.number;
+        }
         else if (isUnsigned(child.type)) {
           const int bits = intBits(child.type);
           const unsigned long long mask = bits >= 64 ? ~0ULL : ((1ULL << bits) - 1);
@@ -780,7 +962,17 @@ namespace sema {
       value.typeName.clear();
       return value;
     }
-    if (type == TypeKind::Float || type == TypeKind::Double) {
+    if (type == TypeKind::Float32) {
+      if (!numeric(value.type) && value.type != TypeKind::Char && value.type != TypeKind::Boolean) {
+        fail("常量不能转成 float32");
+      }
+      value = makeFloat32Constant(constantToF32Bits(value));
+    } else if (type == TypeKind::LongDouble) {
+      if (!numeric(value.type) && value.type != TypeKind::Char && value.type != TypeKind::Boolean) {
+        fail("常量不能转成 long double");
+      }
+      value = makeLongDoubleConstant(constantToF128Bits(value));
+    } else if (type == TypeKind::Float || type == TypeKind::Double) {
       if (!numeric(value.type) && value.type != TypeKind::Char && value.type != TypeKind::Boolean) {
         fail("常量不能转成浮点");
       }

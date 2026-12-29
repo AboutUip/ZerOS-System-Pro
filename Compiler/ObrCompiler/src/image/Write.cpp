@@ -383,6 +383,17 @@ void encodeLine(std::vector<uint8_t>& out, const std::string& line) {
     }
     return;
   }
+  if (head == "f32op" || head == "f128op") {
+    if (parts.size() != 5) fail("无法编码 " + line);
+    uint64_t subop = 0;
+    if (!parseUnsigned(parts[4], subop) || subop > 255) fail("无法编码 " + line);
+    append16(out, head == "f32op" ? 106 : 107);
+    for (int index = 0; index < 3; index += 1) {
+      appendByte(out, static_cast<uint8_t>(registerOf(parts[static_cast<std::size_t>(index + 1)])));
+    }
+    appendByte(out, static_cast<uint8_t>(subop));
+    return;
+  }
   const NamedCode* named = findNamed(head);
   if (named == nullptr || static_cast<int>(parts.size()) != named->registers + 1) fail("无法编码 " + line);
   append16(out, named->code);

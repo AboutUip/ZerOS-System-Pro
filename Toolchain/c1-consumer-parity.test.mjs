@@ -52,9 +52,9 @@ const collectOps = (node) => {
   }
 };
 collectOps(instructionType.type);
-assert.equal(ops.size, 100, "registered instruction count changed; review consumers");
+assert.equal(ops.size, 102, "registered instruction count changed; review consumers");
 
-const special = new Set(["call", "link", "jz", "jnz", "place", "load", "store", "ldi", "sti", "aidx"]);
+const special = new Set(["call", "link", "jz", "jnz", "place", "load", "store", "ldi", "sti", "aidx", "f32op", "f128op"]);
 
 function tableEntries(text, startMarker, endMarker) {
   const start = text.indexOf(startMarker);

@@ -4,8 +4,8 @@
   "version": 3,
   "fullName": "ZerOS CPU Protocol",
   "document": "PhysicalHardware/Cpu/ZCP3.md",
-  "documentSha256": "4928b7303201e2ee409d18fd19115ca01de0e5510b785b61d45be0763e1a0351",
-  "fieldTableSha256": "1076cb6dfbf8bc33b6671f0fb9d00e53e27e3763c18f3104e61528449e1ef25b",
+  "documentSha256": "6ef817d2021bb5903b2b12c45a0ae20db82d7ef3c85d729e6f3b804f908dc96f",
+  "fieldTableSha256": "d02d7e9bea12f29200c1ed676f19b8a334f2925e72528764ab37fbc7f069a3c0",
   "tables": [
     {
       "name": "Config",
@@ -354,6 +354,16 @@
           "code": 53,
           "name": "sum16",
           "contract": "A 起 B 字节按大端 16 位字一补码累加并折叠进位到 C 种子，D=16 位校验和"
+        },
+        {
+          "code": 54,
+          "name": "f32op",
+          "contract": "I 子操作 0..12 的 binary32 运算/转换；D/A/B 为寄存器，binary32 位型在低 32 位、高 32 位清零"
+        },
+        {
+          "code": 55,
+          "name": "f128op",
+          "contract": "I 子操作 0..14 的 binary128 运算/转换；D/A/B 为寄存器对低字基址（高字在 rN+1，N≤62）"
         }
       ]
     }

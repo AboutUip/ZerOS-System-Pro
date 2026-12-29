@@ -74,6 +74,9 @@ void Checker::validateFnTypeText(const std::string& text) const {
     if (shared_ || pie_) fail("闭包不能跨映像传递：动态库/PIE 不使用 closure");
   }
   if (zcp3_) return;
+  if (text.find("float32") != std::string::npos || text.find("long double") != std::string::npos) {
+    fail("float32/long double 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
+  }
   auto rejectAggregate = [&](const std::string& desc) {
     std::string rest;
     fnParamMode(desc, rest);

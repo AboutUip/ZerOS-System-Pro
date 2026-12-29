@@ -164,8 +164,45 @@ void Generator::emitBinaryOp(Tok op, TypeKind left, TypeKind right, TypeKind res
   const bool resultFloat = floatingType(result);
   const bool floating = leftFloat || rightFloat || resultFloat;
   if (floating) {
-    if (op == Tok::Eq || op == Tok::Ne || op == Tok::Lt || op == Tok::Le ||
-        op == Tok::Gt || op == Tok::Ge) {
+    const bool compare = op == Tok::Eq || op == Tok::Ne || op == Tok::Lt || op == Tok::Le ||
+        op == Tok::Gt || op == Tok::Ge;
+    if (compare && left == TypeKind::Float32 && right == TypeKind::Float32) {
+      if (op == Tok::Eq) emitF32Op(op::kFloatEq, 0, leftReg, rightReg);
+      else if (op == Tok::Ne) {
+        emitF32Op(op::kFloatEq, 0, leftReg, rightReg);
+        emitInvertTruth();
+      } else if (op == Tok::Lt) emitF32Op(op::kFloatLt, 0, leftReg, rightReg);
+      else if (op == Tok::Le) emitF32Op(op::kFloatLe, 0, leftReg, rightReg);
+      else if (op == Tok::Gt) emitF32Op(op::kFloatLt, 0, rightReg, leftReg);
+      else emitF32Op(op::kFloatLe, 0, rightReg, leftReg);
+      return;
+    }
+    if (!compare && result == TypeKind::Float32) {
+      auto toF32 = [&](TypeKind kind, uint8_t reg) {
+        if (kind == TypeKind::Float32) return;
+        if (kind == TypeKind::Float || kind == TypeKind::Double) {
+          emitF32Op(op::kFloatFromF64, reg, reg, 0);
+        } else if (kind == TypeKind::ULong || isUnsigned(kind)) {
+          emitF32Op(op::kFloatFromU64, reg, reg, 0);
+        } else {
+          emitF32Op(op::kFloatFromI64, reg, reg, 0);
+        }
+      };
+      toF32(left, leftReg);
+      toF32(right, rightReg);
+      switch (op) {
+        case Tok::Plus: emitF32Op(op::kFloatAdd, 0, leftReg, rightReg); break;
+        case Tok::Minus: emitF32Op(op::kFloatSub, 0, leftReg, rightReg); break;
+        case Tok::Star: emitF32Op(op::kFloatMul, 0, leftReg, rightReg); break;
+        case Tok::Slash: emitF32Op(op::kFloatDiv, 0, leftReg, rightReg); break;
+        case Tok::Percent: failAt("float32 不支持 % 运算（ZCP3 后端未实现 fmod）");
+        case Tok::Pow: failAt("float32 不支持 ** 幂运算（ZCP3 后端未实现 fpow）");
+        default: failAt("float32 binary operator is not supported");
+      }
+      normalizeType(TypeKind::Float32);
+      return;
+    }
+    if (compare) {
       if (!leftFloat) emitRegOp(op::kItof, 9, 9, 0);
       if (!rightFloat) emitRegOp(op::kItof, 0, 0, 0);
       emitMov(1, 9);
@@ -181,8 +218,10 @@ void Generator::emitBinaryOp(Tok op, TypeKind left, TypeKind right, TypeKind res
       helperCallSymbol("__zcp3_fcmp");
       return;
     }
-    if (!leftFloat) emitRegOp(op::kItof, 9, 9, 0);
-    if (!rightFloat) emitRegOp(op::kItof, 0, 0, 0);
+    if (left == TypeKind::Float32) emitF32Op(op::kFloatToF64, leftReg, leftReg, 0);
+    else if (!leftFloat) emitRegOp(op::kItof, 9, 9, 0);
+    if (right == TypeKind::Float32) emitF32Op(op::kFloatToF64, rightReg, rightReg, 0);
+    else if (!rightFloat) emitRegOp(op::kItof, 0, 0, 0);
     switch (op) {
       case Tok::Plus:
         emitRegOp(op::kFadd, 0, 9, 0);
@@ -324,6 +363,15 @@ void Generator::compileExpr(const Expr& expr) {
       emitConst(0, static_cast<uint64_t>(expr.integer));
       return;
     case Expr::Kind::LitFloat:
+      if (expr.type == TypeKind::Float32) {
+        emitConst(0, static_cast<uint64_t>(expr.float32Bits));
+        return;
+      }
+      if (expr.type == TypeKind::LongDouble) {
+        const std::size_t symbol = ensureLongDoubleConstant(expr.float128Lo, expr.float128Hi);
+        emitSymbolAddress(0, symbol);
+        return;
+      }
       emitConst(0, std::bit_cast<uint64_t>(expr.number));
       return;
     case Expr::Kind::LitString:
@@ -513,15 +561,46 @@ void Generator::compileUnary(const Expr& expr) {
     emitLoadValue(expr.type);
     return;
   }
+  if (longDoubleType(expr.type) && (expr.op == Tok::Plus || expr.op == Tok::Minus)) {
+    if (expr.op == Tok::Plus) {
+      compileLongDoubleSource(expr.kids[0]);
+      return;
+    }
+    const std::size_t base = nextTemp_;
+    const std::size_t addrTemp = reserveTemp();
+    compileLongDoubleSource(expr.kids[0]);
+    storeTemp(addrTemp, 0);
+    loadTemp(9, addrTemp);
+    emitLoadF128(20, 9, 0);
+    emitConst(9, 0x8000000000000000ULL);
+    emitRegOp(op::kXor, 21, 21, 9);
+    const std::size_t resultTemp = reserveTempBlock(2);
+    const uint64_t offset = tempOffset(resultTemp);
+    emitStore(63, 20, 8, static_cast<int64_t>(offset));
+    emitStore(63, 21, 8, static_cast<int64_t>(offset + 8));
+    emitMov(0, 63);
+    if (offset != 0) {
+      emitConst(9, offset);
+      emitRegOp(op::kAdd, 0, 0, 9);
+    }
+    nextTemp_ = base;
+    return;
+  }
   compileExpr(expr.kids[0]);
   if (expr.op == Tok::Not) {
-    if (floatingType(expr.kids[0].type)) emitFloatTruth();
+    if (floatingType(expr.kids[0].type) || longDoubleType(expr.kids[0].type)) {
+      emitConditionValue(expr.kids[0].type);
+    }
     emitRegOp(op::kEq, 0, 0, kZeroReg);
     return;
   }
   if (expr.op == Tok::Plus) return;
   if (expr.op == Tok::Minus) {
-    if (floatingType(expr.type)) emitRegOp(op::kFsub, 0, kZeroReg, 0);
+    if (expr.type == TypeKind::Float32) {
+      emitConst(9, 0x80000000ULL);
+      emitRegOp(op::kXor, 0, 0, 9);
+      normalizeType(TypeKind::Float32);
+    } else if (floatingType(expr.type)) emitRegOp(op::kFsub, 0, kZeroReg, 0);
     else emitRegOp(op::kSub, 0, kZeroReg, 0);
     narrowArithmetic(expr.type);
     return;
@@ -546,16 +625,48 @@ void Generator::compileUpdate(const Expr& expr) {
   if (!supportedValueType(type)) failAt("update target type is not supported");
   if (!isLvalue(target)) failAt("++/-- target is not supported");
   const std::size_t base = nextTemp_;
+  if (longDoubleType(type)) {
+    const std::size_t addrTemp = reserveTemp();
+    compileAddress(target);
+    storeTemp(addrTemp, 0);
+    loadTemp(9, addrTemp);
+    emitLoadF128(20, 9, 0);
+    emitConstF128(22, 0, 0x3fff000000000000ULL);
+    emitF128Op(expr.op == Tok::PlusPlus ? op::kFloatAdd : op::kFloatSub, 24, 20, 22);
+    loadTemp(9, addrTemp);
+    emitStoreF128(9, 24, 0);
+    const std::size_t resultTemp = reserveTempBlock(2);
+    const uint64_t offset = tempOffset(resultTemp);
+    if (expr.prefix) {
+      emitStore(63, 24, 8, static_cast<int64_t>(offset));
+      emitStore(63, 25, 8, static_cast<int64_t>(offset + 8));
+    } else {
+      emitStore(63, 20, 8, static_cast<int64_t>(offset));
+      emitStore(63, 21, 8, static_cast<int64_t>(offset + 8));
+    }
+    emitMov(0, 63);
+    if (offset != 0) {
+      emitConst(9, offset);
+      emitRegOp(op::kAdd, 0, 0, 9);
+    }
+    nextTemp_ = base;
+    return;
+  }
   if (target.kind == Expr::Kind::Name && target.integer >= 0 &&
       !isOutRefSlot(static_cast<int>(target.integer))) {
     const int slot = static_cast<int>(target.integer);
     loadSlot(0, slot);
+    if (type == TypeKind::Float32) normalizeType(TypeKind::Float32);
     std::size_t oldTemp = 0;
     if (!expr.prefix) {
       oldTemp = reserveTemp();
       storeTemp(oldTemp, 0);
     }
-    if (floatingType(type)) {
+    if (type == TypeKind::Float32) {
+      emitConst(9, 0x3f800000ULL);
+      emitF32Op(expr.op == Tok::PlusPlus ? op::kFloatAdd : op::kFloatSub, 0, 0, 9);
+      normalizeType(TypeKind::Float32);
+    } else if (floatingType(type)) {
       emitConst(9, 0x3ff0000000000000ULL);
       emitRegOp(expr.op == Tok::PlusPlus ? op::kFadd : op::kFsub, 0, 0, 9);
     } else if (type == TypeKind::Ptr) {
@@ -593,7 +704,11 @@ void Generator::compileUpdate(const Expr& expr) {
     oldTemp = reserveTemp();
     storeTemp(oldTemp, 0);
   }
-  if (floatingType(type)) {
+  if (type == TypeKind::Float32) {
+    emitConst(9, 0x3f800000ULL);
+    emitF32Op(expr.op == Tok::PlusPlus ? op::kFloatAdd : op::kFloatSub, 0, 0, 9);
+    normalizeType(TypeKind::Float32);
+  } else if (floatingType(type)) {
     emitConst(9, 0x3ff0000000000000ULL);
     emitRegOp(expr.op == Tok::PlusPlus ? op::kFadd : op::kFsub, 0, 0, 9);
   } else if (type == TypeKind::Ptr) {
@@ -627,19 +742,41 @@ void Generator::compileAssign(const Expr& expr) {
   }
   if (!isLvalue(lhs)) failAt("assignment target is not supported by the ZCP3 subset");
   const TypeKind lhsType = expr.type != TypeKind::None ? expr.type : lhs.type;
+  if (longDoubleType(lhsType) && expr.op != Tok::Assign) {
+    if (compoundOperator(expr.op) == Tok::End) failAt("compound assignment operator is not supported");
+    compileAssignCompound(expr, lhsType);
+    return;
+  }
   if (aggregateType(lhsType)) {
     if (expr.op != Tok::Assign) failAt("compound assignment to aggregates is not supported");
-    if (!aggregateType(expr.kids[1].type) && !(lhsType == TypeKind::Closure && expr.kids[1].kind == Expr::Kind::LitNull)) {
+    if (!aggregateType(expr.kids[1].type) && !(lhsType == TypeKind::Closure && expr.kids[1].kind == Expr::Kind::LitNull)
+      && !longDoubleType(lhsType)) {
       failAt("aggregate assignment requires an aggregate value");
     }
     const std::size_t base = nextTemp_;
     const std::size_t srcTemp = reserveTemp();
     const int bytes = aggregateTypeBytes(lhsType, lhs.typeName);
-    compileAggregateSource(expr.kids[1], bytes);
-    storeTemp(srcTemp, 0);
+    std::size_t ldBlock = 0;
+    if (longDoubleType(lhsType)) {
+      ldBlock = reserveTempBlock(2);
+      compileLongDoubleSource(expr.kids[1]);
+      storeLongDoubleTempFromR0(ldBlock);
+    } else {
+      compileAggregateSource(expr.kids[1], bytes);
+      storeTemp(srcTemp, 0);
+    }
     compileAddress(lhs);
     emitMov(10, 0);
-    loadTemp(11, srcTemp);
+    if (longDoubleType(lhsType)) {
+      emitMov(11, 63);
+      const uint64_t offset = tempOffset(ldBlock);
+      if (offset != 0) {
+        emitConst(9, offset);
+        emitRegOp(op::kAdd, 11, 11, 9);
+      }
+    } else {
+      loadTemp(11, srcTemp);
+    }
     emitCopyBytes(10, 11, static_cast<uint64_t>(bytes));
     emitMov(0, 10);
     nextTemp_ = base;
@@ -719,6 +856,39 @@ void Generator::compileAssignCompound(const Expr& expr, TypeKind lhsType) {
     failAt("compound assignment to map subscript is not supported; read, modify, then assign");
   }
   const std::size_t base = nextTemp_;
+  if (longDoubleType(lhsType)) {
+    if (expr.op == Tok::PercentEq) failAt("long double 不支持 % 运算（ZCP3 后端未实现 fmod）");
+    uint64_t subop = op::kFloatAdd;
+    if (expr.op == Tok::PlusEq) subop = op::kFloatAdd;
+    else if (expr.op == Tok::MinusEq) subop = op::kFloatSub;
+    else if (expr.op == Tok::StarEq) subop = op::kFloatMul;
+    else if (expr.op == Tok::SlashEq) subop = op::kFloatDiv;
+    else failAt("long double compound assignment operator is not supported");
+    const std::size_t addrTemp = reserveTemp();
+    const std::size_t rhsTemp = reserveTemp();
+    compileAddress(lhs);
+    storeTemp(addrTemp, 0);
+    compileLongDoubleSource(rhs);
+    storeTemp(rhsTemp, 0);
+    loadTemp(9, addrTemp);
+    emitLoadF128(20, 9, 0);
+    loadTemp(10, rhsTemp);
+    emitLoadF128(22, 10, 0);
+    emitF128Op(subop, 24, 20, 22);
+    loadTemp(9, addrTemp);
+    emitStoreF128(9, 24, 0);
+    const std::size_t resultTemp = reserveTempBlock(2);
+    const uint64_t offset = tempOffset(resultTemp);
+    emitStore(63, 24, 8, static_cast<int64_t>(offset));
+    emitStore(63, 25, 8, static_cast<int64_t>(offset + 8));
+    emitMov(0, 63);
+    if (offset != 0) {
+      emitConst(9, offset);
+      emitRegOp(op::kAdd, 0, 0, 9);
+    }
+    nextTemp_ = base;
+    return;
+  }
   const std::size_t addrTemp = reserveTemp();
   compileAddress(lhs);
   storeTemp(addrTemp, 0);
@@ -807,6 +977,90 @@ void Generator::compileArrayElementAddress(const Expr& expr) {
   nextTemp_ = base;
 }
 
+void Generator::compileLongDoubleSource(const Expr& expr) {
+  if (expr.type == TypeKind::LongDouble) {
+    compileExpr(expr);
+    return;
+  }
+  if (aggregateType(expr.type)) failAt("aggregate value cannot convert to long double");
+  compileExpr(expr);
+  emitScalarToLongDoubleTemp(expr.type);
+}
+
+void Generator::emitLongDoubleBinary(Tok op, const Expr& left, const Expr& right) {
+  uint64_t subop = op::kFloatAdd;
+  if (op == Tok::Plus) subop = op::kFloatAdd;
+  else if (op == Tok::Minus) subop = op::kFloatSub;
+  else if (op == Tok::Star) subop = op::kFloatMul;
+  else if (op == Tok::Slash) subop = op::kFloatDiv;
+  else if (op == Tok::Percent) failAt("long double 不支持 % 运算（ZCP3 后端未实现 fmod）");
+  else if (op == Tok::Pow) failAt("long double 不支持 ** 幂运算（ZCP3 后端未实现 fpow）");
+  else failAt("long double binary operator is not supported");
+  const std::size_t base = nextTemp_;
+  const std::size_t leftBlock = reserveTempBlock(2);
+  const std::size_t rightBlock = reserveTempBlock(2);
+  const std::size_t resultTemp = reserveTempBlock(2);
+  compileLongDoubleSource(left);
+  storeLongDoubleTempFromR0(leftBlock);
+  compileLongDoubleSource(right);
+  storeLongDoubleTempFromR0(rightBlock);
+  emitLoadF128(20, 63, static_cast<int64_t>(tempOffset(leftBlock)));
+  emitLoadF128(22, 63, static_cast<int64_t>(tempOffset(rightBlock)));
+  emitF128Op(subop, 24, 20, 22);
+  const uint64_t offset = tempOffset(resultTemp);
+  emitStore(63, 24, 8, static_cast<int64_t>(offset));
+  emitStore(63, 25, 8, static_cast<int64_t>(offset + 8));
+  emitMov(0, 63);
+  if (offset != 0) {
+    emitConst(9, offset);
+    emitRegOp(op::kAdd, 0, 0, 9);
+  }
+  nextTemp_ = base;
+}
+
+void Generator::emitLongDoubleCompare(Tok op, const Expr& left, const Expr& right) {
+  const std::size_t base = nextTemp_;
+  const std::size_t leftBlock = reserveTempBlock(2);
+  const std::size_t rightBlock = reserveTempBlock(2);
+  compileLongDoubleSource(left);
+  storeLongDoubleTempFromR0(leftBlock);
+  compileLongDoubleSource(right);
+  storeLongDoubleTempFromR0(rightBlock);
+  emitLoadF128(20, 63, static_cast<int64_t>(tempOffset(leftBlock)));
+  emitLoadF128(22, 63, static_cast<int64_t>(tempOffset(rightBlock)));
+  switch (op) {
+    case Tok::Eq:
+      emitF128Op(op::kFloatEq, 24, 20, 22);
+      emitMov(0, 24);
+      break;
+    case Tok::Ne:
+      emitF128Op(op::kFloatEq, 24, 20, 22);
+      emitMov(0, 24);
+      emitInvertTruth();
+      break;
+    case Tok::Lt:
+      emitF128Op(op::kFloatLt, 24, 20, 22);
+      emitMov(0, 24);
+      break;
+    case Tok::Le:
+      emitF128Op(op::kFloatLe, 24, 20, 22);
+      emitMov(0, 24);
+      break;
+    case Tok::Gt:
+      emitF128Op(op::kFloatLt, 24, 22, 20);
+      emitMov(0, 24);
+      break;
+    case Tok::Ge:
+      emitF128Op(op::kFloatLe, 24, 22, 20);
+      emitMov(0, 24);
+      break;
+    default:
+      failAt("long double comparison operator is not supported");
+  }
+  normalizeType(TypeKind::Boolean);
+  nextTemp_ = base;
+}
+
 void Generator::compileBinary(const Expr& expr) {
   if (expr.kids.size() < 2) failAt("binary expression has missing operands");
   if (expr.op == Tok::LBracket) {
@@ -864,6 +1118,20 @@ void Generator::compileBinary(const Expr& expr) {
       (expr.op == Tok::Plus || expr.op == Tok::Minus)) {
     compilePointerArithmetic(expr);
     return;
+  }
+  if (longDoubleType(left) || longDoubleType(right) || longDoubleType(expr.type)) {
+    if (expr.op == Tok::Eq || expr.op == Tok::Ne || expr.op == Tok::Lt ||
+        expr.op == Tok::Le || expr.op == Tok::Gt || expr.op == Tok::Ge) {
+      emitLongDoubleCompare(expr.op, expr.kids[0], expr.kids[1]);
+      return;
+    }
+    if (expr.op == Tok::Plus || expr.op == Tok::Minus || expr.op == Tok::Star || expr.op == Tok::Slash) {
+      emitLongDoubleBinary(expr.op, expr.kids[0], expr.kids[1]);
+      return;
+    }
+    if (expr.op == Tok::Percent) failAt("long double 不支持 % 运算（ZCP3 后端未实现 fmod）");
+    if (expr.op == Tok::Pow) failAt("long double 不支持 ** 幂运算（ZCP3 后端未实现 fpow）");
+    failAt("long double binary operator is not supported");
   }
   if ((expr.op == Tok::Eq || expr.op == Tok::Ne) &&
       (left == TypeKind::Closure || right == TypeKind::Closure)) {
@@ -955,9 +1223,9 @@ void Generator::compileBinary(const Expr& expr) {
 }
 
 void Generator::emitBranchCondition(const Expr& expr, int label, bool jumpIfFalse) {
-  if (floatingType(expr.type)) {
+  if (floatingType(expr.type) || longDoubleType(expr.type)) {
     compileExpr(expr);
-    emitFloatTruth();
+    emitConditionValue(expr.type);
     if (jumpIfFalse) emitBranchIfZero(0, label);
     else emitBranchIfNonZero(0, label);
     return;
@@ -996,6 +1264,7 @@ void Generator::emitBranchCondition(const Expr& expr, int label, bool jumpIfFals
       (expr.op == Tok::Eq || expr.op == Tok::Ne || expr.op == Tok::Lt ||
        expr.op == Tok::Le || expr.op == Tok::Gt || expr.op == Tok::Ge) &&
       !floatingType(expr.kids[0].type) && !floatingType(expr.kids[1].type) &&
+      !longDoubleType(expr.kids[0].type) && !longDoubleType(expr.kids[1].type) &&
       expr.kids[0].type != TypeKind::String && expr.kids[1].type != TypeKind::String &&
       expr.kids[0].type != TypeKind::Closure && expr.kids[1].type != TypeKind::Closure) {
     const Expr& leftExpr = expr.kids[0];
@@ -1072,10 +1341,10 @@ void Generator::compileLogical(const Expr& expr) {
     const int falseLabel = newLabel();
     const int endLabel = newLabel();
     compileExpr(expr.kids[0]);
-    if (floatingType(left)) emitFloatTruth();
+    if (floatingType(left) || longDoubleType(left)) emitConditionValue(left);
     emitBranchIfZero(0, falseLabel);
     compileExpr(expr.kids[1]);
-    if (floatingType(right)) emitFloatTruth();
+    if (floatingType(right) || longDoubleType(right)) emitConditionValue(right);
     else emitTruth();
     emitJump(endLabel);
     bindLabel(falseLabel);
@@ -1086,10 +1355,10 @@ void Generator::compileLogical(const Expr& expr) {
   const int trueLabel = newLabel();
   const int endLabel = newLabel();
   compileExpr(expr.kids[0]);
-  if (floatingType(left)) emitFloatTruth();
+  if (floatingType(left) || longDoubleType(left)) emitConditionValue(left);
   emitBranchIfNonZero(0, trueLabel);
   compileExpr(expr.kids[1]);
-  if (floatingType(right)) emitFloatTruth();
+  if (floatingType(right) || longDoubleType(right)) emitConditionValue(right);
   else emitTruth();
   emitJump(endLabel);
   bindLabel(trueLabel);
@@ -1139,6 +1408,10 @@ void Generator::compileCast(const Expr& expr) {
     return;
   }
   const TypeKind target = expr.type;
+  if (longDoubleType(target)) {
+    compileLongDoubleSource(expr.kids[0]);
+    return;
+  }
   if (aggregateType(target)) failAt("cast target aggregate type is not supported");
   if (target == TypeKind::Ptr) {
     compileExpr(expr.kids[0]);
@@ -1208,7 +1481,7 @@ void Generator::compileNew(const Expr& expr) {
           if (elemStride <= 0) elemStride = 8;
         }
       }
-      if (closureTypeText(expr.typeName)) elemStride = 16;
+      if (closureTypeText(expr.typeName) || expr.typeName == "long double") elemStride = 16;
     }
     const std::size_t base = nextTemp_;
     const std::size_t ptrTemp = reserveTemp();
@@ -1290,7 +1563,18 @@ void Generator::compileCall(const Expr& expr) {
       const std::size_t objTemp = reserveTemp();
       const TypeKind elem = expr.kids[0].pointee;
       const std::string elemName = expr.kids[0].typeName;
-      if (aggregateType(elem)) {
+      if (longDoubleType(elem)) {
+        const std::size_t valBlock = reserveTempBlock(2);
+        compileLongDoubleSource(expr.kids[1]);
+        storeLongDoubleTempFromR0(valBlock);
+        emitMov(0, 63);
+        const uint64_t offset = tempOffset(valBlock);
+        if (offset != 0) {
+          emitConst(9, offset);
+          emitRegOp(op::kAdd, 0, 0, 9);
+        }
+        storeTemp(valTemp, 0);
+      } else if (aggregateType(elem)) {
         compileAggregateSource(expr.kids[1], aggregateTypeBytes(elem, elemName));
         storeTemp(valTemp, 0);
       } else {
@@ -1514,7 +1798,8 @@ void Generator::compileCall(const Expr& expr) {
     if (aggregateType(param.type)) {
       const int words = valueWords(param.type, param.typeName);
       const std::size_t srcTemp = reserveTemp();
-      compileAggregateSource(argument, words * 8);
+      if (longDoubleType(param.type)) compileLongDoubleSource(argument);
+      else compileAggregateSource(argument, words * 8);
       storeTemp(srcTemp, 0);
       for (int word = 0; word < words; word += 1) {
         const std::size_t slot = reserveTemp();
@@ -1788,6 +2073,8 @@ void Generator::resolveFnDesc(const std::string& desc, TypeKind& type, std::stri
   else if (text == "long") type = TypeKind::Long;
   else if (text == "float") type = TypeKind::Float;
   else if (text == "double") type = TypeKind::Double;
+  else if (text == "float32") type = TypeKind::Float32;
+  else if (text == "long double") type = TypeKind::LongDouble;
   else if (text == "boolean") type = TypeKind::Boolean;
   else if (text == "char") type = TypeKind::Char;
   else if (text == "string") type = TypeKind::String;
@@ -1911,7 +2198,8 @@ void Generator::compileIndirectCall(const Expr& expr) {
     if (aggregateType(want)) {
       const int words = valueWords(want, wantName);
       const std::size_t srcTemp = reserveTemp();
-      compileAggregateSource(argument, words * 8);
+      if (longDoubleType(want)) compileLongDoubleSource(argument);
+      else compileAggregateSource(argument, words * 8);
       storeTemp(srcTemp, 0);
       for (int word = 0; word < words; word += 1) {
         const std::size_t slot = reserveTemp();
@@ -2100,7 +2388,8 @@ void Generator::compileClosureCall(const Expr& expr) {
     if (aggregateType(want)) {
       const int words = valueWords(want, wantName);
       const std::size_t srcTemp = reserveTemp();
-      compileAggregateSource(argument, words * 8);
+      if (longDoubleType(want)) compileLongDoubleSource(argument);
+      else compileAggregateSource(argument, words * 8);
       storeTemp(srcTemp, 0);
       for (int word = 0; word < words; word += 1) {
         const std::size_t slot = reserveTemp();

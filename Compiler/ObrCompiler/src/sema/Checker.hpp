@@ -2,6 +2,7 @@
 
 #include "../Ast.hpp"
 #include "../Diagnostic.hpp"
+#include "../type/SoftFloat.hpp"
 
 #include <map>
 #include <set>
@@ -200,9 +201,19 @@ class Checker {
 
   Expr makeFloatConstant(double value, TypeKind type);
 
+  Expr makeFloat32Constant(std::uint32_t bits);
+
+  Expr makeLongDoubleConstant(Float128Bits bits);
+
   Expr makeBoolConstant(bool value);
 
   bool constantTrue(const Expr& expr);
+
+  std::uint32_t constantToF32Bits(const Expr& expr);
+
+  Float128Bits constantToF128Bits(const Expr& expr);
+
+  double constantToBinary64(const Expr& expr);
 
   long long constantInteger(const Expr& expr);
 
@@ -454,7 +465,7 @@ class Checker {
   int valueWords(TypeKind kind, const std::string& typeName) const {
     if (kind == TypeKind::Struct) return structWords(typeName);
     if (kind == TypeKind::Union) return unionWords(typeName);
-    return (kind == TypeKind::Span || kind == TypeKind::Closure) ? 2 : 1;
+    return (kind == TypeKind::Span || kind == TypeKind::Closure || kind == TypeKind::LongDouble) ? 2 : 1;
   }
 
   // 类名、结构体名、枚举名都先写成名字。类名解析成指针，结构体解析成值，枚举解析成底层整数并保留枚举名。

@@ -59,6 +59,8 @@ namespace sema {
     if (kind == TypeKind::Short || kind == TypeKind::UShort) return 16;
     if (kind == TypeKind::Int || kind == TypeKind::Char || kind == TypeKind::UInt) return 32;
     if (kind == TypeKind::Long || kind == TypeKind::ULong || kind == TypeKind::Float || kind == TypeKind::Double) return 64;
+    if (kind == TypeKind::Float32) return 32;
+    if (kind == TypeKind::LongDouble) return 128;
     if (kind == TypeKind::Ptr) return 64;
     if (kind == TypeKind::Struct) {
       int bits = 0;
@@ -68,6 +70,9 @@ namespace sema {
   }
 
   void Checker::resolveType(TypeKind& kind, TypeKind& pointee, const std::string& typeName) {
+    if ((kind == TypeKind::Float32 || kind == TypeKind::LongDouble) && !zcp3_) {
+      fail(std::string(nameOf(kind)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
+    }
     /* M-F：函数指针类型在解析期就以字符串成形（fn(...) / @Fails fn(...)），
        不需要名字解析。动态库/PIE 的地址跨映像不通用，直接拒绝。 */
     if (kind == TypeKind::Fn) {
@@ -145,6 +150,8 @@ namespace sema {
     if (name == "ulong" || name == "usize") return TypeKind::ULong;
     if (name == "float") return TypeKind::Float;
     if (name == "double") return TypeKind::Double;
+    if (name == "float32") return TypeKind::Float32;
+    if (name == "long double") return TypeKind::LongDouble;
     if (name == "boolean") return TypeKind::Boolean;
     if (name == "char") return TypeKind::Char;
     if (name == "string") return TypeKind::String;
@@ -243,9 +250,13 @@ namespace sema {
       fail("集合的键不能是闭包");
     }
     pointee = kindOfName(typeName);
+    if (kind == TypeKind::Set && pointee == TypeKind::LongDouble) {
+      fail("set 的元素不能是 long double");
+    }
     if (kind == TypeKind::Map) {
       validateDesc(altName);
       alt = kindOfName(altName);
+      if (pointee == TypeKind::LongDouble) fail("map 的键不能是 long double");
     }
   }
 
@@ -288,7 +299,8 @@ namespace sema {
           if (pointeeName == "byte" || pointeeName == "short" || pointeeName == "int" || pointeeName == "long"
             || pointeeName == "ushort" || pointeeName == "uint" || pointeeName == "ulong"
             || pointeeName == "usize" || pointeeName == "isize"
-            || pointeeName == "float" || pointeeName == "double" || pointeeName == "boolean" || pointeeName == "char") {
+            || pointeeName == "float" || pointeeName == "double" || pointeeName == "float32"
+            || pointeeName == "long double" || pointeeName == "boolean" || pointeeName == "char") {
             expr.pointee = kindOfName(pointeeName);
             expr.typeName.clear();
           }
@@ -597,7 +609,8 @@ namespace sema {
           if (nested == nullptr) fail("没有结构体 " + field.typeName);
           self(self, *nested);
           field.words = nested->words;
-        } else if (field.type == TypeKind::Span || field.type == TypeKind::Closure) {
+        } else if (field.type == TypeKind::Span || field.type == TypeKind::Closure
+          || field.type == TypeKind::LongDouble) {
           /* M-B：span 字段是两字（元素位地址 + 元素个数）。
              方向 A：closure 字段是两字（代码入口 + 环境指针），值语义同 span。 */
           field.words = 2;
@@ -659,7 +672,7 @@ namespace sema {
         field.offset = 0;
         field.width = width;
         field.words = (width + 63) / 64;
-        const int size = field.type == TypeKind::Struct ? width : 64;
+        const int size = (field.type == TypeKind::Struct || field.type == TypeKind::LongDouble) ? width : 64;
         if (size > bits) bits = size;
       }
       if (decl.fields.empty()) fail("union 至少要有一个成员 " + decl.name);
@@ -680,6 +693,11 @@ namespace sema {
         if (field.type == TypeKind::Span) fail("类字段不能内嵌 span " + field.name);
         /* 方向 A：闭包是两字值，类字段是一字槽；放到结构体字段或普通变量。 */
         if (field.type == TypeKind::Closure) fail("类字段不能内嵌闭包 closure " + field.name);
+        if (field.type == TypeKind::LongDouble) {
+          const std::string where = decl.file.empty() ? std::string()
+            : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
+          fail(where + "类字段不能内嵌 long double " + field.name);
+        }
         if (field.type == TypeKind::Void || field.type == TypeKind::None) fail("字段类型不对 " + field.name);
       }
     }
@@ -690,7 +708,8 @@ namespace sema {
     if (srcName == destName) return;
     if (!srcName.empty() && findEnum(srcName) != nullptr && integral(src)) fail("枚举类型不同");
     const bool number = integral(src) || src == TypeKind::Char || src == TypeKind::Boolean
-      || src == TypeKind::Float || src == TypeKind::Double || src == TypeKind::Undefined;
+      || src == TypeKind::Float || src == TypeKind::Double
+      || src == TypeKind::Float32 || src == TypeKind::LongDouble || src == TypeKind::Undefined;
     if (number) fail("整数不能隐式赋给枚举，要写枚举名或显式转换");
   }
 

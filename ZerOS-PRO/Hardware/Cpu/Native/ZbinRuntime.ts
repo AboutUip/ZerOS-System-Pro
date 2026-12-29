@@ -57,6 +57,8 @@ export namespace ZerOS {
       const inspectImage = ContractRoot.Hardware.Cpu.inspectImage;
       const createImageParseCache = ContractRoot.Hardware.Cpu.createImageParseCache;
       const applyZbinLoadPlan = ContractRoot.Hardware.Cpu.applyZbinLoadPlan;
+      /* ZCP3 opcode execution (including f32op/f128op extension opcodes) is owned by
+         Zcp3Core; ZbinRuntime has no separate opcode whitelist and only maps sections. */
       const Zcp3CoreClass = CoreRoot.Hardware.Cpu.Zcp3Core;
       const Zcp3MemoryClass = CoreRoot.Hardware.Cpu.Zcp3Memory;
 

@@ -187,6 +187,10 @@ export namespace ZerOS {
       export const ProgramBinaryCompare = 104;
       /** 四个寄存器：结果、源位地址、八位组个数、无符号 64 位 seed。单补码 16 位校验和累加器。 */
       export const ProgramBinarySum16 = 105;
+      /** 三个寄存器加一个 8 位子操作：binary32 运算/转换。 */
+      export const ProgramBinaryF32op = 106;
+      /** 三个寄存器加一个 8 位子操作：binary128 运算/转换。 */
+      export const ProgramBinaryF128op = 107;
       /** 两个寄存器：字形节点、缩放。 */
       export const ProgramBinaryGpuScale = 102;
       /** 六个寄存器：目的、扩展口、句柄、偏移、位元地址、八位组个数。 */

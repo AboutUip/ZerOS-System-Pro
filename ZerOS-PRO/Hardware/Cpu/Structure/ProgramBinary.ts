@@ -125,6 +125,8 @@ export namespace ZerOS {
       const ProgramBinaryScanv = CodeRoot.Hardware.Cpu.ProgramBinaryScanv;
       const ProgramBinaryCompare = CodeRoot.Hardware.Cpu.ProgramBinaryCompare;
       const ProgramBinarySum16 = CodeRoot.Hardware.Cpu.ProgramBinarySum16;
+      const ProgramBinaryF32op = CodeRoot.Hardware.Cpu.ProgramBinaryF32op;
+      const ProgramBinaryF128op = CodeRoot.Hardware.Cpu.ProgramBinaryF128op;
       const ProgramBinaryCarry = CodeRoot.Hardware.Cpu.ProgramBinaryCarry;
       const ProgramBinaryOffer = CodeRoot.Hardware.Cpu.ProgramBinaryOffer;
   const ProgramBinaryTag = CodeRoot.Hardware.Cpu.ProgramBinaryTag;
@@ -200,6 +202,15 @@ export namespace ZerOS {
         for (const register of registers) {
           writeRegister(writer, register);
         }
+      }
+
+      function writeSubop(writer: Writer, subop: number): void {
+        if (!Number.isInteger(subop) || subop < 0 || subop > 255) {
+          fail("sub-operation is outside 0 to 255");
+        }
+        const view = reserve(writer, 1);
+        view.setUint8(writer.used, subop);
+        writer.used += 1;
       }
 
       function writeTarget(writer: Writer, target: number): void {
@@ -426,6 +437,16 @@ export namespace ZerOS {
           case "sum16":
             writeCode(writer, ProgramBinarySum16);
             writeRegisters(writer, [step.Result, step.Address, step.Count, step.Seed]);
+            return;
+          case "f32op":
+            writeCode(writer, ProgramBinaryF32op);
+            writeRegisters(writer, [step.Destination, step.Left, step.Right]);
+            writeSubop(writer, step.Subop);
+            return;
+          case "f128op":
+            writeCode(writer, ProgramBinaryF128op);
+            writeRegisters(writer, [step.Destination, step.Left, step.Right]);
+            writeSubop(writer, step.Subop);
             return;
           case "carry":
             writeCode(writer, ProgramBinaryCarry);
@@ -993,6 +1014,15 @@ export namespace ZerOS {
             Count: readRegister(reader),
             Seed: readRegister(reader),
           };
+        }
+        if (code === ProgramBinaryF32op || code === ProgramBinaryF128op) {
+          const destination = readRegister(reader);
+          const left = readRegister(reader);
+          const right = readRegister(reader);
+          const subop = readByte(reader);
+          return code === ProgramBinaryF32op
+            ? { Op: "f32op", Destination: destination, Left: left, Right: right, Subop: subop }
+            : { Op: "f128op", Destination: destination, Left: left, Right: right, Subop: subop };
         }
         if (code === ProgramBinaryCarry) {
           return {

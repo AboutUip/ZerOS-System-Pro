@@ -8,6 +8,7 @@
 namespace obr {
 
 bool numeric(TypeKind type);
+bool floating(TypeKind type);
 bool integral(TypeKind type);
 bool isUnsigned(TypeKind type);
 int intBits(TypeKind type);

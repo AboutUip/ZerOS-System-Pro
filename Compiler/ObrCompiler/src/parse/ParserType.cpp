@@ -102,8 +102,10 @@ namespace parse {
     if (volatileQualifier()) {
       ParsedType parsed = parseType();
       if (parsed.kind != TypeKind::Ptr) fail("volatile 只能修饰指针类型，要写 volatile T*");
+      if (parsed.pointee == TypeKind::LongDouble)
+        fail("volatile long double* 不支持（long double 是两字值，只支持 const long double* 或普通 long double*）");
       if (!volatileWord(parsed.pointee))
-        fail("volatile 指针的点类型只能是单字标量（byte/short/int/long/ushort/uint/ulong/float/double/boolean/char）");
+        fail("volatile 指针的点类型只能是单字标量（byte/short/int/long/ushort/uint/ulong/float/double/float32/boolean/char）");
       parsed.volatilePointee = true;
       return parsed;
     }
@@ -140,7 +142,13 @@ namespace parse {
       }
       return parsed;
     }
-    parsed.kind = typeOf(take().text);
+    const std::string firstWord = take().text;
+    if (firstWord == "long" && check(Tok::Ident) && peek().text == "double") {
+      take();
+      parsed.kind = TypeKind::LongDouble;
+    } else {
+      parsed.kind = typeOf(firstWord);
+    }
     if (check(Tok::Pow)) fail("这一版只接受一层指针");
     if (eat(Tok::Star)) {
       if (parsed.kind == TypeKind::Void) fail("不能指向 void");
@@ -162,6 +170,8 @@ namespace parse {
     if (name == "isize") return TypeKind::Long;
     if (name == "float") return TypeKind::Float;
     if (name == "double") return TypeKind::Double;
+    if (name == "float32") return TypeKind::Float32;
+    if (name == "long double") return TypeKind::LongDouble;
     if (name == "boolean") return TypeKind::Boolean;
     if (name == "char") return TypeKind::Char;
     if (name == "string") return TypeKind::String;

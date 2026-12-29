@@ -32,7 +32,7 @@ namespace obr {
  */
 inline constexpr std::size_t kZcp3InstructionBytes = 16;
 inline constexpr std::size_t kZcp3RegisterCount = 64;
-inline constexpr std::uint16_t kZcp3OpcodeCount = 54;
+inline constexpr std::uint16_t kZcp3OpcodeCount = 56;
 
 enum class Zcp3Field : std::uint8_t {
   None,
@@ -122,7 +122,7 @@ struct Zcp3OpcodeInfo {
   const char* contract = "";
 };
 
-/** 全部 54 个已登记操作码（顺序、名称、契约与 InstructionRegistry.md 对齐）。 */
+/** 全部 56 个已登记操作码（顺序、名称、契约与 InstructionRegistry.md 对齐）。 */
 extern const std::array<Zcp3OpcodeInfo, kZcp3OpcodeCount> kZcp3Opcodes;
 
 const Zcp3OpcodeInfo* findZcp3Opcode(std::uint16_t opcode) noexcept;

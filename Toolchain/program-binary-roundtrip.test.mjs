@@ -26,6 +26,8 @@ const steps = [
   { Op: "scanv", Result: 0, Address: 1, Count: 2, State: 3, Needle: 4 },
   { Op: "compare", Result: 4, Left: 5, Right: 6, Count: 7 },
   { Op: "sum16", Result: 1, Address: 2, Count: 3, Seed: 4 },
+  { Op: "f32op", Destination: 1, Left: 2, Right: 3, Subop: 0 },
+  { Op: "f128op", Destination: 4, Left: 5, Right: 6, Subop: 14 },
   { Op: "halt" },
 ];
 const image = encodeProgramBinary(steps);
@@ -49,4 +51,10 @@ assert.deepEqual(compare, { Op: "compare", Result: 4, Left: 5, Right: 6, Count: 
 const sum16 = decoded[3];
 assert.deepEqual(sum16, { Op: "sum16", Result: 1, Address: 2, Count: 3, Seed: 4 });
 
-console.log("program-binary-roundtrip: scanv / compare / sum16 编码/解码往返一致");
+const f32op = decoded[4];
+assert.deepEqual(f32op, { Op: "f32op", Destination: 1, Left: 2, Right: 3, Subop: 0 });
+
+const f128op = decoded[5];
+assert.deepEqual(f128op, { Op: "f128op", Destination: 4, Left: 5, Right: 6, Subop: 14 });
+
+console.log("program-binary-roundtrip: scanv / compare / sum16 / f32op / f128op 编码/解码往返一致");

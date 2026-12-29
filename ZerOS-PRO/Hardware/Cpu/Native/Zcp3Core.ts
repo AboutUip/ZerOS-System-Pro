@@ -1,13 +1,13 @@
 /**
  * @module ZerOS.Hardware.Cpu.Zcp3Core
- * @description ZCP3 固定 16 B 指令编解码、RAM/MMIO 内存模型与全部 54 条已登记指令执行器
+ * @description ZCP3 固定 16 B 指令编解码、RAM/MMIO 内存模型与全部 56 条已登记指令执行器
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
  * 只消费 Documents/Protocol/PhysicalHardware/Cpu 的 ZCP3 登记与 CallingConvention /
  * Blocks 规则：严格字段校验的解码/编码、64 个 64 位寄存器、16 B 取指与 PC 语义、
- * 54 个操作码的语义执行、同步陷入帧与 trapret、块指令的预验证、结构化故障与
+ * 56 个操作码的语义执行、同步陷入帧与 trapret、块指令的预验证、结构化故障与
  * 源位置、只读/可执行映射、MMIO 设备回调限制，以及可抢占的有界执行片。
  * 不实现内核调度、进程、文件、驱动或 GPU 后端；系统服务与队列绑定通过显式
  * 平台钩子接入，未接绑定或未提供钩子时返回受控 UNSUPPORTED。
@@ -20,12 +20,13 @@
  *   3. 故障与源位置
  *   4. 严格解码与编码
  *   5. 内存模型（RAM、只读/可执行映射、MMIO 设备、原子与块访问检查）
- *   6. 执行核心（取指、单步、陷入、54 指令、有界切片）
+ *   6. 执行核心（取指、单步、陷入、56 指令、有界切片）
  */
 
 import { ZerOS as ScanvRoot } from "../Structure/Scanv";
 import { ZerOS as CompareRoot } from "../../Memory/Compare";
 import { ZerOS as ChecksumRoot } from "../../Memory/Checksum";
+import { ZerOS as FloatRoot } from "./FloatOps";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -36,7 +37,8 @@ export namespace ZerOS {
 
       export const Zcp3InstructionBytes = 16;
       export const Zcp3RegisterCount = 64;
-      export const Zcp3OpcodeCount = 54;
+      export const Zcp3OpcodeCount = 56;
+      const FloatOps = FloatRoot.Hardware.Cpu;
       export const Zcp3WordBytes = 8;
       export const Zcp3TrapFrameWords = 74;
       export const Zcp3TrapFrameBytes = 592;
@@ -323,6 +325,8 @@ export namespace ZerOS {
         opcode(51, "vector", kDABC | OpI, false, 0n, 3n, 0, 0),
         opcode(52, "trapset", OpA | OpB, false, 0n, Zcp3U64Max, 0, 0),
         opcode(53, "sum16", kDABC, false, 0n, Zcp3U64Max, 0, 0),
+        opcode(54, "f32op", kDAB | OpI, false, 0n, 12n, 0, 0),
+        opcode(55, "f128op", kDAB | OpI, false, 0n, 14n, 0, 0),
       ];
 
       export function findZcp3Opcode(code: number): Zcp3OpcodeInfo | null {
@@ -501,6 +505,23 @@ export namespace ZerOS {
             }
           } else if (value !== 0) {
             throw codecFault("UnusedFieldNonZero", field, `unused field ${field} must be zero`, location);
+          }
+        }
+        if (instruction.opcode === 55) {
+          const pairFields: readonly [number, Zcp3FieldName][] = [
+            [instruction.D, "D"],
+            [instruction.A, "A"],
+            [instruction.B, "B"],
+          ];
+          for (const [value, field] of pairFields) {
+            if (usesField(info, field) && value > 62) {
+              throw codecFault(
+                "RegisterOutOfRange",
+                field,
+                `f128op register pair base r${value.toString()} is outside r0..r62`,
+                location,
+              );
+            }
           }
         }
         if (usesField(info, "W")) {
@@ -1636,7 +1657,7 @@ export namespace ZerOS {
       }
 
       /* -------------------------------------------------------------------- */
-      /* 6. 执行核心（取指、单步、陷入、54 指令、有界切片）                    */
+      /* 6. 执行核心（取指、单步、陷入、56 指令、有界切片）                    */
       /* -------------------------------------------------------------------- */
 
       interface ExecResult {
@@ -2924,6 +2945,125 @@ export namespace ZerOS {
               result = BigInt.asUintN(64, BigInt(truncated));
             }
             this.writeResult(instruction, result);
+            return this.finish(this.nextPcOf(pc));
+          }
+          if (op === 54) {
+            const subop = instruction.I;
+            if (subop > 12n) {
+              throw new Zcp3ExecError(Zcp3Status.Invalid, `f32op sub-operation ${subop.toString()} is outside 0..12`);
+            }
+            const left = this.reg(instruction.A) & 0xffffffffn;
+            const right = this.reg(instruction.B) & 0xffffffffn;
+            let result: bigint;
+            if (subop === 0n) result = FloatOps.f32Add(left, right);
+            else if (subop === 1n) result = FloatOps.f32Sub(left, right);
+            else if (subop === 2n) result = FloatOps.f32Mul(left, right);
+            else if (subop === 3n) result = FloatOps.f32Div(left, right);
+            else if (subop === 4n) result = FloatOps.f32Eq(left, right) ? 1n : 0n;
+            else if (subop === 5n) result = FloatOps.f32Lt(left, right) ? 1n : 0n;
+            else if (subop === 6n) result = FloatOps.f32Le(left, right) ? 1n : 0n;
+            else if (subop === 7n) {
+              result = FloatOps.f32FromSigned64(BigInt.asIntN(64, this.reg(instruction.A)));
+            } else if (subop === 8n) {
+              result = FloatOps.f32FromUnsigned64(BigInt.asUintN(64, this.reg(instruction.A)));
+            } else if (subop === 9n) {
+              const converted = FloatOps.f32ToSigned64(left);
+              if (!converted.ok) {
+                const status = converted.reason === "overflow" ? Zcp3Status.Overflow : Zcp3Status.Invalid;
+                throw new Zcp3ExecError(status, `f32op ftoi32s failed: ${converted.reason ?? "invalid"}`);
+              }
+              result = BigInt.asUintN(64, converted.value);
+            } else if (subop === 10n) {
+              const converted = FloatOps.f32ToUnsigned64(left);
+              if (!converted.ok) {
+                const status = converted.reason === "overflow" ? Zcp3Status.Overflow : Zcp3Status.Invalid;
+                throw new Zcp3ExecError(status, `f32op ftoi32u failed: ${converted.reason ?? "invalid"}`);
+              }
+              result = BigInt.asUintN(64, converted.value);
+            } else if (subop === 11n) {
+              result = FloatOps.f64ToF32(this.reg(instruction.A));
+            } else {
+              result = FloatOps.f32ToF64(left);
+            }
+            this.writeResult(instruction, BigInt.asUintN(64, result));
+            return this.finish(this.nextPcOf(pc));
+          }
+          if (op === 55) {
+            const subop = instruction.I;
+            if (subop > 14n) {
+              throw new Zcp3ExecError(Zcp3Status.Invalid, `f128op sub-operation ${subop.toString()} is outside 0..14`);
+            }
+            const regs = this.registersValue;
+            const mask64 = 0xffffffffffffffffn;
+            const readPair = (base: number, role: string): bigint => {
+              if (!Number.isInteger(base) || base < 0 || base > 62) {
+                throw new Zcp3ExecError(
+                  Zcp3Status.Invalid,
+                  `f128op ${role} register pair base r${base.toString()} is outside r0..r62`,
+                );
+              }
+              const low = regs[base] ?? 0n;
+              const high = regs[base + 1] ?? 0n;
+              return (high << 64n) | low;
+            };
+            const writePair = (base: number, value: bigint): void => {
+              if (!Number.isInteger(base) || base < 0 || base > 62) {
+                throw new Zcp3ExecError(
+                  Zcp3Status.Invalid,
+                  `f128op D register pair base r${base.toString()} is outside r0..r62`,
+                );
+              }
+              const bits = BigInt.asUintN(128, value);
+              regs[base] = bits & mask64;
+              regs[base + 1] = (bits >> 64n) & mask64;
+            };
+            let result = 0n;
+            if (subop <= 3n || (subop >= 4n && subop <= 6n)) {
+              const left = readPair(instruction.A, "A");
+              let right = 0n;
+              if (subop <= 3n) {
+                right = readPair(instruction.B, "B");
+                if (subop === 0n) result = FloatOps.f128Add(left, right);
+                else if (subop === 1n) result = FloatOps.f128Sub(left, right);
+                else if (subop === 2n) result = FloatOps.f128Mul(left, right);
+                else result = FloatOps.f128Div(left, right);
+              } else {
+                right = readPair(instruction.B, "B");
+                if (subop === 4n) result = FloatOps.f128Eq(left, right) ? 1n : 0n;
+                else if (subop === 5n) result = FloatOps.f128Lt(left, right) ? 1n : 0n;
+                else result = FloatOps.f128Le(left, right) ? 1n : 0n;
+              }
+            } else {
+              const source = readPair(instruction.A, "A");
+              if (subop === 7n) {
+                result = FloatOps.f128FromSigned64(BigInt.asIntN(64, source & mask64));
+              } else if (subop === 8n) {
+                result = FloatOps.f128FromUnsigned64(source & mask64);
+              } else if (subop === 9n) {
+                const converted = FloatOps.f128ToSigned64(source);
+                if (!converted.ok) {
+                  const status = converted.reason === "overflow" ? Zcp3Status.Overflow : Zcp3Status.Invalid;
+                  throw new Zcp3ExecError(status, `f128op ftoi128s failed: ${converted.reason ?? "invalid"}`);
+                }
+                result = BigInt.asUintN(64, converted.value);
+              } else if (subop === 10n) {
+                const converted = FloatOps.f128ToUnsigned64(source);
+                if (!converted.ok) {
+                  const status = converted.reason === "overflow" ? Zcp3Status.Overflow : Zcp3Status.Invalid;
+                  throw new Zcp3ExecError(status, `f128op ftoi128u failed: ${converted.reason ?? "invalid"}`);
+                }
+                result = BigInt.asUintN(64, converted.value);
+              } else if (subop === 11n) {
+                result = FloatOps.f64ToF128(source & mask64);
+              } else if (subop === 12n) {
+                result = FloatOps.f128ToF64(source);
+              } else if (subop === 13n) {
+                result = FloatOps.f32ToF128(source & 0xffffffffn);
+              } else {
+                result = FloatOps.f128ToF32(source);
+              }
+            }
+            writePair(instruction.D, result);
             return this.finish(this.nextPcOf(pc));
           }
           if (op === 48) {

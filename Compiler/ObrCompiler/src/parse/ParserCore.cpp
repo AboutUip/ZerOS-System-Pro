@@ -150,9 +150,15 @@ namespace parse {
     if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Ident
       && tokens_[static_cast<std::size_t>(index)].text == "volatile") index += 1;
     if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
-    index += 1;
-    while (index + 1 < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Scope
-      && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident) index += 2;
+    if (tokens_[static_cast<std::size_t>(index)].text == "long"
+      && index + 1 < size && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident
+      && tokens_[static_cast<std::size_t>(index + 1)].text == "double") {
+      index += 2;
+    } else {
+      index += 1;
+      while (index + 1 < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Scope
+        && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident) index += 2;
+    }
     if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::LBracket) {
       int depth = 0;
       while (index < size) {
@@ -178,7 +184,8 @@ namespace parse {
   bool Parser::volatileWord(TypeKind kind) {
     return kind == TypeKind::Byte || kind == TypeKind::Short || kind == TypeKind::Int || kind == TypeKind::Long
       || kind == TypeKind::UShort || kind == TypeKind::UInt || kind == TypeKind::ULong
-      || kind == TypeKind::Float || kind == TypeKind::Double || kind == TypeKind::Boolean || kind == TypeKind::Char;
+      || kind == TypeKind::Float || kind == TypeKind::Double || kind == TypeKind::Float32
+      || kind == TypeKind::Boolean || kind == TypeKind::Char;
   }
 
   bool Parser::genericCallAhead() const {
@@ -335,6 +342,13 @@ namespace parse {
       index += 1;
       return true;
     }
+    if (name == "long" && index + 1 < size
+      && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident
+      && tokens_[static_cast<std::size_t>(index + 1)].text == "double") {
+      index += 2;
+      if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Star) index += 1;
+      return true;
+    }
     if (typeName(name)) {
       index += 1;
       if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Star) index += 1;
@@ -363,8 +377,8 @@ namespace parse {
   bool Parser::typeName(const std::string& name) const {
     return name == "byte" || name == "short" || name == "int" || name == "long"
       || name == "ushort" || name == "uint" || name == "ulong" || name == "usize" || name == "isize"
-      || name == "float" || name == "double" || name == "boolean" || name == "char"
-      || name == "string" || name == "void";
+      || name == "float" || name == "double" || name == "float32" || name == "long double"
+      || name == "boolean" || name == "char" || name == "string" || name == "void";
   }
 
   bool Parser::looksLikePointerCast() const {
@@ -375,9 +389,15 @@ namespace parse {
       index += 1;
     }
     if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
-    index += 1;
-    while (index + 1 < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Scope && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident) {
+    if (tokens_[static_cast<std::size_t>(index)].text == "long"
+      && index + 1 < size && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident
+      && tokens_[static_cast<std::size_t>(index + 1)].text == "double") {
       index += 2;
+    } else {
+      index += 1;
+      while (index + 1 < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Scope && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident) {
+        index += 2;
+      }
     }
     return index + 1 < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Star && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::RParen;
   }
@@ -385,7 +405,8 @@ namespace parse {
   bool Parser::scalarCastName(const std::string& name) const {
     return name == "byte" || name == "short" || name == "int" || name == "long"
       || name == "ushort" || name == "uint" || name == "ulong" || name == "usize" || name == "isize"
-      || name == "float" || name == "double" || name == "boolean" || name == "char";
+      || name == "float" || name == "double" || name == "float32"
+      || name == "boolean" || name == "char";
   }
 
   bool Parser::looksLikeScalarCast() const {
@@ -393,6 +414,17 @@ namespace parse {
     const int size = static_cast<int>(tokens_.size());
     if (index + 2 >= size) return false;
     if (tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
+    if (tokens_[static_cast<std::size_t>(index)].text == "long"
+      && index + 1 < size && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident
+      && tokens_[static_cast<std::size_t>(index + 1)].text == "double") {
+      if (index + 3 >= size || tokens_[static_cast<std::size_t>(index + 2)].kind != Tok::RParen) return false;
+      const Tok next = tokens_[static_cast<std::size_t>(index + 3)].kind;
+      return next == Tok::Ident || next == Tok::Int || next == Tok::Float || next == Tok::StringLit
+        || next == Tok::CharLit || next == Tok::True || next == Tok::False || next == Tok::Null
+        || next == Tok::Undefined || next == Tok::LParen || next == Tok::Plus || next == Tok::Minus
+        || next == Tok::Not || next == Tok::BitNot || next == Tok::Star || next == Tok::BitAnd
+        || next == Tok::PlusPlus || next == Tok::MinusMinus || next == Tok::New || next == Tok::Await;
+    }
     if (!scalarCastName(tokens_[static_cast<std::size_t>(index)].text)) return false;
     if (tokens_[static_cast<std::size_t>(index + 1)].kind != Tok::RParen) return false;
     const Tok next = tokens_[static_cast<std::size_t>(index + 2)].kind;

@@ -564,7 +564,7 @@ void testCodeBuilderAndZcp3() {
   {
     const std::array<uint8_t, 16> haltBytes = obr::encodeZcp3(inst("halt"));
     std::vector<uint8_t> bad(haltBytes.begin(), haltBytes.end());
-    bad[0] = 54;
+    bad[0] = 56;
     expectFail("decodeZcp3Code rejects unknown opcode",
                [&] { (void)obr::decodeZcp3Code(bad); }, {"UnknownOpcode"});
   }
@@ -572,7 +572,7 @@ void testCodeBuilderAndZcp3() {
              [&] {
                obr::ZbinCodeBuilder builder;
                obr::Zcp3Instruction bad;
-               bad.opcode = 54;
+               bad.opcode = 56;
                (void)builder.add(bad);
              },
              {"ZBIN emitter InvalidInstruction", "UnknownOpcode", "instruction #0"});
@@ -2022,7 +2022,7 @@ void testLinkBridge() {
                obr::ZbinImage raw;
                raw.header.kind = static_cast<uint16_t>(obr::ZbinKind::Object);
                std::vector<uint8_t> code(16, 0);
-               code[0] = 54;
+               code[0] = 56;
                raw.sections.push_back(obr::makeZbinSection(1, std::move(code)));
                const std::vector<uint8_t> rawBytes = obr::encodeZbin(raw);
                obr::ZbinLinkInput input;

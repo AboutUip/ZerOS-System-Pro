@@ -56,8 +56,8 @@ namespace sema {
   bool Checker::builtinTypeWord(const std::string& name) {
     return name == "byte" || name == "short" || name == "int" || name == "long"
       || name == "ushort" || name == "uint" || name == "ulong" || name == "usize" || name == "isize"
-      || name == "float" || name == "double" || name == "boolean" || name == "char"
-      || name == "string" || name == "void";
+      || name == "float" || name == "double" || name == "float32" || name == "long double"
+      || name == "boolean" || name == "char" || name == "string" || name == "void";
   }
 
   [[noreturn]] void Checker::scopeFail(const std::string& message) const {

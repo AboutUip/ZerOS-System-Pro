@@ -310,7 +310,8 @@ namespace sema {
     /* 结构体返回值：隐藏目的槽（调用方把目的地址作为第一字参数传进来）。
        M-B：span 是两字值类型，按同一结构体返回通道（retSlot 隐藏目的槽）。 */
     if (function.ret == TypeKind::Struct || function.ret == TypeKind::Union ||
-        function.ret == TypeKind::Span || function.ret == TypeKind::Closure) {
+        function.ret == TypeKind::Span || function.ret == TypeKind::Closure ||
+        function.ret == TypeKind::LongDouble) {
       function.retSlot = words_;
       words_ += 1;
     }

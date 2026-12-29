@@ -33,9 +33,9 @@ assert.match(check.stdout, /\[operation-inventory\] archive ok/);
 
 const s = inventory.summary;
 assert.equal(s.oldProtocols, 21);
-assert.equal(s.newOperations, 246);
+assert.equal(s.newOperations, 248);
 assert.deepEqual(s.newOperationCategories, {
-  "cpu-instruction": 54,
+  "cpu-instruction": 56,
   "device-operation": 108,
   "draw-compute": 10,
   status: 18,
@@ -167,4 +167,4 @@ try {
   fs.writeFileSync(path.join(repo, mdRel), originalMarkdown, "utf8");
 }
 
-console.log(`operation-inventory: 21 withdrawn protocols / 246 new operations / 92 legacy syscalls / 50 legacy services / ${String(s.legacyServiceCallSites)} cancelled call sites / 12 boot-fault paths / ${String(s.activeLibrariesAndDrivers)} library-driver files / 62 legacy copies / 198 commands (${String(s.commandOptions)} options); build targets 236 guarded; 10 negative mutations rejected`);
+console.log(`operation-inventory: 21 withdrawn protocols / 248 new operations / 92 legacy syscalls / 50 legacy services / ${String(s.legacyServiceCallSites)} cancelled call sites / 12 boot-fault paths / ${String(s.activeLibrariesAndDrivers)} library-driver files / 62 legacy copies / 198 commands (${String(s.commandOptions)} options); build targets 236 guarded; 10 negative mutations rejected`);

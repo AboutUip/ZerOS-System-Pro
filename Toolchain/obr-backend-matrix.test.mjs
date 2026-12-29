@@ -657,6 +657,88 @@ deRfun main(): int {
   return 0;
 }
 `,
+  zcp3FloatTypes: `#VERSION 2
+using F = float32;
+using LD = long double;
+const F CF = 0.1F32;
+const LD CL = 0.1LD;
+struct S { F f; LD d; }
+@Packed struct P { F f; LD d; F g; }
+union U { F f; LD d; }
+interface HasLD { deRfun get(): LD; }
+class BoxLD implements HasLD {
+  F tag;
+  deRfun BoxLD(F t): void { tag = t; }
+  deRfun get(): LD { return 2.5LD; }
+}
+deRfun twice(F x): F { return x + x; }
+deRfun half(LD x): LD { return x / 2.0LD; }
+deRfun main(): int {
+  if (sizeof(F) != 32L || alignof(F) != 32L) return 1;
+  if (sizeof(LD) != 128L || alignof(LD) != 64L) return 2;
+  if (sizeof(S) != 192L || offsetof(S, d) != 64L) return 3;
+  if (sizeof(P) != 192L || alignof(P) != 8L) return 4;
+  if (offsetof(P, d) != 32L || offsetof(P, g) != 160L) return 5;
+  if (sizeof(U) != 128L) return 6;
+  if (CF != 0.1F32 || CL != 0.1LD) return 7;
+  if (0.1LD + 0.2LD == 0.3LD) return 8;
+  F f = 1.5F32;
+  LD d = 1.5LD;
+  f = f + 2.0F32;
+  if (f != 3.5F32) return 9;
+  d += 1.0LD;
+  if (d != 2.5LD) return 10;
+  if (twice(f) != 7.0F32 || half(d) != 1.25LD) return 11;
+  S s;
+  s.f = f;
+  s.d = d;
+  if (s.f != 3.5F32 || s.d != 2.5LD) return 12;
+  P p;
+  p.f = 1.0F32;
+  p.d = 2.0LD;
+  p.g = 3.0F32;
+  if (p.f != 1.0F32 || p.d != 2.0LD || p.g != 3.0F32) return 13;
+  U u;
+  u.f = 1.5F32;
+  if (u.f != 1.5F32) return 14;
+  u.d = 4.5LD;
+  if (u.d != 4.5LD) return 15;
+  array[F] af = new array[F](2);
+  af[0] = 1.5F32;
+  af[1] = 2.5F32;
+  if (af[0] + af[1] != 4.0F32) return 16;
+  list[LD] ll = new list[LD]();
+  ll.push(1.5LD);
+  ll.push(2.5LD);
+  if (ll.pop() != 2.5LD) return 17;
+  long backing = 0L;
+  span[F] sf = span[F]((long)&backing, 2L);
+  sf[0] = 1.5F32;
+  sf[1] = 2.5F32;
+  if (sf[0] + sf[1] != 4.0F32) return 18;
+  F* pf = &f;
+  LD* pd = &d;
+  if ((long)(pf + 1) - (long)pf != 4L) return 19;
+  if ((long)(pd + 1) - (long)pd != 16L) return 20;
+  f = (float32)(1.0D / 3.0D);
+  if (f != 0.33333334F32) return 21;
+  if ((long)(-3.9F32) != -3L || (ulong)3.9LD != 3UL) return 22;
+  HasLD box = new BoxLD(1.0F32);
+  if (box.get() != 2.5LD) return 23;
+  var[fn(LD):LD] fp = &half;
+  if (fp(5.0LD) != 2.5LD) return 24;
+  F addend = 1.5F32;
+  closure(F):F cap = lambda(F x): F { return x + addend; };
+  if (cap(1.5F32) != 3.0F32) return 25;
+  set[F] values = new set[F]();
+  values.add(1.5F32);
+  if (!values.has(1.5F32)) return 26;
+  map[F, LD] table = new map[F, LD]();
+  table[1.5F32] = 2.5LD;
+  if (table[1.5F32] != 2.5LD) return 27;
+  return 0;
+}
+`,
   legacyZapLine: `#VERSION 2
 deRfun main(): int {
   __zap__ {
@@ -915,6 +997,13 @@ try {
       /\.obr:\d+: main: 指针算术\/下标只在 ZCP3\/ZBIN 后端支持/,
     );
   });
+  row("zcp3-only", "float32_long_double", () => {
+    assertZcp3Only(
+      "zcp3_float32_long_double",
+      sources.zcp3FloatTypes,
+      /float32.*只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/,
+    );
+  });
   row("zcp3-only", "zcp3_only_flags", () => {
     const sourcePath = writeUtf8("zcp3_only_flags.obr", simpleSource);
     const gp = compile(sourcePath, "zcp3", "zcp3_flag_guest_panic", ["--guest-panic"]);
@@ -1075,7 +1164,7 @@ try {
   };
   assert.deepEqual(
     counts,
-    { both: 25, "zcp3-only": 12, "legacy-intentional": 7 },
+    { both: 25, "zcp3-only": 13, "legacy-intentional": 7 },
     `matrix row count changed: ${JSON.stringify(counts)}`,
   );
   assert.equal(new Set(rows.map((item) => item.name)).size, rows.length, "matrix row names are unique");

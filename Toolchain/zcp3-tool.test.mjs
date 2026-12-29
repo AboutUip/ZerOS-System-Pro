@@ -2,7 +2,7 @@
  * C1 ZCP3 tooling bridge regression.
  *
  * Exercises the product `zcp3-tool` built with ObrCompiler: registry wiring,
- * all-54 opcode assembly/disassembly round-trip, step/next-PC semantics,
+ * all-56 opcode assembly/disassembly round-trip, step/next-PC semantics,
  * source-site debug mapping and located errors (file/line/instruction/PC/field).
  * This is the new ZCP3 codec surface; the Obr compiler backend remains legacy
  * ZAP/ZNB1 (memory::* intrinsics are covered by the block-lowering corpus).
@@ -53,7 +53,7 @@ function sampleLine(info) {
 try {
   /* 1. Registry JSON matches InstructionRegistry.md rows and names. */
   const registry = JSON.parse(must(["registry", "--json"]));
-  assert.equal(registry.length, 54);
+  assert.equal(registry.length, 56);
   assert.ok(registry.every((item, index) => item.opcode === index));
   const registryMd = fs.readFileSync(
     path.join(repo, "Documents/Protocol/PhysicalHardware/Cpu/InstructionRegistry.md"), "utf8");
@@ -64,28 +64,28 @@ try {
     assert.ok(match, `cannot parse registry row: ${line}`);
     rows.push({ code: Number(match[2]), name: match[3], contract: match[4] });
   }
-  assert.equal(rows.length, 54);
-  for (let index = 0; index < 54; index += 1) {
+  assert.equal(rows.length, 56);
+  for (let index = 0; index < 56; index += 1) {
     assert.equal(registry[index].opcode, rows[index].code);
     assert.equal(registry[index].name, rows[index].name);
     assert.equal(registry[index].contract, rows[index].contract);
   }
-  for (const expected of ["move", "repeat", "movev", "compare", "locate", "scanv", "transcode", "spread", "span", "scan", "vector", "sum16"]) {
+  for (const expected of ["move", "repeat", "movev", "compare", "locate", "scanv", "transcode", "spread", "span", "scan", "vector", "sum16", "f32op", "f128op"]) {
     assert.ok(registry.some((item) => item.name === expected), `registry missing ${expected}`);
   }
 
-  /* 2. All 54 instructions assemble, disassemble and byte-round-trip. */
+  /* 2. All 56 instructions assemble, disassemble and byte-round-trip. */
   const sampleLines = registry.map(sampleLine);
   const asmPath = path.join(work, "all.zcp3");
   const binPath = path.join(work, "all.bin");
-  fs.writeFileSync(asmPath, `; all 54 registered opcodes\n${sampleLines.join("\n")}\n`, "utf8");
+  fs.writeFileSync(asmPath, `; all 56 registered opcodes\n${sampleLines.join("\n")}\n`, "utf8");
   const assembleOutput = must(["asm", asmPath, "--base-pc", "0x1000", "-o", binPath]);
-  assert.equal(assembleOutput.trim().split(/\r?\n/).length, 54);
+  assert.equal(assembleOutput.trim().split(/\r?\n/).length, 56);
   const binary = fs.readFileSync(binPath);
-  assert.equal(binary.length, 54 * 16);
+  assert.equal(binary.length, 56 * 16);
   const disassembled = JSON.parse(must(["disasm", binPath, "--base-pc", "0x1000", "--json"]));
-  assert.equal(disassembled.length, 54);
-  for (let index = 0; index < 54; index += 1) {
+  assert.equal(disassembled.length, 56);
+  for (let index = 0; index < 56; index += 1) {
     assert.equal(disassembled[index].instruction, index);
     assert.equal(disassembled[index].pc, 0x1000 + index * 16);
     assert.ok(disassembled[index].text.startsWith(registry[index].name), disassembled[index].text);
@@ -98,7 +98,7 @@ try {
 
   /* 3. Sites sidecar maps instruction index to source line/file/function. */
   const sitesPath = path.join(work, "all.sites.tsv");
-  const siteLines = Array.from({ length: 54 }, (_, index) => `${String(100 + index)}\tall.obr\tfn${String(index)}`);
+  const siteLines = Array.from({ length: 56 }, (_, index) => `${String(100 + index)}\tall.obr\tfn${String(index)}`);
   fs.writeFileSync(sitesPath, `${siteLines.join("\n")}\n`, "utf8");
   const annotated = JSON.parse(must(["disasm", binPath, "--base-pc", "0x1000", "--sites", sitesPath, "--json"]));
   assert.equal(annotated[34].file, "all.obr");
@@ -113,7 +113,7 @@ try {
   assert.match(missingLine.stderr, /no instruction for source line 999/);
 
   /* 4. Step every opcode plus explicit branch/link semantics. */
-  for (let index = 0; index < 54; index += 1) {
+  for (let index = 0; index < 56; index += 1) {
     const stepped = JSON.parse(must([
       "step", binPath, "--base-pc", "0x1000", "--pc", `0x${(0x1000 + index * 16).toString(16)}`,
       "--sites", sitesPath, "--json"
@@ -171,7 +171,7 @@ try {
   assert.match(badStep.stderr, /instruction #34 \(line 134\)/);
   assert.match(badStep.stderr, /field=reserved/);
 
-  console.log("zcp3-tool: registry 54 rows, all 54 asm/disasm/step round-trips, sites map and located errors ok");
+  console.log("zcp3-tool: registry 56 rows, all 56 asm/disasm/step round-trips, sites map and located errors ok");
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }

@@ -87,6 +87,24 @@ inline constexpr uint16_t kScan = 50;
 inline constexpr uint16_t kVector = 51;
 inline constexpr uint16_t kTrapset = 52;
 inline constexpr uint16_t kSum16 = 53;
+inline constexpr uint16_t kF32Op = 54;
+inline constexpr uint16_t kF128Op = 55;
+/* f32op / f128op I sub-operations */
+inline constexpr uint64_t kFloatAdd = 0;
+inline constexpr uint64_t kFloatSub = 1;
+inline constexpr uint64_t kFloatMul = 2;
+inline constexpr uint64_t kFloatDiv = 3;
+inline constexpr uint64_t kFloatEq = 4;
+inline constexpr uint64_t kFloatLt = 5;
+inline constexpr uint64_t kFloatLe = 6;
+inline constexpr uint64_t kFloatFromI64 = 7;
+inline constexpr uint64_t kFloatFromU64 = 8;
+inline constexpr uint64_t kFloatToI64 = 9;
+inline constexpr uint64_t kFloatToU64 = 10;
+inline constexpr uint64_t kFloatFromF64 = 11;
+inline constexpr uint64_t kFloatToF64 = 12;
+inline constexpr uint64_t kFloatFromF32 = 13;
+inline constexpr uint64_t kFloatToF32 = 14;
 }  // namespace op
 
 /* Dedicated zero register: every emitted function initializes r32 to 0 and
@@ -186,6 +204,7 @@ class Generator {
   bool memHeapPrepared_ = false;
   std::size_t memFreeHeadSymbol_ = 0;
   std::map<std::string, std::size_t> roLiteralSymbols_;
+  std::map<std::pair<uint64_t, uint64_t>, std::size_t> longDoubleConstants_;
   std::vector<std::size_t> unitStringSymbols_;
   std::map<int, StaticSlot> staticSlots_;
   std::map<int, std::size_t> structConstSymbols_;
@@ -299,6 +318,21 @@ class Generator {
   bool supportedType(TypeKind type) const;
   int aggregateTypeBytes(TypeKind type, const std::string& typeName) const;
   bool floatingType(TypeKind type) const;
+  bool longDoubleType(TypeKind type) const;
+  std::size_t ensureLongDoubleConstant(uint64_t lo, uint64_t hi);
+  void emitF32Op(uint64_t subop, uint8_t d, uint8_t a, uint8_t b = 0);
+  void emitF128Op(uint64_t subop, uint8_t dPair, uint8_t aPair, uint8_t bPair = 0);
+  void emitLoadF128(uint8_t pair, uint8_t addrReg, int64_t offset = 0);
+  void emitStoreF128(uint8_t addrReg, uint8_t pair, int64_t offset = 0);
+  void emitConstF128(uint8_t pair, uint64_t lo, uint64_t hi);
+  void storeLongDoubleTempFromR0(std::size_t block);
+  void emitFloat32Truth();
+  void emitLongDoubleTruthFromR0();
+  void emitScalarToLongDoubleTemp(TypeKind from);
+  void emitLongDoubleToScalar(TypeKind to);
+  void compileLongDoubleSource(const Expr& expr);
+  void emitLongDoubleBinary(Tok op, const Expr& left, const Expr& right);
+  void emitLongDoubleCompare(Tok op, const Expr& left, const Expr& right);
   int valueWords(TypeKind type, const std::string& typeName) const;
   int elementBytes(TypeKind type, const std::string& typeName) const;
   int arrayStride(const std::string& typeName, bool& aggregate) const;

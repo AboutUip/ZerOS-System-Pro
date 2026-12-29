@@ -8,7 +8,7 @@
 |---|---|---|---|---|---|---|---|---|
 | `ZMP2` | ZerOS Memory Protocol | `ZMP` | 内存协议 | normative | 64 位字节寻址、稀疏映射与可见性 | `e801809aed9b694d00ebe29a902f829b0dd45da7c9fca849fee56965142ccc80` | P1 | [ZMP2.md](./PhysicalHardware/Memory/ZMP2.md) |
 | `ZVHP2` | ZerOS Virtual Hardware Pluggable Protocol | `ZVHP` | 可插拔虚拟硬件协议 | normative | 整机拓扑、能力发现与引导交接 | `4538048eb41fc5caa6c08d1137a2bae2c834c1494e10312857d07e53249a1f53` | P1 | [ZVHP2.md](./PhysicalHardware/PluggableVirtualHardware/ZVHP2.md) |
-| `ZCP3` | ZerOS CPU Protocol | `ZCP` | CPU 协议 | normative | ZAP 统一指令、上下文与异步执行 | `63a78d5aefa8dffb176cc208227aab33b9bc1102afae59deca120d9a7d7c4a88` | P1 | [ZCP3.md](./PhysicalHardware/Cpu/ZCP3.md) |
+| `ZCP3` | ZerOS CPU Protocol | `ZCP` | CPU 协议 | normative | ZAP 统一指令、上下文与异步执行 | `471a40bc7601b617786a83cca3cea7bb97d18184aeb8e9fc023c41a0cf7c3a17` | P1 | [ZCP3.md](./PhysicalHardware/Cpu/ZCP3.md) |
 | `ZGP2` | ZerOS GPU Protocol | `ZGP` | 显卡协议 | normative | 驻留图形资源、批绘制、计算与时间线 | `f4bffc36ba7501f4aa16d659e1fc6c5899b7f4d457ce860cb59dcd7139f2e985` | P1 | [ZGP2.md](./PhysicalHardware/Gpu/ZGP2.md) |
 | `ZDP2` | ZerOS Display Protocol | `ZDP` | 显示器协议 | normative | 多输出、损伤区域与呈现反馈 | `0313857007b9dabf3cf7f02258afa82642c5130a122b616528aa8f0c95d0ffa7` | P1 | [ZDP2.md](./PhysicalHardware/Display/ZDP2.md) |
 | `ZKP2` | ZerOS Keyboard Protocol | `ZKP` | 键盘协议 | normative | 键盘、组合输入与失步恢复 | `152d34d6fcdf3bde5b96fd209a7facd9f372651194df9a7b086f12cf3f79647c` | P1 | [ZKP2.md](./PhysicalHardware/Keyboard/ZKP2.md) |

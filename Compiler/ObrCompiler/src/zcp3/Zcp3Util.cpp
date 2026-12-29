@@ -104,6 +104,23 @@ std::size_t Generator::ensureUnitString(int index) {
   return cached;
 }
 
+std::size_t Generator::ensureLongDoubleConstant(uint64_t lo, uint64_t hi) {
+  const std::pair<uint64_t, uint64_t> key{lo, hi};
+  const auto found = longDoubleConstants_.find(key);
+  if (found != longDoubleConstants_.end()) return found->second;
+  std::vector<uint8_t> bytes;
+  bytes.reserve(16);
+  appendLe64(bytes, lo);
+  appendLe64(bytes, hi);
+  const uint64_t offset = ro_.size();
+  ro_.insert(ro_.end(), bytes.begin(), bytes.end());
+  const std::string name = ".ro.ld." + std::to_string(longDoubleConstants_.size());
+  const std::size_t symbol = addSymbol(name, ZbinSymbolBinding::Local, ZbinSectionType::Ro,
+                                       offset, static_cast<uint64_t>(bytes.size()));
+  longDoubleConstants_.emplace(key, symbol);
+  return symbol;
+}
+
 std::size_t Generator::ensureStaticSlot(int slot) {
   if (slot >= 0) failAt("non-static slot requested as static data");
   const auto found = staticSlots_.find(slot);
@@ -182,10 +199,10 @@ std::size_t Generator::ensureScanvScratch() {
 }
 
 void Generator::writeConstAggregateWord(uint64_t offset, const Expr& value) {
-  if (offset + 8u > data_.size()) data_.resize(static_cast<std::size_t>(offset + 8u), 0);
-  auto storeLe64 = [&](uint64_t number) {
+  if (offset + 16u > data_.size()) data_.resize(static_cast<std::size_t>(offset + 16u), 0);
+  auto storeLe64 = [&](uint64_t at, uint64_t number) {
     for (int index = 0; index < 8; index += 1) {
-      data_[static_cast<std::size_t>(offset) + static_cast<std::size_t>(index)] =
+      data_[static_cast<std::size_t>(at) + static_cast<std::size_t>(index)] =
           static_cast<uint8_t>((number >> (index * 8)) & 0xffu);
     }
   };
@@ -193,14 +210,21 @@ void Generator::writeConstAggregateWord(uint64_t offset, const Expr& value) {
     case Expr::Kind::LitInt:
     case Expr::Kind::LitBool:
     case Expr::Kind::LitChar:
-      storeLe64(static_cast<uint64_t>(value.integer));
+      storeLe64(offset, static_cast<uint64_t>(value.integer));
       return;
     case Expr::Kind::LitFloat:
-      storeLe64(std::bit_cast<uint64_t>(value.number));
+      if (value.type == TypeKind::Float32) {
+        storeLe64(offset, static_cast<uint64_t>(value.float32Bits));
+      } else if (value.type == TypeKind::LongDouble) {
+        storeLe64(offset, value.float128Lo);
+        storeLe64(offset + 8u, value.float128Hi);
+      } else {
+        storeLe64(offset, std::bit_cast<uint64_t>(value.number));
+      }
       return;
     case Expr::Kind::LitNull:
     case Expr::Kind::LitUndefined:
-      storeLe64(0);
+      storeLe64(offset, 0);
       return;
     case Expr::Kind::LitStringStatic:
     case Expr::Kind::LitString: {
@@ -472,6 +496,53 @@ std::size_t Generator::emitRegOp(uint16_t opcode, uint8_t d, uint8_t a, uint8_t 
   return addInst(inst);
 }
 
+void Generator::emitF32Op(uint64_t subop, uint8_t d, uint8_t a, uint8_t b) {
+  Zcp3Instruction inst{};
+  inst.opcode = op::kF32Op;
+  inst.D = d;
+  inst.A = a;
+  inst.B = b;
+  inst.I = subop;
+  addInst(inst);
+}
+
+void Generator::emitF128Op(uint64_t subop, uint8_t dPair, uint8_t aPair, uint8_t bPair) {
+  if (dPair > 62 || aPair > 62 || bPair > 62) failAt("f128 register pair base exceeds r62");
+  Zcp3Instruction inst{};
+  inst.opcode = op::kF128Op;
+  inst.D = dPair;
+  inst.A = aPair;
+  inst.B = bPair;
+  inst.I = subop;
+  addInst(inst);
+}
+
+void Generator::emitLoadF128(uint8_t pair, uint8_t addrReg, int64_t offset) {
+  if (pair > 62) failAt("f128 register pair base exceeds r62");
+  emitLoad(pair, addrReg, 8, offset);
+  emitLoad(static_cast<uint8_t>(pair + 1), addrReg, 8, offset + 8);
+}
+
+void Generator::emitStoreF128(uint8_t addrReg, uint8_t pair, int64_t offset) {
+  if (pair > 62) failAt("f128 register pair base exceeds r62");
+  emitStore(addrReg, pair, 8, offset);
+  emitStore(addrReg, static_cast<uint8_t>(pair + 1), 8, offset + 8);
+}
+
+void Generator::emitConstF128(uint8_t pair, uint64_t lo, uint64_t hi) {
+  if (pair > 62) failAt("f128 register pair base exceeds r62");
+  emitConst(pair, lo);
+  emitConst(static_cast<uint8_t>(pair + 1), hi);
+}
+
+void Generator::storeLongDoubleTempFromR0(std::size_t block) {
+  const uint64_t offset = tempOffset(block);
+  emitLoad(9, 0, 8, 0);
+  emitStore(63, 9, 8, static_cast<int64_t>(offset));
+  emitLoad(9, 0, 8, 8);
+  emitStore(63, 9, 8, static_cast<int64_t>(offset + 8));
+}
+
 std::size_t Generator::emitBlockOp(uint16_t opcode, uint8_t d, uint8_t a, uint8_t b,
                                    uint8_t c) {
   Zcp3Instruction inst{};
@@ -587,7 +658,7 @@ bool Generator::isOutRefSlot(int slot) const {
 
 bool Generator::aggregateType(TypeKind type) const {
   return type == TypeKind::Struct || type == TypeKind::Union || type == TypeKind::Span ||
-         type == TypeKind::Closure;
+         type == TypeKind::Closure || type == TypeKind::LongDouble;
 }
 
 bool Generator::supportedValueType(TypeKind type) const {
@@ -601,6 +672,8 @@ bool Generator::supportedValueType(TypeKind type) const {
     case TypeKind::ULong:
     case TypeKind::Float:
     case TypeKind::Double:
+    case TypeKind::Float32:
+    case TypeKind::LongDouble:
     case TypeKind::Boolean:
     case TypeKind::Char:
     case TypeKind::Ptr:
@@ -620,11 +693,16 @@ bool Generator::supportedValueType(TypeKind type) const {
 }
 
 bool Generator::floatingType(TypeKind type) const {
-  return type == TypeKind::Float || type == TypeKind::Double;
+  return type == TypeKind::Float || type == TypeKind::Double || type == TypeKind::Float32;
+}
+
+bool Generator::longDoubleType(TypeKind type) const {
+  return type == TypeKind::LongDouble;
 }
 
 int Generator::elementBytes(TypeKind type, const std::string& typeName) const {
   if (type == TypeKind::Closure) return 16;
+  if (type == TypeKind::LongDouble) return 16;
   if (type == TypeKind::Struct) {
     const int bits = packedBits(typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -640,6 +718,10 @@ int Generator::elementBytes(TypeKind type, const std::string& typeName) const {
 
 int Generator::arrayStride(const std::string& typeName, bool& aggregate) const {
   if (closureTypeText(typeName)) {
+    aggregate = true;
+    return 16;
+  }
+  if (typeName == "long double") {
     aggregate = true;
     return 16;
   }
@@ -694,12 +776,13 @@ int Generator::unionBits(const std::string& name) const {
 int Generator::valueWords(TypeKind type, const std::string& typeName) const {
   if (type == TypeKind::Struct) return structWords(typeName);
   if (type == TypeKind::Union) return unionWords(typeName);
-  if (type == TypeKind::Span || type == TypeKind::Closure) return 2;
+  if (type == TypeKind::Span || type == TypeKind::Closure || type == TypeKind::LongDouble) return 2;
   return 1;
 }
 
 int Generator::aggregateTypeBytes(TypeKind type, const std::string& typeName) const {
   if (type == TypeKind::Closure) return 16;
+  if (type == TypeKind::LongDouble) return 16;
   if (type == TypeKind::Struct) {
     const int bits = packedBits(typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -716,6 +799,7 @@ int Generator::aggregateTypeBytes(TypeKind type, const std::string& typeName) co
 
 bool Generator::supportedType(TypeKind type, const std::string& typeName) const {
   if (type == TypeKind::Void) return true;
+  if (type == TypeKind::LongDouble) return true;
   if (aggregateType(type)) {
     if (type == TypeKind::Struct) return !typeName.empty() && structWords(typeName) > 0;
     if (type == TypeKind::Union) return !typeName.empty() && unionWords(typeName) > 0;
@@ -730,6 +814,7 @@ bool Generator::supportedType(TypeKind type) const {
 
 int Generator::aggregateBytes(const Expr& expr) const {
   if (expr.type == TypeKind::Closure) return 16;
+  if (expr.type == TypeKind::LongDouble) return 16;
   if (expr.type == TypeKind::Struct) {
     const int bits = packedBits(expr.typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -746,6 +831,7 @@ int Generator::aggregateBytes(const Expr& expr) const {
 
 int Generator::aggregateBytes(const Stmt& stmt) const {
   if (stmt.type == TypeKind::Closure) return 16;
+  if (stmt.type == TypeKind::LongDouble) return 16;
   if (stmt.type == TypeKind::Struct) {
     const int bits = packedBits(stmt.typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -773,7 +859,10 @@ int Generator::spanStrideBytes(TypeKind elem) const {
     case TypeKind::Int:
     case TypeKind::Char:
     case TypeKind::UInt:
+    case TypeKind::Float32:
       return 4;
+    case TypeKind::LongDouble:
+      return 16;
     default:
       return 8;
   }
@@ -794,6 +883,8 @@ uint8_t Generator::typeWidth(TypeKind type) const {
     case TypeKind::Int:
     case TypeKind::Char:
     case TypeKind::UInt:
+      return 4;
+    case TypeKind::Float32:
       return 4;
     case TypeKind::Long:
     case TypeKind::ULong:
@@ -826,8 +917,25 @@ void Generator::emitFloatTruth() {
   emitRegOp(op::kUlt, 0, kZeroReg, 0);
 }
 
+void Generator::emitFloat32Truth() {
+  emitConst(9, 0x7fffffffu);
+  emitRegOp(op::kAnd, 0, 0, 9);
+  emitRegOp(op::kUlt, 0, kZeroReg, 0);
+}
+
+void Generator::emitLongDoubleTruthFromR0() {
+  emitLoad(9, 0, 8, 0);
+  emitLoad(10, 0, 8, 8);
+  emitConst(11, 0x7fffffffffffffffULL);
+  emitRegOp(op::kAnd, 10, 10, 11);
+  emitRegOp(op::kOr, 0, 9, 10);
+  emitRegOp(op::kUlt, 0, kZeroReg, 0);
+}
+
 void Generator::emitConditionValue(TypeKind type) {
-  if (floatingType(type)) emitFloatTruth();
+  if (type == TypeKind::LongDouble) emitLongDoubleTruthFromR0();
+  else if (type == TypeKind::Float32) emitFloat32Truth();
+  else if (floatingType(type)) emitFloatTruth();
 }
 
 void Generator::emitInvertTruth() {
@@ -869,16 +977,106 @@ void Generator::normalizeType(TypeKind type) {
       emitRegOp(op::kShl, 0, 0, 9);
       emitRegOp(op::kShr, 0, 0, 9);
       return;
+    case TypeKind::Float32:
+      emitConst(9, 0xffffffffULL);
+      emitRegOp(op::kAnd, 0, 0, 9);
+      return;
     default:
       return;
   }
 }
 
+void Generator::emitScalarToLongDoubleTemp(TypeKind from) {
+  // Input scalar in r0. Convert to binary128 pair and leave a block address in r0.
+  const std::size_t temp = reserveTempBlock(2);
+  uint64_t subop = op::kFloatFromI64;
+  if (from == TypeKind::Float32) subop = op::kFloatFromF32;
+  else if (from == TypeKind::Float || from == TypeKind::Double) subop = op::kFloatFromF64;
+  else if (from == TypeKind::ULong || isUnsigned(from)) subop = op::kFloatFromU64;
+  else if (from == TypeKind::Byte || from == TypeKind::Short || from == TypeKind::Int
+    || from == TypeKind::Long || from == TypeKind::Char || from == TypeKind::Boolean) {
+    subop = op::kFloatFromI64;
+  } else {
+    failAt("cannot convert this scalar to long double");
+  }
+  emitF128Op(subop, 24, 0, 0);
+  const uint64_t offset = tempOffset(temp);
+  emitStore(63, 24, 8, static_cast<int64_t>(offset));
+  emitStore(63, 25, 8, static_cast<int64_t>(offset + 8));
+  emitMov(0, 63);
+  if (offset != 0) {
+    emitConst(9, offset);
+    emitRegOp(op::kAdd, 0, 0, 9);
+  }
+}
+
+void Generator::emitLongDoubleToScalar(TypeKind to) {
+  // Input binary128 block address in r0. Leave scalar result in r0.
+  if (to == TypeKind::LongDouble) return;
+  if (to == TypeKind::Boolean) {
+    emitLongDoubleTruthFromR0();
+    return;
+  }
+  emitLoadF128(20, 0, 0);
+  if (to == TypeKind::Float32) {
+    emitF128Op(op::kFloatToF32, 24, 20, 0);
+    emitMov(0, 24);
+    normalizeType(TypeKind::Float32);
+    return;
+  }
+  if (to == TypeKind::Float || to == TypeKind::Double) {
+    emitF128Op(op::kFloatToF64, 24, 20, 0);
+    emitMov(0, 24);
+    return;
+  }
+  const uint64_t subop = isUnsigned(to) ? op::kFloatToU64 : op::kFloatToI64;
+  emitF128Op(subop, 24, 20, 0);
+  emitMov(0, 24);
+  normalizeType(to);
+}
+
 void Generator::emitConvertValue(TypeKind from, TypeKind to) {
   if (to == TypeKind::Void) return;
-  const bool fromFloat = floatingType(from);
-  const bool toFloat = floatingType(to);
-  if (toFloat && !fromFloat) {
+  if (to == TypeKind::LongDouble) {
+    if (from == TypeKind::LongDouble) return;
+    emitScalarToLongDoubleTemp(from);
+    return;
+  }
+  if (from == TypeKind::LongDouble) {
+    emitLongDoubleToScalar(to);
+    return;
+  }
+  if (from == TypeKind::Float32) {
+    if (to == TypeKind::Float32) { normalizeType(to); return; }
+    if (to == TypeKind::Float || to == TypeKind::Double) {
+      emitF32Op(op::kFloatToF64, 0, 0, 0);
+      return;
+    }
+    if (to == TypeKind::Boolean) { emitFloat32Truth(); return; }
+    const uint64_t subop = isUnsigned(to) ? op::kFloatToU64 : op::kFloatToI64;
+    emitF32Op(subop, 0, 0, 0);
+    normalizeType(to);
+    return;
+  }
+  if (from == TypeKind::Float || from == TypeKind::Double) {
+    if (to == TypeKind::Float32) {
+      emitF32Op(op::kFloatFromF64, 0, 0, 0);
+      normalizeType(TypeKind::Float32);
+      return;
+    }
+    if (to == TypeKind::Float || to == TypeKind::Double) { normalizeType(to); return; }
+    if (to == TypeKind::Boolean) { emitFloatTruth(); return; }
+    emitRegOp(op::kFtoi, 0, 0, 0);
+    normalizeType(to);
+    return;
+  }
+  if (to == TypeKind::Float32) {
+    if (from == TypeKind::ULong || isUnsigned(from)) emitF32Op(op::kFloatFromU64, 0, 0, 0);
+    else emitF32Op(op::kFloatFromI64, 0, 0, 0);
+    normalizeType(TypeKind::Float32);
+    return;
+  }
+  if (to == TypeKind::Float || to == TypeKind::Double) {
     if (from == TypeKind::ULong) {
       const int fast = newLabel();
       const int done = newLabel();
@@ -899,15 +1097,6 @@ void Generator::emitConvertValue(TypeKind from, TypeKind to) {
       return;
     }
     emitRegOp(op::kItof, 0, 0, 0);
-    return;
-  }
-  if (!toFloat && fromFloat) {
-    if (to == TypeKind::Boolean) {
-      emitFloatTruth();
-      return;
-    }
-    emitRegOp(op::kFtoi, 0, 0, 0);
-    normalizeType(to);
     return;
   }
   normalizeType(to);
@@ -1973,12 +2162,16 @@ void Generator::emitHelperKeyEq() {
   emitMov(55, 4);
   const int strMode = newLabel();
   const int floatMode = newLabel();
+  const int f32Mode = newLabel();
   emitConst(9, 1);
   emitRegOp(op::kEq, 0, 55, 9);
   emitBranchIfNonZero(0, strMode);
   emitConst(9, 2);
   emitRegOp(op::kEq, 0, 55, 9);
   emitBranchIfNonZero(0, floatMode);
+  emitConst(9, 3);
+  emitRegOp(op::kEq, 0, 55, 9);
+  emitBranchIfNonZero(0, f32Mode);
   emitRegOp(op::kEq, 0, 53, 54);
   emitRetReg(39);
   bindLabel(strMode);
@@ -1993,6 +2186,9 @@ void Generator::emitHelperKeyEq() {
   emitConst(3, 0);
   const std::size_t fcmp = requestHelper("__zcp3_fcmp");
   emitSymbolCall(62, fcmp, 12);
+  emitRetReg(39);
+  bindLabel(f32Mode);
+  emitF32Op(op::kFloatEq, 0, 53, 54);
   emitRetReg(39);
 }
 

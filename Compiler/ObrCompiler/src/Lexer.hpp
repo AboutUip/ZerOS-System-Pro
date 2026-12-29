@@ -12,6 +12,8 @@ struct Token {
   std::string text;
   long long integer = 0;
   double number = 0;
+  /** Original decimal text for exact float32 / long double literal parsing. */
+  std::string literal;
   /** 源文件行号，从 1 起。0 表示还没记上。 */
   int line = 0;
 };
