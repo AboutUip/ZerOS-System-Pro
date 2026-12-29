@@ -86,6 +86,71 @@ class Checker {
   /** M-G：union 表（layoutUnions 之后 fields 全在偏移 0）。 */
   const std::vector<UnionDecl>* unions_ = nullptr;
   const std::vector<EnumDecl>* enums_ = nullptr;
+  const std::vector<ConstDecl>* constDecls_ = nullptr;
+  const std::vector<UsingDecl>* usingDecls_ = nullptr;
+  const std::vector<std::string>* declaredNamespaces_ = nullptr;
+
+  /* ===== namespace / using 作用域前端 =====
+     每个声明带 lexical namespace scope 与来源文件 key；using 绑定只属于所在
+     文件/namespace 作用域的静态名称解析，不产生符号或运行时开销。 */
+  enum class NameCategory { Type, Const, Function };
+  struct NamespaceMember {
+    std::set<std::string> types;
+    std::set<std::string> consts;
+    std::set<std::string> functions;
+  };
+  enum class UsingKind { Type, Const, Function, EnumValue, Namespace };
+  struct UsingBinding {
+    UsingKind kind = UsingKind::Namespace;
+    bool namespaceImport = false;
+    std::string target;
+    std::string shortName;
+    std::string enumType;
+    std::string scope;
+    std::string file;
+    std::string module;
+    int line = 0;
+  };
+  std::map<std::string, std::map<std::string, NamespaceMember>> scopeMembers_;
+  std::set<std::string> namespaceNames_;
+  std::set<std::string> headerTypes_;
+  std::set<std::string> headerConsts_;
+  std::set<std::string> headerFunctions_;
+  std::map<std::string, std::pair<bool, std::string>> typePrivacy_;
+  std::map<std::string, std::pair<bool, std::string>> constPrivacy_;
+  std::map<std::string, std::vector<std::pair<bool, std::string>>> functionPrivacy_;
+  std::map<std::string, std::string> typeFiles_;
+  std::map<std::string, std::string> constFiles_;
+  std::map<std::string, std::string> functionFiles_;
+  std::vector<UsingBinding> usingBindings_;
+  std::map<std::string, std::set<std::string>> templateTypeParams_;
+  std::string currentScope_;
+  std::string currentFile_;
+  int currentLine_ = 0;
+  bool prepass_ = false;
+
+  void prepareNameScopes(Unit& unit);
+  void buildScopeIndex(Unit& unit);
+  void buildUsingBindings(Unit& unit);
+  void normalizeAllScopes(Unit& unit);
+  std::vector<std::string> scopeChain(const std::string& scope) const;
+  bool namespaceExists(const std::string& name) const;
+  std::vector<std::string> lookupNameCandidates(NameCategory category, const std::string& name) const;
+  std::string normalizeTypeDesc(const std::string& desc, const std::set<std::string>& params);
+  std::string normalizeNamedTypeText(const std::string& text, const std::set<std::string>& params);
+  void normalizeTypeFields(TypeKind& kind, TypeKind& pointee, TypeKind& alt,
+                           std::string& typeName, std::string& altName,
+                           const std::set<std::string>& params);
+  void normalizeExpr(Expr& expr, const std::set<std::string>& params);
+  void normalizeStmt(Stmt& stmt, const std::set<std::string>& params);
+  void normalizeFunctionTypes(Function& fn, const std::set<std::string>& params);
+  [[noreturn]] void scopeFail(const std::string& message) const;
+  static bool builtinTypeWord(const std::string& name);
+  void setScopeContext(const std::string& scope, const std::string& file,
+                       const std::string& module, int line);
+  int pickOverloadNames(const Function& self, const std::vector<std::string>& names,
+                        const std::string& displayName, const std::vector<Expr>& args,
+                        int& widenedCount, std::vector<std::string>& ambiguousCandidates);
   std::string retName_;
   TypeKind retAlt_ = TypeKind::None;
   std::string retAltName_;

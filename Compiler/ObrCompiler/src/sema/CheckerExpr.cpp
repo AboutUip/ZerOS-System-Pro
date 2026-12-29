@@ -476,7 +476,17 @@ void Checker::checkExprCall(Expr& expr) {
       }
       const Function& self = (*functions_)[static_cast<std::size_t>(self_)];
       int widenedCount = 0;
-      int chosen = pickOverload(self, expr.text, expr.kids, widenedCount);
+      std::vector<std::string> candidateNames;
+      if (expr.integer == 0 && expr.text.find("::") == std::string::npos) {
+        candidateNames = lookupNameCandidates(NameCategory::Function, expr.text);
+        if (candidateNames.empty() || expr.text.find('<') != std::string::npos) {
+          candidateNames.assign(1, expr.text);
+        }
+      } else {
+        candidateNames.assign(1, expr.text);
+      }
+      std::vector<std::string> ambiguousCandidates;
+      int chosen = pickOverloadNames(self, candidateNames, plainName, expr.kids, widenedCount, ambiguousCandidates);
       if (chosen < 0 && !self.owner.empty() && expr.text.find("::") == std::string::npos && expr.integer != -4) {
         Expr object;
         object.kind = Expr::Kind::Name;
@@ -484,7 +494,8 @@ void Checker::checkExprCall(Expr& expr) {
         checkExpr(object);
         expr.kids.insert(expr.kids.begin(), std::move(object));
         expr.text = self.owner + "::" + expr.text;
-        chosen = pickOverload(self, expr.text, expr.kids, widenedCount);
+        candidateNames.assign(1, expr.text);
+        chosen = pickOverloadNames(self, candidateNames, plainName, expr.kids, widenedCount, ambiguousCandidates);
       }
       if (chosen < 0) {
         const std::size_t scope = expr.text.rfind("::");
@@ -495,11 +506,13 @@ void Checker::checkExprCall(Expr& expr) {
           cursor = start == nullptr ? std::string() : start->base;
           while (chosen < 0 && !cursor.empty()) {
             expr.text = cursor + "::" + shortName;
-            chosen = pickOverload(self, expr.text, expr.kids, widenedCount);
+            candidateNames.assign(1, expr.text);
+            chosen = pickOverloadNames(self, candidateNames, expr.text, expr.kids, widenedCount, ambiguousCandidates);
             if (chosen < 0 && shortName != cursor) {
               /* 构造链：基类构造按 Class::Class 命名（泛型实例的构造是 Base<int>::Base<int>）。 */
-              expr.text = cursor + "::" + cursor;
-              chosen = pickOverload(self, expr.text, expr.kids, widenedCount);
+              expr.text = cursor + "::" + shortFunctionName(cursor);
+              candidateNames.assign(1, expr.text);
+              chosen = pickOverloadNames(self, candidateNames, expr.text, expr.kids, widenedCount, ambiguousCandidates);
             }
             const ClassDecl* next = findClass(cursor);
             cursor = next == nullptr ? std::string() : next->base;
@@ -550,6 +563,7 @@ void Checker::checkExprCall(Expr& expr) {
       }
       checkMethodAccess(target);
       expr.integer = chosen;
+      expr.text = target.name;
       expr.type = (*functions_)[static_cast<std::size_t>(chosen)].ret;
       expr.typeName = (*functions_)[static_cast<std::size_t>(chosen)].retName;
       expr.pointee = (*functions_)[static_cast<std::size_t>(chosen)].retPointee;
@@ -573,16 +587,7 @@ void Checker::checkExprName(Expr& expr) {
         expr = slot->constant;
         return;
       }
-      if (slot == nullptr) {
-        const auto found = moduleConsts_.find(expr.text);
-        if (found != moduleConsts_.end()) {
-          checkConstAccess(expr.text);
-          expr = found->second;
-          return;
-        }
-      }
-      if (slot == nullptr && takeEnum(expr)) return;
-      if (slot == nullptr) {
+      if (slot == nullptr && expr.text.find("::") == std::string::npos) {
         const Function& self = (*functions_)[static_cast<std::size_t>(self_)];
         if (!self.owner.empty()) {
           const ClassDecl* decl = findClass(self.owner);
@@ -607,8 +612,39 @@ void Checker::checkExprName(Expr& expr) {
             }
           }
         }
-        fail("没有变量 " + expr.text);
       }
+      if (slot == nullptr) {
+        std::string resolved = expr.text;
+        if (expr.text.find("::") == std::string::npos) {
+          const std::vector<std::string> candidates = lookupNameCandidates(NameCategory::Const, expr.text);
+          if (candidates.size() > 1) {
+            std::string list;
+            for (const std::string& item : candidates) {
+              if (!list.empty()) list += "、";
+              list += item;
+            }
+            fail("名字 " + expr.text + " 有歧义：候选 " + list);
+          }
+          if (candidates.size() == 1) resolved = candidates[0];
+        }
+        const auto found = moduleConsts_.find(resolved);
+        if (found != moduleConsts_.end()) {
+          checkConstAccess(resolved);
+          expr = found->second;
+          return;
+        }
+        if (resolved.find("::") != std::string::npos) {
+          Expr qualified;
+          qualified.kind = Expr::Kind::Name;
+          qualified.text = resolved;
+          if (takeEnum(qualified)) {
+            expr = std::move(qualified);
+            return;
+          }
+        }
+      }
+      if (slot == nullptr && takeEnum(expr)) return;
+      if (slot == nullptr) fail("没有变量 " + expr.text);
       expr.type = slot->type;
       expr.pointee = slot->pointee;
       expr.volatilePointee = slot->volatilePointee;
@@ -634,12 +670,24 @@ void Checker::checkExprNew(Expr& expr) {
         }
         return;
       }
+      if (expr.text.find("::") == std::string::npos) {
+        const std::vector<std::string> candidates = lookupNameCandidates(NameCategory::Type, expr.text);
+        if (candidates.size() > 1) {
+          std::string list;
+          for (const std::string& item : candidates) {
+            if (!list.empty()) list += "、";
+            list += item;
+          }
+          fail("类名 " + expr.text + " 有歧义：候选 " + list);
+        }
+        if (candidates.size() == 1) expr.text = candidates[0];
+      }
       const ClassDecl* decl = findClass(expr.text);
       if (decl == nullptr) fail("没有类 " + expr.text);
       expr.type = TypeKind::Ptr;
       expr.typeName = expr.text;
       for (Expr& argument : expr.kids) checkExpr(argument);
-      const std::string ctorName = expr.text + "::" + expr.text;
+      const std::string ctorName = expr.text + "::" + shortFunctionName(expr.text);
       int exact = -1;
       int widened = -1;
       int widenedCount = 0;
@@ -671,7 +719,7 @@ void Checker::checkExprNew(Expr& expr) {
           return;
         }
         /* M-C：先给 out/ref 实参形状的专门诊断。 */
-        rejectOutArgShapes(expr.text + "::" + expr.text, expr.kids);
+        rejectOutArgShapes(ctorName, expr.kids);
         rejectEnumArgs(ctorName, expr.kids, 1);
         fail("没有匹配的构造 " + expr.text);
       }

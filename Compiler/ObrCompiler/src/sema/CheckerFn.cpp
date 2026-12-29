@@ -93,14 +93,37 @@ void Checker::checkExprFnAddress(Expr& expr) {
   }
   const std::string& name = expr.kids[0].text;
   const Function& self = (*functions_)[static_cast<std::size_t>(self_)];
-  int found = -1;
+  std::vector<std::string> candidates;
+  if (name.find("::") == std::string::npos) {
+    candidates = lookupNameCandidates(NameCategory::Function, name);
+    if (candidates.empty()) candidates.assign(1, name);
+  } else {
+    candidates.assign(1, name);
+  }
+  const std::set<std::string> wanted(candidates.begin(), candidates.end());
+  std::vector<int> matches;
   for (const int index : self.visible) {
     const Function& function = (*functions_)[static_cast<std::size_t>(index)];
-    if (function.name != name) continue;
-    /* 同名重载取地址要消歧，这一版不做函数指针强转——直接拒绝。 */
-    if (found >= 0) fail("取函数地址时不能有多个同名重载 " + name);
-    found = index;
+    if (wanted.count(function.name) == 0) continue;
+    matches.push_back(index);
   }
+  if (matches.size() > 1) {
+    std::set<std::string> targetNames;
+    for (const int index : matches) {
+      targetNames.insert((*functions_)[static_cast<std::size_t>(index)].name);
+    }
+    if (targetNames.size() > 1) {
+      std::string list;
+      for (const std::string& item : targetNames) {
+        if (!list.empty()) list += "、";
+        list += item;
+      }
+      fail("取函数地址 " + name + " 有歧义：候选 " + list);
+    }
+    /* 同名重载取地址要消歧，这一版不做函数指针强转——直接拒绝。 */
+    fail("取函数地址时不能有多个同名重载 " + name);
+  }
+  const int found = matches.empty() ? -1 : matches[0];
   if (found < 0) fail("& 只能取变量或函数的地址（不支持闭包/绑定方法）");
   Function& target = (*functions_)[static_cast<std::size_t>(found)];
   if (target.imported) fail("不能取导入函数的地址：函数指针不能跨映像传递 " + name);

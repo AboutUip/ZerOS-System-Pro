@@ -13,6 +13,8 @@ namespace parse {
 
   Stmt Parser::parseStmt() {
     const int opened = peek().line;
+    if (check(Tok::Using)) fail("using 只能写在文件顶层或 namespace 顶层");
+    if (check(Tok::Namespace)) fail("namespace 只能写在文件顶层或 namespace 顶层");
     if (eat(Tok::Semi)) return finishStmt(Stmt{}, opened);
     if (eat(Tok::LBrace)) {
       Stmt stmt;

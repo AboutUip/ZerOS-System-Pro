@@ -464,6 +464,55 @@ namespace sema {
     return -1;
   }
 
+  int Checker::pickOverloadNames(const Function& self, const std::vector<std::string>& names,
+                                 const std::string& displayName, const std::vector<Expr>& args,
+                                 int& widenedCount, std::vector<std::string>& ambiguousCandidates) {
+    ambiguousCandidates.clear();
+    const std::set<std::string> wanted(names.begin(), names.end());
+    int widened = -1;
+    int widenedIndex = -1;
+    std::vector<int> exact;
+    for (const int index : self.visible) {
+      const Function& function = (*functions_)[static_cast<std::size_t>(index)];
+      if (wanted.count(function.name) == 0 || function.params.size() != args.size()) continue;
+      bool same = true;
+      bool fit = true;
+      for (std::size_t param = 0; param < function.params.size(); param += 1) {
+        const Param& want = function.params[param];
+        if (!identicalArg(args[param], want)) same = false;
+        if (!fits(args[param], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee)) fit = false;
+      }
+      if (same) {
+        exact.push_back(index);
+      } else if (fit) {
+        widened = index;
+        widenedIndex = index;
+        widenedCount += 1;
+      }
+    }
+    if (!exact.empty()) {
+      if (exact.size() > 1) {
+        std::set<std::string> targetNames;
+        for (const int index : exact) {
+          targetNames.insert((*functions_)[static_cast<std::size_t>(index)].name);
+        }
+        if (targetNames.size() > 1) {
+          ambiguousCandidates.assign(targetNames.begin(), targetNames.end());
+          std::string list;
+          for (const std::string& item : ambiguousCandidates) {
+            if (!list.empty()) list += "、";
+            list += item;
+          }
+          fail("调用 " + displayName + " 有歧义：候选 " + list);
+        }
+        fail("调用 " + displayName + " 有多个完全匹配");
+      }
+      return exact[0];
+    }
+    if (widenedIndex >= 0 && widenedCount == 1) return widened;
+    return -1;
+  }
+
   void Checker::layoutEnums(std::vector<EnumDecl>& enums) {
     for (const EnumDecl& decl : enums) {
       if (decl.underlying != TypeKind::Int && decl.underlying != TypeKind::Long) fail("枚举底层类型只能是 int 或 long");
@@ -605,8 +654,20 @@ namespace sema {
   bool Checker::takeEnum(Expr& expr) {
     const std::size_t scope = expr.text.rfind("::");
     if (scope == std::string::npos) return false;
-    const std::string typeName = expr.text.substr(0, scope);
+    std::string typeName = expr.text.substr(0, scope);
     const std::string valueName = expr.text.substr(scope + 2);
+    if (typeName.find("::") == std::string::npos) {
+      const std::vector<std::string> candidates = lookupNameCandidates(NameCategory::Type, typeName);
+      if (candidates.size() > 1) {
+        std::string list;
+        for (const std::string& item : candidates) {
+          if (!list.empty()) list += "、";
+          list += item;
+        }
+        fail("枚举类型名 " + typeName + " 有歧义：候选 " + list);
+      }
+      if (candidates.size() == 1) typeName = candidates[0];
+    }
     const EnumDecl* decl = findEnum(typeName);
     if (decl == nullptr) return false;
     checkTypeAccess(typeName);

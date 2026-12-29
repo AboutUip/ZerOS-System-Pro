@@ -188,6 +188,24 @@ void markSeparateExports(Unit& unit, const std::vector<SourceFile>& sources,
 
 Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& headers, bool linkMode) {
   Unit unit;
+  for (const HeaderFile& header : headers) {
+    for (const UsingDecl& original : header.usings) {
+      UsingDecl decl = original;
+      if (decl.file.empty()) decl.file = header.path;
+      if (decl.module.empty()) decl.module = header.name;
+      unit.usings.push_back(std::move(decl));
+    }
+    for (const std::string& space : header.namespaces) unit.namespaces.push_back(space);
+  }
+  for (const SourceFile& source : sources) {
+    for (const UsingDecl& original : source.usings) {
+      UsingDecl decl = original;
+      decl.file = source.path;
+      decl.module = source.moduleName;
+      unit.usings.push_back(std::move(decl));
+    }
+    for (const std::string& space : source.namespaces) unit.namespaces.push_back(space);
+  }
   bool sawVersion1 = false;
   bool sawVersion2 = false;
   for (const SourceFile& source : sources) {
@@ -208,6 +226,7 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
       ConstDecl decl = original;
       decl.module = header.name;
       decl.fromHeader = true;
+      if (decl.file.empty()) decl.file = header.path;
       addConstant(decl);
     }
   }
@@ -215,54 +234,84 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
     for (const InterfaceDecl& original : source.interfaces) {
       InterfaceDecl decl = original;
       decl.module = source.moduleName;
+      decl.file = source.path;
+      decl.fromHeader = false;
+      for (Function& method : decl.methods) {
+        method.module = decl.module;
+        method.file = decl.file;
+        method.fromHeader = false;
+        if (method.scope.empty()) method.scope = decl.scope;
+      }
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
       unit.interfaces.push_back(std::move(decl));
     }
     for (const InterfaceDecl& original : source.interfaceTemplates) {
       InterfaceDecl decl = original;
       decl.module = source.moduleName;
+      decl.file = source.path;
+      decl.fromHeader = false;
+      for (Function& method : decl.methods) {
+        method.module = decl.module;
+        method.file = decl.file;
+        method.fromHeader = false;
+        if (method.scope.empty()) method.scope = decl.scope;
+      }
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
       unit.interfaceTemplates.push_back(std::move(decl));
     }
     for (const ClassDecl& original : source.classes) {
       ClassDecl decl = original;
       decl.module = source.moduleName;
+      decl.file = source.path;
+      decl.fromHeader = false;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
       unit.classes.push_back(std::move(decl));
     }
     for (const ClassDecl& original : source.classTemplates) {
       ClassDecl decl = original;
       decl.module = source.moduleName;
+      decl.file = source.path;
+      decl.fromHeader = false;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
       unit.classTemplates.push_back(std::move(decl));
     }
     for (Function fn : source.functionTemplates) {
       fn.origin = source.path;
       fn.module = source.moduleName;
+      fn.file = source.path;
+      fn.fromHeader = false;
       fn.links = source.links;
       unit.functionTemplates.push_back(fn);
     }
     for (const StructDecl& original : source.structs) {
       StructDecl decl = original;
       decl.module = source.moduleName;
+      decl.file = source.path;
+      decl.fromHeader = false;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
       unit.structs.push_back(std::move(decl));
     }
     for (const UnionDecl& original : source.unions) {
       UnionDecl decl = original;
       decl.module = source.moduleName;
+      decl.file = source.path;
+      decl.fromHeader = false;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
       unit.unions.push_back(std::move(decl));
     }
     for (const EnumDecl& original : source.enums) {
       EnumDecl decl = original;
       decl.module = source.moduleName;
+      decl.file = source.path;
+      decl.fromHeader = false;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
       unit.enums.push_back(std::move(decl));
     }
     for (const ConstDecl& original : source.consts) {
       ConstDecl decl = original;
       decl.module = source.moduleName;
+      decl.file = source.path;
+      decl.fromHeader = false;
       addConstant(decl);
     }
   }
@@ -270,18 +319,24 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
     for (const StructDecl& original : header.structs) {
       StructDecl decl = original;
       decl.module = header.name;
+      decl.fromHeader = true;
+      if (decl.file.empty()) decl.file = header.path;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
       unit.structs.push_back(std::move(decl));
     }
     for (const UnionDecl& original : header.unions) {
       UnionDecl decl = original;
       decl.module = header.name;
+      decl.fromHeader = true;
+      if (decl.file.empty()) decl.file = header.path;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
       unit.unions.push_back(std::move(decl));
     }
     for (const EnumDecl& original : header.enums) {
       EnumDecl decl = original;
       decl.module = header.name;
+      decl.fromHeader = true;
+      if (decl.file.empty()) decl.file = header.path;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
       unit.enums.push_back(std::move(decl));
     }
@@ -291,6 +346,8 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
     for (Function& function : source.functions) {
       function.origin = source.path;
       function.module = source.moduleName;
+      function.file = source.path;
+      function.fromHeader = false;
       function.links = source.links;
       bindOpcode(function);
       /* 界面库里整段只有 __zap__ 的，调用处按 r1 起摆参数再贴上，不建帧。 */
@@ -381,6 +438,8 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
       Function function = decl;
       function.origin = header.name;
       function.module = header.name;
+      function.fromHeader = true;
+      if (function.file.empty()) function.file = header.path;
       if (library) function.opcode = "library";
       else if (opcode) bindOpcode(function);
       else {

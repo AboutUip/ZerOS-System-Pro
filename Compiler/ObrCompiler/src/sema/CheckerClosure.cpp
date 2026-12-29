@@ -174,6 +174,9 @@ void Checker::finishClosureExpr(Expr& expr, std::shared_ptr<LambdaDef> def) {
   fn.line = def->line > 0 ? def->line : outer.line;
   fn.origin = outer.origin;
   fn.module = outer.module;
+  fn.scope = outer.scope;
+  fn.file = outer.file;
+  fn.fromHeader = outer.fromHeader;
   fn.owner = def->owner.empty() ? outer.owner : def->owner;
   fn.visible = outer.visible;
   fn.fails = def->fails;

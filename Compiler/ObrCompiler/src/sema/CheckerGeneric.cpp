@@ -334,8 +334,8 @@ namespace sema {
           if (fn.owner != base) continue;
           Function copy = fn;
           copy.owner = request;
-          /* 构造按 Class::Class 约定命名：实例的构造是 Stack<int>::Stack<int>。 */
-          copy.name = request + "::" + (isConstructor(fn) ? request : shortFunctionName(fn.name));
+          /* 构造按 Class::Class 约定命名：实例的构造是 pkg::Stack<int>::Stack<int>。 */
+          copy.name = request + "::" + (isConstructor(fn) ? shortFunctionName(request) : shortFunctionName(fn.name));
           substFunction(copy, map);
           if (!fn.typeParams.empty()) {
             /* 方法自有类型参数（缺口 5）：实例的方法仍是模板，等方法级请求再单态化。 */

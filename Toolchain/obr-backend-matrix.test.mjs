@@ -512,6 +512,37 @@ deRfun main(): int {
   return 0;
 }
 `,
+  namespaceUsing: `#VERSION 2
+namespace app {
+  const long Base = 10L;
+  namespace math {
+    const long K = 7L;
+    deRfun add(long a, long b): long { return a + b; }
+  }
+  deRfun helper(): long { return 1L; }
+  class Box {
+    long n;
+    deRfun Box(long v): void { this.n = v; }
+    deRfun get(): long { return n; }
+  }
+}
+namespace app {
+  deRfun reopened(): long { return helper() + app::math::add(2L, 3L); }
+}
+using app::math::add;
+using app::math::K;
+using app::Box;
+using namespace app;
+deRfun main(): int {
+  Box b = new Box(5L);
+  if (b.get() != 5L) return 1;
+  if (add(2L, 3L) != 5L) return 2;
+  if (K != 7L) return 3;
+  if (reopened() != 6L) return 4;
+  if (app::math::K + Base != 17L) return 5;
+  return 0;
+}
+`,
   legacyZapLine: `#VERSION 2
 deRfun main(): int {
   __zap__ {
@@ -659,6 +690,7 @@ try {
   row("both", "for_in_string_array", () => compileBothAndRun("both_forin", sources.forInStringArray));
   row("both", "volatile_and_atomic_load_store", () => compileBothAndRun("both_volatile_atomic", sources.volatileAtomic));
   row("both", "memory_builtins", () => compileBothAndRun("both_memory_builtins", sources.memoryBuiltins));
+  row("both", "namespace_using_lookup", () => compileBothAndRun("both_namespace_using", sources.namespaceUsing));
   row("both", "shared_negative_type_error", () => {
     const sourcePath = writeUtf8("both_negative_type_error.obr", sources.sharedNegative);
     for (const backend of ["zcp3", "legacy"]) {
@@ -911,7 +943,7 @@ try {
   };
   assert.deepEqual(
     counts,
-    { both: 21, "zcp3-only": 10, "legacy-intentional": 7 },
+    { both: 22, "zcp3-only": 10, "legacy-intentional": 7 },
     `matrix row count changed: ${JSON.stringify(counts)}`,
   );
   assert.equal(new Set(rows.map((item) => item.name)).size, rows.length, "matrix row names are unique");

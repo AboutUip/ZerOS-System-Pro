@@ -203,6 +203,32 @@ HeaderFile headerFrom(const std::string& name, const std::string& path) {
   header.imports = std::move(parsed.imports);
   header.importConstraints = std::move(parsed.importConstraints);
   header.importConstraints.resize(header.imports.size());
+  for (UsingDecl& decl : parsed.usings) {
+    decl.file = path;
+    decl.module = name;
+    header.usings.push_back(std::move(decl));
+  }
+  header.namespaces = std::move(parsed.namespaces);
+  for (Function& decl : parsed.functions) {
+    decl.file = path;
+    decl.fromHeader = true;
+  }
+  for (StructDecl& decl : parsed.structs) {
+    decl.file = path;
+    decl.fromHeader = true;
+  }
+  for (UnionDecl& decl : parsed.unions) {
+    decl.file = path;
+    decl.fromHeader = true;
+  }
+  for (EnumDecl& decl : parsed.enums) {
+    decl.file = path;
+    decl.fromHeader = true;
+  }
+  for (ConstDecl& decl : parsed.consts) {
+    decl.file = path;
+    decl.fromHeader = true;
+  }
   header.decls = std::move(parsed.functions);
   header.structs = std::move(parsed.structs);
   header.unions = std::move(parsed.unions);

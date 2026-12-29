@@ -282,6 +282,16 @@ namespace parse {
       if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
       index += 1;
     }
+    if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::LBracket) {
+      index += 1;
+      if (!scanTypeAt(index)) return false;
+      while (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Comma) {
+        index += 1;
+        if (!scanTypeAt(index)) return false;
+      }
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RBracket) return false;
+      index += 1;
+    }
     if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Star) index += 1;
     return true;
   }

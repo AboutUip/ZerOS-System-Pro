@@ -53,6 +53,7 @@ Tok keyword(const std::string& text) {
   if (text == "import") return Tok::Import;
   if (text == "export") return Tok::Export;
   if (text == "namespace") return Tok::Namespace;
+  if (text == "using") return Tok::Using;
   if (text == "static") return Tok::Static;
   if (text == "public") return Tok::Public;
   if (text == "private") return Tok::Private;

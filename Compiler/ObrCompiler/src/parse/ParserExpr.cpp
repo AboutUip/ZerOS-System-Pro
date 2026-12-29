@@ -306,7 +306,7 @@ namespace parse {
       if (!check(Tok::Ident)) fail("new 缺少类名");
       Expr expr;
       expr.kind = Expr::Kind::New;
-      expr.text = take().text;
+      expr.text = qualified();
       /* M5：泛型实例化 new Name[T, ...](...)。 */
       if (check(Tok::LBracket)) {
         take();

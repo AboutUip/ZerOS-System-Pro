@@ -20,6 +20,7 @@ set(OBR_CORE_SOURCES
   src/module/Version.cpp
   src/Sema.cpp
   src/sema/CheckerCore.cpp
+  src/sema/CheckerScope.cpp
   src/sema/CheckerConst.cpp
   src/sema/CheckerType.cpp
   src/sema/CheckerDecl.cpp

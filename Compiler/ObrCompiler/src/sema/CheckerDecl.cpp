@@ -170,7 +170,7 @@ namespace sema {
   }
 
   bool Checker::isConstructor(const Function& fn) const {
-    return !fn.owner.empty() && shortFunctionName(fn.name) == fn.owner;
+    return !fn.owner.empty() && shortFunctionName(fn.name) == shortFunctionName(fn.owner);
   }
 
   bool Checker::isCtorChainCall(const Function& ctor, const Stmt& stmt) const {

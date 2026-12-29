@@ -27,6 +27,9 @@ namespace sema {
     structs_ = &unit.structs;
     unions_ = &unit.unions;
     enums_ = &unit.enums;
+    constDecls_ = &unit.consts;
+    usingDecls_ = &unit.usings;
+    declaredNamespaces_ = &unit.namespaces;
     interfaces_ = &unit.interfaces;
     unitStrings_ = &unit.strings;
     unitStructs_ = &unit.structConstants;
@@ -66,6 +69,8 @@ namespace sema {
       failure.fields = {code, cause, note};
       unit.classes.push_back(failure);
     }
+    /* namespace/using 前端：建立声明索引、校验 using，并把类型位置的非限定名规范化为全限定名。 */
+    prepareNameScopes(unit);
     /* M5：泛型单态化——先把所有 Name<...> 请求实例化成普通类/函数，再走常规管线。 */
     instantiateAll();
     /* M-A 管道调序：布局先于常量折叠。sizeof/offsetof/alignof 与枚举值常量表达式都要
@@ -202,6 +207,9 @@ namespace sema {
     }
     for (const std::string& name : order) evaluateModuleConst(name);
     currentModule_.clear();
+    currentScope_.clear();
+    currentFile_.clear();
+    currentLine_ = 0;
   }
 
   void Checker::evaluateModuleConst(const std::string& name) {
@@ -212,9 +220,15 @@ namespace sema {
     if (state == 1) fail("常量循环引用 " + name);
     state = 1;
     const std::string savedModule = currentModule_;
+    const std::string savedScope = currentScope_;
+    const std::string savedFile = currentFile_;
+    const int savedLine = currentLine_;
     const bool savedFromHeader = currentConstFromHeader_;
     ConstDecl& decl = pending->second;
     currentModule_ = decl.module;
+    currentScope_ = decl.scope;
+    currentFile_ = decl.file;
+    currentLine_ = decl.line;
     currentConstFromHeader_ = decl.fromHeader;
     rejectReservedName(decl.name);
     resolveType(decl.type, decl.pointee, decl.typeName);
@@ -230,12 +244,18 @@ namespace sema {
     moduleConsts_[decl.name] = std::move(value);
     state = 2;
     currentModule_ = savedModule;
+    currentScope_ = savedScope;
+    currentFile_ = savedFile;
+    currentLine_ = savedLine;
     currentConstFromHeader_ = savedFromHeader;
   }
 
   void Checker::resolveSignatures() {
     for (Function& function : *functions_) {
       currentModule_ = function.module;
+      currentScope_ = function.scope;
+      currentFile_ = function.file;
+      currentLine_ = function.line;
       resolveType(function.ret, function.retPointee, function.retName);
       if (function.ret == TypeKind::None) fail("没有类型 " + function.retName);
       for (Param& param : function.params) {
@@ -250,6 +270,8 @@ namespace sema {
       }
     }
     currentModule_.clear();
+    currentScope_.clear();
+    currentFile_.clear();
   }
 
   void Checker::checkFunction(Function& function) {
@@ -260,6 +282,9 @@ namespace sema {
     sawGoto_ = false;
     tryDepth_ = 0;
     currentModule_ = function.module;
+    currentScope_ = function.scope;
+    currentFile_ = function.file;
+    currentLine_ = function.line;
     resolveType(function.ret, function.retPointee, function.retName);
     if (function.ret == TypeKind::None) fail("没有类型 " + function.retName);
     repair(function.ret, function.retPointee, function.retAlt, function.retName, function.retAltName);

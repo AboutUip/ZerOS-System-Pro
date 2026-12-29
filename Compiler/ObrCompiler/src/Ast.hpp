@@ -154,6 +154,11 @@ struct ClassDecl {
   bool isPrivate = false;
   /** M-J：声明所属模块（.mr 模块名，或 .obr 的实现模块名）。 */
   std::string module;
+  /** 前端作用域：声明所在 namespace 路径（空 = 文件根）与来源文件键。 */
+  std::string scope;
+  std::string file;
+  bool fromHeader = false;
+  int line = 0;
   /** `#VERSION 2` 类在偏移 0 放一个对象头，字段从 64 位开始。 */
   int headerWords = 0;
   /** 对象头里的 class ID；0 表示没有对象头。 */
@@ -172,6 +177,10 @@ struct StructDecl {
   /** M-J：顶层可见性（缺省 public）与所属模块。 */
   bool isPrivate = false;
   std::string module;
+  std::string scope;
+  std::string file;
+  bool fromHeader = false;
+  int line = 0;
   /** 槽跨度（64 位字数）：普通结构体 = 字段数，packed 结构体 = ceil(bits/64)。 */
   int words = 0;
   /** M-G：`@Packed` 注解——字段按值自然宽度连续摆放、无填充。 */
@@ -188,6 +197,10 @@ struct UnionDecl {
   /** M-J：顶层可见性（缺省 public）与所属模块。 */
   bool isPrivate = false;
   std::string module;
+  std::string scope;
+  std::string file;
+  bool fromHeader = false;
+  int line = 0;
   /** sizeof（位）：成员 sizeof 的最大值（沿用 M-A 的槽粒度——标量/指针 64）。 */
   int bits = 0;
   /** 值在帧/静态区占的 64 位字数（= ceil(bits/64)）。 */
@@ -212,6 +225,10 @@ struct EnumDecl {
   /** M-J：顶层可见性（缺省 public）与所属模块。 */
   bool isPrivate = false;
   std::string module;
+  std::string scope;
+  std::string file;
+  bool fromHeader = false;
+  int line = 0;
 };
 
 struct Function {
@@ -228,6 +245,10 @@ struct Function {
   /** M-J：顶层可见性（缺省 public）与所属模块（.mr 模块名 / .obr 实现模块名）。 */
   bool isPrivate = false;
   std::string module;
+  /** 声明所在 namespace 路径与来源文件键（用于非限定名查找与 using 作用域）。 */
+  std::string scope;
+  std::string file;
+  bool fromHeader = false;
   bool exported = false;
   /** 编译期是否被调用/取地址；对象只写真正用到的未定义符号。 */
   bool used = false;
@@ -283,6 +304,10 @@ struct InterfaceDecl {
   /** M-J：顶层可见性（缺省 public）与所属模块。 */
   bool isPrivate = false;
   std::string module;
+  std::string scope;
+  std::string file;
+  bool fromHeader = false;
+  int line = 0;
   /** M5/缺口 5：泛型类型参数（非空 = 泛型接口模板，单态化后生成实例）。 */
   std::vector<std::string> typeParams;
   /** 与 typeParams 平行的约束（`T : Base`，空串 = 无约束）。 */
@@ -308,9 +333,23 @@ struct ConstDecl {
   /** M-J：顶层可见性（缺省 public）与所属模块。 */
   bool isPrivate = false;
   std::string module;
+  std::string scope;
+  std::string file;
   /** 来自 .mr 头文件（头文件常量之间可按需解析跨模块引用，源文件常量仍按序）。 */
   bool fromHeader = false;
   Expr expr;
+  int line = 0;
+};
+
+/** 前端 using 声明：只影响所在文件/namespace 作用域的静态名称解析。 */
+struct UsingDecl {
+  /** true = `using namespace 路径;`，false = `using 路径::名字;`。 */
+  bool namespaceImport = false;
+  std::string target;
+  /** 所在 namespace 路径（空 = 文件根）。 */
+  std::string scope;
+  std::string file;
+  std::string module;
   int line = 0;
 };
 
@@ -344,6 +383,8 @@ struct SourceFile {
   /** 方向 B：与 imports 平行的版本约束（空串 = 旧的无约束 import）。 */
   std::vector<std::string> importConstraints;
   std::vector<std::string> links;
+  std::vector<UsingDecl> usings;
+  std::vector<std::string> namespaces;
   std::vector<Function> functions;
   std::vector<ClassDecl> classes;
   std::vector<InterfaceDecl> interfaces;
@@ -372,6 +413,8 @@ struct HeaderFile {
   std::vector<UnionDecl> unions;
   std::vector<EnumDecl> enums;
   std::vector<ConstDecl> consts;
+  std::vector<UsingDecl> usings;
+  std::vector<std::string> namespaces;
 };
 
 struct Unit {
@@ -386,6 +429,8 @@ struct Unit {
   bool linking = false;
   /** 本单元分配的 static 槽数；`.zlo` 元数据和链接布局用。 */
   int staticCount = 0;
+  std::vector<UsingDecl> usings;
+  std::vector<std::string> namespaces;
   std::vector<LinkName> exports;
   std::vector<LinkName> imports;
   std::vector<Function> functions;

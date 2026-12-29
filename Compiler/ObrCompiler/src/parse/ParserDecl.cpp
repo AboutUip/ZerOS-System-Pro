@@ -50,6 +50,7 @@ namespace parse {
     }
     /* M-J：顶层 public/private（缺省 public，存量行为不变）。写在声明前，
        可与 @Packed / @Friend / export 组合（可见性在最前）。 */
+    const int startLine = peek().line;
     bool isPrivate = false;
     bool sawVisibility = false;
     while (check(Tok::Public) || check(Tok::Private)) {
@@ -57,14 +58,35 @@ namespace parse {
       sawVisibility = true;
       take();
     }
+    if (check(Tok::Using)) {
+      if (sawVisibility) fail("using 前不能写可见性");
+      take();
+      UsingDecl decl;
+      decl.scope = space;
+      decl.line = startLine;
+      if (eat(Tok::Namespace)) {
+        decl.namespaceImport = true;
+        if (!check(Tok::Ident)) fail("using namespace 缺少命名空间名");
+        decl.target = qualified();
+      } else {
+        if (!check(Tok::Ident)) fail("using 缺少名字");
+        decl.target = qualified();
+        if (decl.target.find("::") == std::string::npos) {
+          fail("using 引入的名字必须带命名空间限定（例如 using app::name;）");
+        }
+      }
+      expect(Tok::Semi, "using 缺少 ;");
+      file.usings.push_back(std::move(decl));
+      return;
+    }
     if (check(Tok::Namespace)) {
       if (sawVisibility) fail("namespace 前不能写可见性");
-      if (!header_) fail(".obr 不能声明 namespace");
       take();
       if (!check(Tok::Ident)) fail("namespace 缺少名字");
       const std::string name = take().text;
       expect(Tok::LBrace, "namespace 缺少 {");
       const std::string next = space.empty() ? name : space + "::" + name;
+      file.namespaces.push_back(next);
       while (!check(Tok::RBrace) && !check(Tok::End)) parseTop(file, next);
       expect(Tok::RBrace, "namespace 缺少 }");
       if (check(Tok::Semi)) fail("namespace 的 } 后面不能写 ;");
@@ -74,6 +96,7 @@ namespace parse {
       if (header_) fail(".mr 不能声明 interface");
       InterfaceDecl decl = parseInterface(space);
       decl.isPrivate = isPrivate;
+      decl.line = startLine;
       if (!decl.typeParams.empty()) file.interfaceTemplates.push_back(std::move(decl));
       else file.interfaces.push_back(std::move(decl));
       return;
@@ -82,6 +105,7 @@ namespace parse {
       if (header_) fail(".mr 不能声明 class");
       ClassDecl decl = parseClass(file, space);
       decl.isPrivate = isPrivate;
+      decl.line = startLine;
       if (!decl.typeParams.empty()) file.classTemplates.push_back(std::move(decl));
       else file.classes.push_back(std::move(decl));
       return;
@@ -89,18 +113,21 @@ namespace parse {
     if (eat(Tok::Struct)) {
       StructDecl decl = parseStruct(space);
       decl.isPrivate = isPrivate;
+      decl.line = startLine;
       file.structs.push_back(std::move(decl));
       return;
     }
     if (eat(Tok::Union)) {
       UnionDecl decl = parseUnion(space);
       decl.isPrivate = isPrivate;
+      decl.line = startLine;
       file.unions.push_back(std::move(decl));
       return;
     }
     if (eat(Tok::Enum)) {
       EnumDecl decl = parseEnum(space);
       decl.isPrivate = isPrivate;
+      decl.line = startLine;
       file.enums.push_back(std::move(decl));
       return;
     }
@@ -189,7 +216,6 @@ namespace parse {
     function.callfunNone = callfunNone;
     function.fails = fails;
     if (!function.typeParams.empty()) {
-      if (!space.empty()) fail("方法还不能有类型参数");
       file.functionTemplates.push_back(std::move(function));
     } else {
       file.functions.push_back(std::move(function));
@@ -205,9 +231,12 @@ namespace parse {
 
   StructDecl Parser::parseStruct(const std::string& space) {
     StructDecl decl;
+    decl.scope = space;
+    decl.line = peek().line;
     decl.name = declaredName(space);
     expect(Tok::LBrace, "struct 缺少 {");
     while (!check(Tok::RBrace) && !check(Tok::End)) {
+      if (check(Tok::Using) || check(Tok::Namespace)) fail("using 和 namespace 只能写在文件顶层或 namespace 顶层");
       if (check(Tok::DeRfun) || check(Tok::Async) || check(Tok::Class) || check(Tok::Struct) || check(Tok::Enum)) fail("结构体里只能写字段");
       /* M4：字段可见性（缺省 public）与成员级 @Friend。 */
       bool isPrivate = false;
@@ -260,9 +289,12 @@ namespace parse {
      成员的合法性（无析构的值类型）在 Sema 的 layoutUnions 里核。 */
   UnionDecl Parser::parseUnion(const std::string& space) {
     UnionDecl decl;
+    decl.scope = space;
+    decl.line = peek().line;
     decl.name = declaredName(space);
     expect(Tok::LBrace, "union 缺少 {");
     while (!check(Tok::RBrace) && !check(Tok::End)) {
+      if (check(Tok::Using) || check(Tok::Namespace)) fail("using 和 namespace 只能写在文件顶层或 namespace 顶层");
       if (check(Tok::DeRfun) || check(Tok::Async) || check(Tok::Class) || check(Tok::Struct)
         || check(Tok::Union) || check(Tok::Enum)) fail("union 里只能写成员");
       const ParsedType parsed = parseType();
@@ -288,6 +320,7 @@ namespace parse {
 
   ConstDecl Parser::parseConst(const std::string& space) {
     ConstDecl decl;
+    decl.scope = space;
     const ParsedType parsed = parseType();
     decl.type = parsed.kind;
     decl.pointee = parsed.pointee;
@@ -306,6 +339,8 @@ namespace parse {
 
   EnumDecl Parser::parseEnum(const std::string& space) {
     EnumDecl decl;
+    decl.scope = space;
+    decl.line = peek().line;
     decl.name = declaredName(space);
     decl.underlying = TypeKind::Int;
     if (eat(Tok::Colon)) {
@@ -317,6 +352,7 @@ namespace parse {
     }
     expect(Tok::LBrace, "enum 缺少 {");
     while (!check(Tok::RBrace) && !check(Tok::End)) {
+      if (check(Tok::Using) || check(Tok::Namespace)) fail("using 和 namespace 只能写在文件顶层或 namespace 顶层");
       if (!check(Tok::Ident)) fail("枚举值缺少名字");
       EnumValue item;
       item.name = take().text;
@@ -346,6 +382,8 @@ namespace parse {
   InterfaceDecl Parser::parseInterface(const std::string& space) {
     if (!check(Tok::Ident)) fail("interface 缺少名字");
     InterfaceDecl decl;
+    decl.scope = space;
+    decl.line = peek().line;
     decl.name = declaredName(space);
     /* 缺口 5：泛型接口 interface I[T, U]；约束 `T : 基类`。 */
     if (check(Tok::LBracket)) {
@@ -354,6 +392,7 @@ namespace parse {
     }
     expect(Tok::LBrace, "interface 缺少 {");
     while (!check(Tok::RBrace) && !check(Tok::End)) {
+      if (check(Tok::Using) || check(Tok::Namespace)) fail("using 和 namespace 只能写在文件顶层或 namespace 顶层");
       /* M3：接口方法可以标 @Fails（实现的失败性必须一致）。 */
       bool fails = false;
       if (eat(Tok::At)) {
@@ -365,6 +404,8 @@ namespace parse {
       if (!check(Tok::DeRfun)) fail("interface 里只能写 deRfun 方法声明");
       Function method = parseFunction(decl.name, true);
       method.owner = decl.name;
+      method.scope = space;
+      method.line = method.line > 0 ? method.line : decl.line;
       method.fails = fails;
       if (!method.typeParams.empty()) fail("接口方法不能带类型参数");
       decl.methods.push_back(std::move(method));
@@ -376,6 +417,8 @@ namespace parse {
   ClassDecl Parser::parseClass(SourceFile& file, const std::string& space) {
     if (!check(Tok::Ident)) fail("class 缺少名字");
     ClassDecl decl;
+    decl.scope = space;
+    decl.line = peek().line;
     decl.name = declaredName(space);
     /* M5：泛型类型参数 class Name[T, U]；缺口 5：约束 `T : 基类`。 */
     if (check(Tok::LBracket)) {
@@ -384,7 +427,7 @@ namespace parse {
     }
     if (eat(Tok::Colon)) {
       if (!check(Tok::Ident)) fail("继承缺少基类名字");
-      decl.base = take().text;
+      decl.base = typeIdent();
       /* M5：基类也可以是实例化泛型 class Sub : Base[int]。 */
       if (check(Tok::LBracket)) {
         take();
@@ -395,7 +438,7 @@ namespace parse {
     if (eat(Tok::Implements)) {
       do {
         if (!check(Tok::Ident)) fail("implements 缺少接口名字");
-        decl.interfaces.push_back(take().text);
+        decl.interfaces.push_back(typeIdent());
         /* 缺口 5：实现的也可以是实例化泛型接口 implements I[int]。 */
         if (check(Tok::LBracket)) {
           take();
@@ -406,6 +449,7 @@ namespace parse {
     expect(Tok::LBrace, "class 缺少 {");
     int offset = 0;
     while (!check(Tok::RBrace) && !check(Tok::End)) {
+      if (check(Tok::Using) || check(Tok::Namespace)) fail("using 和 namespace 只能写在文件顶层或 namespace 顶层");
       std::vector<std::string> callfun;
       bool callfunNone = false;
       bool overwrite = false;
@@ -471,6 +515,7 @@ namespace parse {
       if (check(Tok::DeRfun) || check(Tok::Async) || !callfun.empty() || callfunNone || overwrite || destruct || fails) {
         Function method = parseFunction(decl.name);
         method.owner = decl.name;
+        method.scope = space;
         method.callfun = std::move(callfun);
         method.callfunNone = callfunNone;
         method.overwrite = overwrite;
@@ -513,7 +558,8 @@ namespace parse {
     const bool asyncFun = eat(Tok::Async);
     Function function;
     function.line = peek().line;
-    expect(Tok::DeRfun, header_ ? ".mr 里只能声明函数头、namespace、struct 或 enum" : "顶层只能是 import、class、struct、enum 或 deRfun");
+    function.scope = space;
+    expect(Tok::DeRfun, header_ ? ".mr 里只能声明函数头、namespace、struct 或 enum" : "顶层只能是 import、class、struct、enum、namespace、using 或 deRfun");
     const std::string written = qualified();
     function.name = space.empty() ? written : space + "::" + written;
     /* M5：泛型类型参数 deRfun name[T, U](...)；缺口 5：约束 `T : 基类`、类方法可带。 */

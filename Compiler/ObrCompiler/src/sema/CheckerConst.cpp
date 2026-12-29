@@ -386,9 +386,26 @@ namespace sema {
   void Checker::prescanEnumRefs(const Expr& expr, std::vector<EnumDecl>& enums, std::map<std::string, int>& state) {
     /* 值表达式里的 `名字::值` 先让目标枚举折值（DFS）：跨枚举引用不看声明序。 */
     if (expr.kind == Expr::Kind::Name) {
-      const std::size_t scope = expr.text.rfind("::");
+      std::string text = expr.text;
+      if (text.find("::") == std::string::npos) {
+        const std::vector<std::string> values = lookupNameCandidates(NameCategory::Const, text);
+        if (values.size() == 1 && values[0].find("::") != std::string::npos) {
+          const auto parts = [&]() {
+            const std::size_t sep = values[0].rfind("::");
+            return std::make_pair(values[0].substr(0, sep), values[0].substr(sep + 2));
+          }();
+          if (!parts.first.empty() && findEnumMut(enums, parts.first) != nullptr) text = values[0];
+        }
+      }
+      const std::size_t scope = text.rfind("::");
       if (scope != std::string::npos) {
-        EnumDecl* target = findEnumMut(enums, expr.text.substr(0, scope));
+        std::string typeName = text.substr(0, scope);
+        if (typeName.find("::") == std::string::npos) {
+          const std::vector<std::string> candidates = lookupNameCandidates(NameCategory::Type, typeName);
+          if (candidates.size() > 1) return;
+          if (candidates.size() == 1) typeName = candidates[0];
+        }
+        EnumDecl* target = findEnumMut(enums, typeName);
         if (target != nullptr) foldEnumDecl(*target, enums, state);
       }
       return;
@@ -401,6 +418,16 @@ namespace sema {
     if (mark == 2) return;
     /* 正在折（自引用/互相成环）：交给值的 folded 标记判合法，这里不重复进入。 */
     if (mark == 1) return;
+    const std::string savedModule = currentModule_;
+    const std::string savedScope = currentScope_;
+    const std::string savedFile = currentFile_;
+    const int savedLine = currentLine_;
+    const bool savedFromHeader = currentConstFromHeader_;
+    currentModule_ = decl.module;
+    currentScope_ = decl.scope;
+    currentFile_ = decl.file;
+    currentLine_ = decl.line;
+    currentConstFromHeader_ = decl.fromHeader;
     mark = 1;
     for (EnumValue& item : decl.values) {
       if (item.hasInit) prescanEnumRefs(item.init, enums, state);
@@ -425,6 +452,11 @@ namespace sema {
     }
     pop();
     mark = 2;
+    currentModule_ = savedModule;
+    currentScope_ = savedScope;
+    currentFile_ = savedFile;
+    currentLine_ = savedLine;
+    currentConstFromHeader_ = savedFromHeader;
   }
 
   Expr Checker::constantValue(const Expr& source) {
@@ -443,21 +475,40 @@ namespace sema {
       if (slot != nullptr && slot->isConst) {
         return slot->constant;
       }
-      auto found = moduleConsts_.find(expr.text);
+      std::string resolvedName = expr.text;
+      if (expr.text.find("::") == std::string::npos) {
+        const std::vector<std::string> candidates = lookupNameCandidates(NameCategory::Const, expr.text);
+        if (candidates.size() > 1) {
+          std::string list;
+          for (const std::string& item : candidates) {
+            if (!list.empty()) list += "、";
+            list += item;
+          }
+          fail("常量名 " + expr.text + " 有歧义：候选 " + list);
+        }
+        if (candidates.size() == 1) resolvedName = candidates[0];
+      }
+      auto found = moduleConsts_.find(resolvedName);
       if (found == moduleConsts_.end()) {
         /* 跨模块引用：目标常量可能随头文件装载顺序排在本常量之后，按需先折它。
            同一模块内的后向引用仍按声明序拒绝。 */
-        const auto pending = moduleConstDecls_.find(expr.text);
+        const auto pending = moduleConstDecls_.find(resolvedName);
         if (currentConstFromHeader_ && pending != moduleConstDecls_.end()
             && pending->second.fromHeader && pending->second.module != currentModule_) {
-          checkConstAccess(expr.text);
-          evaluateModuleConst(expr.text);
-          found = moduleConsts_.find(expr.text);
+          checkConstAccess(resolvedName);
+          evaluateModuleConst(resolvedName);
+          found = moduleConsts_.find(resolvedName);
         }
       }
       if (found != moduleConsts_.end()) {
-        checkConstAccess(expr.text);
+        checkConstAccess(resolvedName);
         return found->second;
+      }
+      if (resolvedName.find("::") != std::string::npos) {
+        Expr qualified;
+        qualified.kind = Expr::Kind::Name;
+        qualified.text = resolvedName;
+        if (takeEnum(qualified)) return qualified;
       }
       if (takeEnum(expr)) return expr;
       fail("常量只能使用字面量、枚举或已定义常量 " + expr.text);
