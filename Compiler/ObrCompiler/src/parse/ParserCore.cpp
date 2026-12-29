@@ -89,7 +89,7 @@ namespace parse {
   }
 
   bool Parser::syntheticTypeWord(const std::string& name) const {
-    return name == "tuple" || name == "Option" || name == "Result";
+    return name == "tuple" || name == "Option" || name == "Result" || name == "complex";
   }
 
   bool Parser::variantCtorAhead() const {
@@ -281,7 +281,7 @@ namespace parse {
 
   std::string Parser::describe(const ParsedType& type) const {
     if (type.kind == TypeKind::Array) return "array[" + type.typeName + "]";
-    if (type.kind == TypeKind::FixedArray) return type.typeName;
+    if (type.kind == TypeKind::FixedArray || type.kind == TypeKind::Fixed || type.kind == TypeKind::Vector) return type.typeName;
     if (type.kind == TypeKind::List) return "list[" + type.typeName + "]";
     if (type.kind == TypeKind::Set) return "set[" + type.typeName + "]";
     if (type.kind == TypeKind::Map) return "map[" + type.typeName + "," + type.altName + "]";
@@ -293,7 +293,7 @@ namespace parse {
       const int depth = type.ptrDepth > 1 ? type.ptrDepth : 1;
       const std::string stars(static_cast<std::size_t>(depth), '*');
       std::string text;
-      if (!type.typeName.empty() && (type.pointee == TypeKind::Void || type.pointee == TypeKind::None)) text = type.typeName + stars;
+      if (!type.typeName.empty() && (type.pointee == TypeKind::Void || type.pointee == TypeKind::None || type.pointee == TypeKind::Fixed)) text = type.typeName + stars;
       else text = std::string(nameOf(type.pointee)) + stars;
       /* M-D/方向 C：`volatile T*` / `const T*` / `const volatile T*` 前缀规范序。 */
       if (type.constPointee && type.volatilePointee) return "const volatile " + text;
@@ -301,6 +301,9 @@ namespace parse {
       return type.volatilePointee ? "volatile " + text : text;
     }
     if (type.kind == TypeKind::None) return type.typeName;
+    if (type.kind == TypeKind::Struct || type.kind == TypeKind::Union || type.kind == TypeKind::Interface) {
+      return type.typeName.empty() ? std::string(nameOf(type.kind)) : type.typeName;
+    }
     return nameOf(type.kind);
   }
 
@@ -360,6 +363,26 @@ namespace parse {
     }
     if (tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
     const std::string name = tokens_[static_cast<std::size_t>(index)].text;
+    /* 批次 3B：fixed[F] / vector[T, N] 类型扫描。 */
+    if (name == "fixed" || name == "vector") {
+      if (index + 1 >= size || tokens_[static_cast<std::size_t>(index + 1)].kind != Tok::LBracket) return false;
+      index += 2;
+      if (name == "fixed") {
+        if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Int) return false;
+        index += 1;
+      } else {
+        if (!scanTypeAt(index)) return false;
+        if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Comma) return false;
+        index += 1;
+        if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Int) return false;
+        index += 1;
+      }
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RBracket) return false;
+      index += 1;
+      while (index < size && (tokens_[static_cast<std::size_t>(index)].kind == Tok::Star
+        || tokens_[static_cast<std::size_t>(index)].kind == Tok::Pow)) index += 1;
+      return true;
+    }
     /* M-B：span[元素] 与单元素集合同一扫描形状（span[ 后面是类型位置）。 */
     if (collectionWord(name) || spanWord(name)) {
       if (index + 1 >= size || tokens_[static_cast<std::size_t>(index + 1)].kind != Tok::LBracket) return false;
@@ -510,6 +533,75 @@ namespace parse {
       name += take().text;
     }
     return name;
+  }
+
+  bool Parser::builtinTypeCtorAhead() const {
+    if (!check(Tok::Ident)) return false;
+    const std::string& word = peek().text;
+    if (word != "fixed" && word != "vector" && word != "complex") return false;
+    const int size = static_cast<int>(tokens_.size());
+    int index = at_ + 1;
+    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::LBracket) return false;
+    if (word == "fixed") {
+      index += 1;
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Int) return false;
+      index += 1;
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RBracket) return false;
+      index += 1;
+      if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::LParen) return true;
+      return index + 2 < size
+        && tokens_[static_cast<std::size_t>(index)].kind == Tok::Scope
+        && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident
+        && tokens_[static_cast<std::size_t>(index + 1)].text == "fromRaw"
+        && tokens_[static_cast<std::size_t>(index + 2)].kind == Tok::LParen;
+    }
+    if (word == "vector") {
+      index += 1;
+      if (!scanTypeAt(index)) return false;
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Comma) return false;
+      index += 1;
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Int) return false;
+      index += 1;
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RBracket) return false;
+      index += 1;
+      return index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::LParen;
+    }
+    index += 1;
+    if (!scanTypeAt(index)) return false;
+    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RBracket) return false;
+    index += 1;
+    return index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::LParen;
+  }
+
+  bool Parser::looksLikeParametricCast() const {
+    if (!check(Tok::Ident)) return false;
+    const std::string& word = peek().text;
+    if (word != "fixed" && word != "vector" && word != "complex") return false;
+    const int size = static_cast<int>(tokens_.size());
+    int index = at_ + 1;
+    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::LBracket) return false;
+    int depth = 0;
+    for (; index < size; index += 1) {
+      const Tok kind = tokens_[static_cast<std::size_t>(index)].kind;
+      if (kind == Tok::LBracket) depth += 1;
+      else if (kind == Tok::RBracket) {
+        depth -= 1;
+        if (depth == 0) {
+          index += 1;
+          break;
+        }
+      } else if (kind == Tok::End) {
+        return false;
+      }
+    }
+    if (depth != 0 || index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RParen) return false;
+    index += 1;
+    if (index >= size) return false;
+    const Tok next = tokens_[static_cast<std::size_t>(index)].kind;
+    return next == Tok::Ident || next == Tok::Int || next == Tok::Float || next == Tok::StringLit
+      || next == Tok::CharLit || next == Tok::True || next == Tok::False || next == Tok::Null
+      || next == Tok::Undefined || next == Tok::Not || next == Tok::BitNot
+      || next == Tok::PlusPlus || next == Tok::MinusMinus || next == Tok::New || next == Tok::Await;
   }
 
   bool Parser::looksLikeDecl() const {

@@ -283,21 +283,30 @@ namespace sema {
         + function.name + ": ";
       auto validateValueType = [&](TypeKind& kind, TypeKind& pointee, int& ptrDepth, TypeKind& alt,
                                    std::string& typeName, std::string& altName) {
-        if (kind != TypeKind::FixedArray && kind != TypeKind::Span) return;
+        if (kind != TypeKind::FixedArray && kind != TypeKind::Span && kind != TypeKind::Vector
+          && kind != TypeKind::Fixed) return;
         try {
           repair(kind, pointee, ptrDepth, alt, typeName, altName);
         } catch (const Error& error) {
           fail(where + error.what());
         }
       };
-      resolveType(function.ret, function.retPointee, function.retPtrDepth, function.retName);
+      try {
+        resolveType(function.ret, function.retPointee, function.retPtrDepth, function.retName);
+        validateValueType(function.ret, function.retPointee, function.retPtrDepth, function.retAlt, function.retName, function.retAltName);
+      } catch (const Error& error) {
+        fail(where + error.what());
+      }
       if (function.ret == TypeKind::None) fail("没有类型 " + function.retName);
-      validateValueType(function.ret, function.retPointee, function.retPtrDepth, function.retAlt, function.retName, function.retAltName);
       for (Param& param : function.params) {
-        resolveType(param.type, param.pointee, param.ptrDepth, param.typeName);
+        try {
+          resolveType(param.type, param.pointee, param.ptrDepth, param.typeName);
+          validateValueType(param.type, param.pointee, param.ptrDepth, param.alt, param.typeName, param.altName);
+        } catch (const Error& error) {
+          fail(where + error.what());
+        }
         if (param.type == TypeKind::Void) fail("参数不能是 void");
         if (param.type == TypeKind::None) fail("没有类型 " + param.typeName);
-        validateValueType(param.type, param.pointee, param.ptrDepth, param.alt, param.typeName, param.altName);
         /* M-C：out/ref 只面向普通与导入函数。指令头/编译器内建库的出参继续 `long*` + `&x`
            （同一 ABI 槽），它们的调用点是逐函数手写的种植管道。 */
         if (param.mode != ParamMode::None && !function.opcode.empty()) {
@@ -338,7 +347,8 @@ namespace sema {
        M-B：span 是两字值类型，按同一结构体返回通道（retSlot 隐藏目的槽）。 */
     if (function.ret == TypeKind::Struct || function.ret == TypeKind::Union ||
         function.ret == TypeKind::Span || function.ret == TypeKind::Closure ||
-        function.ret == TypeKind::LongDouble || function.ret == TypeKind::FixedArray) {
+        function.ret == TypeKind::LongDouble || function.ret == TypeKind::FixedArray ||
+        function.ret == TypeKind::Vector) {
       function.retSlot = words_;
       words_ += 1;
     }

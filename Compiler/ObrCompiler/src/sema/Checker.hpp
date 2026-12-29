@@ -512,12 +512,32 @@ class Checker {
   long long fixedArrayElementStrideBytes(const std::string& elemDesc) const;
   int fixedArrayWords(const std::string& typeName) const;
 
+  /* 批次 3B：fixed[F]/vector[T,N]/complex[T] 的语义辅助。 */
+  bool isComplexDesc(const std::string& desc, std::string& elem) const;
+  bool validateComplexDesc(const std::string& desc) const;
+  void validateVectorDesc(const std::string& desc);
+  long long vectorElementStrideBytes(const std::string& elemDesc) const;
+  int vectorWords(const std::string& typeName) const;
+  bool tryBuiltinTypeConstructor(Expr& expr);
+  void checkVectorCtor(Expr& expr);
+  bool fixedTypeInfo(const std::string& desc, int& fracBits) const;
+  int requestComplexHelper(const std::string& desc, const std::string& op);
+  void checkExprComplexMethod(Expr& expr);
+  bool rewriteComplexCompound(Expr& expr);
+  void checkFixedVectorAssign(Expr& expr);
+  Expr makeHelperCall(int fakeId, const Function& helper, std::vector<Expr> args) const;
+  Expr makeComplexMember(const std::string& baseName, const std::string& field) const;
+  Expr makeZeroScalarDesc(const std::string& elemDesc);
+  void appendComplexHelperBody(Function& fn, const std::string& desc, const std::string& op,
+                               const std::string& fromDesc = std::string());
+
   /* M-B：多字值类型的字数：struct = 字段数、span = 2（元素位地址 + 元素个数），
      M-G：union = ceil(sizeof/64)、定长数组 = ceil(N × 元素步长 / 8)；其余一槽。 */
   int valueWords(TypeKind kind, const std::string& typeName) const {
     if (kind == TypeKind::Struct) return structWords(typeName);
     if (kind == TypeKind::Union) return unionWords(typeName);
     if (kind == TypeKind::FixedArray) return fixedArrayWords(typeName);
+    if (kind == TypeKind::Vector) return vectorWords(typeName);
     return (kind == TypeKind::Span || kind == TypeKind::Closure || kind == TypeKind::LongDouble) ? 2 : 1;
   }
 

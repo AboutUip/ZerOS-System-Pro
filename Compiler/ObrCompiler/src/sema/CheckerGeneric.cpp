@@ -113,6 +113,15 @@ namespace sema {
       splitTop(text.substr(4, text.size() - 5), parts);
       if (parts.size() == 2) return "map[" + substText(parts[0], map) + "," + substText(parts[1], map) + "]";
     }
+    {
+      int frac = 0;
+      if (splitFixedTypeText(text, frac)) return fixedTypeText(frac);
+      std::string velem;
+      long long vcount = 0;
+      if (splitVectorTypeText(text, velem, vcount)) {
+        return vectorTypeText(substText(velem, map), vcount);
+      }
+    }
     std::string base;
     std::vector<std::string> args;
     if (splitGenericText(text, base, args)) {
@@ -145,7 +154,24 @@ namespace sema {
         return inner;
       }
     }
-    for (const std::string& word : {std::string("array["), std::string("list["), std::string("set["), std::string("span[")}) {
+    {
+    int frac = 0;
+    if (splitFixedTypeText(text, frac)) {
+      arg.kind = TypeKind::Fixed;
+      arg.typeName = fixedTypeText(frac);
+      arg.pointee = TypeKind::None;
+      return arg;
+    }
+    std::string velem;
+    long long vcount = 0;
+    if (splitVectorTypeText(text, velem, vcount)) {
+      arg.kind = TypeKind::Vector;
+      arg.typeName = vectorTypeText(velem, vcount);
+      arg.pointee = kindOfName(velem);
+      return arg;
+    }
+  }
+  for (const std::string& word : {std::string("array["), std::string("list["), std::string("set["), std::string("span[")}) {
       if (text.rfind(word, 0) == 0 && text.back() == ']') {
         if (word == "array[") {
           std::string elem;
@@ -184,6 +210,20 @@ namespace sema {
       if (baseText.empty()) fail("泛型实参指针缺少目标类型");
       arg.kind = TypeKind::Ptr;
       arg.ptrDepth = stars;
+      {
+        int fixedFrac = 0;
+        std::string vecElem;
+        long long vecCount = 0;
+        if (splitFixedTypeText(baseText, fixedFrac)) {
+          arg.pointee = TypeKind::Fixed;
+          arg.typeName = fixedTypeText(fixedFrac);
+          validatePointer(arg.kind, arg.pointee, arg.typeName, arg.ptrDepth);
+          return arg;
+        }
+        if (splitVectorTypeText(baseText, vecElem, vecCount)) {
+          fail("向量是内联值类型，不能写 *（要取首元素地址请写 &v[0]）");
+        }
+      }
       if (builtinTypeWord(baseText)) {
         if (baseText == "void") fail("不能指向 void");
         arg.pointee = kindOfName(baseText);
@@ -221,7 +261,8 @@ namespace sema {
     /* 内置标量的常规解析形态是 typeName 为空；留着会让签名比较对不上手写的 int v。 */
     if (findEnum(text) == nullptr && findClass(text) == nullptr && findStruct(text) == nullptr
       && findUnion(text) == nullptr && arg.kind != TypeKind::Ptr && arg.kind != TypeKind::Struct
-      && arg.kind != TypeKind::Union && arg.kind != TypeKind::Fn && arg.kind != TypeKind::Closure) {
+      && arg.kind != TypeKind::Union && arg.kind != TypeKind::Fn && arg.kind != TypeKind::Closure
+      && arg.kind != TypeKind::Fixed && arg.kind != TypeKind::Vector) {
       arg.typeName.clear();
     }
     return arg;
@@ -231,13 +272,23 @@ namespace sema {
                           const std::map<std::string, TypeArg>& map, bool* volatilePointee, bool* constPointee) {
     if (map.empty()) return;
     if (kind == TypeKind::Array || kind == TypeKind::FixedArray || kind == TypeKind::List
-      || kind == TypeKind::Set || kind == TypeKind::Map || kind == TypeKind::Span) {
+      || kind == TypeKind::Set || kind == TypeKind::Map || kind == TypeKind::Span
+      || kind == TypeKind::Fixed || kind == TypeKind::Vector) {
       if (!typeName.empty()) typeName = substText(typeName, map);
       if (!altName.empty()) altName = substText(altName, map);
       if (kind == TypeKind::FixedArray) {
         std::string elem;
         long long count = 0;
         if (splitFixedArrayText(typeName, elem, count)) pointee = kindOfName(elem);
+      }
+      if (kind == TypeKind::Vector) {
+        std::string elem;
+        long long count = 0;
+        if (splitVectorTypeText(typeName, elem, count)) pointee = kindOfName(elem);
+      }
+      if (kind == TypeKind::Fixed) {
+        int frac = 0;
+        if (splitFixedTypeText(typeName, frac)) typeName = fixedTypeText(frac);
       }
       return;
     }
@@ -253,7 +304,9 @@ namespace sema {
           }
           if (arg.kind == TypeKind::Interface) fail("接口本身就是引用，不能再写 *");
           if (collection(arg.kind) || arg.kind == TypeKind::Span || arg.kind == TypeKind::Fn
-            || arg.kind == TypeKind::Closure || arg.kind == TypeKind::FixedArray) {
+            || arg.kind == TypeKind::Closure || arg.kind == TypeKind::FixedArray
+            || arg.kind == TypeKind::Vector) {
+            if (arg.kind == TypeKind::Vector) fail("向量是内联值类型，不能写 *（要取首元素地址请写 &v[0]）");
             fail("集合/函数已经是引用，不能再写 *");
           }
           const int templateDepth = ptrDepth > 1 ? ptrDepth : 1;
@@ -339,7 +392,9 @@ namespace sema {
     }
     if (arg.kind == TypeKind::Interface) fail("接口本身就是引用，不能再写 *");
     if (collection(arg.kind) || arg.kind == TypeKind::Span || arg.kind == TypeKind::Fn
-      || arg.kind == TypeKind::Closure || arg.kind == TypeKind::FixedArray) {
+      || arg.kind == TypeKind::Closure || arg.kind == TypeKind::FixedArray
+      || arg.kind == TypeKind::Vector) {
+      if (arg.kind == TypeKind::Vector) fail("向量是内联值类型，不能写 *（要取首元素地址请写 &v[0]）");
       fail("集合/函数已经是引用，不能再写 *");
     }
     const int templateDepth = expr.ptrDepth > 1 ? expr.ptrDepth : 1;

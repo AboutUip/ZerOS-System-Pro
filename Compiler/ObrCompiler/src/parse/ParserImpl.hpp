@@ -110,11 +110,18 @@ class Parser {
 
   bool looksLikeDecl() const;
 
+  /* 批次 3B：fixed[F] / vector[T, N] / complex[T] 的类型构造调用与转换前瞻。 */
+  bool builtinTypeCtorAhead() const;
+  Expr parseBuiltinTypeCtor();
+  bool looksLikeParametricCast() const;
+
   bool inWordAt(int index) const;
 
   bool looksLikeForIn() const;
 
   ParsedType parseCollection();
+  ParsedType parseFixedType();
+  ParsedType parseVectorType();
 
   /* M-B：span[元素]（两字切片值类型）。 */
   ParsedType parseSpan();

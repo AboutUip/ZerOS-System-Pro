@@ -47,6 +47,8 @@ int Generator::pointerElementBytes(const Expr& pointer) const {
       return 4;
     case TypeKind::LongDouble:
       return 16;
+    case TypeKind::Fixed:
+      return 8;
     default:
       failAt("pointer arithmetic is not supported for this pointer type");
   }

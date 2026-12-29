@@ -389,6 +389,7 @@ namespace parse {
       }
       return expr;
     }
+    if (builtinTypeCtorAhead()) return parseBuiltinTypeCtor();
     if (check(Tok::Ident)) {
       const std::string name = qualified();
       if (eat(Tok::LBrace)) {
@@ -465,7 +466,7 @@ namespace parse {
       return expr;
     }
     if (eat(Tok::LParen)) {
-      if (looksLikePointerCast() || looksLikeScalarCast() || looksLikeNamedCast()) {
+      if (looksLikePointerCast() || looksLikeScalarCast() || looksLikeNamedCast() || looksLikeParametricCast()) {
         const ParsedType parsed = parseType();
         expect(Tok::RParen, "转换缺少 )");
         Expr expr;
@@ -496,6 +497,32 @@ namespace parse {
       return expr;
     }
     fail("表达式不完整");
+  }
+
+  Expr Parser::parseBuiltinTypeCtor() {
+    const std::string word = take().text;
+    ParsedType parsed;
+    if (word == "fixed") parsed = parseFixedType();
+    else if (word == "vector") parsed = parseVectorType();
+    else parsed = parseSynthetic("complex");
+    const std::string desc = describe(parsed);
+    Expr expr;
+    expr.kind = Expr::Kind::Call;
+    expr.integer = 0;
+    expr.text = desc;
+    if (eat(Tok::Scope)) {
+      if (!check(Tok::Ident)) fail("类型构造缺少方法名");
+      const std::string method = take().text;
+      expr.text = desc + "::" + method;
+    }
+    expect(Tok::LParen, "类型构造缺少 (");
+    if (!check(Tok::RParen)) {
+      do {
+        expr.kids.push_back(parseExpr());
+      } while (eat(Tok::Comma));
+    }
+    expect(Tok::RParen, "类型构造缺少 )");
+    return expr;
   }
 
   bool Parser::layoutBuiltinAhead() const {

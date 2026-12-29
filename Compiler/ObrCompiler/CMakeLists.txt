@@ -24,6 +24,7 @@ set(OBR_CORE_SOURCES
   src/sema/CheckerConst.cpp
   src/sema/CheckerType.cpp
   src/sema/CheckerValue.cpp
+  src/sema/CheckerComplex.cpp
   src/sema/CheckerDecl.cpp
   src/sema/CheckerGeneric.cpp
   src/sema/CheckerStmt.cpp
@@ -86,6 +87,8 @@ set(OBR_CORE_SOURCES
   src/zcp3/Zcp3Backend.cpp
   src/zcp3/Zcp3Cli.cpp
   src/zcp3/Zcp3Platform.cpp
+  src/zcp3/Zcp3Fixed.cpp
+  src/zcp3/Zcp3Vector.cpp
 )
 
 add_executable(obrc src/obrc.cpp ${OBR_CORE_SOURCES})

@@ -252,6 +252,27 @@ Result[long, string] r = Result[long, string]::Ok(5L);
 - 方法：`isSome()`/`isNone()` 返回 `boolean`，`isOk()`/`isErr()` 返回 `boolean`；带默认值安全取值 `unwrapOr(default)`、`unwrapErrOr(default)`；不安全取值 `unwrap()`、`unwrapErr()`。无值/错误取值走既有失败值通道：Option None 的 `unwrap` 失败码是 `5`，Result Err 的 `unwrap` 失败码是 `6`，Result Ok 的 `unwrapErr` 失败码是 `7`，都可由 `try`/`catch (fail e)` 的 `e.code` 接住或由 `@Fails` 传播，未接住按既有失败链终止且 `rax = -code`；失败取值需要 `#VERSION 2`，其余判定和 `unwrapOr`/`unwrapErrOr` 不依赖失败值。
 - 求值顺序与值语义：接收者和实参各求值一次，`unwrap` 等按值复制 payload；默认值参数在调用时求值。别名、泛型函数/类方法、namespace/using、结构体字段、集合值、fn/closure/接口按各后端既有聚合规则工作；ZCP3 接口/fn/closure 聚合返回/参数可用，legacy 仍带定位拒绝接口聚合返回、聚合 fn 签名与 closure。回归见 `Toolchain/obr-option-result.test.mjs` 和矩阵 `option_result_values`。
 
+## 复数值 complex[T]、定点 fixed[F] 与向量 vector[T, N]（批次 3B）
+
+```text
+using CD = complex[double];
+CD z = complex[double](1.0D, 2.0D);
+double re = z.re;
+z.im = -2.0D;
+CD cj = z.conj();
+using Money = fixed[16];
+Money m = fixed[16](1.5D);
+long raw = m.raw();
+using VI = vector[int, 4];
+VI v = vector[int, 4](1, 2, 3, 4);
+int x = v[0];
+v[1] += 10;
+```
+
+- `complex[T]` 是内联二分量值类型，T 只接受 float32、float、double、long double，其中 float/double 沿用 binary64、float32/long double 使用真实 binary32/binary128 分量运算。构造用 `complex[T](re, im)`、`complex[T](re)`（虚部为 0）、推断形 `complex(re, im)`（要求两个分量同浮点类型）和显式转换 `(complex[T])scalar`；分量字段 `re`/`im` 可读写，方法有 `conj()`、`real()`、`imag()`，`abs()` 因当前没有平方根内建而带定位诊断明确拒绝。不同 T 的 complex 之间、complex 与标量之间只允许显式转换，复数转标量取实部并按既有标量转换处理。运算支持同 T 的 `+ - * /`、一元 `+/-`、复合赋值 `+= -= *= /=` 与 `== !=`；相等按分量浮点相等（+0 与 -0 相等，含 NaN 时相等为假、不等为真）；不支持与实数或不同 T 隐式混算、`%`、关系比较、位运算、`++/--`、下标、三元、条件或 `abs()`。除法采用缩放 Smith 算法，正确处理 NaN/Inf/零除数/溢出。布局按两个分量字段槽计算：`sizeof(complex[float32])`/`sizeof(complex[double])` 为 128 位（alignof 32/64），`sizeof(complex[long double])` 为 256 位（alignof 64）。支持局部/参数/返回、普通结构体字段、定长数组、堆 array/list/map 值、tuple/Option/Result、泛型、别名、namespace/using、fn/closure/接口聚合签名、指针/span、对象/归档/链接；类字段、union/@Packed、`static`、`const` 按既有聚合规则处理，无堆分配、无 GC、无对象头。默认 ZCP3/ZBIN 完整支持，`--legacy` 带定位诊断明确拒绝。
+- `fixed[F]` 是有符号 64 位原始值的定点标量，F 是 0..31 的源文件整数字面量，表示 Q(63-F).F 二进制补码，`sizeof`/`alignof` 固定为 64 位。构造用 `fixed[F](expr)` 或 `(fixed[F])expr`，`fixed[F]::fromRaw(整数)` 直接给定原始值，`x.raw()` 取回原始 `long`。整数/无符号/char/boolean 转 fixed 按 `raw = 值 × 2^F` 取低 64 位回绕；float32/float/double/long double 转 fixed 先缩放再按最近偶数舍入，非有限或超出有符号 64 位范围沿用既有 ftoi 失败行为；不同 F 之间显式转换时升 F 左移回绕、降 F 按绝对值最近偶数舍入；转整数/char 向零截断，转 boolean 按 raw 非零，转浮点按目标精度缩放。同 F 运算支持 `+ - * /`、一元 `+/-`、复合赋值、`++/--`、`== != < <= > >=`（有符号原始值比较）；不同 F 或实数隐式混算、`%`、位运算与 `~` 定位拒绝。乘法先做精确 64×64→128 位乘积再按 F 最近偶数舍入，除法把 `|a| << F` 做 128÷64 长除法并按余数最近偶数舍入，结果带符号截断/回绕；除数原始值为 0 走既有 ZCP3 `sdiv by zero` 运行期故障/停机。支持 packed 字段、union 成员、span 元素、指针与指针算术、普通结构体字段、类字段、局部/参数/返回、集合值、定长数组、泛型、别名、namespace/using、fn/closure/接口签名与 static 局部，`const fixed` 明确拒绝。默认 ZCP3/ZBIN 完整支持，`--legacy` 带定位诊断明确拒绝。
+- `vector[T, N]` 是连续 lane 的内联向量值类型，T 只接受 byte/boolean/short/ushort/int/uint/long/ulong/usize/isize/char/float32/float/double，N 是 2..16 的正整数整数字面量，其他 T 或 N 定位拒绝。构造用 `vector[T, N](e0, ..., eN-1)` 或单标量广播 `vector[T, N](scalar)`；lane 步长等于元素自然字节宽度（1/2/4/8），连续存放无 lane 间填充，整值按 64 位字补齐，`sizeof` 按位返回补齐跨度，`alignof` 为元素自然对齐。`v[i]` 支持读/写/复合赋值/`++/--`/`out`/`ref` 实参与 `&v[0]`，可交 `span[T](&v[0], N)` 和 `T*`；`length(v)` 折成 int 常量 N；负索引或越界是失败值 `code = 1`（try/@Fails 接住，未接住沿用失败链停机 `rax = -1`）。同 T,N 元素级支持 `+ - * /`（数值元素）、整数位运算 `& | ^ ~`、一元 `+/-`、复合赋值 `+= -= *= /=`，`== !=` 返回 boolean（全部 lane 相等为真，含 NaN lane 时相等为假、不等为真）；关系比较、`%`、移位、逻辑运算、与标量或不同 T/N 混算定位拒绝。支持按值复制、传参/返回、普通结构体字段、定长数组、堆 array/list/map 值、tuple/Option、泛型、别名、namespace/using、fn/closure/接口聚合签名；类字段、union/@Packed、static、const、span 元素、set/map 键、整值取址、`vector[T, N]*`、显式转换、条件/三元与 for-in 定位拒绝。默认 ZCP3/ZBIN 完整支持，`vector[int, N]`/`vector[uint, N]` 的二元 add/sub/mul/xor 使用已登记 ZCP3 `vector` 块指令（32 位 lane，模 2^32），其余按元素标量展开；`--legacy` 带定位诊断明确拒绝。回归见 `Toolchain/obr-complex.test.mjs`、`Toolchain/obr-fixed.test.mjs`、`Toolchain/obr-vector.test.mjs` 与矩阵 `complex_values` / `fixed_values` / `vector_values`。
+
 ## 出参 out / ref
 
 ```text

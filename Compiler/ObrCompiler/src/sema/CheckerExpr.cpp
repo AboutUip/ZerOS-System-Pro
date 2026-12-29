@@ -40,6 +40,7 @@ namespace sema {
       case TypeKind::Ptr:
       case TypeKind::Struct:
       case TypeKind::Union:
+      case TypeKind::Fixed:
         return true;
       default:
         return false;
@@ -121,7 +122,8 @@ namespace sema {
     }
     if (expr.kind == Expr::Kind::Binary && expr.op == Tok::LBracket) {
       return collection(expr.kids[0].type) || expr.kids[0].type == TypeKind::Span
-        || expr.kids[0].type == TypeKind::FixedArray || expr.kids[0].type == TypeKind::String;
+        || expr.kids[0].type == TypeKind::FixedArray || expr.kids[0].type == TypeKind::Vector
+        || expr.kids[0].type == TypeKind::String;
     }
     return false;
   }
@@ -208,10 +210,27 @@ namespace sema {
       if (target.kind == Expr::Kind::Binary && target.op == Tok::LBracket && !target.kids.empty()
         && target.kids[0].type != TypeKind::Array && target.kids[0].type != TypeKind::List
         && target.kids[0].type != TypeKind::Span && target.kids[0].type != TypeKind::FixedArray
+        && target.kids[0].type != TypeKind::Vector
         && target.kids[0].type != TypeKind::Ptr) {
         fail("++ 和 -- 只能用于数值左值");
       }
       if (!assignableLValue(target)) fail("++ 和 -- 只能用于数值左值");
+      if (target.type == TypeKind::Vector || target.type == TypeKind::Fixed) {
+        if (target.type == TypeKind::Vector) fail("向量不支持 ++ 和 --");
+        expr.type = TypeKind::Fixed;
+        expr.typeName = target.typeName;
+        expr.pointee = TypeKind::None;
+        expr.ptrDepth = 0;
+        expr.volatilePointee = false;
+        expr.constPointee = false;
+        expr.alt = TypeKind::None;
+        expr.altName.clear();
+        return;
+      }
+      if (target.type == TypeKind::Struct) {
+        std::string ce;
+        if (isComplexDesc(target.typeName, ce)) fail("complex 不支持 ++ 和 --");
+      }
       if (target.type == TypeKind::Ptr) {
         if (!pointerArithEligible(target)) rejectUnsupportedPointerArith();
         if (!zcp3_) rejectLegacyPointerArith();
@@ -239,12 +258,18 @@ namespace sema {
       checkExpr(expr.kids[1]);
       checkExpr(expr.kids[2]);
       if (expr.kids[0].type == TypeKind::Void || expr.kids[1].type == TypeKind::Void || expr.kids[2].type == TypeKind::Void) fail("三元表达式不能是 void");
+      if (expr.kids[0].type == TypeKind::Vector) fail("条件不能是向量值");
+      if (expr.kids[0].type == TypeKind::Struct) {
+        std::string ce;
+        if (isComplexDesc(expr.kids[0].typeName, ce)) fail("条件不能是 complex 值");
+      }
       if (expr.kids[1].type == TypeKind::Struct || expr.kids[2].type == TypeKind::Struct) fail("三元表达式不能选结构体值");
       /* M-G：union 是裸重解释的多字值，三元同结构体不选。 */
       if (expr.kids[1].type == TypeKind::Union || expr.kids[2].type == TypeKind::Union) fail("三元表达式不能选 union 值");
       /* M-B：span 是两字值，三元同结构体不选。 */
       if (expr.kids[1].type == TypeKind::Span || expr.kids[2].type == TypeKind::Span) fail("三元表达式不能选 span 值");
       if (expr.kids[1].type == TypeKind::FixedArray || expr.kids[2].type == TypeKind::FixedArray) fail("三元表达式不能选定长数组值");
+      if (expr.kids[1].type == TypeKind::Vector || expr.kids[2].type == TypeKind::Vector) fail("三元表达式不能选向量值");
       if (expr.kids[1].type == TypeKind::Closure || expr.kids[2].type == TypeKind::Closure) fail("三元表达式不能选闭包值");
       if (expr.kids[1].type != expr.kids[2].type) fail("三元表达式的两个分支类型必须相同");
       expr.type = expr.kids[1].type;
@@ -323,6 +348,7 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         if (keyed && object.pointee == TypeKind::Union) fail("集合的键不能是 union");
         if (keyed && object.pointee == TypeKind::LongDouble) fail("集合的键不能是 long double");
         if (keyed && object.pointee == TypeKind::FixedArray) fail("集合的键不能是定长数组");
+        if (keyed && object.pointee == TypeKind::Vector) fail("集合的键不能是向量");
         if (keyed && method == "has" && expr.kids.size() == 2) {
           Expr want;
           fillDesc(want, object.typeName);
@@ -513,6 +539,8 @@ void Checker::checkExprCall(Expr& expr) {
         checkExprFnCall(expr, false);
         return;
       }
+      /* 批次 3B：fixed[F]/vector[T,N]/complex[T] 的类型构造调用。 */
+      if (expr.integer == 0 && !expr.text.empty() && tryBuiltinTypeConstructor(expr)) return;
       /* 成员调用 -4 的成员名在下面会被改写成 Class::name，先留一份给 fn 字段回退。 */
       const std::string memberName = expr.text;
       const std::string plainName = expr.text;
@@ -536,7 +564,33 @@ void Checker::checkExprCall(Expr& expr) {
         checkExprInterfaceCall(expr);
         return;
       }
+      if (expr.integer == -4 && !expr.kids.empty() && expr.kids[0].type == TypeKind::Fixed) {
+        if (expr.text != "raw") fail("fixed 只有 raw() 方法（取 64 位原始值）");
+        if (expr.kids.size() != 1) fail("fixed::raw 不接受参数");
+        Expr out;
+        out.kind = Expr::Kind::Call;
+        out.integer = -40;
+        out.text = "raw";
+        out.type = TypeKind::Long;
+        out.pointee = TypeKind::None;
+        out.ptrDepth = 0;
+        out.typeName.clear();
+        out.alt = TypeKind::None;
+        out.altName.clear();
+        out.propagates = expr.propagates;
+        out.kids.push_back(std::move(expr.kids[0]));
+        expr = std::move(out);
+        return;
+      }
+      if (expr.integer == -4 && !expr.kids.empty() && expr.kids[0].type == TypeKind::Vector) {
+        fail("向量没有成员方法 " + expr.text + "（用 v[i] 和 length(v)）");
+      }
       if (expr.integer == -4 && !expr.kids.empty() && expr.kids[0].type == TypeKind::Struct) {
+        std::string complexElem;
+        if (isComplexDesc(expr.kids[0].typeName, complexElem)) {
+          checkExprComplexMethod(expr);
+          return;
+        }
         std::string valueBase;
         std::vector<std::string> valueArgs;
         if (syntheticValueDesc(expr.kids[0].typeName, valueBase, valueArgs)
@@ -596,8 +650,17 @@ void Checker::checkExprCall(Expr& expr) {
       }
       if (chosen < 0 && expr.text == "length" && expr.kids.size() == 1
         && (expr.kids[0].type == TypeKind::String || collection(expr.kids[0].type)
-          || expr.kids[0].type == TypeKind::FixedArray
+          || expr.kids[0].type == TypeKind::FixedArray || expr.kids[0].type == TypeKind::Vector
           || (expr.kids[0].type == TypeKind::Struct && isSyntheticTypeDesc(expr.kids[0].typeName)))) {
+        if (expr.kids[0].type == TypeKind::Vector) {
+          std::string elemDesc;
+          long long count = 0;
+          if (!splitVectorTypeText(expr.kids[0].typeName, elemDesc, count)) fail("向量类型不完整");
+          const bool propagates = expr.propagates;
+          expr = makeIntConstant(count, TypeKind::Int);
+          expr.propagates = propagates;
+          return;
+        }
         if (expr.kids[0].type == TypeKind::Struct) {
           std::string valueBase;
           std::vector<std::string> valueArgs;
@@ -769,6 +832,12 @@ void Checker::checkExprNew(Expr& expr) {
         if (expr.type == TypeKind::FixedArray) {
           fail("定长数组是内联值类型，不能 new；直接声明 array[T, N] 变量");
         }
+        if (expr.type == TypeKind::Fixed) {
+          fail("定点 fixed[F] 是标量值类型，不能 new");
+        }
+        if (expr.type == TypeKind::Vector) {
+          fail("向量是内联值类型，不能 new；直接声明 vector[T, N] 变量");
+        }
         if (expr.type == TypeKind::Array) {
           if (expr.kids.size() != 1 || !integral(expr.kids[0].type)) fail("array 的 new 要一个整数长度");
         } else if (!expr.kids.empty()) {
@@ -855,15 +924,28 @@ void Checker::checkExprMember(Expr& expr) {
       if (expr.kids[0].type == TypeKind::FixedArray) {
         fail("定长数组没有成员 " + expr.text + "（用 a[i] 和 length(a)）");
       }
+      if (expr.kids[0].type == TypeKind::Vector) {
+        fail("向量没有成员 " + expr.text + "（用 v[i] 和 length(v)）");
+      }
+      if (expr.kids[0].type == TypeKind::Fixed) {
+        fail("fixed 没有成员 " + expr.text + "（用 raw() 取原始值）");
+      }
       if (expr.kids[0].type == TypeKind::Struct && isSyntheticTypeDesc(expr.kids[0].typeName)) {
-        std::string valueBase;
-        std::vector<std::string> valueArgs;
-        syntheticValueDesc(expr.kids[0].typeName, valueBase, valueArgs);
-        if (valueBase == "tuple") {
-          fail("元组不能直接访问成员 " + expr.text + "（请用 t[下标]）");
-        }
-        if (expr.text.empty() || expr.text[0] != '$') {
-          fail(valueBase + " 内部字段不可访问 " + expr.text + "（请用 isSome/isNone/isOk/isErr/unwrapOr/unwrap 等方法）");
+        std::string complexElem;
+        if (isComplexDesc(expr.kids[0].typeName, complexElem)) {
+          if (expr.text != "re" && expr.text != "im") {
+            fail("complex 只有 re、im 分量字段和 conj()、real()、imag() 方法");
+          }
+        } else {
+          std::string valueBase;
+          std::vector<std::string> valueArgs;
+          syntheticValueDesc(expr.kids[0].typeName, valueBase, valueArgs);
+          if (valueBase == "tuple") {
+            fail("元组不能直接访问成员 " + expr.text + "（请用 t[下标]）");
+          }
+          if (expr.text.empty() || expr.text[0] != '$') {
+            fail(valueBase + " 内部字段不可访问 " + expr.text + "（请用 isSome/isNone/isOk/isErr/unwrapOr/unwrap 等方法）");
+          }
         }
       }
       /* M-B：span 的 .data/.count 读两字（元素位地址 / 元素个数），只读不写。 */
@@ -1019,6 +1101,123 @@ void Checker::checkExprCast(Expr& expr) {
       if (target == TypeKind::FixedArray || source == TypeKind::FixedArray) {
         fail("定长数组不能显式转换");
       }
+      if (target == TypeKind::Vector || source == TypeKind::Vector) {
+        fail("向量不能显式转换");
+      }
+      if (target == TypeKind::Fixed || source == TypeKind::Fixed) {
+        if (target == TypeKind::Fixed) {
+          int targetFrac = 0;
+          if (!splitFixedTypeText(expr.typeName, targetFrac)) fail("fixed 目标类型不完整 " + expr.typeName);
+          if (source == TypeKind::Fixed) {
+            int sourceFrac = 0;
+            if (!splitFixedTypeText(expr.kids[0].typeName, sourceFrac)) fail("fixed 源类型不完整");
+          } else if (!sourceInteger && !sourceFloat) {
+            fail("转成 fixed[F] 的来源必须是整数、浮点、char 或 boolean");
+          }
+          expr.type = TypeKind::Fixed;
+          expr.typeName = fixedTypeText(targetFrac);
+          expr.pointee = TypeKind::None;
+          expr.ptrDepth = 0;
+          expr.volatilePointee = false;
+          expr.constPointee = false;
+          expr.readonly = false;
+          expr.alt = TypeKind::None;
+          expr.altName.clear();
+          return;
+        }
+        if (!numeric(target) && target != TypeKind::Char && target != TypeKind::Boolean) {
+          fail("fixed 只能显式转换成数值、char 或 boolean");
+        }
+        expr.type = target;
+        expr.pointee = TypeKind::None;
+        expr.ptrDepth = 0;
+        expr.volatilePointee = false;
+        expr.constPointee = false;
+        expr.readonly = false;
+        expr.alt = TypeKind::None;
+        expr.altName.clear();
+        expr.typeName.clear();
+        if (!enumName.empty()) expr.typeName = enumName;
+        return;
+      }
+      {
+        std::string targetElem;
+        std::string sourceElem;
+        const bool targetComplex = target == TypeKind::Struct && isComplexDesc(expr.typeName, targetElem);
+        const bool sourceComplex = source == TypeKind::Struct && isComplexDesc(expr.kids[0].typeName, sourceElem);
+        if (targetComplex || sourceComplex) {
+          if (targetComplex && sourceComplex) {
+            if (expr.typeName == expr.kids[0].typeName) {
+              Expr same = std::move(expr.kids[0]);
+              expr = std::move(same);
+              return;
+            }
+            ensureSyntheticType(expr.kids[0].typeName);
+            const int fakeId = requestComplexHelper(expr.typeName, "cast:" + expr.kids[0].typeName);
+            const std::size_t index = static_cast<std::size_t>(-1000 - fakeId);
+            if (index >= pendingValueHelpers_.size()) fail("内部 complex 助手编号越界");
+            const Function& helper = pendingValueHelpers_[index].function;
+            const bool propagates = expr.propagates;
+            Expr call = makeHelperCall(fakeId, helper, {std::move(expr.kids[0])});
+            call.propagates = propagates;
+            expr = std::move(call);
+            return;
+          }
+          if (targetComplex) {
+            if (!sourceInteger && !sourceFloat) {
+              fail("转成 complex[T] 的来源必须是数值、char、boolean 或另一个 complex");
+            }
+            ensureSyntheticType(expr.typeName);
+            Expr zero = makeZeroScalarDesc(targetElem);
+            Expr out;
+            out.kind = Expr::Kind::AggregateInit;
+            out.text = expr.typeName;
+            out.labels = {"re", "im"};
+            out.kids.push_back(std::move(expr.kids[0]));
+            out.kids.push_back(std::move(zero));
+            out.type = TypeKind::Struct;
+            out.typeName = expr.typeName;
+            out.pointee = TypeKind::None;
+            out.ptrDepth = 0;
+            out.alt = TypeKind::None;
+            out.altName.clear();
+            out.volatilePointee = false;
+            out.constPointee = false;
+            out.readonly = false;
+            out.propagates = expr.propagates;
+            expr = std::move(out);
+            return;
+          }
+          if (!sourceInteger && !sourceFloat && source != TypeKind::Char && source != TypeKind::Boolean) {
+            const bool validTarget = target == TypeKind::Float || target == TypeKind::Double
+              || target == TypeKind::Float32 || target == TypeKind::LongDouble
+              || integral(target) || target == TypeKind::Char || target == TypeKind::Boolean;
+            if (!validTarget) fail("complex 只能显式转换成数值、char 或 boolean（取实部）");
+          }
+          const bool validTarget = target == TypeKind::Float || target == TypeKind::Double
+            || target == TypeKind::Float32 || target == TypeKind::LongDouble
+            || integral(target) || target == TypeKind::Char || target == TypeKind::Boolean;
+          if (!validTarget) fail("complex 只能显式转换成数值、char 或 boolean（取实部）");
+          ensureSyntheticType(expr.kids[0].typeName);
+          const Field* field = findSyntheticField(expr.kids[0].typeName, "re");
+          if (field == nullptr) fail("complex 合成值类型布局不完整");
+          const bool propagates = expr.propagates;
+          Expr member = makeCheckedMemberExpr(std::move(expr.kids[0]), *field);
+          member.propagates = propagates;
+          expr.kids[0] = std::move(member);
+          expr.type = target;
+          expr.pointee = TypeKind::None;
+          expr.ptrDepth = 0;
+          expr.volatilePointee = false;
+          expr.constPointee = false;
+          expr.readonly = false;
+          expr.alt = TypeKind::None;
+          expr.altName.clear();
+          expr.typeName.clear();
+          if (!enumName.empty()) expr.typeName = enumName;
+          return;
+        }
+      }
       if (target == TypeKind::Float || target == TypeKind::Double
         || target == TypeKind::Float32 || target == TypeKind::LongDouble) {
         if (!sourceInteger && !sourceFloat) fail("转成浮点的来源必须是数值、char 或 boolean");
@@ -1071,6 +1270,7 @@ void Checker::checkExprUnary(Expr& expr) {
           && !target.kids.empty()
           && (target.kids[0].type == TypeKind::Array || target.kids[0].type == TypeKind::List
             || target.kids[0].type == TypeKind::Span || target.kids[0].type == TypeKind::FixedArray
+            || target.kids[0].type == TypeKind::Vector
             || target.kids[0].type == TypeKind::Ptr);
         const bool lvalueShape = target.kind == Expr::Kind::Name || target.kind == Expr::Kind::Member
           || (target.kind == Expr::Kind::Unary && target.op == Tok::Star) || element;
@@ -1079,6 +1279,9 @@ void Checker::checkExprUnary(Expr& expr) {
         }
         if (target.type == TypeKind::FixedArray) {
           fail("定长数组不能整体取址，请取元素地址 &a[i]");
+        }
+        if (target.type == TypeKind::Vector) {
+          fail("向量不能整体取址，请取元素地址 &v[i]");
         }
         if (target.type == TypeKind::Span) fail("span 变量不能取址，用 .data/.count");
         /* 兼容既有取址形态：类引用变量、接口/集合/回调/闭包变量只作地址字使用（如传 span 或转整数），
@@ -1125,6 +1328,65 @@ void Checker::checkExprUnary(Expr& expr) {
         copyPointerDerefResult(expr, expr.kids[0]);
         return;
       }
+      if (expr.kids[0].type == TypeKind::Fixed) {
+        if (expr.op == Tok::Plus || expr.op == Tok::Minus) {
+          expr.type = TypeKind::Fixed;
+          expr.typeName = expr.kids[0].typeName;
+          expr.pointee = TypeKind::None;
+          expr.ptrDepth = 0;
+          expr.alt = TypeKind::None;
+          expr.altName.clear();
+          return;
+        }
+        fail("fixed 只支持一元 + 和 -（不支持位运算或逻辑非）");
+      }
+      if (expr.kids[0].type == TypeKind::Vector) {
+        std::string elem;
+        long long count = 0;
+        if (!splitVectorTypeText(expr.kids[0].typeName, elem, count)) fail("向量类型不完整");
+        const TypeKind elemKind = kindOfName(elem);
+        if (expr.op == Tok::Plus || expr.op == Tok::Minus) {
+          if (!numeric(elemKind)) fail("向量一元 +/- 需要数值元素类型");
+        } else if (expr.op == Tok::BitNot) {
+          if (!integral(elemKind)) fail("向量 ~ 只支持整数元素类型");
+        } else if (expr.op == Tok::Not) {
+          fail("向量不支持 ! 运算");
+        } else {
+          fail("向量不支持这个一元运算");
+        }
+        expr.type = TypeKind::Vector;
+        expr.typeName = expr.kids[0].typeName;
+        expr.pointee = expr.kids[0].pointee;
+        expr.ptrDepth = 0;
+        expr.alt = TypeKind::None;
+        expr.altName.clear();
+        return;
+      }
+      if (expr.kids[0].type == TypeKind::Struct) {
+        std::string elem;
+        if (isComplexDesc(expr.kids[0].typeName, elem)) {
+          const std::string desc = expr.kids[0].typeName;
+          ensureSyntheticType(desc);
+          if (expr.op == Tok::Plus) {
+            const bool propagates = expr.propagates;
+            expr = std::move(expr.kids[0]);
+            expr.propagates = propagates;
+            return;
+          }
+          if (expr.op == Tok::Minus) {
+            const int fakeId = requestComplexHelper(desc, "neg");
+            const std::size_t index = static_cast<std::size_t>(-1000 - fakeId);
+            if (index >= pendingValueHelpers_.size()) fail("内部 complex 助手编号越界");
+            const Function& helper = pendingValueHelpers_[index].function;
+            const bool propagates = expr.propagates;
+            Expr call = makeHelperCall(fakeId, helper, {std::move(expr.kids[0])});
+            call.propagates = propagates;
+            expr = std::move(call);
+            return;
+          }
+          fail("complex 只支持一元 + 和 -");
+        }
+      }
       if (expr.op == Tok::Not) {
         if (expr.kids[0].type == TypeKind::Void) fail("! 不能用于 void");
         if (expr.kids[0].type == TypeKind::Closure) fail("闭包只能用 == null / != null 判空，不能用 !");
@@ -1152,8 +1414,20 @@ void Checker::checkExprAssign(Expr& expr) {
       if (expr.kids[0].kind == Expr::Kind::Member && !expr.kids[0].kids.empty() && expr.kids[0].kids[0].type == TypeKind::Span) {
         fail("span 的 .data 和 .count 只读");
       }
-      if (index && expr.kids[0].kids[0].type != TypeKind::Array && expr.kids[0].kids[0].type != TypeKind::List && expr.kids[0].kids[0].type != TypeKind::Span && expr.kids[0].kids[0].type != TypeKind::FixedArray && expr.kids[0].kids[0].type != TypeKind::Map && expr.kids[0].kids[0].type != TypeKind::Ptr) {
-        fail("只有 array、list、span、定长数组、map 和指针能按下标赋值");
+      if (index && expr.kids[0].kids[0].type != TypeKind::Array && expr.kids[0].kids[0].type != TypeKind::List && expr.kids[0].kids[0].type != TypeKind::Span && expr.kids[0].kids[0].type != TypeKind::FixedArray && expr.kids[0].kids[0].type != TypeKind::Vector && expr.kids[0].kids[0].type != TypeKind::Map && expr.kids[0].kids[0].type != TypeKind::Ptr) {
+        fail("只有 array、list、span、定长数组、向量、map 和指针能按下标赋值");
+      }
+      if (expr.kids[0].type == TypeKind::Fixed || expr.kids[1].type == TypeKind::Fixed
+        || expr.kids[0].type == TypeKind::Vector || expr.kids[1].type == TypeKind::Vector) {
+        checkFixedVectorAssign(expr);
+        return;
+      }
+      if (expr.op != Tok::Assign && expr.kids[0].type == TypeKind::Struct) {
+        std::string complexElem;
+        if (isComplexDesc(expr.kids[0].typeName, complexElem)) {
+          rewriteComplexCompound(expr);
+          return;
+        }
       }
       /* M-B：legacy span 下标写元素只支持 `=`；ZCP3 起复合赋值落到元素地址。 */
       if (index && expr.kids[0].kids[0].type == TypeKind::Span && expr.op != Tok::Assign && !zcp3_) {
@@ -1331,6 +1605,14 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
         fillDesc(expr, elem);
         return;
       }
+      if (left == TypeKind::Vector && (integral(right) || right == TypeKind::Char)) {
+        std::string elem;
+        long long count = 0;
+        if (!splitVectorTypeText(expr.kids[0].typeName, elem, count)) fail("向量类型不完整");
+        fillDesc(expr, elem);
+        return;
+      }
+      if (left == TypeKind::Fixed) fail("fixed 是标量值类型，不能用下标");
       /* 集合没有下标。映射下标的键和 get 一样，不必是整数。 */
       if (left == TypeKind::Set) fail("集合没有下标");
       if (left == TypeKind::Map) {
@@ -1338,6 +1620,7 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
         if (expr.kids[0].pointee == TypeKind::Union) fail("集合的键不能是 union");
         if (expr.kids[0].pointee == TypeKind::LongDouble) fail("集合的键不能是 long double");
         if (expr.kids[0].pointee == TypeKind::FixedArray) fail("集合的键不能是定长数组");
+        if (expr.kids[0].pointee == TypeKind::Vector) fail("集合的键不能是向量");
         Expr key;
         fillDesc(key, expr.kids[0].typeName);
         if (!fits(expr.kids[1], key.type, key.typeName, key.alt, key.altName,
@@ -1354,6 +1637,125 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
         return;
       }
       fail("下标只能用于字符串、array、list 和 map");
+    }
+    if (left == TypeKind::Fixed || right == TypeKind::Fixed) {
+      if (left != TypeKind::Fixed || right != TypeKind::Fixed) {
+        fail("fixed 不能和实数或其他类型隐式混算，要显式转换");
+      }
+      if (expr.kids[0].typeName != expr.kids[1].typeName) {
+        fail("不同小数位数 F 的 fixed 不能隐式混算，要显式转换");
+      }
+      if (expr.op == Tok::Eq || expr.op == Tok::Ne || expr.op == Tok::Lt || expr.op == Tok::Le
+        || expr.op == Tok::Gt || expr.op == Tok::Ge) {
+        expr.type = TypeKind::Boolean;
+        return;
+      }
+      if (expr.op == Tok::Plus || expr.op == Tok::Minus || expr.op == Tok::Star || expr.op == Tok::Slash) {
+        expr.type = TypeKind::Fixed;
+        expr.typeName = expr.kids[0].typeName;
+        expr.pointee = TypeKind::None;
+        expr.ptrDepth = 0;
+        expr.alt = TypeKind::None;
+        expr.altName.clear();
+        return;
+      }
+      if (expr.op == Tok::Percent) fail("fixed 不支持 % 运算");
+      if (expr.op == Tok::BitAnd || expr.op == Tok::BitOr || expr.op == Tok::BitXor
+        || expr.op == Tok::Shl || expr.op == Tok::Shr || expr.op == Tok::UShr) {
+        fail("fixed 不支持位运算（请用 raw() 取原始值）");
+      }
+      fail("fixed 不支持这个二元运算（支持 + - * / 和比较）");
+    }
+    if (left == TypeKind::Vector || right == TypeKind::Vector) {
+      if (left != TypeKind::Vector || right != TypeKind::Vector) {
+        fail("向量不能和标量隐式混算（两侧必须是相同 T,N 的 vector[T, N]）");
+      }
+      if (expr.kids[0].typeName != expr.kids[1].typeName) {
+        fail("向量运算两侧的 T,N 必须完全相同");
+      }
+      std::string elem;
+      long long count = 0;
+      const std::string desc = expr.kids[0].typeName;
+      if (!splitVectorTypeText(desc, elem, count)) fail("向量类型不完整");
+      const TypeKind elemKind = kindOfName(elem);
+      if (expr.op == Tok::Eq || expr.op == Tok::Ne) {
+        expr.type = TypeKind::Boolean;
+        expr.typeName.clear();
+        expr.pointee = TypeKind::None;
+        expr.ptrDepth = 0;
+        return;
+      }
+      if (expr.op == Tok::Lt || expr.op == Tok::Le || expr.op == Tok::Gt || expr.op == Tok::Ge) {
+        fail("向量不支持关系比较（只支持 == 和 !=）");
+      }
+      if (expr.op == Tok::Plus || expr.op == Tok::Minus || expr.op == Tok::Star || expr.op == Tok::Slash) {
+        if (!numeric(elemKind)) fail("向量算术运算需要数值元素类型");
+        expr.type = TypeKind::Vector;
+        expr.typeName = desc;
+        expr.pointee = elemKind;
+        expr.ptrDepth = 0;
+        expr.alt = TypeKind::None;
+        expr.altName.clear();
+        return;
+      }
+      if (expr.op == Tok::BitAnd || expr.op == Tok::BitOr || expr.op == Tok::BitXor) {
+        if (!integral(elemKind)) fail("向量位运算只支持整数元素类型");
+        expr.type = TypeKind::Vector;
+        expr.typeName = desc;
+        expr.pointee = elemKind;
+        expr.ptrDepth = 0;
+        expr.alt = TypeKind::None;
+        expr.altName.clear();
+        return;
+      }
+      if (expr.op == Tok::Percent) fail("向量不支持 % 运算");
+      if (expr.op == Tok::Shl || expr.op == Tok::Shr || expr.op == Tok::UShr) {
+        fail("向量不支持移位运算");
+      }
+      fail("向量不支持这个二元运算（支持元素级 + - * /、位运算和 == !=）");
+    }
+    {
+      std::string leftElem;
+      std::string rightElem;
+      const bool leftComplex = left == TypeKind::Struct && isComplexDesc(expr.kids[0].typeName, leftElem);
+      const bool rightComplex = right == TypeKind::Struct && isComplexDesc(expr.kids[1].typeName, rightElem);
+      if (leftComplex || rightComplex) {
+        if (!leftComplex || !rightComplex || expr.kids[0].typeName != expr.kids[1].typeName) {
+          fail("complex 运算两侧必须是相同 T 的 complex[T]（不支持与实数隐式混算）");
+        }
+        const std::string desc = expr.kids[0].typeName;
+        ensureSyntheticType(desc);
+        if (expr.op == Tok::Eq || expr.op == Tok::Ne) {
+          const std::string op = expr.op == Tok::Eq ? "eq" : "ne";
+          const int fakeId = requestComplexHelper(desc, op);
+          const std::size_t index = static_cast<std::size_t>(-1000 - fakeId);
+          if (index >= pendingValueHelpers_.size()) fail("内部 complex 助手编号越界");
+          const Function& helper = pendingValueHelpers_[index].function;
+          const bool propagates = expr.propagates;
+          Expr call = makeHelperCall(fakeId, helper,
+            {std::move(expr.kids[0]), std::move(expr.kids[1])});
+          call.propagates = propagates;
+          expr = std::move(call);
+          return;
+        }
+        if (expr.op == Tok::Plus || expr.op == Tok::Minus || expr.op == Tok::Star || expr.op == Tok::Slash) {
+          std::string op = "add";
+          if (expr.op == Tok::Minus) op = "sub";
+          else if (expr.op == Tok::Star) op = "mul";
+          else if (expr.op == Tok::Slash) op = "div";
+          const int fakeId = requestComplexHelper(desc, op);
+          const std::size_t index = static_cast<std::size_t>(-1000 - fakeId);
+          if (index >= pendingValueHelpers_.size()) fail("内部 complex 助手编号越界");
+          const Function& helper = pendingValueHelpers_[index].function;
+          const bool propagates = expr.propagates;
+          Expr call = makeHelperCall(fakeId, helper,
+            {std::move(expr.kids[0]), std::move(expr.kids[1])});
+          call.propagates = propagates;
+          expr = std::move(call);
+          return;
+        }
+        fail("complex 不支持这个二元运算（支持 + - * / == !=）");
+      }
     }
     if (expr.op == Tok::And || expr.op == Tok::Or) {
       if (left == TypeKind::Void || right == TypeKind::Void) fail("逻辑运算不能是 void");

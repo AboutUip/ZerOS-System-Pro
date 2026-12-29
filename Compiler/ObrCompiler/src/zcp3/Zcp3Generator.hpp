@@ -357,7 +357,7 @@ class Generator {
   void emitLoadValue(TypeKind type);
   void emitStoreValue(TypeKind type);
   void emitEpilogue();
-  void emitBinaryOp(Tok op, TypeKind left, TypeKind right, TypeKind result, uint8_t leftReg = 9, uint8_t rightReg = 0);
+  void emitBinaryOp(Tok op, TypeKind left, TypeKind right, TypeKind result, uint8_t leftReg = 9, uint8_t rightReg = 0, int fixedFrac = 0);
   void emitBinaryComparison(Tok op, TypeKind left, uint8_t leftReg = 9, uint8_t rightReg = 0);
   bool isLeafExpr(const Expr& expr) const;
   bool compileLeafToReg(const Expr& expr, uint8_t reg);
@@ -451,6 +451,17 @@ class Generator {
   void compileSpanElementAddress(const Expr& expr);
   void compileFixedArrayElementAddress(const Expr& expr);
   void compileFixedArrayForIn(const Stmt& stmt);
+  void compileFixedCast(const Expr& expr);
+  void compileVectorCtor(const Expr& expr);
+  void compileVectorElementAddress(const Expr& expr);
+  void compileVectorBinary(const Expr& expr);
+  void compileVectorUnary(const Expr& expr);
+  void compileVectorCompare(const Expr& expr);
+  void compileVectorCompoundAssign(const Expr& expr);
+  int vectorWordsOf(const std::string& typeName) const;
+  int vectorStrideOf(const std::string& typeName) const;
+  long long vectorLengthOf(const std::string& typeName) const;
+  TypeKind vectorElemKindOf(const std::string& typeName) const;
   int spanStrideBytes(TypeKind elem, const std::string& elemName) const;
   void compileCollectionCall(const Expr& expr, int code);
   void compileMapSubscript(const Expr& expr, const Expr* value);
@@ -502,6 +513,11 @@ class Generator {
   void emitHelperFailWrap();
   void emitHelperFcmp();
   void emitHelperFmod();
+  void emitHelperFixedMul();
+  void emitHelperFixedDiv();
+  void emitHelperFixedRescale();
+  void emitHelperFixedFromF64();
+  void emitHelperFixedFromF128();
   void emitHelperListPush();
   void emitHelperMapPut();
   void emitHelperMapGet();

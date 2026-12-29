@@ -57,7 +57,8 @@ namespace sema {
     return name == "byte" || name == "short" || name == "int" || name == "long"
       || name == "ushort" || name == "uint" || name == "ulong" || name == "usize" || name == "isize"
       || name == "float" || name == "double" || name == "float32" || name == "long double"
-      || name == "boolean" || name == "char" || name == "string" || name == "void";
+      || name == "boolean" || name == "char" || name == "string" || name == "void"
+      || name == "fixed" || name == "vector" || name == "complex";
   }
 
   [[noreturn]] void Checker::scopeFail(const std::string& message) const {
@@ -455,6 +456,25 @@ namespace sema {
     if (desc.size() > 1 && desc.back() == '*') {
       return normalizeTypeDesc(desc.substr(0, desc.size() - 1), params) + "*";
     }
+    {
+      int frac = 0;
+      if (splitFixedTypeText(desc, frac)) return fixedTypeText(frac);
+      std::string velem;
+      long long vcount = 0;
+      if (splitVectorTypeText(desc, velem, vcount)) {
+        return vectorTypeText(normalizeTypeDesc(velem, params), vcount);
+      }
+      std::string sbase;
+      std::vector<std::string> sargs;
+      if (splitSyntheticTypeText(desc, sbase, sargs) && sbase == "complex") {
+        std::string out = "complex<";
+        for (std::size_t index = 0; index < sargs.size(); index += 1) {
+          if (index > 0) out += ",";
+          out += normalizeTypeDesc(sargs[index], params);
+        }
+        return out + ">";
+      }
+    }
     return normalizeNamedTypeText(desc, params);
   }
 
@@ -504,7 +524,8 @@ namespace sema {
     (void)pointee;
     if (typeName.empty()) return;
     if (kind == TypeKind::Array || kind == TypeKind::FixedArray || kind == TypeKind::List
-      || kind == TypeKind::Set || kind == TypeKind::Span || kind == TypeKind::Map) {
+      || kind == TypeKind::Set || kind == TypeKind::Span || kind == TypeKind::Map
+      || kind == TypeKind::Fixed || kind == TypeKind::Vector) {
       typeName = normalizeTypeDesc(typeName, params);
       if (kind == TypeKind::Map && !altName.empty()) altName = normalizeTypeDesc(altName, params);
       return;

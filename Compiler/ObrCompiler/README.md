@@ -9,13 +9,14 @@
 | `src/obrc.cpp` | 驱动入口（命令行、编译流水线调度） |
 | `src/Lexer.{hpp,cpp}`、`src/token/Token.hpp` | 词法：Token 表与扫描 |
 | `src/Parser.hpp`、`src/parse/ParserImpl.hpp` + `Parser{Core,Type,Decl,Stmt,Expr}.cpp` | 语法：`Parser` 类声明在 `ParserImpl.hpp`；Core=词流与前瞻决策、Type=类型语法、Decl=顶层与类/接口/结构体/枚举声明、Stmt=语句、Expr=表达式 |
-| `src/Sema.{hpp,cpp}`、`src/sema/Checker.hpp` + `Checker{Core,Scope,Const,Type,Value,Decl,Generic,Stmt,Expr,Atomic,Fn}.cpp` | 语义：`Checker` 类声明在 `Checker.hpp`；Core=驱动与作用域、Scope=namespace/using 索引与非限定名/类型规范化、Const=常量折叠、Type=类型解析与布局、Value=tuple/Option/Result 合成类型布局、构造与方法检查及内部值方法助手、Decl=声明/可见性/析构/失败校验、Generic=泛型单态化、Stmt/Expr=语句与表达式检查、Atomic=obr::atomic / memory::fence 调用的编译期校验（M-E）、Fn=函数指针类型文本与 `&函数名`/间接调用的检查（M-F） |
+| `src/Sema.{hpp,cpp}`、`src/sema/Checker.hpp` + `Checker{Core,Scope,Const,Type,Value,Complex,Decl,Generic,Stmt,Expr,Atomic,Fn}.cpp` | 语义：`Checker` 类声明在 `Checker.hpp`；Core=驱动与作用域、Scope=namespace/using 索引与非限定名/类型规范化、Const=常量折叠、Type=类型解析与布局、Value=tuple/Option/Result 合成类型布局、构造与方法检查及内部值方法助手、Complex=complex/fixed/vector 构造、方法、赋值与 complex 助手生成、Decl=声明/可见性/析构/失败校验、Generic=泛型单态化、Stmt/Expr=语句与表达式检查、Atomic=obr::atomic / memory::fence 调用的编译期校验（M-E）、Fn=函数指针类型文本与 `&函数名`/间接调用的检查（M-F） |
 | `src/type/` | 类型模型（TypeKind、类型工具）与 `Alias.cpp` 类型别名展开（`using Alias = Type;`，combine 前替换为真实目标类型） |
 | `src/intrinsic/` | 内建函数与操作码表 |
 | `src/codegen/Generator.hpp` + `Generate/Emit/Fold/Peephole/Runtime/Collect/Inline/Math/Font.cpp` | 代码生成：`Generator` 类声明在 `Generator.hpp`；Generate=程序入口与 main、Emit=印行与帧基址、Fold=常量指针收绝对地址、Peephole=窥孔优化、Runtime=字符串运行时、Collect=集合堆运行时与例程发射、Inline=单次/小函数展开、Math=内建库调用发射、Font=`obr.draw.font` 收成 |
 | `src/codegen/Lower{Util,Dtor,Fail,Flow,Struct,Span,String,Call,Expr,Stmt,Atomic,Fn}.cpp` | 语句/表达式降级的任务域拆分：Util=寻址、Dtor=析构记录链与清扫、Fail=失败通道、Flow=defer 合成记录与清扫桩 / assert / panic 停机（M-H）、Struct=结构体值语义与 M-G packed/union 的字节精确拷贝（含批次 3A 元组/Option/Result 构造直写）、Span=`span[T]` 切片（构造/子切片直写、下标越界失败值、八位组密度元素读写，M-B）、String=字符串标量遍历与 `sub`（越界与下标同一条路，载荷用 `move`）、Call=派发调用、Expr=表达式（`gen`/`genCall` 等按任务域再拆成 genNew/genCast/genUnary/genUpdate/genAssign 等）、Stmt=语句（`emitStmt` 按语句域再拆成 emitStmtDecl/Switch/ForIn/While/For/Return/Try）、Atomic=atomic/fence 发射（M-E：cas/fetchAdd 信箱 84/85、fence 86）、Fn=函数指针取址/间接调用/空判定（M-F） |
 | `src/codegen/Ui.cpp` + `UiLayout.hpp` + `Ui{Util,Layout,Value,Draw,State}.cpp` + `UiRoutine{Draw,State}.cpp` | UI 任务域（163/39/103/286/205/137/82/518/266 行）：Ui.cpp=调度（`emitUi` 按函数名分派、`emitUiRoutines` 按需求标志分派，只分派不收成）、UiLayout.hpp=例程单元槽位、UiUtil=共享辅助（uiKeep/uiDrop/uiPlant/uiAccel/uiChannel 等）、UiLayout=布局域调用点（pad/span/alignStart/alignCenter/alignEnd/align/advance/textWidth/title/below/hit）、UiValue=数值/颜色域（lerp/ease/rgb/meter）、UiDraw=绘制控件域（shape/bar/glyph/text/clear/clip/unclip/shift/present）、UiState=状态/输入域（save/translate/restore/frame/key/enter/query/shadow/noshadow）、UiRoutineDraw/State=运行时例程族发射（uichan/uiink/uibox/uimeter/uibar/uiglyph/uitext/uipass；uiclip/uiclear/uikey/uienter/uisave/uitranslate/uirestore/uiframe/uifault） |
 | `tools/` | 拆分与度量脚本：`method-meter.mjs`（方法行数盘点，>200 行方法即退出码 1，可作门禁；带防重跑护栏 + 首次运行写本地 `pristine/` 原始输入备份（`pristine/` 是本地备份，不交付））、`golden-check.mjs`（`examples/` 编译产物逐字节门禁，与本地 `tools/golden/examples-sha256.json` 比对；基线用 `--write` 生成，不交付）、`panic-exit-probe.mjs`（panic 的两种退出口径探针：裸映像 halt + `rax = -1`、guest `-pie` 写 fd 2 后服务 28 退出码 255）、`split-ui.mjs`/`split-methods.mjs`（巨型方法拆分的一次性结构重构脚本，方法体逐字搬移，已拆过的单元自动跳过） |
+| `src/zcp3/` | ZCP3/ZBIN 后端：`Zcp3Util`（布局/标量转换/运行时助手）、`Zcp3Expr/Stmt/Lang/Pointer/Memory/Block/Transcode/Platform` 与批次 3B 的 `Zcp3Fixed`（定点 64/128 位算术、缩放与浮点转换助手）、`Zcp3Vector`（向量构造/下标/元素级运算及 `vector` 块指令路径） |
 | `src/image/` | 映像写出（ZAP 文本、原生映像、调试信息） |
 
 约束：巨型单文件视为结构缺陷；任何单一方法 >200 行视为结构缺陷（`tools/method-meter.mjs` 度量：剥离注释与字符串后大括号配对量行跨度，门禁退出码非 0 即仍有超长方法）；新增任务域先建文件组再落代码；方法体跨文件须在头文件声明，嵌套类型返回值写全限定（如 `Parser::ParsedType`）。
@@ -286,6 +287,31 @@ Obr 新增两个只在默认 ZCP3/ZBIN 后端提供的真 IEEE 浮点类型：
 - 访问：`t[i]` 只接受编译期常量下标（字面量/常量表达式），越界和负下标编译期定位拒绝，变量下标明确报「元组下标必须是编译期常量（当前只支持常量索引）」；支持读/写/复合赋值/`++`/`--`/`out`/`ref` 实参与 `&t[0]`，嵌套 `t[0][1]`，`length(t)` 折成 `int` 常量（可用于常量初值，不求值操作数）。元组不支持 `==`/`!=`，三元表达式不支持聚合值（同结构体）。
 - Option/Result API：构造入口 `some(v)`（按 `v` 推断）、`none[T]()`、`ok[T, E](v)`、`err[T, E](e)`，或显式 `Option[T]::Some(v)`、`Option[T]::None`、`Result[T, E]::Ok(v)`、`Result[T, E]::Err(e)`（别名同样支持 `Alias::Variant`）；`some`/`none`/`ok`/`err` 仅在无同名用户函数时作为内建构造入口，`ok`/`err` 需要显式类型实参。判定 `isSome()/isNone()/isOk()/isErr()`；安全取值 `unwrapOr(default)`、`unwrapErrOr(default)`；可失败取值 `unwrap()` 对 Option None 使用失败值 `code = 5`、对 Result Err 使用 `code = 6`，`unwrapErr()` 对 Result Ok 使用 `code = 7`。失败取值只走既有 `try`/`catch (fail e)`/`@Fails`/未接住终止链（`rax = -code`），需要 `#VERSION 2`；判定和安全取值在版本 1 也可用；未初始化 Result 两个判定均为假，未初始化 Option 视为 None。
 - 后端：默认 ZCP3/ZBIN 与 `--legacy` 都支持普通聚合元组和 Option/Result（含结构体/元组/union/集合引用 payload、泛型/别名/namespace/对象归档链接）；float32/long double/定长数组/span/fn/closure 等 payload 和接口/fn/closure 聚合签名遵循既有双后端能力边界，legacy 对 float32/long double payload 带定位拒绝，接口聚合返回、聚合 fn 签名和 closure 保持既有拒绝规则，不静默错误。实现新增 `sema/CheckerValue.cpp`（合成类型/布局、构造与方法助手、失败帮手排队）；回归见 `Toolchain/obr-tuples.test.mjs`、`Toolchain/obr-option-result.test.mjs` 与矩阵 `tuple_values` / `option_result_values` / `tuple_float_long_double`。
+
+## 复数 complex[T]、定点 fixed[F] 与向量 vector[T, N]（批次 3B）
+
+三者在编译器/语言层实现为内联值类型（无堆分配、无 GC、无对象头），默认 ZCP3/ZBIN 完整支持；`--legacy` 对声明、表达式、别名、字段/参数/返回、`sizeof` 等带 `文件:行:` 明确拒绝（`complex`/`fixed`/`vector` 各自定位消息），不静默错算。实现新增 `sema/CheckerComplex.cpp`（构造、方法、compound 重写与 complex 助手生成）、`zcp3/Zcp3Fixed.cpp`（64 位定点运行时助手与转换）、`zcp3/Zcp3Vector.cpp`（向量构造/下标/运算与 `vector` 块指令路径）。
+
+### 复数 `complex[T]`
+
+- 类型/精度：`complex[T]` 是二分量内联值类型，`T` 只接受 `float32`、`float`、`double`、`long double`；`float`/`double` 沿用既有 binary64 语义，`float32`/`long double` 复用真实 binary32/binary128 softfloat 运算（不偷偷全部用 double）。`sizeof(complex[float32]) = 128` 位、`alignof = 32`，`complex[float]`/`complex[double]` 为 128/64，`complex[long double]` 为 256/64（每个分量按普通结构体字段占用一个 64 位字槽，`long double` 占两槽）。
+- 构造/访问：`complex[T](re, im)`、`complex[T](re)`（虚部 0）、推断形 `complex(re, im)`（要求两个分量同为同一浮点类型）、显式转换 `(complex[T])scalar`（虚部 0；整数/无符号/char/boolean 按标量转换进 T）。分量字段 `.re`/`.im` 可读写；方法 `.conj()`、`.real()`、`.imag()`；`.abs()` 因当前语言无平方根内建，带定位诊断明确拒绝（`complex::abs 暂不支持...`），不返回错误结果。显式转换到标量 `(double)z` / `(long)z` 等取实部并按既有标量转换规则截断；`complex[T]` 与 `complex[U]` 之间用显式转换（生成分量转换助手）。构造和转换只在显式类型/转换位置发生，不支持与实数隐式混算。
+- 运算：同 `T` 的 `+ - * /`、一元 `+/-`、复合赋值 `+= -= *= /=`、`== !=`；`==` 按分量浮点相等（`+0` 与 `-0` 相等，任一 NaN 分量为假），`!=` 为相等取反（NaN 时为真）。不支持与实数/不同 T 隐式混算、`%`、关系比较、位运算、`++/--`、下标、三元、条件与 `abs()`。除法使用缩放 Smith 算法：NaN 分量按传播规则给出 NaN 结果；除数为 `0+0i` 结果为 NaN 分量；有限被除数除以含 `Inf` 分量的除数得到 0；`max(|c|,|d|)` 缩放后避免 `c^2+d^2` 溢出；乘法/加减按分量浮点 IEEE 语义。
+- 集成：普通结构体字段、定长数组、堆 array/list/map 值、tuple/Option/Result payload、泛型、别名、namespace/using、fn/closure/接口聚合签名、指针/span、对象/归档/链接与确定性调试侧车；类字段、union/@Packed 字段、`static`、`const` 沿用结构体聚合限制。`sizeof/alignof/offsetof`（字段 `re`/`im`）按合成结构体布局折叠。回归见 `Toolchain/obr-complex.test.mjs` 与矩阵 `complex_values`。
+
+### 定点 `fixed[F]`
+
+- 类型/表示/布局：`fixed[F]` 是有符号 64 位原始值的标量值类型，F 是源文件整数字面量且必须在 `0..31`（Q(63-F).F 二进制补码），超范围/非字面量带定位拒绝；64 位标量槽，`sizeof/alignof = 64` 位，可放 packed 字段（64 位）、union 成员、span 元素、指针/指针算术（步长 8）、普通结构体字段、类字段（单字标量槽）、局部/参数/返回、array/list/map 值/键、定长数组、泛型、别名、namespace/using、fn/closure/接口签名和 static 局部；`const fixed`、`new fixed` 明确拒绝。
+- 构造/转换：`fixed[F](expr)` 或 `(fixed[F])expr`；`fixed[F]::fromRaw(整数)` 直接给 64 位原始值；`x.raw()` 取回原始值 `long`。整数/无符号/char/boolean 转 fixed：`raw = 值 × 2^F`（低 64 位回绕）；float32/float/double/long double 转 fixed：缩放后按最近偶数舍入，NaN/非有限/超出有符号 64 位范围沿用既有 `ftoi` 失败行为；`fixed[F]` 转 `fixed[G]` 显式转换：升 F 左移回绕、降 F 按绝对值最近偶数舍入后再带符号；转整数/char 向零截断（`raw / 2^F` 有符号除法），转 boolean 为 `raw != 0`，转浮点按分量目标精度缩放 `raw × 2^-F`。
+- 运算/舍入/溢出：同 F 的 `+ - * /`、一元 `+/-`、复合赋值、`++/--`、`== != < <= > >=`（按原始值有符号比较）；不同 F 或与实数隐式混算、`%`、位运算、`~` 定位拒绝。加减取负按 64 位补码回绕；乘法先把两个原始值取绝对值做精确 64×64→128 位乘积，再右移 F 位并最近偶数舍入，最后带符号并截断低 64 位（溢出回绕）；除法把 `|a| << F` 做 128÷64 长除法得到 64 位商与余数，按 `2*余数` 与除数比较最近偶数舍入，再带符号回绕；除数原始值为 0 触发与既有整数除法一致的 ZCP3 `sdiv by zero` 运行期故障/停机，不返回伪造值。
+- 回归见 `Toolchain/obr-fixed.test.mjs` 与矩阵 `fixed_values`。
+
+### 向量 `vector[T, N]`
+
+- 类型/布局：`vector[T, N]` 是连续 lane 的内联值类型；T 只接受 `byte/boolean/short/ushort/int/uint/long/ulong/usize/isize/char/float32/float/double`（`long double`、指针、struct、fixed、complex、vector、string 等定位拒绝），N 是正整数整数字面量且限定 `2..16`，越界/非字面量定位拒绝。lane 步长 = 元素自然字节宽度（byte/boolean 1、short/ushort 2、int/char/uint/float32 4、long/ulong/float/double 8），连续存放无 lane 间填充；整值按 64 位字补齐，`sizeof(vector[T,N]) = ceil(N*stride/8)*64` 位，`alignof` 为元素自然对齐（8/16/32/64 位）。
+- 构造/访问：`vector[T, N](e0, ..., eN-1)` 逐 lane 构造，或 `vector[T, N](scalar)` 广播单标量（实参数量必须是 N 或 1，分量按标量转换规则转成 T）；`v[i]` 读/写/复合赋值/`++/--`/`out`/`ref`/`&v[0]`，支持 `span[T](&v[0], N)` 与 `T*` 指针；`length(v)` 在 Sema 折成 `int` 常量 N；负索引或 `i >= N` 是失败值 `code = 1`（try/@Fails 接住，未接住沿用失败链停机 `rax = -1`）。按值复制、传参/返回、普通结构体字段、定长数组、堆 array/list/map 值、tuple/Option、泛型、别名、namespace/using、fn/closure/接口聚合签名；类字段、union/@Packed 字段、static、const、span 元素、set/map 键、整值取址、`vector[T,N]*`、`(vector[T,N])` 转换、vector 条件/三元、for-in 与向量 new 定位拒绝。
+- 运算：同 T,N 元素级 `+ - * /`（数值元素；char/boolean 拒绝）、整数元素位运算 `& | ^ ~`、一元 `+/-`、复合赋值 `+= -= *= /=`、`== !=` 返回 `boolean`（全部 lane 相等为真；含 NaN lane 的浮点向量相等为假、不等为真）；关系比较、`%`、移位、逻辑运算、与标量或不同 T/N 混算定位拒绝。
+- 后端/SIMD：默认 ZCP3/ZBIN 完整支持；`vector[int, N]`/`vector[uint, N]` 的二元 add/sub/mul/xor 生成既有已登记 ZCP3 `vector` 块指令（I=0/1/2/3，64 位描述符 `{base, N}`，目标用独立临时块与源完全分离，奇数 N 的尾部补齐清零；结果按 32 位补码回绕）；其余类型/运算按元素标量展开为现有指令序列。legacy 带 `文件:行:` 明确拒绝。回归见 `Toolchain/obr-vector.test.mjs` 与矩阵 `vector_values`。
 
 ## 程序入口参数
 

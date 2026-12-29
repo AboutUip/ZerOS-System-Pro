@@ -919,6 +919,47 @@ deRfun main(): int {
   return 0;
 }
 `,
+  complexValues: `#VERSION 2
+using CD = complex[double];
+deRfun add(CD a, CD b): CD { return a + b; }
+deRfun main(): int {
+  CD a = complex[double](1.0D, 2.0D);
+  CD b = complex[double](3.0D, -4.0D);
+  CD c = add(a, b);
+  if (c.re != 4.0D || c.im != -2.0D) return 1;
+  if (a * b != complex[double](11.0D, 2.0D)) return 2;
+  CD d = a / b;
+  if (d.re < -0.21D || d.re > -0.19D || d.im < 0.39D || d.im > 0.41D) return 3;
+  if (a.conj().im != -2.0D) return 4;
+  return 0;
+}
+`,
+  fixedValues: `#VERSION 2
+using Money = fixed[16];
+deRfun main(): int {
+  Money a = fixed[16](1.5D);
+  Money b = fixed[16](2.5D);
+  if (a + b != fixed[16](4.0D)) return 1;
+  if (a * b != fixed[16](3.75D)) return 2;
+  if (fixed[16](7) / fixed[16](2) != fixed[16](3.5D)) return 3;
+  if (fixed[4](0.09375D).raw() != 2L) return 4;
+  return 0;
+}
+`,
+  vectorValues: `#VERSION 2
+using VI = vector[int, 4];
+deRfun addv(VI a, VI b): VI { return a + b; }
+deRfun main(): int {
+  VI a = vector[int, 4](1, 2, 3, 4);
+  VI b = vector[int, 4](10, 20, 30, 40);
+  VI c = addv(a, b);
+  if (c[0] != 11 || c[3] != 44) return 1;
+  if ((a ^ b)[1] != 22) return 2;
+  if (!(a == vector[int, 4](1, 2, 3, 4))) return 3;
+  if (length(a) != 4) return 4;
+  return 0;
+}
+`,
   legacyZapLine: `#VERSION 2
 deRfun main(): int {
   __zap__ {
@@ -1219,6 +1260,27 @@ try {
       /float32.*只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/,
     );
   });
+  row("zcp3-only", "complex_values", () => {
+    assertZcp3Only(
+      "zcp3_complex_values",
+      sources.complexValues,
+      /complex 复数值类型只在 ZCP3\/ZBIN 后端支持/,
+    );
+  });
+  row("zcp3-only", "fixed_values", () => {
+    assertZcp3Only(
+      "zcp3_fixed_values",
+      sources.fixedValues,
+      /定点 fixed\[F\] 只在 ZCP3\/ZBIN 后端支持/,
+    );
+  });
+  row("zcp3-only", "vector_values", () => {
+    assertZcp3Only(
+      "zcp3_vector_values",
+      sources.vectorValues,
+      /向量 vector\[T, N\] 只在 ZCP3\/ZBIN 后端支持/,
+    );
+  });
   row("zcp3-only", "zcp3_only_flags", () => {
     const sourcePath = writeUtf8("zcp3_only_flags.obr", simpleSource);
     const gp = compile(sourcePath, "zcp3", "zcp3_flag_guest_panic", ["--guest-panic"]);
@@ -1379,7 +1441,7 @@ try {
   };
   assert.deepEqual(
     counts,
-    { both: 28, "zcp3-only": 17, "legacy-intentional": 7 },
+    { both: 28, "zcp3-only": 20, "legacy-intentional": 7 },
     `matrix row count changed: ${JSON.stringify(counts)}`,
   );
   assert.equal(new Set(rows.map((item) => item.name)).size, rows.length, "matrix row names are unique");

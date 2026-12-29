@@ -18,7 +18,7 @@ std::string Checker::fnDescText(TypeKind kind, TypeKind pointee, const std::stri
   if (kind == TypeKind::Fn || kind == TypeKind::Closure) return typeName;
   if (kind == TypeKind::Span) return "span[" + typeName + "]";
   if (kind == TypeKind::Array) return "array[" + typeName + "]";
-  if (kind == TypeKind::FixedArray) return typeName;
+  if (kind == TypeKind::FixedArray || kind == TypeKind::Fixed || kind == TypeKind::Vector) return typeName;
   if (kind == TypeKind::List) return "list[" + typeName + "]";
   if (kind == TypeKind::Set) return "set[" + typeName + "]";
   if (kind == TypeKind::Map) return "map[" + typeName + "," + altName + "]";
@@ -39,7 +39,8 @@ std::string Checker::fnDescText(TypeKind kind, TypeKind pointee, const std::stri
   }
   if (!typeName.empty()
     && (findEnum(typeName) != nullptr || findStruct(typeName) != nullptr || findUnion(typeName) != nullptr
-      || findClass(typeName) != nullptr || findInterface(typeName) != nullptr)) {
+      || findClass(typeName) != nullptr || findInterface(typeName) != nullptr
+      || isSyntheticTypeDesc(typeName))) {
     return typeName;
   }
   return nameOf(kind);
@@ -93,6 +94,17 @@ void Checker::validateFnTypeText(const std::string& text) const {
       long long count = 0;
       if (splitFixedArrayText(rest, elem, count)) {
         fail("定长数组只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+      }
+      {
+        int frac = 0;
+        std::string velem;
+        long long vcount = 0;
+        if (splitFixedTypeText(rest, frac)) {
+          fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+        }
+        if (splitVectorTypeText(rest, velem, vcount)) {
+          fail("向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+        }
       }
     }
     if (rest.rfind("span[", 0) == 0) {

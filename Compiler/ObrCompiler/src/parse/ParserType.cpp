@@ -60,6 +60,42 @@ namespace parse {
   /* M-B：span[元素] 是两字切片值类型（元素位地址 + 元素个数）。类型位置识别 span[T]；
      裸 span(...) 调用保持现状（obr::ui::span / obr::text::span 不受影响）。
      进来时 span 字已吃掉，当前位置是 [。 */
+  /* 批次 3B：fixed[F] 定点标量类型；F 是非负整数常量（范围由 Sema 带定位校验）。 */
+  Parser::ParsedType Parser::parseFixedType() {
+    expect(Tok::LBracket, "fixed 缺少 [");
+    if (check(Tok::Minus) || check(Tok::Plus)) fail("fixed 小数位数必须是非负整数常量");
+    if (!check(Tok::Int)) fail("fixed 小数位数必须是非负整数常量，要写 fixed[F]");
+    const Token token = take();
+    if (!token.text.empty()) fail("fixed 小数位数必须是不带后缀的整数常量");
+    if (token.integer < 0 || token.integer > 1000000) fail("fixed 小数位数超出范围");
+    expect(Tok::RBracket, "fixed 缺少 ]");
+    ParsedType parsed;
+    parsed.kind = TypeKind::Fixed;
+    parsed.typeName = fixedTypeText(static_cast<int>(token.integer));
+    return parsed;
+  }
+
+  /* 批次 3B：vector[T, N] 向量值类型；T 是固定宽度标量类型，N 是正整数常量。 */
+  Parser::ParsedType Parser::parseVectorType() {
+    expect(Tok::LBracket, "vector 缺少 [");
+    const ParsedType elem = parseType();
+    expect(Tok::Comma, "vector 要写成 vector[T, N]");
+    if (check(Tok::Minus) || check(Tok::Plus)) fail("vector 长度必须是正整数常量");
+    if (!check(Tok::Int)) fail("vector 长度必须是正整数常量，要写 vector[T, N]");
+    const Token length = take();
+    if (!length.text.empty()) fail("vector 长度必须是不带后缀的整数常量");
+    if (length.integer <= 0) fail("vector 长度必须是正整数常量");
+    if (eat(Tok::Comma)) fail("vector 只接受 vector[T, N] 两个类型实参");
+    expect(Tok::RBracket, "vector 缺少 ]");
+    const std::string elemText = describe(elem);
+    if (elemText.empty()) fail("vector 缺少元素类型");
+    ParsedType parsed;
+    parsed.kind = TypeKind::Vector;
+    parsed.pointee = elem.kind;
+    parsed.typeName = vectorTypeText(elemText, length.integer);
+    return parsed;
+  }
+
   Parser::ParsedType Parser::parseSpan() {
     expect(Tok::LBracket, "span 缺少 [");
     const ParsedType elem = parseType();
@@ -89,10 +125,11 @@ namespace parse {
     if (base == "tuple" && args.size() < 2) fail("tuple 至少需要两个元素类型");
     if (base == "Option" && args.size() != 1) fail("Option 需要且只接受一个类型参数");
     if (base == "Result" && args.size() != 2) fail("Result 需要且只接受两个类型参数（T, E）");
+    if (base == "complex" && args.size() != 1) fail("complex 需要且只接受一个类型参数（T）");
     std::vector<std::string> texts;
     for (const ParsedType& arg : args) texts.push_back(describe(arg));
     ParsedType parsed;
-    parsed.kind = TypeKind::None;
+    parsed.kind = base == "complex" ? TypeKind::Struct : TypeKind::None;
     parsed.typeName = syntheticTypeText(base, texts);
     if (parsed.typeName.empty()) fail(base + " 缺少类型参数");
     return parsed;
@@ -171,6 +208,23 @@ namespace parse {
       ParsedType parsed = parseFn();
       if (check(Tok::Star) || check(Tok::Pow)) fail("集合/函数已经是引用，不能再写 *");
       return parsed;
+    }
+    if (check(Tok::Ident) && (peek().text == "fixed" || peek().text == "vector")) {
+      const int next = at_ + 1;
+      if (next < static_cast<int>(tokens_.size()) && tokens_[static_cast<std::size_t>(next)].kind == Tok::LBracket) {
+        const std::string word = take().text;
+        ParsedType parsed = word == "fixed" ? parseFixedType() : parseVectorType();
+        const int stars = takePointerStars();
+        if (stars > 0) {
+          if (parsed.kind == TypeKind::Vector) {
+            fail("向量是内联值类型，不能写 *（要取首元素地址请写 &v[0]）");
+          }
+          parsed.pointee = parsed.kind;
+          parsed.kind = TypeKind::Ptr;
+          parsed.ptrDepth = stars;
+        }
+        return parsed;
+      }
     }
     if (check(Tok::Ident) && collectionWord(peek().text)) {
       const int next = at_ + 1;

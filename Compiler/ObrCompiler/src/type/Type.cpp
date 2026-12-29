@@ -121,6 +121,8 @@ const char* nameOf(TypeKind type) {
   if (type == TypeKind::Union) return "union";
   if (type == TypeKind::Array) return "array";
   if (type == TypeKind::FixedArray) return "定长数组";
+  if (type == TypeKind::Fixed) return "fixed";
+  if (type == TypeKind::Vector) return "vector";
   if (type == TypeKind::List) return "list";
   if (type == TypeKind::Set) return "set";
   if (type == TypeKind::Map) return "map";
@@ -146,7 +148,7 @@ std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, c
   (void)alt;
   std::string text;
   if (kind == TypeKind::Array) text = "array[" + typeName + "]";
-  else if (kind == TypeKind::FixedArray) text = typeName;
+  else if (kind == TypeKind::FixedArray || kind == TypeKind::Fixed || kind == TypeKind::Vector) text = typeName;
   else if (kind == TypeKind::List) text = "list[" + typeName + "]";
   else if (kind == TypeKind::Set) text = "set[" + typeName + "]";
   else if (kind == TypeKind::Map) text = "map[" + typeName + "," + altName + "]";
@@ -224,12 +226,80 @@ std::string fixedArrayText(const std::string& elem, long long count) {
   return "array[" + elem + "," + std::to_string(count) + "]";
 }
 
+bool splitFixedTypeText(const std::string& text, int& fracBits) {
+  if (text.rfind("fixed<", 0) != 0 || text.size() < 8 || text.back() != '>') return false;
+  const std::string inner = text.substr(6, text.size() - 7);
+  if (inner.empty()) return false;
+  long long value = 0;
+  for (const char unit : inner) {
+    if (unit < '0' || unit > '9') return false;
+    value = value * 10 + (unit - '0');
+    if (value > 1000000) return false;
+  }
+  fracBits = static_cast<int>(value);
+  return true;
+}
+
+std::string fixedTypeText(int fracBits) {
+  return "fixed<" + std::to_string(fracBits) + ">";
+}
+
+bool splitVectorTypeText(const std::string& text, std::string& elem, long long& count) {
+  if (text.rfind("vector<", 0) != 0 || text.size() < 10 || text.back() != '>') return false;
+  const std::string inner = text.substr(7, text.size() - 8);
+  int depth = 0;
+  std::size_t comma = std::string::npos;
+  for (std::size_t index = 0; index < inner.size(); index += 1) {
+    const char unit = inner[index];
+    if (unit == '(' || unit == '[' || unit == '<') depth += 1;
+    else if (unit == ')' || unit == ']' || unit == '>') depth -= 1;
+    if (unit == ',' && depth == 0) {
+      if (comma != std::string::npos) return false;
+      comma = index;
+      continue;
+    }
+  }
+  if (comma == std::string::npos) return false;
+  const std::string elemText = inner.substr(0, comma);
+  const std::string countText = inner.substr(comma + 1);
+  if (elemText.empty()) return false;
+  long long parsed = 0;
+  if (!positiveIntText(countText, parsed)) return false;
+  elem = elemText;
+  count = parsed;
+  return true;
+}
+
+std::string vectorTypeText(const std::string& elem, long long count) {
+  return "vector<" + elem + "," + std::to_string(count) + ">";
+}
+
+bool isVectorElementKind(TypeKind kind) {
+  switch (kind) {
+    case TypeKind::Byte:
+    case TypeKind::Boolean:
+    case TypeKind::Short:
+    case TypeKind::UShort:
+    case TypeKind::Int:
+    case TypeKind::UInt:
+    case TypeKind::Long:
+    case TypeKind::ULong:
+    case TypeKind::Char:
+    case TypeKind::Float32:
+    case TypeKind::Float:
+    case TypeKind::Double:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool splitSyntheticTypeText(const std::string& text, std::string& base, std::vector<std::string>& args) {
   args.clear();
   const std::size_t open = text.find('<');
   if (open == std::string::npos || open == 0 || text.back() != '>') return false;
   base = text.substr(0, open);
-  if (base != "tuple" && base != "Option" && base != "Result") return false;
+  if (base != "tuple" && base != "Option" && base != "Result" && base != "complex") return false;
   const std::string inner = text.substr(open + 1, text.size() - open - 2);
   if (inner.empty()) return false;
   int angle = 0;

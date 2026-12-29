@@ -659,7 +659,7 @@ bool Generator::isOutRefSlot(int slot) const {
 bool Generator::aggregateType(TypeKind type) const {
   return type == TypeKind::Struct || type == TypeKind::Union || type == TypeKind::Span ||
          type == TypeKind::Closure || type == TypeKind::LongDouble ||
-         type == TypeKind::FixedArray;
+         type == TypeKind::FixedArray || type == TypeKind::Vector;
 }
 
 bool Generator::supportedValueType(TypeKind type) const {
@@ -687,6 +687,7 @@ bool Generator::supportedValueType(TypeKind type) const {
     case TypeKind::Set:
     case TypeKind::Map:
     case TypeKind::Fn:
+    case TypeKind::Fixed:
       return true;
     default:
       return false;
@@ -703,6 +704,8 @@ bool Generator::longDoubleType(TypeKind type) const {
 
 int Generator::layoutValueBytes(TypeKind type, const std::string& typeName) const {
   if (type == TypeKind::FixedArray) return fixedArrayWords(typeName) * 8;
+  if (type == TypeKind::Vector) return vectorWordsOf(typeName) * 8;
+  if (type == TypeKind::Fixed) return 8;
   if (type == TypeKind::Closure) return 16;
   if (type == TypeKind::LongDouble) return 16;
   if (type == TypeKind::Struct) {
@@ -744,6 +747,13 @@ TypeKind fixedElementKind(const Unit& unit, const std::string& desc) {
   std::string elem;
   long long count = 0;
   if (splitFixedArrayText(desc, elem, count)) return TypeKind::FixedArray;
+  {
+    int frac = 0;
+    if (splitFixedTypeText(desc, frac)) return TypeKind::Fixed;
+    std::string velem;
+    long long vcount = 0;
+    if (splitVectorTypeText(desc, velem, vcount)) return TypeKind::Vector;
+  }
   if (!desc.empty() && desc.back() == '*') return TypeKind::Ptr;
   if (desc == "byte") return TypeKind::Byte;
   if (desc == "short") return TypeKind::Short;
@@ -810,6 +820,12 @@ int Generator::arrayStride(const std::string& typeName, bool& aggregate) const {
       aggregate = true;
       return fixedArrayWords(typeName) * 8;
     }
+    std::string velem;
+    long long vcount = 0;
+    if (splitVectorTypeText(typeName, velem, vcount)) {
+      aggregate = true;
+      return vectorWordsOf(typeName) * 8;
+    }
   }
   for (const StructDecl& decl : unit_.structs) {
     if (decl.name != typeName) continue;
@@ -863,6 +879,7 @@ int Generator::valueWords(TypeKind type, const std::string& typeName) const {
   if (type == TypeKind::Struct) return structWords(typeName);
   if (type == TypeKind::Union) return unionWords(typeName);
   if (type == TypeKind::FixedArray) return fixedArrayWords(typeName);
+  if (type == TypeKind::Vector) return vectorWordsOf(typeName);
   if (type == TypeKind::Span || type == TypeKind::Closure || type == TypeKind::LongDouble) return 2;
   return 1;
 }
@@ -871,6 +888,7 @@ int Generator::aggregateTypeBytes(TypeKind type, const std::string& typeName) co
   if (type == TypeKind::Closure) return 16;
   if (type == TypeKind::LongDouble) return 16;
   if (type == TypeKind::FixedArray) return fixedArrayWords(typeName) * 8;
+  if (type == TypeKind::Vector) return vectorWordsOf(typeName) * 8;
   if (type == TypeKind::Struct) {
     const int bits = packedBits(typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -904,6 +922,7 @@ int Generator::aggregateBytes(const Expr& expr) const {
   if (expr.type == TypeKind::Closure) return 16;
   if (expr.type == TypeKind::LongDouble) return 16;
   if (expr.type == TypeKind::FixedArray) return fixedArrayWords(expr.typeName) * 8;
+  if (expr.type == TypeKind::Vector) return vectorWordsOf(expr.typeName) * 8;
   if (expr.type == TypeKind::Struct) {
     const int bits = packedBits(expr.typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -923,6 +942,9 @@ int Generator::aggregateBytes(const Stmt& stmt) const {
   if (stmt.type == TypeKind::LongDouble) return 16;
   if (stmt.type == TypeKind::FixedArray) {
     return (stmt.words > 0 ? stmt.words : fixedArrayWords(stmt.typeName)) * 8;
+  }
+  if (stmt.type == TypeKind::Vector) {
+    return (stmt.words > 0 ? stmt.words : vectorWordsOf(stmt.typeName)) * 8;
   }
   if (stmt.type == TypeKind::Struct) {
     const int bits = packedBits(stmt.typeName);
@@ -945,7 +967,8 @@ int Generator::spanStrideBytes(TypeKind elem, const std::string& elemName) const
 }
 
 bool Generator::signedType(TypeKind type) const {
-  return type == TypeKind::Long || type == TypeKind::Int || type == TypeKind::Short;
+  return type == TypeKind::Long || type == TypeKind::Int || type == TypeKind::Short
+    || type == TypeKind::Fixed;
 }
 
 uint8_t Generator::typeWidth(TypeKind type) const {
@@ -977,6 +1000,7 @@ uint8_t Generator::typeWidth(TypeKind type) const {
     case TypeKind::Interface:
     case TypeKind::Fn:
     case TypeKind::Closure:
+    case TypeKind::Fixed:
       return 8;
     default:
       failAt("type has no scalar width");
@@ -1293,6 +1317,11 @@ void Generator::emitHelper(const std::string& name) {
   else if (name == "__zcp3_fail_wrap") emitHelperFailWrap();
   else if (name == "__zcp3_fcmp") emitHelperFcmp();
   else if (name == "__zcp3_fmod") emitHelperFmod();
+  else if (name == "__zcp3_fixed_mul") emitHelperFixedMul();
+  else if (name == "__zcp3_fixed_div") emitHelperFixedDiv();
+  else if (name == "__zcp3_fixed_rescale") emitHelperFixedRescale();
+  else if (name == "__zcp3_fixed_from_f64") emitHelperFixedFromF64();
+  else if (name == "__zcp3_fixed_from_f128") emitHelperFixedFromF128();
   else if (name == "__zcp3_list_push") emitHelperListPush();
   else if (name == "__zcp3_map_put") emitHelperMapPut();
   else if (name == "__zcp3_map_get") emitHelperMapGet();

@@ -61,6 +61,7 @@ namespace sema {
     if (kind == TypeKind::Long || kind == TypeKind::ULong || kind == TypeKind::Float || kind == TypeKind::Double) return 64;
     if (kind == TypeKind::Float32) return 32;
     if (kind == TypeKind::LongDouble) return 128;
+    if (kind == TypeKind::Fixed) return 64;
     if (kind == TypeKind::Ptr) return 64;
     if (kind == TypeKind::Struct) {
       int bits = 0;
@@ -85,13 +86,15 @@ namespace sema {
       }
       if (pointee == TypeKind::Interface) fail("接口本身就是引用，不能再写 *");
       if (collection(pointee) || pointee == TypeKind::Span || pointee == TypeKind::Fn
-        || pointee == TypeKind::Closure || pointee == TypeKind::FixedArray) {
+        || pointee == TypeKind::Closure || pointee == TypeKind::FixedArray || pointee == TypeKind::Vector) {
+        if (pointee == TypeKind::Vector) fail("向量是内联值类型，不能写 *（要取首元素地址请写 &v[0]）");
         fail("多级指针的目标只接受标量、结构体、union 或枚举");
       }
     } else {
       if (pointee == TypeKind::Interface) fail("接口本身就是引用，不能再写 *");
       if (collection(pointee) || pointee == TypeKind::Span || pointee == TypeKind::Fn
-        || pointee == TypeKind::Closure || pointee == TypeKind::FixedArray) {
+        || pointee == TypeKind::Closure || pointee == TypeKind::FixedArray || pointee == TypeKind::Vector) {
+        if (pointee == TypeKind::Vector) fail("向量是内联值类型，不能写 *（要取首元素地址请写 &v[0]）");
         fail("集合/函数已经是引用，不能再写 *");
       }
     }
@@ -133,11 +136,20 @@ namespace sema {
     if (findInterface(base) != nullptr) fail("接口本身就是引用，不能再写 *");
     TypeKind baseKind = TypeKind::None;
     std::string baseName;
+    int fixedFrac = 0;
+    std::string vecElem;
+    long long vecCount = 0;
     if (base == "byte" || base == "short" || base == "int" || base == "long"
       || base == "ushort" || base == "uint" || base == "ulong" || base == "usize" || base == "isize"
       || base == "float" || base == "double" || base == "float32" || base == "long double"
       || base == "boolean" || base == "char" || base == "string") {
       baseKind = kindOfName(base);
+    } else if (splitFixedTypeText(base, fixedFrac)) {
+      baseKind = TypeKind::Fixed;
+      baseName = base;
+    } else if (splitVectorTypeText(base, vecElem, vecCount)) {
+      baseKind = TypeKind::Vector;
+      baseName = base;
     } else if (isSyntheticTypeDesc(base)) {
       baseKind = TypeKind::Struct;
       baseName = base;
@@ -160,8 +172,47 @@ namespace sema {
     if ((kind == TypeKind::Float32 || kind == TypeKind::LongDouble) && !zcp3_) {
       fail(std::string(nameOf(kind)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
     }
+    {
+      int frac = 0;
+      if (!typeName.empty() && !isSyntheticTypeDesc(typeName) && splitFixedTypeText(typeName, frac)) {
+        if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+        if (frac < 0 || frac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
+        if (kind == TypeKind::None || kind == TypeKind::Fixed) {
+          kind = TypeKind::Fixed;
+          pointee = TypeKind::None;
+          ptrDepth = 0;
+          return;
+        }
+        if (kind == TypeKind::Ptr && (pointee == TypeKind::Void || pointee == TypeKind::None || pointee == TypeKind::Fixed)) {
+          pointee = TypeKind::Fixed;
+          if (ptrDepth < 1) ptrDepth = 1;
+          validatePointer(kind, pointee, typeName, ptrDepth);
+          return;
+        }
+      }
+      std::string velem;
+      long long vcount = 0;
+      if (!typeName.empty() && !isSyntheticTypeDesc(typeName) && splitVectorTypeText(typeName, velem, vcount)) {
+        if (!zcp3_) fail("向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+        validateVectorDesc(typeName);
+        if (kind == TypeKind::None || kind == TypeKind::Vector) {
+          kind = TypeKind::Vector;
+          pointee = kindOfName(velem);
+          ptrDepth = 0;
+          return;
+        }
+        if (kind == TypeKind::Ptr) {
+          fail("向量是内联值类型，不能写 *（要取首元素地址请写 &v[0]）");
+        }
+      }
+    }
     if (!typeName.empty() && isSyntheticTypeDesc(typeName)) {
       if (!zcp3_) {
+        std::string cbase;
+        std::vector<std::string> cargs;
+        if (splitSyntheticTypeText(typeName, cbase, cargs) && cbase == "complex") {
+          fail("complex 复数值类型只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+        }
         if (typeName.find("float32") != std::string::npos) {
           fail("float32 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
         }
@@ -280,6 +331,13 @@ namespace sema {
     if (name.rfind("set[", 0) == 0) return TypeKind::Set;
     if (name.rfind("map[", 0) == 0) return TypeKind::Map;
     if (name.rfind("span[", 0) == 0) return TypeKind::Span;
+    {
+      int frac = 0;
+      if (splitFixedTypeText(name, frac)) return TypeKind::Fixed;
+      std::string elem;
+      long long count = 0;
+      if (splitVectorTypeText(name, elem, count)) return TypeKind::Vector;
+    }
     if (isSyntheticTypeDesc(name)) return TypeKind::Struct;
     /* M-F：函数指针签名文本（`fn(` / `@Fails fn(`）。方向 A：`closure(...)`。 */
     if (fnTypeText(name)) return TypeKind::Fn;
@@ -318,6 +376,20 @@ namespace sema {
   void Checker::validateDesc(const std::string& desc) {
     /* M-B：槽密度区不用 span——集合元素不能是 span（元素槽是一字，span 是两字值）。 */
     if (desc.rfind("span[", 0) == 0) fail("集合元素不能是 span");
+    {
+      int frac = 0;
+      if (splitFixedTypeText(desc, frac)) {
+        if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+        if (frac < 0 || frac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
+        return;
+      }
+      std::string velem;
+      long long vcount = 0;
+      if (splitVectorTypeText(desc, velem, vcount)) {
+        validateVectorDesc(desc);
+        return;
+      }
+    }
     if (isSyntheticTypeDesc(desc)) {
       ensureSyntheticType(desc);
       return;
@@ -373,6 +445,20 @@ namespace sema {
       return;
     }
     if (desc.empty()) fail("定长数组缺少元素类型");
+    {
+      int frac = 0;
+      if (splitFixedTypeText(desc, frac)) {
+        if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+        if (frac < 0 || frac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
+        return;
+      }
+      std::string velem;
+      long long vcount = 0;
+      if (splitVectorTypeText(desc, velem, vcount)) {
+        validateVectorDesc(desc);
+        return;
+      }
+    }
     if (isSyntheticTypeDesc(desc)) {
       ensureSyntheticType(desc);
       return;
@@ -427,6 +513,13 @@ namespace sema {
       || desc.rfind("set[", 0) == 0 || desc.rfind("map[", 0) == 0 || desc.rfind("span[", 0) == 0) {
       fail("span 的元素类型只接受标量、指针、枚举、struct、union 或 long double");
     }
+    {
+      std::string velem;
+      long long vcount = 0;
+      if (splitVectorTypeText(desc, velem, vcount)) {
+        fail("span 的元素类型只接受标量、指针、枚举、struct、union 或 long double");
+      }
+    }
     if (closureTypeText(desc)) {
       fail("span 的元素类型只接受标量、指针、枚举、struct、union 或 long double");
     }
@@ -442,7 +535,7 @@ namespace sema {
     pointee = kindOfName(desc);
     if (pointee == TypeKind::String || pointee == TypeKind::Interface || pointee == TypeKind::Void
       || collection(pointee) || pointee == TypeKind::Span || pointee == TypeKind::Closure
-      || pointee == TypeKind::FixedArray) {
+      || pointee == TypeKind::FixedArray || pointee == TypeKind::Vector) {
       fail("span 的元素类型只接受标量、指针、枚举、struct、union 或 long double");
     }
     if (!zcp3_ && (pointee == TypeKind::Struct || pointee == TypeKind::Union)) {
@@ -451,11 +544,35 @@ namespace sema {
     if (!zcp3_ && (pointee == TypeKind::Float32 || pointee == TypeKind::LongDouble)) {
       fail(std::string(nameOf(pointee)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
     }
+    if (!zcp3_ && pointee == TypeKind::Fixed) {
+      fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+    }
   }
 
   void Checker::repair(TypeKind kind, TypeKind& pointee, int& ptrDepth, TypeKind& alt, std::string& typeName, std::string& altName) {
     if (kind == TypeKind::Ptr) {
       validatePointer(kind, pointee, typeName, ptrDepth);
+      return;
+    }
+    if (kind == TypeKind::Fixed) {
+      int frac = 0;
+      if (!splitFixedTypeText(typeName, frac)) fail("fixed 类型不完整 " + typeName);
+      if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+      if (frac < 0 || frac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
+      typeName = fixedTypeText(frac);
+      ptrDepth = 0;
+      return;
+    }
+    if (kind == TypeKind::Vector) {
+      if (!zcp3_) fail("向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+      validateVectorDesc(typeName);
+      std::string elem;
+      long long count = 0;
+      splitVectorTypeText(typeName, elem, count);
+      pointee = kindOfName(elem);
+      ptrDepth = 0;
+      alt = TypeKind::None;
+      altName.clear();
       return;
     }
     if (kind == TypeKind::Span) {
@@ -489,11 +606,15 @@ namespace sema {
     if (kind == TypeKind::Set && pointee == TypeKind::FixedArray) {
       fail("set 的元素不能是定长数组");
     }
+    if (kind == TypeKind::Set && pointee == TypeKind::Vector) {
+      fail("set 的元素不能是向量");
+    }
     if (kind == TypeKind::Map) {
       validateDesc(altName);
       alt = kindOfName(altName);
       if (pointee == TypeKind::LongDouble) fail("map 的键不能是 long double");
       if (pointee == TypeKind::FixedArray) fail("map 的键不能是定长数组");
+      if (pointee == TypeKind::Vector) fail("map 的键不能是向量");
     }
   }
 
@@ -537,6 +658,9 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
       if (findInterface(baseText) != nullptr) fail("接口本身就是引用，不能再写 *");
       TypeKind baseKind = TypeKind::None;
       std::string baseName;
+      int fixedFrac = 0;
+      std::string vecElem;
+      long long vecCount = 0;
       if (baseText == "byte" || baseText == "short" || baseText == "int" || baseText == "long"
         || baseText == "ushort" || baseText == "uint" || baseText == "ulong"
         || baseText == "usize" || baseText == "isize"
@@ -544,6 +668,13 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
         || baseText == "long double" || baseText == "boolean" || baseText == "char"
         || baseText == "string") {
         baseKind = kindOfName(baseText);
+      } else if (splitFixedTypeText(baseText, fixedFrac)) {
+        if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+        if (fixedFrac < 0 || fixedFrac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
+        baseKind = TypeKind::Fixed;
+        baseName = fixedTypeText(fixedFrac);
+      } else if (splitVectorTypeText(baseText, vecElem, vecCount)) {
+        fail("向量是内联值类型，不能写 *（要取首元素地址请写 &v[0]）");
       } else if (findStruct(baseText) != nullptr) {
         baseKind = TypeKind::Struct;
         baseName = baseText;
@@ -569,6 +700,38 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
       return;
     }
     if (isConst || isVolatile) fail("const/volatile 只能修饰指针类型，要写 const T*");
+    {
+      int frac = 0;
+      if (splitFixedTypeText(rest, frac)) {
+        if (!zcp3_) fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+        if (frac < 0 || frac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
+        expr.type = TypeKind::Fixed;
+        expr.typeName = fixedTypeText(frac);
+        expr.pointee = TypeKind::None;
+        expr.ptrDepth = 0;
+        expr.alt = TypeKind::None;
+        expr.altName.clear();
+        expr.constPointee = false;
+        expr.volatilePointee = false;
+        expr.readonly = false;
+        return;
+      }
+      std::string velem;
+      long long vcount = 0;
+      if (splitVectorTypeText(rest, velem, vcount)) {
+        validateVectorDesc(rest);
+        expr.type = TypeKind::Vector;
+        expr.typeName = rest;
+        expr.pointee = kindOfName(velem);
+        expr.ptrDepth = 0;
+        expr.constPointee = false;
+        expr.volatilePointee = false;
+        expr.alt = TypeKind::None;
+        expr.altName.clear();
+        expr.readonly = false;
+        return;
+      }
+    }
     if (isSyntheticTypeDesc(rest)) {
       ensureSyntheticType(rest);
       expr.type = TypeKind::Struct;
@@ -673,6 +836,8 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
     if (kind == TypeKind::Union) return expr.type == TypeKind::Union && expr.typeName == typeName;
     /* 方向 A：定长数组值按完整类型文本精确匹配（元素类型与长度都必须一致）。 */
     if (kind == TypeKind::FixedArray) return expr.type == TypeKind::FixedArray && expr.typeName == typeName;
+    if (kind == TypeKind::Fixed) return expr.type == TypeKind::Fixed && expr.typeName == typeName;
+    if (kind == TypeKind::Vector) return expr.type == TypeKind::Vector && expr.typeName == typeName;
     /* M-B：span 值只按同元素描述收（两字值语义同结构体）。 */
     if (kind == TypeKind::Span) return expr.type == TypeKind::Span && expr.typeName == typeName;
     /* M-F：fn 值按签名收；null 可以赋给 fn；失败性按加宽规则（可失败 fn 收不可失败函数地址）。
@@ -897,6 +1062,45 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
     for (EnumDecl& decl : enums) foldEnumDecl(decl, enums, state);
   }
 
+  void Checker::validateVectorDesc(const std::string& desc) {
+    std::string elem;
+    long long count = 0;
+    if (!splitVectorTypeText(desc, elem, count)) fail("向量类型不完整 " + desc);
+    if (!zcp3_) fail("向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+    if (count < 2 || count > 16) {
+      fail("vector 长度 N 必须在 2..16 之间（得到 " + std::to_string(count) + "）");
+    }
+    if (elem != "byte" && elem != "boolean" && elem != "short" && elem != "ushort"
+      && elem != "int" && elem != "uint" && elem != "long" && elem != "ulong"
+      && elem != "usize" && elem != "isize" && elem != "char"
+      && elem != "float32" && elem != "float" && elem != "double") {
+      fail("vector 元素类型只接受固定宽度标量（byte/boolean/short/ushort/int/uint/long/ulong/char/float32/float/double）");
+    }
+  }
+
+  long long Checker::vectorElementStrideBytes(const std::string& elemDesc) const {
+    if (elemDesc == "byte" || elemDesc == "boolean") return 1;
+    if (elemDesc == "short" || elemDesc == "ushort") return 2;
+    if (elemDesc == "int" || elemDesc == "char" || elemDesc == "uint" || elemDesc == "float32") return 4;
+    if (elemDesc == "long" || elemDesc == "ulong" || elemDesc == "usize" || elemDesc == "isize"
+      || elemDesc == "float" || elemDesc == "double") return 8;
+    fail("vector 元素类型没有稳定字节宽度 " + elemDesc);
+  }
+
+  int Checker::vectorWords(const std::string& typeName) const {
+    std::string elem;
+    long long count = 0;
+    if (!splitVectorTypeText(typeName, elem, count)) fail("向量类型不完整 " + typeName);
+    const long long stride = vectorElementStrideBytes(elem);
+    if (count > 0 && stride > 0 && count > (9223372036854775807LL / stride)) {
+      fail("向量总字节数溢出 " + typeName);
+    }
+    const long long total = count * stride;
+    const long long words = (total + 7) / 8;
+    if (words < 1 || words > 2147483647LL) fail("向量大小超出编译器限制 " + typeName);
+    return static_cast<int>(words);
+  }
+
   long long Checker::fixedArrayElementStrideBytes(const std::string& elemDesc) const {
     std::string inner;
     long long innerCount = 0;
@@ -904,6 +1108,15 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
       /* 嵌套定长数组按元素数组的存储大小（64 位字补齐后）作为外层步长。 */
       const int words = fixedArrayWords(elemDesc);
       return static_cast<long long>(words) * 8;
+    }
+    {
+      int frac = 0;
+      if (splitFixedTypeText(elemDesc, frac)) return 8;
+      std::string velem;
+      long long vcount = 0;
+      if (splitVectorTypeText(elemDesc, velem, vcount)) {
+        return static_cast<long long>(vectorWords(elemDesc)) * 8;
+      }
     }
     const TypeKind kind = kindOfName(elemDesc);
     if (kind == TypeKind::Struct) {
@@ -959,19 +1172,18 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
       const std::string declWhere = decl.file.empty() ? std::string()
         : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
       for (Field& field : decl.fields) {
-        resolveType(field.type, field.pointee, field.ptrDepth, field.typeName);
-        if (field.type == TypeKind::FixedArray || field.type == TypeKind::Span) {
-          try {
-            repair(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName);
-          } catch (const Error& error) {
-            fail(declWhere + error.what());
-          }
-        } else {
+        try {
+          resolveType(field.type, field.pointee, field.ptrDepth, field.typeName);
           repair(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName);
+        } catch (const Error& error) {
+          fail(declWhere + error.what());
         }
         if (field.type == TypeKind::Void || field.type == TypeKind::None) fail("字段类型不对 " + field.name);
         if (decl.packed && field.type == TypeKind::FixedArray) {
           fail(declWhere + "packed 结构体不能内嵌定长数组 " + field.name);
+        }
+        if (decl.packed && field.type == TypeKind::Vector) {
+          fail(declWhere + "packed 结构体不能内嵌向量 " + field.name);
         }
         if (field.type == TypeKind::Struct) {
           StructDecl* nested = findStructMut(structs, field.typeName);
@@ -996,6 +1208,9 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
           if (StructDecl* nested = findStructMut(structs, elemDesc)) self(self, *nested);
           field.words = fixedArrayWords(field.typeName);
           if (field.words < 1) fail("定长数组字段没有大小 " + field.name);
+        } else if (field.type == TypeKind::Vector) {
+          field.words = vectorWords(field.typeName);
+          if (field.words < 1) fail("向量字段没有大小 " + field.name);
         } else if (field.type == TypeKind::Span || field.type == TypeKind::Closure
           || field.type == TypeKind::LongDouble) {
           /* M-B：span 字段是两字（元素位地址 + 元素个数）。
@@ -1050,18 +1265,15 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
       const std::string declWhere = decl.file.empty() ? std::string()
         : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
       for (Field& field : decl.fields) {
-        resolveType(field.type, field.pointee, field.ptrDepth, field.typeName);
-        if (field.type == TypeKind::FixedArray || field.type == TypeKind::Span) {
-          try {
-            repair(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName);
-          } catch (const Error& error) {
-            fail(declWhere + error.what());
-          }
-        } else {
+        try {
+          resolveType(field.type, field.pointee, field.ptrDepth, field.typeName);
           repair(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName);
+        } catch (const Error& error) {
+          fail(declWhere + error.what());
         }
         if (field.type == TypeKind::Void || field.type == TypeKind::None) fail("union 成员类型不对 " + field.name);
         if (field.type == TypeKind::FixedArray) fail(declWhere + "union 成员不能是定长数组 " + field.name);
+        if (field.type == TypeKind::Vector) fail(declWhere + "union 成员不能是向量 " + field.name);
         /* 带 @Destruct 的类引用不得入 union（析构会按所有权跑，union 没有所有权语义）。 */
         if (field.type == TypeKind::Ptr && !field.typeName.empty() && findDtor(field.typeName) != nullptr) {
           fail("带 @Destruct 的类引用不能入 union " + field.name);
@@ -1086,8 +1298,12 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
       const std::string where = decl.file.empty() ? std::string()
         : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
       for (Field& field : decl.fields) {
-        resolveType(field.type, field.pointee, field.ptrDepth, field.typeName);
-        repair(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName);
+        try {
+          resolveType(field.type, field.pointee, field.ptrDepth, field.typeName);
+          repair(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName);
+        } catch (const Error& error) {
+          fail(where + error.what());
+        }
         if (field.type == TypeKind::Struct) fail(where + "类字段不能内嵌结构体 " + field.name);
         /* M-G：union 是裸重解释的值，类字段是一字槽（同结构体不内嵌）。 */
         if (field.type == TypeKind::Union) fail(where + "类字段不能内嵌 union " + field.name);
@@ -1097,6 +1313,9 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
         if (field.type == TypeKind::Closure) fail(where + "类字段不能内嵌闭包 closure " + field.name);
         if (field.type == TypeKind::FixedArray) {
           fail(where + "类字段不能内嵌定长数组 " + field.name);
+        }
+        if (field.type == TypeKind::Vector) {
+          fail(where + "类字段不能内嵌向量 " + field.name);
         }
         if (field.type == TypeKind::LongDouble) {
           fail(where + "类字段不能内嵌 long double " + field.name);

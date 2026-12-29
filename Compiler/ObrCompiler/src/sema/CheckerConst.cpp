@@ -507,6 +507,12 @@ namespace sema {
     if (!zcp3_ && expr.type == TypeKind::FixedArray) {
       fail("定长数组 array[T, N] 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
     }
+    if (!zcp3_ && expr.type == TypeKind::Fixed) {
+      fail("定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+    }
+    if (!zcp3_ && expr.type == TypeKind::Vector) {
+      fail("向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+    }
     TypeKind kind = expr.type;
     TypeKind pointee = expr.pointee;
     int ptrDepth = expr.ptrDepth;
@@ -540,6 +546,8 @@ namespace sema {
     if (kind == TypeKind::Union) return unionBits(typeName);
     /* 方向 A：定长数组 sizeof 是 64 位字补齐后的存储跨度 */
     if (kind == TypeKind::FixedArray) return static_cast<long long>(fixedArrayWords(typeName)) * 64;
+    if (kind == TypeKind::Fixed) return 64;
+    if (kind == TypeKind::Vector) return static_cast<long long>(vectorWords(typeName)) * 64;
     /* M-B：span 是两字值（元素位地址 + 元素个数），槽跨度 2×64。
        方向 A：closure 是两字值（代码入口 + 环境指针），同 128。 */
     if (kind == TypeKind::Span || kind == TypeKind::Closure) return 128;
@@ -597,8 +605,29 @@ namespace sema {
       if (splitFixedArrayText(elem, inner, innerCount)) {
         return alignOfDesc(TypeKind::FixedArray, TypeKind::None, elem, false);
       }
+      {
+        int frac = 0;
+        if (splitFixedTypeText(elem, frac)) return 64;
+        std::string velem;
+        long long vcount = 0;
+        if (splitVectorTypeText(elem, velem, vcount)) {
+          return alignOfDesc(TypeKind::Vector, TypeKind::None, elem, false);
+        }
+      }
       const TypeKind elemKind = kindOfName(elem);
       return alignOfDesc(elemKind, TypeKind::None, elem, false);
+    }
+    if (kind == TypeKind::Fixed) return 64;
+    if (kind == TypeKind::Vector) {
+      std::string elem;
+      long long count = 0;
+      if (!splitVectorTypeText(typeName, elem, count)) fail("向量类型不完整 " + typeName);
+      if (elem == "byte" || elem == "boolean") return 8;
+      if (elem == "short" || elem == "ushort") return 16;
+      if (elem == "int" || elem == "char" || elem == "uint" || elem == "float32") return 32;
+      if (elem == "long" || elem == "ulong" || elem == "float" || elem == "double"
+        || elem == "usize" || elem == "isize") return 64;
+      fail("vector 元素类型没有自然对齐 " + elem);
     }
     if (kind == TypeKind::Struct || named) {
       const StructDecl* decl = findStruct(typeName);
@@ -780,6 +809,10 @@ namespace sema {
           if (splitSyntheticTypeText(slot->typeName, base, args) && base == "tuple") {
             count = static_cast<long long>(args.size());
           }
+        } else if (slot != nullptr && slot->type == TypeKind::Vector) {
+          std::string elem;
+          long long length = 0;
+          if (splitVectorTypeText(slot->typeName, elem, length)) count = length;
         }
       } else if (operand.kind == Expr::Kind::AggregateInit && operand.text.empty() && operand.kids.size() >= 2) {
         count = static_cast<long long>(operand.kids.size());

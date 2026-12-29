@@ -437,15 +437,11 @@ namespace sema {
         : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
       for (Function& method : decl.methods) {
         const std::string name = shortFunctionName(method.name);
-        resolveType(method.ret, method.retPointee, method.retPtrDepth, method.retName);
-        if (method.ret == TypeKind::FixedArray || method.ret == TypeKind::Span) {
-          try {
-            repair(method.ret, method.retPointee, method.retPtrDepth, method.retAlt, method.retName, method.retAltName);
-          } catch (const Error& error) {
-            fail(where + error.what());
-          }
-        } else {
+        try {
+          resolveType(method.ret, method.retPointee, method.retPtrDepth, method.retName);
           repair(method.ret, method.retPointee, method.retPtrDepth, method.retAlt, method.retName, method.retAltName);
+        } catch (const Error& error) {
+          fail(where + error.what());
         }
         if (!zcp3_) {
           if (method.ret == TypeKind::Struct) fail(where + "接口方法不能返回结构体 " + decl.name + "::" + name);
@@ -453,25 +449,23 @@ namespace sema {
           /* M-B：接口派发按字传参，span 两字值暂不进接口方法（同结构体；M-C 后随 out 再评估）。 */
           if (method.ret == TypeKind::Span) fail(where + "接口方法不能返回 span " + decl.name + "::" + name);
           if (method.ret == TypeKind::FixedArray) fail(where + "接口方法不能返回定长数组 " + decl.name + "::" + name);
+          if (method.ret == TypeKind::Vector) fail(where + "接口方法不能返回向量 " + decl.name + "::" + name);
         }
         std::string key = name + "(";
         for (Param& param : method.params) {
-          resolveType(param.type, param.pointee, param.ptrDepth, param.typeName);
-          if (param.type == TypeKind::FixedArray || param.type == TypeKind::Span) {
-            try {
-              repair(param.type, param.pointee, param.ptrDepth, param.alt, param.typeName, param.altName);
-            } catch (const Error& error) {
-              fail(where + error.what());
-            }
-          } else {
+          try {
+            resolveType(param.type, param.pointee, param.ptrDepth, param.typeName);
             repair(param.type, param.pointee, param.ptrDepth, param.alt, param.typeName, param.altName);
+          } catch (const Error& error) {
+            fail(where + error.what());
           }
           /* M-B：span/结构体两字值暂不按值进接口方法（同展平密度约束）。
              M-C：out/ref 形参是一个地址字，收 span/结构体出参没有密度问题，放行。 */
           if (param.type == TypeKind::Void
             || (!zcp3_ && param.mode == ParamMode::None
               && (param.type == TypeKind::Struct || param.type == TypeKind::Union
-                || param.type == TypeKind::Span || param.type == TypeKind::FixedArray))) {
+                || param.type == TypeKind::Span || param.type == TypeKind::FixedArray
+                || param.type == TypeKind::Vector))) {
             fail(where + "接口方法参数类型不对 " + decl.name + "::" + name);
           }
           if (key.back() != '(') key += ",";

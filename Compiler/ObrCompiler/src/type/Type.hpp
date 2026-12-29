@@ -29,6 +29,13 @@ bool collection(TypeKind type);
 bool positiveIntText(const std::string& text, long long& value);
 bool splitFixedArrayText(const std::string& text, std::string& elem, long long& count);
 std::string fixedArrayText(const std::string& elem, long long count);
+/* 批次 3B：定点 fixed<F>（64 位有符号原始值，F 个小数位）与向量 vector<T,N>
+   的规范描述文本。fixed 只接受非负十进制 F；vector 逗号在顶层切分。 */
+bool splitFixedTypeText(const std::string& text, int& fracBits);
+std::string fixedTypeText(int fracBits);
+bool splitVectorTypeText(const std::string& text, std::string& elem, long long& count);
+std::string vectorTypeText(const std::string& elem, long long count);
+bool isVectorElementKind(TypeKind kind);
 /* 批次 3A：元组 tuple[T1,T2,...] 与 Option[T]/Result[T,E] 的规范描述文本
    使用 `tuple<A,B>` / `Option<A>` / `Result<A,B>`（与泛型实例文本同形）。 */
 bool splitSyntheticTypeText(const std::string& text, std::string& base, std::vector<std::string>& args);

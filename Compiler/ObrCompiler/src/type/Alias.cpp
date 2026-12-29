@@ -72,7 +72,7 @@ TypeKind builtinKind(const std::string& name) {
 
 std::string typeDescText(const TypeDesc& type) {
   if (type.kind == TypeKind::Array) return "array[" + type.typeName + "]";
-  if (type.kind == TypeKind::FixedArray) return type.typeName;
+  if (type.kind == TypeKind::FixedArray || type.kind == TypeKind::Fixed || type.kind == TypeKind::Vector) return type.typeName;
   if (type.kind == TypeKind::List) return "list[" + type.typeName + "]";
   if (type.kind == TypeKind::Set) return "set[" + type.typeName + "]";
   if (type.kind == TypeKind::Map) return "map[" + type.typeName + "," + type.altName + "]";
@@ -92,6 +92,9 @@ std::string typeDescText(const TypeDesc& type) {
     return type.volatilePointee ? "volatile " + text : text;
   }
   if (type.kind == TypeKind::None) return type.typeName;
+  if (type.kind == TypeKind::Struct || type.kind == TypeKind::Union || type.kind == TypeKind::Interface) {
+    return type.typeName.empty() ? std::string(nameOf(type.kind)) : type.typeName;
+  }
   return nameOf(type.kind);
 }
 
@@ -210,6 +213,7 @@ bool parsePointerDesc(const std::string& text, TypeDesc& out, int line, bool isC
   }
   if (base.kind == TypeKind::Void) fail("不能指向 void");
   if (base.kind == TypeKind::FixedArray) fail("定长数组是内联值类型，不能写 *（要取首元素地址请写 &a[0]）");
+  if (base.kind == TypeKind::Vector) fail("向量是内联值类型，不能写 *（要取首元素地址请写 &v[0]）");
   if (collection(base.kind) || base.kind == TypeKind::Fn || base.kind == TypeKind::Closure) {
     fail("集合/函数已经是引用，不能再写 *");
   }
@@ -269,6 +273,39 @@ bool parseTypeDesc(const std::string& raw, TypeDesc& out, int line) {
   }
   if (!text.empty() && text.back() == '*') return parsePointerDesc(text, out, line, isConst, isVolatile);
   if (isConst || isVolatile) fail("const/volatile 只能修饰指针类型，要写 const T*");
+  {
+    int frac = 0;
+    if (splitFixedTypeText(text, frac)) {
+      if (frac < 0 || frac > 31) fail("fixed 小数位数 F 必须在 0..31 之间");
+      out = TypeDesc{};
+      out.kind = TypeKind::Fixed;
+      out.typeName = fixedTypeText(frac);
+      return true;
+    }
+    std::string elem;
+    long long count = 0;
+    if (splitVectorTypeText(text, elem, count)) {
+      if (count < 2 || count > 16) fail("vector 长度 N 必须在 2..16 之间");
+      TypeDesc elemDesc;
+      if (!parseTypeDesc(elem, elemDesc, line) || !isVectorElementKind(elemDesc.kind)) {
+        fail("vector 元素类型只接受固定宽度标量（byte/boolean/short/ushort/int/uint/long/ulong/char/float32/float/double）");
+      }
+      out = TypeDesc{};
+      out.kind = TypeKind::Vector;
+      out.typeName = vectorTypeText(elem, count);
+      out.pointee = elemDesc.kind;
+      return true;
+    }
+    std::string sbase;
+    std::vector<std::string> sargs;
+    if (splitSyntheticTypeText(text, sbase, sargs) && sbase == "complex") {
+      if (sargs.size() != 1) fail("complex 需要且只接受一个类型参数（T）");
+      out = TypeDesc{};
+      out.kind = TypeKind::Struct;
+      out.typeName = text;
+      return true;
+    }
+  }
   const TypeKind kind = builtinKind(text);
   if (kind != TypeKind::None) {
     out = TypeDesc{};
@@ -678,6 +715,15 @@ class AliasResolver {
       if (expanded.find("long double") != std::string::npos) {
         failAt(info.file, info.line, "long double 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
       }
+      if (expanded.find("fixed<") != std::string::npos) {
+        failAt(info.file, info.line, "定点 fixed[F] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+      }
+      if (expanded.find("vector<") != std::string::npos) {
+        failAt(info.file, info.line, "向量 vector[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+      }
+      if (expanded.find("complex<") != std::string::npos) {
+        failAt(info.file, info.line, "complex 复数值类型只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+      }
     }
     info.resolvedDesc = expanded;
     info.resolved = true;
@@ -755,6 +801,13 @@ class AliasResolver {
         failAt(ctx.file, line, "限定词只能写在类型最前面（不支持 T* const）");
       }
       pointee = expandDesc(pointee, ctx, line, validate);
+      {
+        std::string velem;
+        long long vcount = 0;
+        if (splitVectorTypeText(pointee, velem, vcount)) {
+          failAt(ctx.file, line, "向量是内联值类型，不能写 *（要取首元素地址请写 &v[0]）");
+        }
+      }
       if (!pointee.empty() && pointee.back() == '*') failAt(ctx.file, line, "这一版只接受一层指针");
       if (pointee == "void") failAt(ctx.file, line, "不能指向 void");
       if (pointee.rfind("array[", 0) == 0 || pointee.rfind("list[", 0) == 0 || pointee.rfind("set[", 0) == 0
@@ -778,6 +831,26 @@ class AliasResolver {
       return result;
     }
     if (isConst || isVolatile) failAt(ctx.file, line, "const/volatile 只能修饰指针类型，要写 const T*");
+    {
+      int frac = 0;
+      if (splitFixedTypeText(text, frac)) {
+        if (frac < 0 || frac > 31) failAt(ctx.file, line, "fixed 小数位数 F 必须在 0..31 之间");
+        return fixedTypeText(frac);
+      }
+      std::string elem;
+      long long count = 0;
+      if (splitVectorTypeText(text, elem, count)) {
+        if (count < 2 || count > 16) failAt(ctx.file, line, "vector 长度 N 必须在 2..16 之间");
+        const std::string expandedElem = expandDesc(elem, ctx, line, validate);
+        if (ctx.params.count(expandedElem) == 0) {
+          TypeDesc elemDesc;
+          if (!parseTypeDesc(expandedElem, elemDesc, line) || !isVectorElementKind(elemDesc.kind)) {
+            failAt(ctx.file, line, "vector 元素类型只接受固定宽度标量（byte/boolean/short/ushort/int/uint/long/ulong/char/float32/float/double）");
+          }
+        }
+        return vectorTypeText(expandedElem, count);
+      }
+    }
     for (const std::string& word : {std::string("array["), std::string("list["),
                                     std::string("set["), std::string("span[")}) {
       if (text.rfind(word, 0) == 0 && text.back() == ']') {
@@ -816,12 +889,24 @@ class AliasResolver {
         if (sbase == "tuple" && sargs.size() < 2) failAt(ctx.file, line, "tuple 至少需要两个元素类型");
         if (sbase == "Option" && sargs.size() != 1) failAt(ctx.file, line, "Option 需要且只接受一个类型参数");
         if (sbase == "Result" && sargs.size() != 2) failAt(ctx.file, line, "Result 需要且只接受两个类型参数（T, E）");
+        if (sbase == "complex" && sargs.size() != 1) failAt(ctx.file, line, "complex 需要且只接受一个类型参数（T）");
         std::string out = sbase + "<";
         for (std::size_t index = 0; index < sargs.size(); index += 1) {
           if (index > 0) out += ",";
           out += expandDesc(sargs[index], ctx, line, validate);
         }
-        return out + ">";
+        out += ">";
+        if (sbase == "complex" && validate) {
+          std::string elem;
+          std::vector<std::string> parts;
+          std::string inner = out.substr(8, out.size() - 9);
+          elem = inner;
+          if (elem != "float32" && elem != "float" && elem != "double" && elem != "long double"
+            && ctx.params.count(elem) == 0) {
+            failAt(ctx.file, line, "complex 只支持浮点分量类型 float32、float、double、long double");
+          }
+        }
+        return out;
       }
     }
     std::string base = text;

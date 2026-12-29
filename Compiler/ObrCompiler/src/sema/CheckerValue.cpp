@@ -49,6 +49,23 @@ bool Checker::syntheticValueDesc(const std::string& desc, std::string& base, std
   return base == "tuple" || base == "Option" || base == "Result";
 }
 
+bool Checker::isComplexDesc(const std::string& desc, std::string& elem) const {
+  std::string base;
+  std::vector<std::string> args;
+  if (!splitSyntheticTypeText(desc, base, args) || base != "complex" || args.size() != 1) return false;
+  elem = args[0];
+  return true;
+}
+
+bool Checker::validateComplexDesc(const std::string& desc) const {
+  std::string elem;
+  if (!isComplexDesc(desc, elem)) fail("complex 类型描述不完整 " + desc);
+  if (elem != "float32" && elem != "float" && elem != "double" && elem != "long double") {
+    fail("complex 只支持浮点分量类型 float32、float、double、long double，得到 " + elem);
+  }
+  return true;
+}
+
 void Checker::fillValueMetadata(TypeKind& kind, TypeKind& pointee, int& ptrDepth, TypeKind& alt,
                                 std::string& typeName, std::string& altName,
                                 bool& volatilePointee, bool& constPointee, const std::string& desc) {
@@ -89,6 +106,10 @@ void Checker::ensureSyntheticType(const std::string& desc) {
   if (base == "tuple" && args.size() < 2) fail("tuple 至少需要两个元素类型");
   if (base == "Option" && args.size() != 1) fail("Option 需要且只接受一个类型参数");
   if (base == "Result" && args.size() != 2) fail("Result 需要且只接受两个类型参数（T, E）");
+  if (base == "complex") {
+    if (!zcp3_) fail("complex 复数值类型只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+    validateComplexDesc(desc);
+  }
   if (findStruct(desc) != nullptr) return;
   for (const std::string& arg : args) ensureSyntheticInText(arg);
   StructDecl decl;
@@ -105,6 +126,15 @@ void Checker::ensureSyntheticType(const std::string& desc) {
       fillSyntheticField(field, args[index]);
       decl.fields.push_back(std::move(field));
     }
+  } else if (base == "complex") {
+    Field re;
+    re.name = "re";
+    fillSyntheticField(re, args[0]);
+    decl.fields.push_back(std::move(re));
+    Field im;
+    im.name = "im";
+    fillSyntheticField(im, args[0]);
+    decl.fields.push_back(std::move(im));
   } else if (base == "Option") {
     Field tag;
     tag.name = "$tag";
@@ -135,7 +165,7 @@ void Checker::ensureSyntheticType(const std::string& desc) {
 
 void Checker::ensureSyntheticInText(const std::string& text) {
   for (std::size_t at = 0; at < text.size(); at += 1) {
-    for (const char* word : {"tuple", "Option", "Result"}) {
+    for (const char* word : {"tuple", "Option", "Result", "complex"}) {
       const std::size_t length = std::char_traits<char>::length(word);
       if (at + length >= text.size()) continue;
       if (text.compare(at, length, word) != 0) continue;
@@ -176,6 +206,8 @@ void Checker::layoutSyntheticStruct(StructDecl& decl) {
       field.words = nested->words;
     } else if (field.type == TypeKind::FixedArray) {
       field.words = fixedArrayWords(field.typeName);
+    } else if (field.type == TypeKind::Vector) {
+      field.words = vectorWords(field.typeName);
     } else if (field.type == TypeKind::Union) {
       field.words = unionWords(field.typeName);
     } else if (field.type == TypeKind::Span || field.type == TypeKind::Closure
@@ -322,6 +354,37 @@ Expr Checker::makeCheckedMemberExpr(Expr base, const Field& field) const {
 void Checker::checkExprAggregateInit(Expr& expr) {
   const bool propagates = expr.propagates;
   if (!expr.text.empty()) {
+    {
+      std::string complexElem;
+      if (isComplexDesc(expr.text, complexElem)) {
+        if (expr.type != TypeKind::None || expr.pointee != TypeKind::None || expr.ptrDepth != 0) {
+          fail("complex 聚合构造类型不匹配");
+        }
+        ensureSyntheticType(expr.text);
+        if (expr.kids.size() != 2 || expr.labels.size() != 2
+          || expr.labels[0] != "re" || expr.labels[1] != "im") {
+          fail("complex 聚合构造需要 re 和 im 两个分量");
+        }
+        for (Expr& kid : expr.kids) {
+          checkExpr(kid);
+          if (!numeric(kid.type) && kid.type != TypeKind::Char && kid.type != TypeKind::Boolean) {
+            fail("complex 的分量必须是数值、char 或 boolean");
+          }
+        }
+        expr.kind = Expr::Kind::AggregateInit;
+        expr.type = TypeKind::Struct;
+        expr.typeName = expr.text;
+        expr.pointee = TypeKind::None;
+        expr.ptrDepth = 0;
+        expr.volatilePointee = false;
+        expr.constPointee = false;
+        expr.alt = TypeKind::None;
+        expr.altName.clear();
+        expr.readonly = false;
+        expr.propagates = propagates;
+        return;
+      }
+    }
     if (expr.type != TypeKind::None || expr.pointee != TypeKind::None || expr.ptrDepth != 0) {
       fail("变体构造的类型必须是 Option[T] 或 Result[T, E]");
     }

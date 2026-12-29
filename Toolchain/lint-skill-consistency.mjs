@@ -450,6 +450,27 @@ const FACTS = [
     governs: /不可恢复停机/,
     evidence: [/### 不可恢复停机 vs 失败值/],
   },
+  {
+    id: "complex-value",
+    kind: "compiler",
+    desc: "complex[T] 内联二分量值类型：T 限浮点类型、字段/方法/四则/相等/缩放 Smith 除、布局与 legacy 定位拒绝",
+    governs: /complex\[|complex::abs|缩放 Smith/,
+    evidence: [/`complex\[T\]` 是内联二分量值类型/, /缩放 Smith/, /`conj\(\)`/],
+  },
+  {
+    id: "fixed-value",
+    kind: "compiler",
+    desc: "fixed[F] 0..31 Q(63-F).F 64 位定点：最近偶数转换/乘除缩放、raw/fromRaw、布局与 legacy 定位拒绝",
+    governs: /fixed\[|Q\(63-F\)\.F/,
+    evidence: [/`fixed\[F\]` 是有符号 64 位原始值的定点标量/, /Q\(63-F\)\.F/, /最近偶数/, /128÷64/],
+  },
+  {
+    id: "vector-value",
+    kind: "compiler",
+    desc: "vector[T, N] 连续 lane 向量值类型：T/N 限制、连续布局、下标越界 code 1、元素级运算与 ZCP3 vector 块指令路径",
+    governs: /vector\[|32 位 lane/,
+    evidence: [/`vector\[T, N\]` 是连续 lane 的内联向量值类型/, /32 位 lane/, /失败值 `code = 1`/],
+  },
 ];
 
 /* ---------- 比对 ---------- */

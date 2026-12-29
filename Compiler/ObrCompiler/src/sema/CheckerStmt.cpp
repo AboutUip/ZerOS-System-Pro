@@ -36,6 +36,8 @@ namespace sema {
       resolveType(stmt.type, stmt.pointee, stmt.ptrDepth, stmt.typeName);
       repair(stmt.type, stmt.pointee, stmt.ptrDepth, stmt.alt, stmt.typeName, stmt.altName);
       if (stmt.type == TypeKind::FixedArray) fail("定长数组不支持 const 变量（没有数组字面量）");
+      if (stmt.type == TypeKind::Vector) fail("向量不支持 const 变量（请用局部变量或结构体字段）");
+      if (stmt.type == TypeKind::Fixed) fail("fixed 不支持 const 变量（请显式用局部变量或结构体字段）");
       if (!constScalar(stmt.type)) fail("Plan 1 首批 const 只支持标量 " + stmt.name);
       Expr value = constantValue(stmt.expr);
       if (isUnsigned(stmt.type) && !isUnsigned(value.type)
@@ -96,6 +98,11 @@ namespace sema {
       }
       checkExpr(stmt.expr);
       if (stmt.expr.type == TypeKind::Void) fail("条件不能是 void");
+      if (stmt.expr.type == TypeKind::Vector) fail("条件不能是向量值");
+      if (stmt.expr.type == TypeKind::Struct) {
+        std::string ce;
+        if (isComplexDesc(stmt.expr.typeName, ce)) fail("条件不能是 complex 值");
+      }
       loops_ += 1;
       for (Stmt& inner : stmt.body) checkStmt(inner);
       loops_ -= 1;
@@ -105,6 +112,11 @@ namespace sema {
     if (stmt.kind == Stmt::Kind::If || stmt.kind == Stmt::Kind::While) {
       checkExpr(stmt.expr);
       if (stmt.expr.type == TypeKind::Void) fail("条件不能是 void");
+      if (stmt.expr.type == TypeKind::Vector) fail("条件不能是向量值");
+      if (stmt.expr.type == TypeKind::Struct) {
+        std::string ce;
+        if (isComplexDesc(stmt.expr.typeName, ce)) fail("条件不能是 complex 值");
+      }
       if (stmt.kind == Stmt::Kind::While) loops_ += 1;
       push();
       for (Stmt& inner : stmt.body) checkStmt(inner);
@@ -213,7 +225,8 @@ void Checker::checkStmtForIn(Stmt& stmt) {
         }
         const bool keyed = stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map;
         if (keyed && (element.type == TypeKind::Struct || element.type == TypeKind::Union
-          || element.type == TypeKind::Span || element.type == TypeKind::FixedArray)) {
+          || element.type == TypeKind::Span || element.type == TypeKind::FixedArray
+          || element.type == TypeKind::Vector)) {
           fail(stmt.expr.type == TypeKind::Map
             ? "map for-in 的键不能是 struct、union 或 span"
             : "set for-in 的元素不能是 struct、union 或 span");
@@ -320,6 +333,7 @@ void Checker::checkStmtDecl(Stmt& stmt) {
       if (stmt.type == TypeKind::Struct && stmt.isStatic) fail("结构体不能是 static");
       if (stmt.type == TypeKind::Union && stmt.isStatic) fail("union 不能是 static");
       if (stmt.type == TypeKind::FixedArray && stmt.isStatic) fail("定长数组不能是 static（值类型内联，请用局部变量或结构体字段）");
+      if (stmt.type == TypeKind::Vector && stmt.isStatic) fail("向量不能是 static（值类型内联，请用局部变量或结构体字段）");
       if (stmt.type == TypeKind::Span && stmt.isStatic) fail("span 不能是 static");
       if (stmt.type == TypeKind::Closure && stmt.isStatic) fail("闭包不能是 static");
       if (stmt.type == TypeKind::LongDouble && stmt.isStatic) fail("static long double 不支持（两字值请用局部变量或 const）");

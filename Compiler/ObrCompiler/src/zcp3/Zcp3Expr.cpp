@@ -158,7 +158,16 @@ bool Generator::compileLeafToReg(const Expr& expr, uint8_t reg) {
   }
 }
 
-void Generator::emitBinaryOp(Tok op, TypeKind left, TypeKind right, TypeKind result, uint8_t leftReg, uint8_t rightReg) {
+void Generator::emitBinaryOp(Tok op, TypeKind left, TypeKind right, TypeKind result, uint8_t leftReg, uint8_t rightReg, int fixedFrac) {
+  if (left == TypeKind::Fixed || right == TypeKind::Fixed) {
+    if (op == Tok::Star || op == Tok::Slash) {
+      emitMov(1, leftReg);
+      emitMov(2, rightReg);
+      emitConst(3, static_cast<uint64_t>(fixedFrac));
+      helperCallSymbol(op == Tok::Star ? "__zcp3_fixed_mul" : "__zcp3_fixed_div");
+      return;
+    }
+  }
   const bool leftFloat = floatingType(left);
   const bool rightFloat = floatingType(right);
   const bool resultFloat = floatingType(result);
@@ -343,6 +352,7 @@ bool Generator::isLvalue(const Expr& expr) const {
   if (expr.kind == Expr::Kind::Unary && expr.op == Tok::Star) return true;
   if (expr.kind == Expr::Kind::Binary && expr.op == Tok::LBracket && !expr.kids.empty() &&
       (expr.kids[0].type == TypeKind::Array || expr.kids[0].type == TypeKind::FixedArray ||
+       expr.kids[0].type == TypeKind::Vector ||
        expr.kids[0].type == TypeKind::List ||
        expr.kids[0].type == TypeKind::Span || expr.kids[0].type == TypeKind::Map ||
        expr.kids[0].type == TypeKind::Ptr)) {
@@ -520,6 +530,10 @@ void Generator::compileAddress(const Expr& expr) {
       compileFixedArrayElementAddress(expr);
       return;
     }
+    if (!expr.kids.empty() && expr.kids[0].type == TypeKind::Vector) {
+      compileVectorElementAddress(expr);
+      return;
+    }
     if (!expr.kids.empty() && expr.kids[0].type == TypeKind::Map) {
       if (aggregateType(expr.type)) {
         /* 集合里的聚合值是装箱引用；读出后 r0 就是堆副本的值地址，可供字段/元组下标读取。 */
@@ -602,6 +616,10 @@ void Generator::compileUnary(const Expr& expr) {
       emitRegOp(op::kAdd, 0, 0, 9);
     }
     nextTemp_ = base;
+    return;
+  }
+  if (!expr.kids.empty() && expr.kids[0].type == TypeKind::Vector) {
+    compileVectorUnary(expr);
     return;
   }
   compileExpr(expr.kids[0]);
@@ -690,6 +708,11 @@ void Generator::compileUpdate(const Expr& expr) {
     } else if (type == TypeKind::Ptr) {
       emitConst(9, static_cast<uint64_t>(pointerElementBytes(target)));
       emitRegOp(expr.op == Tok::PlusPlus ? op::kAdd : op::kSub, 0, 0, 9);
+    } else if (type == TypeKind::Fixed) {
+      int frac = 0;
+      if (!splitFixedTypeText(target.typeName, frac)) failAt("fixed type is malformed: " + target.typeName);
+      emitConst(9, 1ULL << frac);
+      emitRegOp(expr.op == Tok::PlusPlus ? op::kAdd : op::kSub, 0, 0, 9);
     } else {
       emitConst(9, 1);
       emitRegOp(expr.op == Tok::PlusPlus ? op::kAdd : op::kSub, 0, 0, 9);
@@ -708,6 +731,7 @@ void Generator::compileUpdate(const Expr& expr) {
              (target.kind == Expr::Kind::Name && target.integer >= 0) ||
              (target.kind == Expr::Kind::Binary && target.op == Tok::LBracket && !target.kids.empty() &&
               (target.kids[0].type == TypeKind::Span || target.kids[0].type == TypeKind::FixedArray
+                || target.kids[0].type == TypeKind::Vector
                 || target.kids[0].type == TypeKind::Ptr))) {
     /* ref 形参、span/定长数组/指针下标元素和 *指针按点类型宽度；普通/static/集合槽仍是 64 位。 */
     width = typeWidth(type);
@@ -732,6 +756,11 @@ void Generator::compileUpdate(const Expr& expr) {
     emitRegOp(expr.op == Tok::PlusPlus ? op::kFadd : op::kFsub, 0, 0, 9);
   } else if (type == TypeKind::Ptr) {
     emitConst(9, static_cast<uint64_t>(pointerElementBytes(target)));
+    emitRegOp(expr.op == Tok::PlusPlus ? op::kAdd : op::kSub, 0, 0, 9);
+  } else if (type == TypeKind::Fixed) {
+    int frac = 0;
+    if (!splitFixedTypeText(target.typeName, frac)) failAt("fixed type is malformed: " + target.typeName);
+    emitConst(9, 1ULL << frac);
     emitRegOp(expr.op == Tok::PlusPlus ? op::kAdd : op::kSub, 0, 0, 9);
   } else {
     emitConst(9, 1);
@@ -766,6 +795,10 @@ void Generator::compileAssign(const Expr& expr) {
     compileAssignCompound(expr, lhsType);
     return;
   }
+  if (lhsType == TypeKind::Vector && expr.op != Tok::Assign) {
+    compileVectorCompoundAssign(expr);
+    return;
+  }
   if (aggregateType(lhsType)) {
     if (expr.op != Tok::Assign) failAt("compound assignment to aggregates is not supported");
     if (!aggregateType(expr.kids[1].type) && !(lhsType == TypeKind::Closure && expr.kids[1].kind == Expr::Kind::LitNull)
@@ -781,8 +814,18 @@ void Generator::compileAssign(const Expr& expr) {
       compileLongDoubleSource(expr.kids[1]);
       storeLongDoubleTempFromR0(ldBlock);
     } else {
+      const std::size_t bufBlock = reserveTempBlock(static_cast<std::size_t>((bytes + 7) / 8));
       compileAggregateSource(expr.kids[1], bytes);
+      emitMov(11, 0);
+      emitMov(0, 63);
+      const uint64_t bufOff = tempOffset(bufBlock);
+      if (bufOff != 0) {
+        emitConst(9, bufOff);
+        emitRegOp(op::kAdd, 0, 0, 9);
+      }
       storeTemp(srcTemp, 0);
+      emitMov(10, 0);
+      emitCopyBytes(10, 11, static_cast<uint64_t>(bytes));
     }
     compileAddress(lhs);
     emitMov(10, 0);
@@ -932,7 +975,11 @@ void Generator::compileAssignCompound(const Expr& expr, TypeKind lhsType) {
     emitRegOp(expr.op == Tok::PlusEq ? op::kAdd : op::kSub, 0, 9, 0);
   } else {
     loadTemp(9, oldTemp);
-    emitBinaryOp(compoundOperator(expr.op), lhsType, rhs.type, lhsType);
+    int fixedFrac = 0;
+    if (lhsType == TypeKind::Fixed) {
+      if (!splitFixedTypeText(lhs.typeName, fixedFrac)) failAt("fixed type is malformed: " + lhs.typeName);
+    }
+    emitBinaryOp(compoundOperator(expr.op), lhsType, rhs.type, lhsType, 9, 0, fixedFrac);
     normalizeType(lhsType);
   }
   const std::size_t resultTemp = reserveTemp();
@@ -1083,6 +1130,14 @@ void Generator::emitLongDoubleCompare(Tok op, const Expr& left, const Expr& righ
 void Generator::compileBinary(const Expr& expr) {
   if (expr.kids.size() < 2) failAt("binary expression has missing operands");
   if (expr.op == Tok::LBracket) {
+    if (expr.kids[0].type == TypeKind::Vector) {
+      compileVectorElementAddress(expr);
+      if (aggregateType(expr.type)) return;
+      emitMov(9, 0);
+      emitLoad(0, 9, typeWidth(expr.type), 0);
+      normalizeType(expr.type);
+      return;
+    }
     if (expr.kids[0].type == TypeKind::Ptr) {
       compilePointerAddress(expr);
       if (aggregateType(expr.type)) return;
@@ -1129,6 +1184,14 @@ void Generator::compileBinary(const Expr& expr) {
       normalizeType(expr.type);
       return;
     }
+    if (expr.kids[0].type == TypeKind::Vector) {
+      compileVectorElementAddress(expr);
+      if (aggregateType(expr.type)) return;
+      emitMov(9, 0);
+      emitLoad(0, 9, typeWidth(expr.type), 0);
+      normalizeType(expr.type);
+      return;
+    }
     if (expr.kids[0].type == TypeKind::Array || expr.kids[0].type == TypeKind::List) {
       compileArrayElementAddress(expr);
       if (aggregateType(expr.type)) return;
@@ -1141,6 +1204,24 @@ void Generator::compileBinary(const Expr& expr) {
   }
   const TypeKind left = expr.kids[0].type;
   const TypeKind right = expr.kids[1].type;
+  if (left == TypeKind::Vector || right == TypeKind::Vector) {
+    compileVectorBinary(expr);
+    return;
+  }
+  if (left == TypeKind::Fixed || right == TypeKind::Fixed) {
+    int frac = 0;
+    const std::string& fdesc = left == TypeKind::Fixed ? expr.kids[0].typeName : expr.kids[1].typeName;
+    if (!splitFixedTypeText(fdesc, frac)) failAt("fixed type is malformed: " + fdesc);
+    const std::size_t base = nextTemp_;
+    const std::size_t temp = reserveTemp();
+    compileExpr(expr.kids[0]);
+    storeTemp(temp, 0);
+    compileExpr(expr.kids[1]);
+    loadTemp(9, temp);
+    emitBinaryOp(expr.op, left, right, expr.type, 9, 0, frac);
+    nextTemp_ = base;
+    return;
+  }
   if ((left == TypeKind::Ptr || right == TypeKind::Ptr) &&
       (expr.op == Tok::Plus || expr.op == Tok::Minus)) {
     compilePointerArithmetic(expr);
@@ -1293,7 +1374,8 @@ void Generator::emitBranchCondition(const Expr& expr, int label, bool jumpIfFals
       !floatingType(expr.kids[0].type) && !floatingType(expr.kids[1].type) &&
       !longDoubleType(expr.kids[0].type) && !longDoubleType(expr.kids[1].type) &&
       expr.kids[0].type != TypeKind::String && expr.kids[1].type != TypeKind::String &&
-      expr.kids[0].type != TypeKind::Closure && expr.kids[1].type != TypeKind::Closure) {
+      expr.kids[0].type != TypeKind::Closure && expr.kids[1].type != TypeKind::Closure &&
+      expr.kids[0].type != TypeKind::Vector && expr.kids[1].type != TypeKind::Vector) {
     const Expr& leftExpr = expr.kids[0];
     const Expr& rightExpr = expr.kids[1];
     const TypeKind left = leftExpr.type;
@@ -1435,6 +1517,11 @@ void Generator::compileCast(const Expr& expr) {
     return;
   }
   const TypeKind target = expr.type;
+  if (target == TypeKind::Fixed || expr.kids[0].type == TypeKind::Fixed) {
+    compileFixedCast(expr);
+    return;
+  }
+  if (target == TypeKind::Vector) failAt("vector cast is not supported");
   if (longDoubleType(target)) {
     compileLongDoubleSource(expr.kids[0]);
     return;
@@ -1514,6 +1601,13 @@ void Generator::compileNew(const Expr& expr) {
         }
       }
       if (closureTypeText(expr.typeName) || expr.typeName == "long double") elemStride = 16;
+      {
+        std::string velem;
+        long long vcount = 0;
+        if (splitVectorTypeText(expr.typeName, velem, vcount)) {
+          elemStride = vectorWordsOf(expr.typeName) * 8;
+        }
+      }
     }
     const std::size_t base = nextTemp_;
     const std::size_t ptrTemp = reserveTemp();
@@ -1578,6 +1672,16 @@ void Generator::compileNew(const Expr& expr) {
 }
 
 void Generator::compileCall(const Expr& expr) {
+  if (expr.integer == -40) {
+    if (expr.kids.size() != 1) failAt("raw reinterpret call needs one operand");
+    compileExpr(expr.kids[0]);
+    normalizeType(expr.type);
+    return;
+  }
+  if (expr.integer == -50) {
+    compileVectorCtor(expr);
+    return;
+  }
   if (expr.integer < 0) {
     if (expr.integer == -2 && expr.kids.size() == 1 && expr.kids[0].type == TypeKind::FixedArray) {
       compileExpr(expr.kids[0]);
@@ -2108,6 +2212,11 @@ void Generator::resolveFnDesc(const std::string& desc, TypeKind& type, std::stri
     break;
   }
   typeName.clear();
+  int fnFixedFrac = 0;
+  std::string fnVecElem;
+  long long fnVecCount = 0;
+  const bool fnFixedDesc = splitFixedTypeText(text, fnFixedFrac);
+  const bool fnVectorDesc = !fnFixedDesc && splitVectorTypeText(text, fnVecElem, fnVecCount);
   if (text == "void") type = TypeKind::Void;
   else if (text == "byte") type = TypeKind::Byte;
   else if (text == "short") type = TypeKind::Short;
@@ -2143,7 +2252,13 @@ void Generator::resolveFnDesc(const std::string& desc, TypeKind& type, std::stri
   else if (text.rfind("list[", 0) == 0) type = TypeKind::List;
   else if (text.rfind("set[", 0) == 0) type = TypeKind::Set;
   else if (text.rfind("map[", 0) == 0) type = TypeKind::Map;
-  else if (text.size() > 1 && text.back() == '*') {
+  else if (fnFixedDesc) {
+    type = TypeKind::Fixed;
+    typeName = text;
+  } else if (fnVectorDesc) {
+    type = TypeKind::Vector;
+    typeName = text;
+  } else if (text.size() > 1 && text.back() == '*') {
     type = TypeKind::Ptr;
     std::size_t cut = text.size();
     while (cut > 0 && text[cut - 1] == '*') cut -= 1;
