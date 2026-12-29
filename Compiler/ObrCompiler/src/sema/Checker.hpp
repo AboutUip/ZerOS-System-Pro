@@ -35,8 +35,9 @@ inline bool layoutBuiltinCall(const Expr& expr) {
 struct Slot {
   TypeKind type = TypeKind::None;
   TypeKind pointee = TypeKind::None;
-  /** M-D：`volatile T*` 标记位。 */
+  /** M-D：`volatile T*` 标记位。方向 C：`const T*` 标记位。 */
   bool volatilePointee = false;
+  bool constPointee = false;
   TypeKind alt = TypeKind::None;
   int index = -1;
   int words = 1;
@@ -157,6 +158,7 @@ class Checker {
   /** M-D：返回类型的指针点类型与 volatile 位（return 检查逐位比对用）。 */
   TypeKind retPointee_ = TypeKind::None;
   bool retVolatilePointee_ = false;
+  bool retConstPointee_ = false;
   std::vector<std::map<std::string, Slot>> scopes_;
   std::map<std::string, Expr> moduleConsts_;
   /** 已登记但尚未折值的常量声明：按需解析跨模块引用，不依赖头文件装载顺序。 */
@@ -341,6 +343,8 @@ class Checker {
     TypeKind kind = TypeKind::None;
     TypeKind pointee = TypeKind::None;
     TypeKind alt = TypeKind::None;
+    bool volatilePointee = false;
+    bool constPointee = false;
     std::string typeName;
     std::string altName;
     std::string text;
@@ -354,7 +358,8 @@ class Checker {
 
   TypeArg typeArgFromText(const std::string& text);
 
-  void substDesc(TypeKind& kind, TypeKind& pointee, TypeKind& alt, std::string& typeName, std::string& altName, const std::map<std::string, TypeArg>& map);
+  void substDesc(TypeKind& kind, TypeKind& pointee, TypeKind& alt, std::string& typeName, std::string& altName,
+                 const std::map<std::string, TypeArg>& map, bool* volatilePointee = nullptr, bool* constPointee = nullptr);
 
   void substExpr(Expr& expr, const std::map<std::string, TypeArg>& map);
 
@@ -474,7 +479,8 @@ class Checker {
   bool sameCollection(const Expr& expr, TypeKind kind, const std::string& typeName, const std::string& altName) const;
 
   bool fits(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind alt, const std::string& altName,
-            ParamMode mode = ParamMode::None, TypeKind pointee = TypeKind::None, bool volatilePointee = false) const;
+            ParamMode mode = ParamMode::None, TypeKind pointee = TypeKind::None, bool volatilePointee = false,
+            bool constPointee = false) const;
 
   /* 完全匹配看类型名，不看返回类型。Foo* 和 Bar* 都是指针，不能算成同一个候选。 */
   bool identicalArg(const Expr& expr, const Param& param) const;
@@ -483,11 +489,17 @@ class Checker {
   void rejectOutArgShapes(const std::string& name, const std::vector<Expr>& args) const;
 
   /* M-D：只差 volatile 位的指针流转 = 隐式互转，拒绝并给专门诊断（显式转换才放行）。 */
-  bool volatileOnlyMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee, bool volatilePointee) const;
+  bool volatileOnlyMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee,
+                            bool volatilePointee, bool constPointee = false) const;
+  /* 方向 C：只差 const 位（const T* -> T*）的隐式流转拒绝。 */
+  bool constOnlyMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee,
+                         bool volatilePointee, bool constPointee) const;
   /* M-D：volatile 指针的解引用不走出参通道（out/ref 写回是普通 store，会丢 volatile 语义）。 */
   bool volatileDeref(const Expr& expr) const;
   /* M-D：调用实参里只差 volatile 位的指针——专门诊断（同 rejectOutArgShapes 口径）。 */
   void rejectVolatileArgShapes(const std::string& name, const std::vector<Expr>& args) const;
+  /* 方向 C：调用实参里只差 const 位（const T* -> T*）——专门诊断。 */
+  void rejectConstArgShapes(const std::string& name, const std::vector<Expr>& args) const;
 
   /* M-E：obr::atomic::* 调用的编译期校验（地址 64 位对齐、内存序标注参数）。
      运行时动作（信箱服务序列化、丢读缓存/发布）本轮是余量，见 README 余量清单。 */
@@ -502,6 +514,8 @@ class Checker {
   void outUseExpr(const Expr& expr, int ctx);
   /* 当前函数的 out 形参槽号（checkOutUse 填；Name.integer 对槽号）。 */
   std::set<int> outSlots_;
+  /* 方向 C：只读左值（*const_ptr / const_ptr[i] / 只读聚合字段链）写目标拒绝。 */
+  bool readonlyLValue(const Expr& expr) const { return expr.readonly; }
 
   /* ===== M-F：函数指针 fn(...) =====
      类型文本（TypeKind::Fn + typeName）是规范签名；值 = 裸 64 位代码地址，
@@ -510,7 +524,7 @@ class Checker {
   /* 签名文本渲染：与 Parser::describe 同形（类/结构体/枚举名保留原名，指针带 *，
      out/ref 修饰词进参数文本）。 */
   std::string fnDescText(TypeKind kind, TypeKind pointee, const std::string& typeName,
-                         const std::string& altName, bool volatilePointee) const;
+                         const std::string& altName, bool volatilePointee, bool constPointee = false) const;
 
   /* 函数的 fn 签名文本（`@Fails fn(...)` 或 `fn(...)`）。&函数名 的静态类型。 */
   std::string fnSignatureOf(const Function& function, bool closure = false) const;

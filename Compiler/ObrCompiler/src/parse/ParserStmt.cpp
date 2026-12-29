@@ -123,6 +123,9 @@ namespace parse {
     } else if (eat(Tok::Static)) {
       isStatic = true;
     }
+    if (check(Tok::Const) && constPointerDeclAhead()) {
+      return parseStmtDecl(opened, isStatic);
+    }
     if (eat(Tok::Const)) {
       return parseStmtConst(opened, isStatic);
     }
@@ -226,6 +229,7 @@ namespace parse {
       stmt.type = parsed.kind;
       stmt.pointee = parsed.pointee;
       stmt.volatilePointee = parsed.volatilePointee;
+      stmt.constPointee = parsed.constPointee;
       stmt.alt = parsed.alt;
       stmt.typeName = parsed.typeName;
       stmt.altName = parsed.altName;
@@ -288,6 +292,7 @@ namespace parse {
           stmt.type = parsed.kind;
           stmt.pointee = parsed.pointee;
           stmt.volatilePointee = parsed.volatilePointee;
+          stmt.constPointee = parsed.constPointee;
           stmt.alt = parsed.alt;
           stmt.typeName = parsed.typeName;
           stmt.altName = parsed.altName;
@@ -299,6 +304,7 @@ namespace parse {
           stmt.type = parsed.kind;
           stmt.pointee = parsed.pointee;
           stmt.volatilePointee = parsed.volatilePointee;
+          stmt.constPointee = parsed.constPointee;
           stmt.alt = parsed.alt;
           stmt.typeName = parsed.typeName;
           stmt.altName = parsed.altName;
@@ -338,6 +344,7 @@ namespace parse {
       stmt.type = parsed.kind;
       stmt.pointee = parsed.pointee;
       stmt.volatilePointee = parsed.volatilePointee;
+      stmt.constPointee = parsed.constPointee;
       stmt.alt = parsed.alt;
       stmt.typeName = parsed.typeName;
       stmt.altName = parsed.altName;
@@ -358,6 +365,7 @@ namespace parse {
       stmt.type = parsed.kind;
       stmt.pointee = parsed.pointee;
       stmt.volatilePointee = parsed.volatilePointee;
+      stmt.constPointee = parsed.constPointee;
       stmt.alt = parsed.alt;
       stmt.typeName = parsed.typeName;
       stmt.altName = parsed.altName;
@@ -377,6 +385,7 @@ namespace parse {
       stmt.type = parsed.kind;
       stmt.pointee = parsed.pointee;
       stmt.volatilePointee = parsed.volatilePointee;
+      stmt.constPointee = parsed.constPointee;
       stmt.alt = parsed.alt;
       stmt.typeName = parsed.typeName;
       stmt.altName = parsed.altName;

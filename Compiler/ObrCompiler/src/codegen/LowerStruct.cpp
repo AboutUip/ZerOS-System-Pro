@@ -53,10 +53,12 @@ void Generator::emitPackedLoad(TypeKind type, int bits) {
   }
   if (bits == 16) {
     emit("ldi.16 r0, r5");
+    if (type == TypeKind::UShort) narrow(type);
     return;
   }
   if (bits == 32) {
     emit("ldi.32 r0, r5");
+    if (type == TypeKind::UInt) narrow(type);
     return;
   }
   if (type == TypeKind::Float || type == TypeKind::Double) {
@@ -64,6 +66,7 @@ void Generator::emitPackedLoad(TypeKind type, int bits) {
     return;
   }
   emit("ldi.64 r0, r5");
+  if (type == TypeKind::ULong) narrow(type);
 }
 
 void Generator::emitPackedStore(TypeKind type, int bits) {

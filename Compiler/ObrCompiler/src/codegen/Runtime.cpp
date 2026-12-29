@@ -528,6 +528,21 @@ void Generator::narrow(TypeKind type) {
       emit("and r0, r0, r1");
       return;
     }
+    if (type == TypeKind::UShort) {
+      emit("place r1, 65535");
+      emit("and r0, r0, r1");
+      return;
+    }
+    if (type == TypeKind::UInt) {
+      emit("place r1, 4294967295");
+      emit("and r0, r0, r1");
+      return;
+    }
+    if (type == TypeKind::ULong) {
+      emit("place r1, 18446744073709551615");
+      emit("and r0, r0, r1");
+      return;
+    }
     if (type == TypeKind::Boolean) {
       emit("place r1, 0");
       emit("eq r2, r0, r1");
@@ -541,6 +556,21 @@ void Generator::narrow(TypeKind type) {
 void Generator::truncate(TypeKind type) {
     if (type == TypeKind::Byte) {
       emit("place r1, 255");
+      emit("and r0, r0, r1");
+      return;
+    }
+    if (type == TypeKind::UShort) {
+      emit("place r1, 65535");
+      emit("and r0, r0, r1");
+      return;
+    }
+    if (type == TypeKind::UInt) {
+      emit("place r1, 4294967295");
+      emit("and r0, r0, r1");
+      return;
+    }
+    if (type == TypeKind::ULong) {
+      emit("place r1, 18446744073709551615");
       emit("and r0, r0, r1");
       return;
     }
@@ -650,7 +680,8 @@ void Generator::castValue(TypeKind from, TypeKind to) {
       return;
     }
     if (to == TypeKind::Byte || to == TypeKind::Short || to == TypeKind::Int
-      || to == TypeKind::Long || to == TypeKind::Char) {
+      || to == TypeKind::Long || to == TypeKind::UShort || to == TypeKind::UInt
+      || to == TypeKind::ULong || to == TypeKind::Char) {
       if (from == TypeKind::Float || from == TypeKind::Double) {
         floatToInteger();
       }
@@ -659,6 +690,28 @@ void Generator::castValue(TypeKind from, TypeKind to) {
     }
     if (to == TypeKind::Float || to == TypeKind::Double) {
       if (from == TypeKind::Float || from == TypeKind::Double) return;
+      if (from == TypeKind::ULong) {
+        const std::string fast = fresh("e");
+        const std::string done = fresh("e");
+        emit("place r1, 0");
+        emit("lt r2, r0, r1");
+        emit("jz r2, " + fast);
+        emit("place r1, 1");
+        emit("and r3, r0, r1");
+        emit("shr r0, r0, r1");
+        emit("place r1, 9223372036854775807");
+        emit("and r0, r0, r1");
+        emit("itof r0, r0");
+        emit("fadd r0, r0, r0");
+        emit("itof r3, r3");
+        emit("fadd r0, r0, r3");
+        emit("place r1, 1");
+        emit("jnz r1, " + done);
+        emit(fast + ":");
+        emit("itof r0, r0");
+        emit(done + ":");
+        return;
+      }
       emit("itof r0, r0");
       return;
     }

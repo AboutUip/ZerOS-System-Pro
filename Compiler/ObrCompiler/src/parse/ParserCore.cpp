@@ -101,7 +101,8 @@ namespace parse {
     /* M-F：`out fn(...)` / `ref @Fails fn(...)` 的修饰词后面直接是函数指针类型。 */
     bool modifier = tokens_[static_cast<std::size_t>(next)].kind == Tok::Fn
       || tokens_[static_cast<std::size_t>(next)].kind == Tok::Closure
-      || tokens_[static_cast<std::size_t>(next)].kind == Tok::At;
+      || tokens_[static_cast<std::size_t>(next)].kind == Tok::At
+      || tokens_[static_cast<std::size_t>(next)].kind == Tok::Const;
     if (!modifier && tokens_[static_cast<std::size_t>(next)].kind == Tok::Ident) {
       const std::string after = tokens_[static_cast<std::size_t>(next)].text;
       modifier = typeName(after);
@@ -123,7 +124,12 @@ namespace parse {
     if (peek().text != "volatile") return false;
     const int next = at_ + 1;
     const int size = static_cast<int>(tokens_.size());
-    if (next >= size || tokens_[static_cast<std::size_t>(next)].kind != Tok::Ident) return false;
+    if (next >= size) return false;
+    if (tokens_[static_cast<std::size_t>(next)].kind == Tok::Const) {
+      take();
+      return true;
+    }
+    if (tokens_[static_cast<std::size_t>(next)].kind != Tok::Ident) return false;
     const std::string after = tokens_[static_cast<std::size_t>(next)].text;
     bool qualifier = typeName(after);
     if (!qualifier && next + 1 < size) {
@@ -136,8 +142,42 @@ namespace parse {
     return true;
   }
 
+  bool Parser::constPointerDeclAhead() const {
+    int index = at_;
+    if (index >= static_cast<int>(tokens_.size()) || tokens_[static_cast<std::size_t>(index)].kind != Tok::Const) return false;
+    index += 1;
+    const int size = static_cast<int>(tokens_.size());
+    if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Ident
+      && tokens_[static_cast<std::size_t>(index)].text == "volatile") index += 1;
+    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
+    index += 1;
+    while (index + 1 < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Scope
+      && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident) index += 2;
+    if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::LBracket) {
+      int depth = 0;
+      while (index < size) {
+        const Tok kind = tokens_[static_cast<std::size_t>(index)].kind;
+        if (kind == Tok::LBracket) depth += 1;
+        else if (kind == Tok::RBracket) {
+          depth -= 1;
+          if (depth == 0) { index += 1; break; }
+        }
+        index += 1;
+      }
+      if (depth != 0) return false;
+    }
+    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Star) return false;
+    index += 1;
+    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
+    index += 1;
+    if (index >= size) return true;
+    const Tok after = tokens_[static_cast<std::size_t>(index)].kind;
+    return after == Tok::Assign || after == Tok::Semi || after == Tok::Comma || after == Tok::RParen;
+  }
+
   bool Parser::volatileWord(TypeKind kind) {
     return kind == TypeKind::Byte || kind == TypeKind::Short || kind == TypeKind::Int || kind == TypeKind::Long
+      || kind == TypeKind::UShort || kind == TypeKind::UInt || kind == TypeKind::ULong
       || kind == TypeKind::Float || kind == TypeKind::Double || kind == TypeKind::Boolean || kind == TypeKind::Char;
   }
 
@@ -216,7 +256,9 @@ namespace parse {
       std::string text;
       if (!type.typeName.empty() && type.pointee == TypeKind::Void) text = type.typeName + "*";
       else text = std::string(nameOf(type.pointee)) + "*";
-      /* M-D：`volatile T*` 的描述带 volatile 前缀（集合元素/泛型实参文本往返一致）。 */
+      /* M-D/方向 C：`volatile T*` / `const T*` / `const volatile T*` 前缀规范序。 */
+      if (type.constPointee && type.volatilePointee) return "const volatile " + text;
+      if (type.constPointee) return "const " + text;
       return type.volatilePointee ? "volatile " + text : text;
     }
     if (type.kind == TypeKind::None) return type.typeName;
@@ -226,6 +268,28 @@ namespace parse {
   bool Parser::scanTypeAt(int& index) const {
     const int size = static_cast<int>(tokens_.size());
     if (index >= size) return false;
+    if (tokens_[static_cast<std::size_t>(index)].kind == Tok::Const) {
+      index += 1;
+      return scanTypeAt(index);
+    }
+    if (tokens_[static_cast<std::size_t>(index)].kind == Tok::Ident
+      && tokens_[static_cast<std::size_t>(index)].text == "volatile") {
+      const int next = index + 1;
+      bool qualifier = next < size && tokens_[static_cast<std::size_t>(next)].kind == Tok::Const;
+      if (!qualifier && next < size && tokens_[static_cast<std::size_t>(next)].kind == Tok::Ident) {
+        const std::string after = tokens_[static_cast<std::size_t>(next)].text;
+        qualifier = typeName(after);
+        if (!qualifier && next + 1 < size) {
+          const Tok third = tokens_[static_cast<std::size_t>(next + 1)].kind;
+          qualifier = third == Tok::Star || third == Tok::Scope
+            || (third == Tok::LBracket && (collectionWord(after) || spanWord(after)));
+        }
+      }
+      if (qualifier) {
+        index += 1;
+        return scanTypeAt(index);
+      }
+    }
     /* M-F：fn(参数): 返回 / @Fails fn(...)；`fn` 是关键字，扫描按类型位处理。 */
     if (tokens_[static_cast<std::size_t>(index)].kind == Tok::At) {
       index += 1;
@@ -297,18 +361,20 @@ namespace parse {
   }
 
   bool Parser::typeName(const std::string& name) const {
-    return name == "byte" || name == "short" || name == "int" || name == "long" || name == "float" || name == "double" || name == "boolean" || name == "char" || name == "string" || name == "void";
+    return name == "byte" || name == "short" || name == "int" || name == "long"
+      || name == "ushort" || name == "uint" || name == "ulong" || name == "usize" || name == "isize"
+      || name == "float" || name == "double" || name == "boolean" || name == "char"
+      || name == "string" || name == "void";
   }
 
   bool Parser::looksLikePointerCast() const {
     int index = at_;
     const int size = static_cast<int>(tokens_.size());
-    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
-    /* M-D：`(volatile T*)` 同样是指针转换。 */
-    if (tokens_[static_cast<std::size_t>(index)].text == "volatile") {
+    while (index < size && (tokens_[static_cast<std::size_t>(index)].kind == Tok::Const
+      || (tokens_[static_cast<std::size_t>(index)].kind == Tok::Ident && tokens_[static_cast<std::size_t>(index)].text == "volatile"))) {
       index += 1;
-      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
     }
+    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
     index += 1;
     while (index + 1 < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Scope && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident) {
       index += 2;
@@ -317,8 +383,9 @@ namespace parse {
   }
 
   bool Parser::scalarCastName(const std::string& name) const {
-    return name == "byte" || name == "short" || name == "int" || name == "long" || name == "float"
-      || name == "double" || name == "boolean" || name == "char";
+    return name == "byte" || name == "short" || name == "int" || name == "long"
+      || name == "ushort" || name == "uint" || name == "ulong" || name == "usize" || name == "isize"
+      || name == "float" || name == "double" || name == "boolean" || name == "char";
   }
 
   bool Parser::looksLikeScalarCast() const {
@@ -367,7 +434,7 @@ namespace parse {
   }
 
   bool Parser::looksLikeDecl() const {
-    if (!check(Tok::Ident) && !check(Tok::Fn) && !check(Tok::Closure) && !check(Tok::At)) return false;
+    if (!check(Tok::Ident) && !check(Tok::Fn) && !check(Tok::Closure) && !check(Tok::At) && !check(Tok::Const)) return false;
     if (genericDeclAhead()) return true;
     int index = at_;
     if (!scanTypeAt(index)) return false;

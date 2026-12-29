@@ -234,6 +234,12 @@ HeaderFile headerFrom(const std::string& name, const std::string& path) {
   header.unions = std::move(parsed.unions);
   header.enums = std::move(parsed.enums);
   header.consts = std::move(parsed.consts);
+  header.aliases = std::move(parsed.aliases);
+  for (TypeAliasDecl& decl : header.aliases) {
+    decl.file = path;
+    decl.module = name;
+    decl.fromHeader = true;
+  }
   return header;
 }
 

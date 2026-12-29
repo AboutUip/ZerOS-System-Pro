@@ -46,6 +46,24 @@ namespace sema {
     if (text.empty() || map.empty()) return text;
     const auto direct = map.find(text);
     if (direct != map.end()) return direct->second.text;
+    if (text.rfind("out ", 0) == 0) return "out " + substText(text.substr(4), map);
+    if (text.rfind("ref ", 0) == 0) return "ref " + substText(text.substr(4), map);
+    {
+      std::string stripped = text;
+      bool isConst = false;
+      bool isVolatile = false;
+      for (;;) {
+        if (stripped.rfind("const ", 0) == 0) { isConst = true; stripped = stripped.substr(6); continue; }
+        if (stripped.rfind("volatile ", 0) == 0) { isVolatile = true; stripped = stripped.substr(9); continue; }
+        break;
+      }
+      if (isConst || isVolatile) {
+        const std::string prefix = isConst && isVolatile ? "const volatile "
+          : (isConst ? "const " : "volatile ");
+        return prefix + substText(stripped, map);
+      }
+    }
+    if (text.size() > 1 && text.back() == '*') return substText(text.substr(0, text.size() - 1), map) + "*";
     if (fnTypeText(text) || closureTypeText(text)) {
       std::vector<std::string> params;
       std::string ret;
@@ -93,6 +111,21 @@ namespace sema {
     TypeArg arg;
     arg.text = text;
     if (text.empty()) fail("泛型实参是空类型");
+    {
+      std::string stripped = text;
+      for (;;) {
+        if (stripped.rfind("const ", 0) == 0) { arg.constPointee = true; stripped = stripped.substr(6); continue; }
+        if (stripped.rfind("volatile ", 0) == 0) { arg.volatilePointee = true; stripped = stripped.substr(9); continue; }
+        break;
+      }
+      if (stripped != text) {
+        TypeArg inner = typeArgFromText(stripped);
+        inner.text = text;
+        inner.volatilePointee = inner.volatilePointee || arg.volatilePointee;
+        inner.constPointee = inner.constPointee || arg.constPointee;
+        return inner;
+      }
+    }
     for (const std::string& word : {std::string("array["), std::string("list["), std::string("set["), std::string("span[")}) {
       if (text.rfind(word, 0) == 0 && text.back() == ']') {
         if (word == "array[") arg.kind = TypeKind::Array;
@@ -119,6 +152,10 @@ namespace sema {
       arg.kind = TypeKind::Ptr;
       arg.pointee = TypeKind::Void;
       arg.typeName = text.substr(0, text.size() - 1);
+      if (builtinTypeWord(arg.typeName)) {
+        arg.pointee = kindOfName(arg.typeName);
+        arg.typeName.clear();
+      }
       return arg;
     }
     arg.pointee = TypeKind::None;
@@ -140,7 +177,8 @@ namespace sema {
     return arg;
   }
 
-  void Checker::substDesc(TypeKind& kind, TypeKind& pointee, TypeKind& alt, std::string& typeName, std::string& altName, const std::map<std::string, TypeArg>& map) {
+  void Checker::substDesc(TypeKind& kind, TypeKind& pointee, TypeKind& alt, std::string& typeName, std::string& altName,
+                          const std::map<std::string, TypeArg>& map, bool* volatilePointee, bool* constPointee) {
     if (map.empty()) return;
     if (kind == TypeKind::Array || kind == TypeKind::List || kind == TypeKind::Set || kind == TypeKind::Map || kind == TypeKind::Span) {
       if (!typeName.empty()) typeName = substText(typeName, map);
@@ -150,11 +188,22 @@ namespace sema {
     if (!typeName.empty()) {
       const auto found = map.find(typeName);
       if (found != map.end()) {
+        if (kind == TypeKind::Ptr) {
+          const TypeArg& arg = found->second;
+          if (arg.kind == TypeKind::Ptr && arg.pointee != TypeKind::Void) fail("这一版只接受一层指针");
+          if (arg.kind == TypeKind::Ptr) fail("类名本身就是指针 " + arg.typeName);
+          if (collection(arg.kind) || arg.kind == TypeKind::Interface) fail("这一版只接受一层指针");
+          pointee = arg.kind;
+          typeName = arg.typeName;
+          return;
+        }
         kind = found->second.kind;
         pointee = found->second.pointee;
         alt = found->second.alt;
         typeName = found->second.typeName;
         altName = found->second.altName;
+        if (volatilePointee != nullptr) *volatilePointee = found->second.volatilePointee;
+        if (constPointee != nullptr) *constPointee = found->second.constPointee;
         return;
       }
       typeName = substText(typeName, map);
@@ -166,7 +215,8 @@ namespace sema {
     /* M-A：布局内建节点的类型实参走专用替换（`T*` 保留星号）；节点自身的名字（text）不替换。 */
     const bool builtin = layoutBuiltinCall(expr);
     if (builtin) substLayoutBuiltin(expr, map);
-    else substDesc(expr.type, expr.pointee, expr.alt, expr.typeName, expr.altName, map);
+    else substDesc(expr.type, expr.pointee, expr.alt, expr.typeName, expr.altName, map,
+                   &expr.volatilePointee, &expr.constPointee);
     if ((expr.kind == Expr::Kind::New || expr.kind == Expr::Kind::Call) && !builtin) {
       if (!expr.text.empty()) expr.text = substText(expr.text, map);
     }
@@ -175,11 +225,14 @@ namespace sema {
       copy->signature.clear();
       copy->functionIndex = -1;
       for (Param& param : copy->params) {
-        substDesc(param.type, param.pointee, param.alt, param.typeName, param.altName, map);
+        substDesc(param.type, param.pointee, param.alt, param.typeName, param.altName, map,
+                  &param.volatilePointee, &param.constPointee);
       }
-      substDesc(copy->ret, copy->retPointee, copy->retAlt, copy->retName, copy->retAltName, map);
+      substDesc(copy->ret, copy->retPointee, copy->retAlt, copy->retName, copy->retAltName, map,
+                &copy->retVolatilePointee, &copy->retConstPointee);
       for (ClosureCapture& capture : copy->captures) {
-        substDesc(capture.type, capture.pointee, capture.alt, capture.typeName, capture.altName, map);
+        substDesc(capture.type, capture.pointee, capture.alt, capture.typeName, capture.altName, map,
+                  &capture.volatilePointee, &capture.constPointee);
       }
       for (Expr& captureExpr : copy->captureExprs) substExpr(captureExpr, map);
       for (Stmt& stmt : copy->body) substStmt(stmt, map);
@@ -195,7 +248,8 @@ namespace sema {
     const bool pointerToParam = expr.type == TypeKind::Ptr && expr.pointee == TypeKind::Void
       && !expr.typeName.empty() && map.find(expr.typeName) != map.end();
     if (!pointerToParam) {
-      substDesc(expr.type, expr.pointee, expr.alt, expr.typeName, expr.altName, map);
+      substDesc(expr.type, expr.pointee, expr.alt, expr.typeName, expr.altName, map,
+                &expr.volatilePointee, &expr.constPointee);
       return;
     }
     const TypeArg& arg = map.find(expr.typeName)->second;
@@ -210,16 +264,19 @@ namespace sema {
   }
 
   void Checker::substStmt(Stmt& stmt, const std::map<std::string, TypeArg>& map) {
-    substDesc(stmt.type, stmt.pointee, stmt.alt, stmt.typeName, stmt.altName, map);
+    substDesc(stmt.type, stmt.pointee, stmt.alt, stmt.typeName, stmt.altName, map,
+              &stmt.volatilePointee, &stmt.constPointee);
     substExpr(stmt.expr, map);
     for (Stmt& inner : stmt.body) substStmt(inner, map);
     for (Stmt& inner : stmt.other) substStmt(inner, map);
   }
 
   void Checker::substFunction(Function& fn, const std::map<std::string, TypeArg>& map) {
-    substDesc(fn.ret, fn.retPointee, fn.retAlt, fn.retName, fn.retAltName, map);
+    substDesc(fn.ret, fn.retPointee, fn.retAlt, fn.retName, fn.retAltName, map,
+              &fn.retVolatilePointee, &fn.retConstPointee);
     for (Param& param : fn.params) {
-      substDesc(param.type, param.pointee, param.alt, param.typeName, param.altName, map);
+      substDesc(param.type, param.pointee, param.alt, param.typeName, param.altName, map,
+                &param.volatilePointee, &param.constPointee);
     }
     for (Stmt& stmt : fn.body) substStmt(stmt, map);
   }
@@ -327,7 +384,8 @@ namespace sema {
         inst.typeParams.clear();
         inst.typeParamBounds.clear();
         for (Field& field : inst.fields) {
-          substDesc(field.type, field.pointee, field.alt, field.typeName, field.altName, map);
+          substDesc(field.type, field.pointee, field.alt, field.typeName, field.altName, map,
+                    &field.volatilePointee, &field.constPointee);
         }
         std::vector<Function> newTemplates;
         for (const Function& fn : *functionTemplates_) {

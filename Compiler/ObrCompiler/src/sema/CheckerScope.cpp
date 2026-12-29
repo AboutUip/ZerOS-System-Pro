@@ -55,6 +55,7 @@ namespace sema {
 
   bool Checker::builtinTypeWord(const std::string& name) {
     return name == "byte" || name == "short" || name == "int" || name == "long"
+      || name == "ushort" || name == "uint" || name == "ulong" || name == "usize" || name == "isize"
       || name == "float" || name == "double" || name == "boolean" || name == "char"
       || name == "string" || name == "void";
   }
@@ -393,7 +394,21 @@ namespace sema {
     if (desc.empty()) return desc;
     if (desc.rfind("out ", 0) == 0) return "out " + normalizeTypeDesc(desc.substr(4), params);
     if (desc.rfind("ref ", 0) == 0) return "ref " + normalizeTypeDesc(desc.substr(4), params);
-    if (desc.rfind("volatile ", 0) == 0) return "volatile " + normalizeTypeDesc(desc.substr(9), params);
+    {
+      std::string rest = desc;
+      bool isConst = false;
+      bool isVolatile = false;
+      for (;;) {
+        if (rest.rfind("const ", 0) == 0) { isConst = true; rest = rest.substr(6); continue; }
+        if (rest.rfind("volatile ", 0) == 0) { isVolatile = true; rest = rest.substr(9); continue; }
+        break;
+      }
+      if (isConst || isVolatile) {
+        const std::string prefix = isConst && isVolatile ? "const volatile "
+          : (isConst ? "const " : "volatile ");
+        return prefix + normalizeTypeDesc(rest, params);
+      }
+    }
     if (fnTypeText(desc) || closureTypeText(desc)) {
       std::vector<std::string> fnParams;
       std::string ret;
@@ -484,6 +499,10 @@ namespace sema {
       return;
     }
     if (kind == TypeKind::Fn || kind == TypeKind::Closure) {
+      typeName = normalizeTypeDesc(typeName, params);
+      return;
+    }
+    if (typeName.rfind("const ", 0) == 0 || typeName.rfind("volatile ", 0) == 0) {
       typeName = normalizeTypeDesc(typeName, params);
       return;
     }

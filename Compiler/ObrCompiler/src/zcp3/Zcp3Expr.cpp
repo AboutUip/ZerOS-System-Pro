@@ -260,13 +260,31 @@ void Generator::emitBinaryOp(Tok op, TypeKind left, TypeKind right, TypeKind res
       emitRegOp(op::kXor, 0, leftReg, rightReg);
       break;
     case Tok::Shl:
-      emitRegOp(op::kShl, 0, leftReg, rightReg);
+      if (isUnsigned(left)) {
+        emitConst(11, left == TypeKind::ULong ? 63 : 31);
+        emitRegOp(op::kAnd, 10, rightReg, 11);
+        emitRegOp(op::kShl, 0, leftReg, 10);
+      } else {
+        emitRegOp(op::kShl, 0, leftReg, rightReg);
+      }
       break;
     case Tok::Shr:
-      emitRegOp(signedType(left) || signedType(right) ? op::kSar : op::kShr, 0, leftReg, rightReg);
+      if (isUnsigned(left)) {
+        emitConst(11, left == TypeKind::ULong ? 63 : 31);
+        emitRegOp(op::kAnd, 10, rightReg, 11);
+        emitRegOp(op::kShr, 0, leftReg, 10);
+      } else {
+        emitRegOp(signedType(left) ? op::kSar : op::kShr, 0, leftReg, rightReg);
+      }
       break;
     case Tok::UShr:
-      emitRegOp(op::kShr, 0, leftReg, rightReg);
+      if (isUnsigned(left)) {
+        emitConst(11, left == TypeKind::ULong ? 63 : 31);
+        emitRegOp(op::kAnd, 10, rightReg, 11);
+        emitRegOp(op::kShr, 0, leftReg, 10);
+      } else {
+        emitRegOp(op::kShr, 0, leftReg, rightReg);
+      }
       break;
     case Tok::Pow:
       failAt("exponent operator ** is not supported");
@@ -511,6 +529,7 @@ void Generator::compileUnary(const Expr& expr) {
   if (expr.op == Tok::BitNot) {
     emitConst(9, 0xffffffffffffffffULL);
     emitRegOp(op::kXor, 0, 0, 9);
+    if (isUnsigned(expr.type)) narrowArithmetic(expr.type);
     return;
   }
   failAt("unary operator is not supported by the ZCP3 subset");
@@ -1128,20 +1147,7 @@ void Generator::compileCast(const Expr& expr) {
   if (!supportedValueType(target)) failAt("cast target type is not supported by the ZCP3 subset");
   const TypeKind source = expr.kids[0].type;
   compileExpr(expr.kids[0]);
-  if (target == TypeKind::Boolean && floatingType(source)) {
-    emitFloatTruth();
-    return;
-  }
-  if (floatingType(target) && !floatingType(source)) {
-    emitRegOp(op::kItof, 0, 0, 0);
-    return;
-  }
-  if (!floatingType(target) && floatingType(source)) {
-    emitRegOp(op::kFtoi, 0, 0, 0);
-    normalizeType(target);
-    return;
-  }
-  normalizeType(target);
+  emitConvertValue(source, target);
 }
 
 void Generator::compileMember(const Expr& expr) {

@@ -7,11 +7,26 @@
 namespace obr {
 
 bool numeric(TypeKind type) {
-  return type == TypeKind::Byte || type == TypeKind::Short || type == TypeKind::Int || type == TypeKind::Long || type == TypeKind::Float || type == TypeKind::Double;
+  return type == TypeKind::Byte || type == TypeKind::Short || type == TypeKind::Int || type == TypeKind::Long
+    || type == TypeKind::UShort || type == TypeKind::UInt || type == TypeKind::ULong
+    || type == TypeKind::Float || type == TypeKind::Double;
 }
 
 bool integral(TypeKind type) {
-  return type == TypeKind::Byte || type == TypeKind::Short || type == TypeKind::Int || type == TypeKind::Long;
+  return type == TypeKind::Byte || type == TypeKind::Short || type == TypeKind::Int || type == TypeKind::Long
+    || type == TypeKind::UShort || type == TypeKind::UInt || type == TypeKind::ULong;
+}
+
+bool isUnsigned(TypeKind type) {
+  return type == TypeKind::UShort || type == TypeKind::UInt || type == TypeKind::ULong;
+}
+
+int intBits(TypeKind type) {
+  if (type == TypeKind::Byte || type == TypeKind::UShort) return type == TypeKind::Byte ? 8 : 16;
+  if (type == TypeKind::Short) return 16;
+  if (type == TypeKind::Int || type == TypeKind::UInt || type == TypeKind::Char) return 32;
+  if (type == TypeKind::Long || type == TypeKind::ULong) return 64;
+  return 64;
 }
 
 int rank(TypeKind type) {
@@ -23,10 +38,24 @@ int rank(TypeKind type) {
   return 0;
 }
 
+int unsignedRank(TypeKind type) {
+  if (type == TypeKind::UShort) return 1;
+  if (type == TypeKind::UInt) return 2;
+  if (type == TypeKind::ULong) return 3;
+  return 0;
+}
+
 TypeKind promote(TypeKind left, TypeKind right) {
   if (left == TypeKind::Byte || right == TypeKind::Byte) {
     if (left != TypeKind::Byte || right != TypeKind::Byte) fail("byte 不能和别的数值混用");
     return TypeKind::Byte;
+  }
+  if (isUnsigned(left) || isUnsigned(right)) {
+    if (!isUnsigned(left) || !isUnsigned(right)) {
+      fail("有符号和无符号整数不能隐式混用，要显式转换");
+    }
+    if (left == right) return left;
+    return unsignedRank(left) > unsignedRank(right) ? left : right;
   }
   if (left == right) return left;
   if (left == TypeKind::Double || right == TypeKind::Double) return TypeKind::Double;
@@ -49,11 +78,15 @@ bool canWiden(TypeKind from, TypeKind to) {
   if (from == to) return true;
   if (from == TypeKind::Char && (to == TypeKind::Int || to == TypeKind::Long)) return true;
   if (from == TypeKind::Byte || to == TypeKind::Byte) return false;
+  if (isUnsigned(from) || isUnsigned(to)) {
+    return isUnsigned(from) && isUnsigned(to) && unsignedRank(to) >= unsignedRank(from);
+  }
   return numeric(from) && numeric(to) && rank(from) > 0 && rank(to) >= rank(from);
 }
 
 bool integerNarrowing(TypeKind from, TypeKind to) {
   if (from == TypeKind::Byte || to == TypeKind::Byte) return false;
+  if (isUnsigned(from) || isUnsigned(to)) return false;
   return integral(from) && integral(to) && rank(from) > rank(to);
 }
 
@@ -62,6 +95,9 @@ const char* nameOf(TypeKind type) {
   if (type == TypeKind::Short) return "short";
   if (type == TypeKind::Int) return "int";
   if (type == TypeKind::Long) return "long";
+  if (type == TypeKind::UShort) return "ushort";
+  if (type == TypeKind::UInt) return "uint";
+  if (type == TypeKind::ULong) return "ulong";
   if (type == TypeKind::Float) return "float";
   if (type == TypeKind::Double) return "double";
   if (type == TypeKind::Boolean) return "boolean";
@@ -88,7 +124,7 @@ bool collection(TypeKind type) {
 }
 
 std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, const std::string& altName,
-                     TypeKind pointee, bool volatilePointee, ParamMode mode) {
+                     TypeKind pointee, bool volatilePointee, ParamMode mode, bool constPointee) {
   (void)alt;
   std::string text;
   if (kind == TypeKind::Array) text = "array[" + typeName + "]";
@@ -110,7 +146,9 @@ std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, c
     } else {
       text = (typeName.empty() ? std::string(nameOf(pointee)) : typeName) + "*";
     }
-    if (volatilePointee) text = "volatile " + text;
+    if (constPointee && volatilePointee) text = "const volatile " + text;
+    else if (constPointee) text = "const " + text;
+    else if (volatilePointee) text = "volatile " + text;
   }
   else if (kind == TypeKind::Struct || kind == TypeKind::Union || kind == TypeKind::Interface) text = typeName.empty() ? nameOf(kind) : typeName;
   else text = nameOf(kind);

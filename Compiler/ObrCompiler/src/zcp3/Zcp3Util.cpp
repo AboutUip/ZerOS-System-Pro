@@ -596,6 +596,9 @@ bool Generator::supportedValueType(TypeKind type) const {
     case TypeKind::Short:
     case TypeKind::Int:
     case TypeKind::Long:
+    case TypeKind::UShort:
+    case TypeKind::UInt:
+    case TypeKind::ULong:
     case TypeKind::Float:
     case TypeKind::Double:
     case TypeKind::Boolean:
@@ -765,9 +768,11 @@ int Generator::spanStrideBytes(TypeKind elem) const {
     case TypeKind::Boolean:
       return 1;
     case TypeKind::Short:
+    case TypeKind::UShort:
       return 2;
     case TypeKind::Int:
     case TypeKind::Char:
+    case TypeKind::UInt:
       return 4;
     default:
       return 8;
@@ -784,11 +789,14 @@ uint8_t Generator::typeWidth(TypeKind type) const {
     case TypeKind::Boolean:
       return 1;
     case TypeKind::Short:
+    case TypeKind::UShort:
       return 2;
     case TypeKind::Int:
     case TypeKind::Char:
+    case TypeKind::UInt:
       return 4;
     case TypeKind::Long:
+    case TypeKind::ULong:
     case TypeKind::Float:
     case TypeKind::Double:
     case TypeKind::Ptr:
@@ -846,6 +854,16 @@ void Generator::normalizeType(TypeKind type) {
       emitRegOp(op::kShl, 0, 0, 9);
       emitRegOp(op::kSar, 0, 0, 9);
       return;
+    case TypeKind::UShort:
+      emitConst(9, 48);
+      emitRegOp(op::kShl, 0, 0, 9);
+      emitRegOp(op::kShr, 0, 0, 9);
+      return;
+    case TypeKind::UInt:
+      emitConst(9, 32);
+      emitRegOp(op::kShl, 0, 0, 9);
+      emitRegOp(op::kShr, 0, 0, 9);
+      return;
     case TypeKind::Char:
       emitConst(9, 32);
       emitRegOp(op::kShl, 0, 0, 9);
@@ -861,6 +879,25 @@ void Generator::emitConvertValue(TypeKind from, TypeKind to) {
   const bool fromFloat = floatingType(from);
   const bool toFloat = floatingType(to);
   if (toFloat && !fromFloat) {
+    if (from == TypeKind::ULong) {
+      const int fast = newLabel();
+      const int done = newLabel();
+      emitConst(9, 0x8000000000000000ULL);
+      emitRegOp(op::kUlt, 10, 0, 9);
+      emitBranchIfNonZero(10, fast);
+      emitConst(11, 1);
+      emitRegOp(op::kAnd, 12, 0, 11);
+      emitRegOp(op::kShr, 0, 0, 11);
+      emitRegOp(op::kItof, 0, 0, 0);
+      emitRegOp(op::kFadd, 0, 0, 0);
+      emitRegOp(op::kItof, 12, 12, 0);
+      emitRegOp(op::kFadd, 0, 0, 12);
+      emitJump(done);
+      bindLabel(fast);
+      emitRegOp(op::kItof, 0, 0, 0);
+      bindLabel(done);
+      return;
+    }
     emitRegOp(op::kItof, 0, 0, 0);
     return;
   }
@@ -879,6 +916,7 @@ void Generator::emitConvertValue(TypeKind from, TypeKind to) {
 void Generator::narrowArithmetic(TypeKind type) {
   if (type == TypeKind::Byte) normalizeType(TypeKind::Byte);
   else if (type == TypeKind::Boolean) normalizeType(TypeKind::Boolean);
+  else if (type == TypeKind::UShort || type == TypeKind::UInt) normalizeType(type);
 }
 
 void Generator::emitLoadValue(TypeKind type) {

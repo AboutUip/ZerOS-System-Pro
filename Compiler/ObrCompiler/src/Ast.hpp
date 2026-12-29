@@ -21,6 +21,10 @@ struct Expr {
   /** M-D：`volatile T*`（指向 volatile 的指针）标记位。只对 Ptr 类型有意义；
       经 `*p` 读写即 volatile 访问（发射 vld./vst. 面，Peephole 全屏蔽）。 */
   bool volatilePointee = false;
+  /** 方向 C：`const T*`（指向只读值的指针）标记位。只对 Ptr 类型有意义。 */
+  bool constPointee = false;
+  /** 方向 C：当前左值表达式是否指向只读存储（`*cp` / `cp[i]` / 只读结构体字段链）。 */
+  bool readonly = false;
   /** map 的值类型。其它类型不用。 */
   TypeKind alt = TypeKind::None;
   std::string text;
@@ -51,6 +55,8 @@ struct Stmt {
   TypeKind pointee = TypeKind::None;
   /** M-D：`volatile T*` 标记位（声明的类型是指向 volatile 的指针）。 */
   bool volatilePointee = false;
+  /** 方向 C：`const T*` 标记位。 */
+  bool constPointee = false;
   TypeKind alt = TypeKind::None;
   std::string name;
   std::string typeName;
@@ -82,6 +88,8 @@ struct Param {
   TypeKind pointee = TypeKind::None;
   /** M-D：`volatile T*` 标记位（参数类型是指向 volatile 的指针）。 */
   bool volatilePointee = false;
+  /** 方向 C：`const T*` 标记位。 */
+  bool constPointee = false;
   TypeKind alt = TypeKind::None;
   /* M-C：out/ref 形参修饰词（无修饰 = 按值）。out/ref 的 ABI 是一个地址字槽。 */
   ParamMode mode = ParamMode::None;
@@ -97,6 +105,7 @@ struct ClosureCapture {
   TypeKind type = TypeKind::None;
   TypeKind pointee = TypeKind::None;
   bool volatilePointee = false;
+  bool constPointee = false;
   TypeKind alt = TypeKind::None;
   std::string typeName;
   std::string altName;
@@ -117,6 +126,7 @@ struct LambdaDef {
   TypeKind ret = TypeKind::Void;
   TypeKind retPointee = TypeKind::None;
   bool retVolatilePointee = false;
+  bool retConstPointee = false;
   TypeKind retAlt = TypeKind::None;
   std::string retName;
   std::string retAltName;
@@ -130,6 +140,8 @@ struct Field {
   TypeKind pointee = TypeKind::None;
   /** M-D：`volatile T*` 标记位（字段类型是指向 volatile 的指针）。 */
   bool volatilePointee = false;
+  /** 方向 C：`const T*` 标记位。 */
+  bool constPointee = false;
   TypeKind alt = TypeKind::None;
   std::string name;
   std::string typeName;
@@ -236,6 +248,8 @@ struct Function {
   TypeKind retPointee = TypeKind::None;
   /** M-D：`volatile T*` 标记位（返回类型是指向 volatile 的指针）。 */
   bool retVolatilePointee = false;
+  /** 方向 C：返回类型是 `const T*`。 */
+  bool retConstPointee = false;
   TypeKind retAlt = TypeKind::None;
   std::string retName;
   std::string retAltName;
@@ -326,6 +340,8 @@ struct ConstDecl {
   TypeKind pointee = TypeKind::None;
   /** M-D：`volatile T*` 标记位（常量类型是指向 volatile 的指针）。 */
   bool volatilePointee = false;
+  /** 方向 C：`const T*` 标记位。 */
+  bool constPointee = false;
   TypeKind alt = TypeKind::None;
   std::string name;
   std::string typeName;
@@ -351,6 +367,23 @@ struct UsingDecl {
   std::string file;
   std::string module;
   int line = 0;
+};
+
+/** ?? B?`using Alias = Type;` ???????????????????????/ABI ??? */
+struct TypeAliasDecl {
+  std::string name;
+  std::string scope;
+  std::string file;
+  std::string module;
+  bool fromHeader = false;
+  int line = 0;
+  TypeKind kind = TypeKind::None;
+  TypeKind pointee = TypeKind::None;
+  bool volatilePointee = false;
+  bool constPointee = false;
+  TypeKind alt = TypeKind::None;
+  std::string typeName;
+  std::string altName;
 };
 
 struct ConstStruct {
@@ -384,6 +417,7 @@ struct SourceFile {
   std::vector<std::string> importConstraints;
   std::vector<std::string> links;
   std::vector<UsingDecl> usings;
+  std::vector<TypeAliasDecl> aliases;
   std::vector<std::string> namespaces;
   std::vector<Function> functions;
   std::vector<ClassDecl> classes;
@@ -414,6 +448,7 @@ struct HeaderFile {
   std::vector<EnumDecl> enums;
   std::vector<ConstDecl> consts;
   std::vector<UsingDecl> usings;
+  std::vector<TypeAliasDecl> aliases;
   std::vector<std::string> namespaces;
 };
 

@@ -188,6 +188,7 @@ namespace parse {
         param.type = parsed.kind;
         param.pointee = parsed.pointee;
         param.volatilePointee = parsed.volatilePointee;
+        param.constPointee = parsed.constPointee;
         param.alt = parsed.alt;
         param.typeName = parsed.typeName;
         param.altName = parsed.altName;
@@ -203,6 +204,7 @@ namespace parse {
     def->ret = ret.kind;
     def->retPointee = ret.pointee;
     def->retVolatilePointee = ret.volatilePointee;
+    def->retConstPointee = ret.constPointee;
     def->retAlt = ret.alt;
     def->retName = ret.typeName;
     def->retAltName = ret.altName;
@@ -235,7 +237,10 @@ namespace parse {
       expr.kind = Expr::Kind::LitInt;
       const Token token = take();
       expr.integer = token.integer;
-      expr.type = token.text == "L" ? TypeKind::Long : TypeKind::Int;
+      if (token.text == "L") expr.type = TypeKind::Long;
+      else if (token.text == "U") expr.type = TypeKind::UInt;
+      else if (token.text == "UL") expr.type = TypeKind::ULong;
+      else expr.type = TypeKind::Int;
       return expr;
     }
     if (check(Tok::Float)) {
@@ -290,6 +295,7 @@ namespace parse {
           expr.type = parsed.kind;
           expr.pointee = parsed.pointee;
           expr.volatilePointee = parsed.volatilePointee;
+          expr.constPointee = parsed.constPointee;
           expr.alt = parsed.alt;
           expr.typeName = parsed.typeName;
           expr.altName = parsed.altName;
@@ -354,6 +360,7 @@ namespace parse {
         expr.type = parsed.kind;
         expr.pointee = parsed.pointee;
         expr.volatilePointee = parsed.volatilePointee;
+        expr.constPointee = parsed.constPointee;
         expr.alt = parsed.alt;
         expr.typeName = parsed.typeName;
         expr.altName = parsed.altName;
@@ -408,6 +415,7 @@ namespace parse {
         expr.type = parsed.kind;
         expr.pointee = parsed.pointee;
         expr.volatilePointee = parsed.volatilePointee;
+        expr.constPointee = parsed.constPointee;
         expr.typeName = parsed.typeName;
         expr.kids.push_back(parseUnary());
         return expr;
@@ -439,6 +447,7 @@ namespace parse {
     expr.type = parsed.kind;
     expr.pointee = parsed.pointee;
     expr.volatilePointee = parsed.volatilePointee;
+    expr.constPointee = parsed.constPointee;
     expr.alt = parsed.alt;
     expr.typeName = parsed.typeName;
     expr.altName = parsed.altName;

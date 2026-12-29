@@ -30,11 +30,14 @@ int Generator::pointerElementBytes(const Expr& pointer) const {
     case TypeKind::Boolean:
       return 1;
     case TypeKind::Short:
+    case TypeKind::UShort:
       return 2;
     case TypeKind::Int:
     case TypeKind::Char:
+    case TypeKind::UInt:
       return 4;
     case TypeKind::Long:
+    case TypeKind::ULong:
     case TypeKind::Float:
     case TypeKind::Double:
     case TypeKind::Ptr:

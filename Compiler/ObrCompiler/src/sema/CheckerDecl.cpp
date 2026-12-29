@@ -156,15 +156,17 @@ namespace sema {
 
   bool Checker::sameOverrideSignature(const Function& left, const Function& right) const {
     if (left.ret != right.ret || left.retName != right.retName || left.retPointee != right.retPointee
-      || left.retVolatilePointee != right.retVolatilePointee) return false;
+      || left.retVolatilePointee != right.retVolatilePointee
+      || left.retConstPointee != right.retConstPointee) return false;
     if (left.fails != right.fails) return false;
     if (left.params.size() != right.params.size()) return false;
     for (std::size_t index = 1; index < left.params.size(); index += 1) {
       const Param& a = left.params[index];
       const Param& b = right.params[index];
-      /* M-C：out/ref 修饰词参与覆盖签名比对。M-D：volatile 位同参。 */
+      /* M-C：out/ref 修饰词参与覆盖签名比对。M-D/方向 C：volatile/const 位同参。 */
       if (a.type != b.type || a.typeName != b.typeName || a.pointee != b.pointee
-        || a.volatilePointee != b.volatilePointee || a.mode != b.mode) return false;
+        || a.volatilePointee != b.volatilePointee || a.constPointee != b.constPointee
+        || a.mode != b.mode) return false;
     }
     return true;
   }
@@ -397,14 +399,16 @@ namespace sema {
   bool Checker::sameMethodSignature(const Function& impl, const Function& iface) const {
     if (impl.params.size() != iface.params.size() + 1) return false;
     if (impl.ret != iface.ret || impl.retName != iface.retName || impl.retPointee != iface.retPointee
-      || impl.retVolatilePointee != iface.retVolatilePointee) return false;
+      || impl.retVolatilePointee != iface.retVolatilePointee
+      || impl.retConstPointee != iface.retConstPointee) return false;
     if (impl.fails != iface.fails) return false;
     for (std::size_t index = 0; index < iface.params.size(); index += 1) {
       const Param& left = impl.params[index + 1];
       const Param& right = iface.params[index];
-      /* M-C：out/ref 修饰词参与签名比对。M-D：volatile 位同参。 */
+      /* M-C：out/ref 修饰词参与签名比对。M-D/方向 C：volatile/const 位同参。 */
       if (left.type != right.type || left.typeName != right.typeName || left.pointee != right.pointee
-        || left.volatilePointee != right.volatilePointee || left.mode != right.mode) return false;
+        || left.volatilePointee != right.volatilePointee || left.constPointee != right.constPointee
+        || left.mode != right.mode) return false;
     }
     return true;
   }
@@ -449,7 +453,7 @@ namespace sema {
           }
           if (key.back() != '(') key += ",";
           /* M-C：out/ref 修饰词与 pointee 都进接口方法签名键。 */
-          key += typeText(param.type, param.typeName, param.alt, param.altName, param.pointee, param.volatilePointee, param.mode);
+          key += typeText(param.type, param.typeName, param.alt, param.altName, param.pointee, param.volatilePointee, param.mode, param.constPointee);
         }
         key += ")";
         /* 返回类型不参与区分。参数相同就是同一个方法，不能靠返回类型再写一份。 */
@@ -461,7 +465,9 @@ namespace sema {
   void Checker::validateInterfaces(const std::vector<ClassDecl>& classes) {
     for (const ClassDecl& decl : classes) {
       if (decl.interfaces.empty()) continue;
-      if (decl.headerWords == 0) fail("实现接口的类需要 #VERSION 2");
+      const std::string where = decl.file.empty() ? std::string()
+        : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
+      if (decl.headerWords == 0) fail(where + "实现接口的类需要 #VERSION 2");
       std::set<std::string> seen;
       for (const std::string& name : decl.interfaces) {
         if (!seen.insert(name).second) fail("接口重复 " + decl.name + " implements " + name);
@@ -482,7 +488,7 @@ namespace sema {
               fail("接口方法的失败性要一致 " + name + "::" + shortFunctionName(method.name));
             }
           }
-          fail("类 " + decl.name + " 没有实现接口方法 " + name + "::" + shortFunctionName(method.name));
+          fail(where + "类 " + decl.name + " 没有实现接口方法 " + name + "::" + shortFunctionName(method.name));
         }
       }
     }

@@ -125,7 +125,7 @@ bool sameShape(const Function& function, std::initializer_list<TypeKind> kinds, 
    cas/fetchAdd 返回旧值；信箱服务与 fence 的发射见 LowerAtomic.cpp。 */
 bool volatileLongPtr(const Param& param) {
   return param.type == TypeKind::Ptr && param.pointee == TypeKind::Long && param.volatilePointee
-    && param.mode == ParamMode::None;
+    && !param.constPointee && param.mode == ParamMode::None;
 }
 
 bool atomicShape(const Function& function, std::size_t extra, TypeKind ret) {
@@ -154,7 +154,7 @@ bool libraryFunction(const Function& function) {
   /* 方向 2：显式运行时堆分配/释放（ZCP3/ZBIN 可执行/驱动本地堆；legacy/shared 在 Sema 拒绝）。 */
   if (function.name == "memory::alloc") {
     return function.ret == TypeKind::Ptr && function.retPointee == TypeKind::Byte
-      && function.retName.empty() && function.retVolatilePointee == false
+      && function.retName.empty() && function.retVolatilePointee == false && function.retConstPointee == false
       && function.params.size() == 1 && function.params[0].type == TypeKind::Long
       && function.params[0].mode == ParamMode::None;
   }
@@ -162,6 +162,7 @@ bool libraryFunction(const Function& function) {
     return function.ret == TypeKind::Long && function.params.size() == 1
       && function.params[0].type == TypeKind::Ptr && function.params[0].pointee == TypeKind::Byte
       && function.params[0].typeName.empty() && function.params[0].volatilePointee == false
+      && function.params[0].constPointee == false
       && function.params[0].mode == ParamMode::None;
   }
   /* load/store 改由 obr.sys.atomic.obr 的 volatile 解引用提供，客程序能写出同一份。
@@ -207,7 +208,8 @@ void useObrInstructionBody(Function& function, const OpcodeSpec& spec) {
 bool opcodeShape(const Function& function, const OpcodeSpec& spec) {
   if (std::string(spec.opcode) == "inbox" || std::string(spec.opcode) == "take") {
     return function.ret == TypeKind::Long && function.params.size() == 1
-      && function.params[0].type == TypeKind::Ptr && function.params[0].pointee == TypeKind::Long;
+      && function.params[0].type == TypeKind::Ptr && function.params[0].pointee == TypeKind::Long
+      && !function.params[0].constPointee;
   }
   return function.ret == spec.ret && static_cast<int>(function.params.size()) == spec.count;
 }

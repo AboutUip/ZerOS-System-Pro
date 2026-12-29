@@ -37,7 +37,15 @@ namespace sema {
       repair(stmt.type, stmt.pointee, stmt.alt, stmt.typeName, stmt.altName);
       if (!constScalar(stmt.type)) fail("Plan 1 首批 const 只支持标量 " + stmt.name);
       Expr value = constantValue(stmt.expr);
-      if (!fits(value, stmt.type, stmt.typeName, stmt.alt, stmt.altName)) {
+      if (isUnsigned(stmt.type) && !isUnsigned(value.type)
+        && (value.kind == Expr::Kind::LitInt || value.kind == Expr::Kind::LitChar)) {
+        const int bits = intBits(stmt.type);
+        const long long number = value.integer;
+        if (number < 0 || (bits < 64 && static_cast<unsigned long long>(number) > ((1ULL << bits) - 1))) {
+          fail(std::string("常量超出 ") + nameOf(stmt.type) + " 范围；需要截断请显式转换");
+        }
+      }
+      if (!fits(value, stmt.type, stmt.typeName, stmt.alt, stmt.altName, ParamMode::None, stmt.pointee, stmt.volatilePointee, stmt.constPointee)) {
         rejectForeignEnum(stmt.typeName, stmt.type, value.typeName, value.type);
         fail("常量 " + stmt.name + " 的初值类型不匹配");
       }
@@ -155,13 +163,16 @@ namespace sema {
       if (!hasValue) fail("函数必须返回值");
       checkExpr(stmt.expr);
       /* M-D：volatile↔普通指针的返回流转同样隐式拒绝。 */
-      if (volatileOnlyMismatch(stmt.expr, ret_, retName_, retPointee_, retVolatilePointee_)) {
+      if (volatileOnlyMismatch(stmt.expr, ret_, retName_, retPointee_, retVolatilePointee_, retConstPointee_)) {
         fail("volatile 指针和普通指针不能隐式互转，要显式转换");
+      }
+      if (constOnlyMismatch(stmt.expr, ret_, retName_, retPointee_, retVolatilePointee_, retConstPointee_)) {
+        fail("只读指针不能隐式转成可写指针，要显式转换");
       }
       if (fnFailsNarrowing(stmt.expr, ret_, retName_)) {
         fail("可失败 fn 不能赋给不可失败 fn（失败性不能收窄）");
       }
-      if (!fits(stmt.expr, ret_, retName_, retAlt_, retAltName_, ParamMode::None, retPointee_, retVolatilePointee_)) {
+      if (!fits(stmt.expr, ret_, retName_, retAlt_, retAltName_, ParamMode::None, retPointee_, retVolatilePointee_, retConstPointee_)) {
         rejectForeignEnum(retName_, ret_, stmt.expr.typeName, stmt.expr.type);
         fail(std::string("返回类型是 ") + typeText(stmt.expr.type, stmt.expr.typeName, stmt.expr.alt, stmt.expr.altName) + "，函数要求 " + typeText(ret_, retName_, retAlt_, retAltName_));
       }
@@ -217,6 +228,7 @@ void Checker::checkStmtForIn(Stmt& stmt) {
         element.typeName = next->retName;
         element.pointee = next->retPointee;
         element.volatilePointee = next->retVolatilePointee;
+        element.constPointee = next->retConstPointee;
         element.alt = next->retAlt;
         element.altName = next->retAltName;
       }
@@ -234,6 +246,7 @@ void Checker::checkStmtForIn(Stmt& stmt) {
         stmt.alt = slot->alt;
         stmt.typeName = slot->typeName;
         stmt.altName = slot->altName;
+        stmt.constPointee = slot->constPointee;
       }
       const bool namedAggregate = stmt.type == TypeKind::Struct || stmt.type == TypeKind::Union
         || stmt.type == TypeKind::Span;
@@ -244,7 +257,8 @@ void Checker::checkStmtForIn(Stmt& stmt) {
          循环变量匹配，只有嵌套集合作为键时 element 自己的 alt/altName 才比较。 */
       const bool exactKeyedType = stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map;
       const bool same = element.type == stmt.type
-        && (stmt.type != TypeKind::Ptr || element.pointee == stmt.pointee)
+        && (stmt.type != TypeKind::Ptr || (element.pointee == stmt.pointee
+          && element.constPointee == stmt.constPointee))
         && element.volatilePointee == stmt.volatilePointee
         && (!exactKeyedType || (element.typeName == stmt.typeName && element.alt == stmt.alt
           && element.altName == stmt.altName))
@@ -258,6 +272,7 @@ void Checker::checkStmtForIn(Stmt& stmt) {
         stmt.slot = alloc(stmt.name, stmt.type, stmt.pointee, forInWords);
         if (Slot* saved = find(stmt.name)) {
           saved->typeName = stmt.typeName;
+          saved->constPointee = stmt.constPointee;
           saved->alt = stmt.alt;
           saved->altName = stmt.altName;
         }
@@ -303,15 +318,18 @@ void Checker::checkStmtDecl(Stmt& stmt) {
               : "结构体初值必须是同类型的变量、字段、下标或调用结果");
           }
         }
-        if (volatileOnlyMismatch(stmt.expr, stmt.type, stmt.typeName, stmt.pointee, stmt.volatilePointee)) {
+        if (volatileOnlyMismatch(stmt.expr, stmt.type, stmt.typeName, stmt.pointee, stmt.volatilePointee, stmt.constPointee)) {
           /* M-D：volatile↔普通指针的初值流转同样隐式拒绝。 */
           fail("volatile 指针和普通指针不能隐式互转，要显式转换");
+        }
+        if (constOnlyMismatch(stmt.expr, stmt.type, stmt.typeName, stmt.pointee, stmt.volatilePointee, stmt.constPointee)) {
+          fail("只读指针不能隐式转成可写指针，要显式转换");
         }
         if (fnFailsNarrowing(stmt.expr, stmt.type, stmt.typeName)) {
           /* M-F：失败性收窄拒绝（可失败 fn 不能赋给不可失败 fn）。 */
           fail("可失败 fn 不能赋给不可失败 fn（失败性不能收窄）");
         }
-        if (!fits(stmt.expr, stmt.type, stmt.typeName, stmt.alt, stmt.altName, ParamMode::None, stmt.pointee, stmt.volatilePointee)) {
+        if (!fits(stmt.expr, stmt.type, stmt.typeName, stmt.alt, stmt.altName, ParamMode::None, stmt.pointee, stmt.volatilePointee, stmt.constPointee)) {
           rejectForeignEnum(stmt.typeName, stmt.type, stmt.expr.typeName, stmt.expr.type);
           fail(std::string("不能把 ") + typeText(stmt.expr.type, stmt.expr.typeName, stmt.expr.alt, stmt.expr.altName) + " 赋给 " + typeText(stmt.type, stmt.typeName, stmt.alt, stmt.altName));
         }
@@ -321,6 +339,7 @@ void Checker::checkStmtDecl(Stmt& stmt) {
       if (Slot* saved = find(stmt.name)) {
         saved->typeName = stmt.typeName;
         saved->volatilePointee = stmt.volatilePointee;
+        saved->constPointee = stmt.constPointee;
         saved->alt = stmt.alt;
         saved->altName = stmt.altName;
       }
@@ -502,6 +521,11 @@ void Checker::checkStmtSwitch(Stmt& stmt) {
         if (selector == TypeKind::Byte && (number < 0 || number > 255)) fail("case 值超出 byte 范围");
         if (selector == TypeKind::Short && (number < std::numeric_limits<short>::min() || number > std::numeric_limits<short>::max())) fail("case 值超出 short 范围");
         if (selector == TypeKind::Int && (number < std::numeric_limits<int>::min() || number > std::numeric_limits<int>::max())) fail("case 值超出 int 范围");
+        if (selector == TypeKind::UShort && ((!isUnsigned(value.type) && number < 0)
+          || static_cast<unsigned long long>(number) > 65535ULL)) fail("case 值超出 ushort 范围");
+        if (selector == TypeKind::UInt && ((!isUnsigned(value.type) && number < 0)
+          || static_cast<unsigned long long>(number) > 4294967295ULL)) fail("case 值超出 uint 范围");
+        if (selector == TypeKind::ULong && !isUnsigned(value.type) && number < 0) fail("case 值超出 ulong 范围");
         if (!seen.insert(number).second) fail("case 值重复");
         arm.expr = makeIntConstant(number, selector);
         arm.type = selector;

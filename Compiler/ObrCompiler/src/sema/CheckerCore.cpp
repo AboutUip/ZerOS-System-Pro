@@ -235,7 +235,17 @@ namespace sema {
     repair(decl.type, decl.pointee, decl.alt, decl.typeName, decl.altName);
     if (!constScalar(decl.type)) fail("const 只支持标量或 string " + decl.name);
     Expr value = constantValue(decl.expr);
-    if (!fits(value, decl.type, decl.typeName, decl.alt, decl.altName)) {
+    if (isUnsigned(decl.type) && !isUnsigned(value.type)
+      && (value.kind == Expr::Kind::LitInt || value.kind == Expr::Kind::LitChar)) {
+      const int bits = intBits(decl.type);
+      const long long number = value.integer;
+      if (number < 0 || (bits < 64 && static_cast<unsigned long long>(number) > ((1ULL << bits) - 1))) {
+        const std::string where = currentFile_.empty() ? std::string()
+          : currentFile_ + ":" + std::to_string(currentLine_ > 0 ? currentLine_ : 1) + ": ";
+        fail(where + "常量超出 " + nameOf(decl.type) + " 范围；需要截断请显式转换");
+      }
+    }
+    if (!fits(value, decl.type, decl.typeName, decl.alt, decl.altName, ParamMode::None, decl.pointee, decl.volatilePointee, decl.constPointee)) {
       rejectForeignEnum(decl.typeName, decl.type, value.typeName, value.type);
       fail("常量 " + decl.name + " 的初值类型不匹配");
     }
@@ -294,6 +304,7 @@ namespace sema {
     retAltName_ = function.retAltName;
     retPointee_ = function.retPointee;
     retVolatilePointee_ = function.retVolatilePointee;
+    retConstPointee_ = function.retConstPointee;
     labels_.clear();
     collectLabels(function.body);
     /* 结构体返回值：隐藏目的槽（调用方把目的地址作为第一字参数传进来）。
@@ -314,6 +325,7 @@ namespace sema {
       if (Slot* saved = find(param.name)) {
         saved->typeName = param.typeName;
         saved->volatilePointee = param.volatilePointee;
+        saved->constPointee = param.constPointee;
         saved->alt = param.alt;
         saved->altName = param.altName;
       }
@@ -327,6 +339,7 @@ namespace sema {
         if (Slot* saved = find(capture.name)) {
           saved->typeName = capture.typeName;
           saved->volatilePointee = capture.volatilePointee;
+          saved->constPointee = capture.constPointee;
           saved->alt = capture.alt;
           saved->altName = capture.altName;
         }

@@ -92,10 +92,18 @@ namespace parse {
   Parser::ParsedType Parser::parseType() {
     /* M-D：`volatile T*` 是指向 volatile 的指针（MMIO/共享字访问面）。
        限定词只在「标量类型」「名字*」「名字::」「集合/span[」形态后认，见 volatileQualifier。 */
+    if (check(Tok::Const)) {
+      take();
+      ParsedType parsed = parseType();
+      if (parsed.kind != TypeKind::Ptr) fail("const 只能修饰指针类型，要写 const T*");
+      parsed.constPointee = true;
+      return parsed;
+    }
     if (volatileQualifier()) {
       ParsedType parsed = parseType();
       if (parsed.kind != TypeKind::Ptr) fail("volatile 只能修饰指针类型，要写 volatile T*");
-      if (!volatileWord(parsed.pointee)) fail("volatile 指针的点类型只能是单字标量（byte/short/int/long/float/double/boolean/char）");
+      if (!volatileWord(parsed.pointee))
+        fail("volatile 指针的点类型只能是单字标量（byte/short/int/long/ushort/uint/ulong/float/double/boolean/char）");
       parsed.volatilePointee = true;
       return parsed;
     }
@@ -148,6 +156,10 @@ namespace parse {
     if (name == "short") return TypeKind::Short;
     if (name == "int") return TypeKind::Int;
     if (name == "long") return TypeKind::Long;
+    if (name == "ushort") return TypeKind::UShort;
+    if (name == "uint") return TypeKind::UInt;
+    if (name == "ulong" || name == "usize") return TypeKind::ULong;
+    if (name == "isize") return TypeKind::Long;
     if (name == "float") return TypeKind::Float;
     if (name == "double") return TypeKind::Double;
     if (name == "boolean") return TypeKind::Boolean;

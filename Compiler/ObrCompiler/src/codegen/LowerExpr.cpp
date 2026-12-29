@@ -6,9 +6,21 @@
 
 namespace obr {
 
+namespace {
+std::string legacyIntegerText(const Expr& expr) {
+  if (isUnsigned(expr.type)) {
+    unsigned long long value = static_cast<unsigned long long>(expr.integer);
+    if (expr.type == TypeKind::UShort) value &= 65535ULL;
+    else if (expr.type == TypeKind::UInt) value &= 4294967295ULL;
+    return std::to_string(value);
+  }
+  return std::to_string(expr.integer);
+}
+}  // namespace
+
 void Generator::gen(const Expr& expr) {
     if (expr.kind == Expr::Kind::LitInt) {
-      emit("place r0, " + std::to_string(expr.integer));
+      emit("place r0, " + legacyIntegerText(expr));
       return;
     }
     if (expr.kind == Expr::Kind::LitFloat) {
@@ -80,6 +92,7 @@ void Generator::gen(const Expr& expr) {
       if (expr.integer != 0) emitLea(5, 0, expr.integer);
       else copy(5, 0);
       emit("ldi.64 r0, r5");
+      if (isUnsigned(expr.type)) narrow(expr.type);
       return;
     }
     if (expr.kind == Expr::Kind::Cast) {
@@ -151,7 +164,7 @@ void Generator::gen(const Expr& expr) {
         gen(expr.kids[0]);
         copy(1, 0);
       }
-      emit("place r2, " + std::to_string(expr.kids[1].integer));
+      emit("place r2, " + legacyIntegerText(expr.kids[1]));
       arith(expr.op, expr.kids[0].type, expr.kids[1].type, expr.type);
       return;
     }
@@ -169,12 +182,14 @@ void Generator::gen(const Expr& expr) {
     }
     if (expr.op == Tok::LBracket && expr.kids[0].type == TypeKind::Map) {
       emitMapSubscript(expr.kids[0], expr.kids[1], nullptr);
+      if (isUnsigned(expr.type)) narrow(expr.type);
       return;
     }
     if (expr.op == Tok::LBracket && expr.kids[0].type == TypeKind::Set) fail("集合没有下标");
     if (expr.op == Tok::LBracket && collection(expr.kids[0].type)) {
       emitElementAddress(expr.kids[0], expr.kids[1]);
       emit("ldi.64 r0, r0");
+      if (isUnsigned(expr.type)) narrow(expr.type);
       return;
     }
     /* M-B：span 下标取元素（八位组密度，步长 = 值宽度），越界失败值。 */
@@ -391,6 +406,7 @@ void Generator::genCall(const Expr& expr) {
       }
       if (expr.integer <= -20 && expr.integer >= -26) {
         emitCollectMethod(expr);
+        if (isUnsigned(expr.type)) narrow(expr.type);
         return;
       }
       const Function& target = (*functions_)[static_cast<std::size_t>(expr.integer)];
@@ -474,7 +490,7 @@ void Generator::genCall(const Expr& expr) {
         for (int index = 0; index < count; index += 1) {
           if (direct[static_cast<std::size_t>(index)] != 1) continue;
           const int reg = target.opcode.empty() ? index + 1 : target.opcodeArg0 + index;
-          emit("place r" + std::to_string(reg) + ", " + std::to_string(expr.kids[static_cast<std::size_t>(index)].integer));
+          emit("place r" + std::to_string(reg) + ", " + legacyIntegerText(expr.kids[static_cast<std::size_t>(index)]));
         }
       };
       if (!target.opcode.empty()) {
@@ -708,7 +724,13 @@ void Generator::genUnary(const Expr& expr) {
         } else {
           emit("place r1, 0");
           emit("sub r0, r1, r0");
+          if (isUnsigned(expr.type)) narrow(expr.type);
         }
+        return;
+      }
+      if (isUnsigned(expr.type)) {
+        emit("not r0, r0");
+        narrow(expr.type);
         return;
       }
       emit("place r1, 4294967295");
@@ -1096,6 +1118,15 @@ void Generator::arith(Tok op, TypeKind left, TypeKind right, TypeKind result) {
       }
       return;
     }
+    if (op == Tok::Lt || op == Tok::Le || op == Tok::Gt || op == Tok::Ge) {
+      const bool unsigned64 = (isUnsigned(left) || isUnsigned(right))
+        && ((isUnsigned(left) && intBits(left) == 64) || (isUnsigned(right) && intBits(right) == 64));
+      if (unsigned64) {
+        emit("place r3, 9223372036854775808");
+        emit("xor r1, r1, r3");
+        emit("xor r2, r2, r3");
+      }
+    }
     if (op == Tok::Lt) emit("lt r0, r1, r2");
     else if (op == Tok::Le) emit("le r0, r1, r2");
     else if (op == Tok::Gt) emit("gt r0, r1, r2");
@@ -1110,6 +1141,7 @@ void Generator::arith(Tok op, TypeKind left, TypeKind right, TypeKind result) {
       emit("fpow r0, r1, r2");
     } else if (op == Tok::Percent) {
       if (floating || result == TypeKind::Float || result == TypeKind::Double) emit("fmod r0, r1, r2");
+      else if (isUnsigned(left) || isUnsigned(right)) emit("umod r0, r1, r2");
       else emit("mod r0, r1, r2");
       narrow(result);
     } else if (floating || result == TypeKind::Float || result == TypeKind::Double) {
@@ -1130,18 +1162,27 @@ void Generator::arith(Tok op, TypeKind left, TypeKind right, TypeKind result) {
       emit("mul r0, r1, r2");
       narrow(result);
     } else if (op == Tok::Slash) {
-      emit("div r0, r1, r2");
+      if (isUnsigned(left) || isUnsigned(right)) emit("udiv r0, r1, r2");
+      else emit("div r0, r1, r2");
       narrow(result);
     } else if (op == Tok::BitAnd) {
       emit("and r0, r1, r2");
+      if (isUnsigned(result)) narrow(result);
     } else if (op == Tok::BitOr) {
       emit("or r0, r1, r2");
+      if (isUnsigned(result)) narrow(result);
     } else if (op == Tok::BitXor) {
       emit("xor r0, r1, r2");
+      if (isUnsigned(result)) narrow(result);
     } else if (op == Tok::Shl || op == Tok::Shr || op == Tok::UShr) {
-      emit("place r0, 32");
+      const int shiftMod = isUnsigned(left) && left == TypeKind::ULong ? 64 : 32;
+      emit("place r0, " + std::to_string(shiftMod));
       emit("umod r2, r2, r0");
-      if (op == Tok::UShr) {
+      if (isUnsigned(result)) {
+        if (op == Tok::Shl) emit("shl r0, r1, r2");
+        else emit("shr r0, r1, r2");
+        narrow(result);
+      } else if (op == Tok::UShr) {
         emit("place r0, 4294967295");
         emit("and r1, r1, r0");
         emit("shr r0, r1, r2");
@@ -1198,7 +1239,7 @@ bool Generator::tryEmitInto(const Expr& expr, int dest) {
     return true;
   }
   if (expr.kind != Expr::Kind::Name) {
-    emit("place " + reg + ", " + std::to_string(expr.integer));
+    emit("place " + reg + ", " + legacyIntegerText(expr));
     return true;
   }
   const auto known = knownAddr_.find(locate(static_cast<int>(expr.integer)));
@@ -1253,6 +1294,19 @@ bool Generator::emitRelJump(const Expr& expr, const std::string& label, bool whe
   else if (op == Tok::Le) mnemonic = "le";
   else if (op == Tok::Gt) mnemonic = "gt";
   else if (op == Tok::Ge) mnemonic = "ge";
+  const bool unsigned64 = op != Tok::Eq && (isUnsigned(left.type) || isUnsigned(right.type))
+    && ((isUnsigned(left.type) && intBits(left.type) == 64)
+      || (isUnsigned(right.type) && intBits(right.type) == 64));
+  if (unsigned64) {
+    emit("place r3, 9223372036854775808");
+    if (leftInR0) {
+      emit("xor r0, r0, r3");
+      emit("xor r2, r2, r3");
+    } else {
+      emit("xor r1, r1, r3");
+      emit("xor r2, r2, r3");
+    }
+  }
   if (leftInR0) emit(std::string(mnemonic) + " r0, r0, r2");
   else emit(std::string(mnemonic) + " r0, r1, r2");
   emit(std::string(whenTrue ? "jnz r0, " : "jz r0, ") + label);

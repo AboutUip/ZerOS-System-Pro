@@ -14,8 +14,8 @@ namespace obr {
 
 int Generator::spanStride(TypeKind elem) {
   if (elem == TypeKind::Byte || elem == TypeKind::Boolean) return 8;
-  if (elem == TypeKind::Short) return 16;
-  if (elem == TypeKind::Int || elem == TypeKind::Char) return 32;
+  if (elem == TypeKind::Short || elem == TypeKind::UShort) return 16;
+  if (elem == TypeKind::Int || elem == TypeKind::Char || elem == TypeKind::UInt) return 32;
   return 64;
 }
 
@@ -217,12 +217,14 @@ void Generator::emitSpanLoad(TypeKind type) {
     if (type == TypeKind::Boolean) narrow(TypeKind::Boolean);
     return;
   }
-  if (type == TypeKind::Short) {
+  if (type == TypeKind::Short || type == TypeKind::UShort) {
     emit("ldi.16 r0, r5");
+    if (type == TypeKind::UShort) narrow(type);
     return;
   }
-  if (type == TypeKind::Int || type == TypeKind::Char) {
+  if (type == TypeKind::Int || type == TypeKind::Char || type == TypeKind::UInt) {
     emit("ldi.32 r0, r5");
+    if (type == TypeKind::UInt) narrow(type);
     return;
   }
   if (type == TypeKind::Float || type == TypeKind::Double) {
@@ -230,6 +232,7 @@ void Generator::emitSpanLoad(TypeKind type) {
     return;
   }
   emit("ldi.64 r0, r5");
+  if (type == TypeKind::ULong) narrow(type);
 }
 
 void Generator::emitSpanStore(TypeKind type) {
@@ -237,11 +240,11 @@ void Generator::emitSpanStore(TypeKind type) {
     emit("sti.octet r0, r5");
     return;
   }
-  if (type == TypeKind::Short) {
+  if (type == TypeKind::Short || type == TypeKind::UShort) {
     emit("sti.16 r0, r5");
     return;
   }
-  if (type == TypeKind::Int || type == TypeKind::Char) {
+  if (type == TypeKind::Int || type == TypeKind::Char || type == TypeKind::UInt) {
     emit("sti.32 r0, r5");
     return;
   }

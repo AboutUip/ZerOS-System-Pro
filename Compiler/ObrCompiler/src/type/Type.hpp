@@ -9,10 +9,14 @@ namespace obr {
 
 bool numeric(TypeKind type);
 bool integral(TypeKind type);
+bool isUnsigned(TypeKind type);
+int intBits(TypeKind type);
 TypeKind promote(TypeKind left, TypeKind right);
 bool labelText(const std::string& text);
 bool canWiden(TypeKind from, TypeKind to);
-/* 赋值收窄：long→int/short、int→short。byte 不与别的数值混用。枚举不走这里。 */
+/* 赋值收窄：long→int/short、int→short（存量有符号口径）。
+   ushort/uint/ulong 只允许安全加宽，窄化与符号改变一律显式转换。
+   byte 不与别的数值混用。枚举不走这里。 */
 bool integerNarrowing(TypeKind from, TypeKind to);
 const char* nameOf(TypeKind type);
 bool collection(TypeKind type);
@@ -21,7 +25,8 @@ bool collection(TypeKind type);
     M-D：volatilePointee 让 `volatile long*` 与 `long*` 在签名/mangling 里分开。
     M-F：Fn 的 typeName 就是完整签名文本（`fn(long):long` / `@Fails fn(long):long`）。 */
 std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, const std::string& altName,
-                     TypeKind pointee = TypeKind::None, bool volatilePointee = false, ParamMode mode = ParamMode::None);
+                     TypeKind pointee = TypeKind::None, bool volatilePointee = false, ParamMode mode = ParamMode::None,
+                     bool constPointee = false);
 
 /* ===== M-F：函数指针类型文本 =====
    规范形 `fn(参数,参数):返回`，可失败形 `@Fails fn(...)`。值是一个 64 位代码地址，

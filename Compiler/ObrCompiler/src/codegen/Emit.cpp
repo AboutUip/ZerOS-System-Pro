@@ -68,9 +68,9 @@ void Generator::address(int slot) {
 void Generator::emitStore(TypeKind type, bool volatileAccess) {
     const char* head = volatileAccess ? "vst." : "sti.";
     if (type == TypeKind::Float || type == TypeKind::Double) emit(std::string(head) + "f64 r0, r5");
-    else if (type == TypeKind::Short) emit(std::string(head) + "16 r0, r5");
-    else if (type == TypeKind::Int || type == TypeKind::Char) emit(std::string(head) + "32 r0, r5");
-    else if (type == TypeKind::Long || type == TypeKind::Ptr || type == TypeKind::Interface || type == TypeKind::String) emit(std::string(head) + "64 r0, r5");
+    else if (type == TypeKind::Short || type == TypeKind::UShort) emit(std::string(head) + "16 r0, r5");
+    else if (type == TypeKind::Int || type == TypeKind::Char || type == TypeKind::UInt) emit(std::string(head) + "32 r0, r5");
+    else if (type == TypeKind::Long || type == TypeKind::ULong || type == TypeKind::Ptr || type == TypeKind::Interface || type == TypeKind::String) emit(std::string(head) + "64 r0, r5");
     else emit(std::string(head) + "64 r0, r5");
   }
 
@@ -78,10 +78,17 @@ void Generator::emitLoad(TypeKind type, bool volatileAccess, int dest) {
     const char* head = volatileAccess ? "vld." : "ldi.";
     const std::string reg = "r" + std::to_string(dest) + ", r5";
     if (type == TypeKind::Float || type == TypeKind::Double) emit(std::string(head) + "f64 " + reg);
-    else if (type == TypeKind::Short) emit(std::string(head) + "16 " + reg);
-    else if (type == TypeKind::Int || type == TypeKind::Char) emit(std::string(head) + "32 " + reg);
-    else if (type == TypeKind::Long || type == TypeKind::Ptr || type == TypeKind::Interface || type == TypeKind::String) emit(std::string(head) + "64 " + reg);
+    else if (type == TypeKind::Short || type == TypeKind::UShort) emit(std::string(head) + "16 " + reg);
+    else if (type == TypeKind::Int || type == TypeKind::Char || type == TypeKind::UInt) emit(std::string(head) + "32 " + reg);
+    else if (type == TypeKind::Long || type == TypeKind::ULong || type == TypeKind::Ptr || type == TypeKind::Interface || type == TypeKind::String) emit(std::string(head) + "64 " + reg);
     else emit(std::string(head) + "64 " + reg);
+    if (type == TypeKind::UShort || type == TypeKind::UInt || type == TypeKind::ULong) {
+      const int scratch = dest == 6 ? 5 : 6;
+      const char* mask = type == TypeKind::UShort ? "65535"
+        : (type == TypeKind::UInt ? "4294967295" : "18446744073709551615");
+      emit("place r" + std::to_string(scratch) + ", " + mask);
+      emit("and r" + std::to_string(dest) + ", r" + std::to_string(dest) + ", r" + std::to_string(scratch));
+    }
   }
 
 /* 手写 ZAP 里的 0 号核心帧指针字按当前布局改写。

@@ -136,16 +136,37 @@ std::vector<Token> lex(const std::string& source) {
       while (index < source.size() && std::isxdigit(static_cast<unsigned char>(source[index]))) index += 1;
       if (index == begin) fail("0x 后面没有十六进制数字");
       const std::string digits = source.substr(begin, index - begin);
-      bool asLong = false;
-      if (index < source.size() && (source[index] == 'L' || source[index] == 'l')) {
-        asLong = true;
+      std::string suffix;
+      while (index < source.size() && std::isalpha(static_cast<unsigned char>(source[index]))) {
+        suffix.push_back(source[index]);
         index += 1;
       }
       Token token;
       token.kind = Tok::Int;
-      token.integer = std::stoll(digits, nullptr, 16);
-      if (!asLong && token.integer >= -2147483648LL && token.integer <= 2147483647LL) token.text = "";
-      else token.text = "L";
+      unsigned __int128 value = 0;
+      for (char digit : digits) {
+        unsigned int part = 0;
+        if (digit >= '0' && digit <= '9') part = static_cast<unsigned int>(digit - '0');
+        else if (digit >= 'a' && digit <= 'f') part = static_cast<unsigned int>(digit - 'a' + 10);
+        else part = static_cast<unsigned int>(digit - 'A' + 10);
+        value = value * 16 + part;
+        if (value > 0xffffffffffffffffULL) fail("line " + std::to_string(line) + ": 整数字面量超出 64 位范围");
+      }
+      for (char& ch : suffix) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+      if (suffix.empty()) {
+        token.text = value <= 2147483647ULL ? "" : (value <= 9223372036854775807ULL ? "L" : "UL");
+      } else if (suffix == "L") {
+        if (value > 9223372036854775807ULL) fail("line " + std::to_string(line) + ": L 字面量超出 long 范围");
+        token.text = "L";
+      } else if (suffix == "U") {
+        if (value > 4294967295ULL) fail("line " + std::to_string(line) + ": U 字面量超出 uint 范围");
+        token.text = "U";
+      } else if (suffix == "UL" || suffix == "LU" || suffix == "ULL") {
+        token.text = "UL";
+      } else {
+        fail("line " + std::to_string(line) + ": 未知整数字面量后缀 " + suffix);
+      }
+      token.integer = static_cast<long long>(static_cast<unsigned long long>(value));
       push(token);
       continue;
     }
@@ -325,24 +346,48 @@ static void lexDecimal(const std::string& source, std::size_t& index, int& line,
         if (end >= source.size() || !std::isdigit(static_cast<unsigned char>(source[end]))) fail("小数点后面没有数字");
         while (end < source.size() && std::isdigit(static_cast<unsigned char>(source[end]))) end += 1;
       }
-      char suffix = 0;
-      if (end < source.size() && (source[end] == 'F' || source[end] == 'D' || source[end] == 'L' || source[end] == 'l')) {
-        suffix = source[end];
+      std::string suffix;
+      while (end < source.size() && std::isalpha(static_cast<unsigned char>(source[end]))) {
+        suffix.push_back(source[end]);
         end += 1;
       }
+      const std::string digits = source.substr(index, end - index - suffix.size());
       const std::string text = source.substr(index, end - index);
       Token token;
       token.text = text;
-      if (fractional || suffix == 'F' || suffix == 'D') {
+      if (fractional || (!suffix.empty() && (suffix == "F" || suffix == "f" || suffix == "D" || suffix == "d"))) {
         token.kind = Tok::Float;
-        token.number = std::stod(text);
-        if (suffix == 'D') token.text = "D";
-        else token.text = "F";
+        token.number = std::stod(digits);
+        if (!suffix.empty()) {
+          const char marker = suffix.size() > 1 ? suffix[1] : suffix[0];
+          if (marker == 'D' || marker == 'd') token.text = "D";
+          else token.text = "F";
+        } else {
+          token.text = "F";
+        }
       } else {
         token.kind = Tok::Int;
-        token.integer = std::stoll(text);
-        token.text = "";
-        if (suffix == 'L' || suffix == 'l' || token.integer < -2147483648LL || token.integer > 2147483647LL) token.text = "L";
+        unsigned __int128 value = 0;
+        for (char digit : digits) {
+          if (digit < '0' || digit > '9') fail("line " + std::to_string(line) + ": 整数字面量不合法 " + digits);
+          value = value * 10 + static_cast<unsigned int>(digit - '0');
+          if (value > 0xffffffffffffffffULL) fail("line " + std::to_string(line) + ": 整数字面量超出 64 位范围");
+        }
+        for (char& ch : suffix) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        if (suffix.empty()) {
+          token.text = value <= 2147483647ULL ? "" : (value <= 9223372036854775807ULL ? "L" : "UL");
+        } else if (suffix == "L") {
+          if (value > 9223372036854775807ULL) fail("line " + std::to_string(line) + ": L 字面量超出 long 范围");
+          token.text = "L";
+        } else if (suffix == "U") {
+          if (value > 4294967295ULL) fail("line " + std::to_string(line) + ": U 字面量超出 uint 范围");
+          token.text = "U";
+        } else if (suffix == "UL" || suffix == "LU" || suffix == "ULL") {
+          token.text = "UL";
+        } else {
+          fail("line " + std::to_string(line) + ": 未知整数字面量后缀 " + suffix);
+        }
+        token.integer = static_cast<long long>(static_cast<unsigned long long>(value));
       }
       pushToken(tokens, line, token);
       index = end;

@@ -543,6 +543,120 @@ deRfun main(): int {
   return 0;
 }
 `,
+  unsignedIntegers: `#VERSION 2
+using U16 = ushort;
+using U32 = uint;
+using U64 = ulong;
+const uint Wrap = 4294967295U + 2U;
+const ulong MaxUL = 18446744073709551615UL;
+enum Small : ushort { A = 1, B = 65535 }
+@Packed struct Pk { ushort a; uint b; ulong c; }
+deRfun add(uint a, uint b): uint { return a + b; }
+deRfun main(): int {
+  U16 s = 65535;
+  U32 a = 4294967295U;
+  U64 u = MaxUL;
+  if (add(a, 2U) != 1U || Wrap != 1U) return 1;
+  if (u + 1UL != 0UL || u < 1UL || !(u > 1UL)) return 2;
+  if ((u << 63UL) != 9223372036854775808UL || (~0UL) != u) return 3;
+  if ((a / 3U) != 1431655765U || (a % 7U) != 3U || (a >> 1U) != 2147483647U) return 4;
+  if (s + 1 != 0 || (uint)Small::B != 65535U) return 5;
+  if (sizeof(Pk) != 112L || alignof(Pk) != 8L || offsetof(Pk, c) != 48L) return 6;
+  Pk pk;
+  pk.a = 65535; pk.b = 4000000000U; pk.c = u;
+  if (pk.a != 65535 || pk.b != 4000000000U || pk.c != u) return 7;
+  if ((ulong)(-1L) != u || (uint)-1L != 4294967295U || (int)a != -1) return 8;
+  return 0;
+}
+`,
+  typeAliases: `#VERSION 2
+using Handle = long;
+using Handle2 = Handle;
+namespace ns {
+  using Word = uint;
+  using Deep = Word;
+  struct Pair { Deep a; Deep b; }
+  deRfun next(Deep x): Deep { return x + 1U; }
+}
+using ns::Pair;
+using PairAlias = ns::Pair;
+using BoxBase = Box;
+class Box[T] { T v; deRfun Box(T x): void { v = x; } deRfun get(): T { return v; } }
+const PairAlias CP = PairAlias { a = 5U, b = 7U };
+deRfun main(): int {
+  Handle h = 3L;
+  Handle2 h2 = 4L;
+  ns::Word w = 9U;
+  if (ns::next(w) != 10U) return 1;
+  Pair p;
+  p.a = 4000000000U; p.b = 65535U;
+  if (p.a + p.b != 4000065535U) return 2;
+  if (CP.a != 5U || CP.b != 7UL) return 3;
+  BoxBase[uint] b = new BoxBase[uint](4000000000U);
+  if (b.get() != 4000000000U) return 4;
+  if (sizeof(ns::Word) != 64L || alignof(ns::Word) != 32L || offsetof(Pair, b) != 64L) return 5;
+  return (int)(h + h2 - 7L);
+}
+`,
+  constPointerReadonly: `#VERSION 2
+using Ptr = const long*;
+struct Holder { const long* p; }
+deRfun readOnly(const long* p): long { return *p; }
+deRfun overloaded(long* p): long { return *p + 100L; }
+deRfun overloaded(const long* p): long { return *p; }
+deRfun main(): int {
+  long v = 41L;
+  long* p = &v;
+  const long* cp = p;
+  if (*cp != 41L || readOnly(p) != 41L) return 1;
+  if (overloaded(p) != 141L || overloaded(cp) != 41L) return 2;
+  Ptr q = cp;
+  if (*q != 41L) return 3;
+  Holder h;
+  h.p = p;
+  if (*h.p != 41L) return 4;
+  long v2 = 7L;
+  h.p = &v2;
+  if (*h.p != 7L) return 5;
+  const long* np = null;
+  if (np != null) return 6;
+  long cv = 8L;
+  volatile long* vol = (volatile long*)&cv;
+  const volatile long* cvp = vol;
+  if (*cvp != 8L) return 7;
+  long target = 5L;
+  long* tp = &target;
+  const long* ctp = (const long*)tp;
+  *(long*)ctp = 9L;
+  if (target != 9L) return 8;
+  return 0;
+}
+`,
+  zcp3UlongHighOps: `#VERSION 2
+deRfun main(): int {
+  ulong u = 18446744073709551615UL;
+  if ((u / 7UL) != 2635249153387078802UL) return 1;
+  if ((u % 7UL) != 1UL) return 2;
+  if ((u >> 63UL) != 1UL || (u >> 1UL) != 9223372036854775807UL) return 3;
+  if (!(u > 9223372036854775808UL)) return 4;
+  switch (u) { case 18446744073709551615UL: break; default: return 5; }
+  return 0;
+}
+`,
+  zcp3ConstPtrArith: `#VERSION 2
+deRfun main(): int {
+  long v = 10L;
+  long* p = &v;
+  const long* cp = p;
+  const long* q = cp + 1L;
+  if (q != cp + 1L) return 1;
+  if (cp[0] != 10L) return 2;
+  cp++;
+  cp--;
+  if (*cp != 10L) return 3;
+  return 0;
+}
+`,
   legacyZapLine: `#VERSION 2
 deRfun main(): int {
   __zap__ {
@@ -691,6 +805,10 @@ try {
   row("both", "volatile_and_atomic_load_store", () => compileBothAndRun("both_volatile_atomic", sources.volatileAtomic));
   row("both", "memory_builtins", () => compileBothAndRun("both_memory_builtins", sources.memoryBuiltins));
   row("both", "namespace_using_lookup", () => compileBothAndRun("both_namespace_using", sources.namespaceUsing));
+  row("both", "unsigned_integers", () => compileBothAndRun("both_unsigned_integers", sources.unsignedIntegers));
+  row("both", "type_aliases", () => compileBothAndRun("both_type_aliases", sources.typeAliases));
+  row("both", "const_pointer_readonly", () =>
+    compileBothAndRun("both_const_pointer_readonly", sources.constPointerReadonly));
   row("both", "shared_negative_type_error", () => {
     const sourcePath = writeUtf8("both_negative_type_error.obr", sources.sharedNegative);
     for (const backend of ["zcp3", "legacy"]) {
@@ -781,6 +899,20 @@ try {
       "zcp3_memory_alloc_free",
       sources.memoryAllocFree,
       /\.obr:\d+: main: memory::alloc\/free 只在 ZCP3\/ZBIN 后端支持/,
+    );
+  });
+  row("zcp3-only", "ulong_high_division_shift", () => {
+    assertZcp3Only(
+      "zcp3_ulong_high_division_shift",
+      sources.zcp3UlongHighOps,
+      /\.obr:\d+: main: 无符号 64 位除法\/取余只在 ZCP3\/ZBIN 后端支持/,
+    );
+  });
+  row("zcp3-only", "const_pointer_arithmetic", () => {
+    assertZcp3Only(
+      "zcp3_const_pointer_arithmetic",
+      sources.zcp3ConstPtrArith,
+      /\.obr:\d+: main: 指针算术\/下标只在 ZCP3\/ZBIN 后端支持/,
     );
   });
   row("zcp3-only", "zcp3_only_flags", () => {
@@ -943,7 +1075,7 @@ try {
   };
   assert.deepEqual(
     counts,
-    { both: 22, "zcp3-only": 10, "legacy-intentional": 7 },
+    { both: 25, "zcp3-only": 12, "legacy-intentional": 7 },
     `matrix row count changed: ${JSON.stringify(counts)}`,
   );
   assert.equal(new Set(rows.map((item) => item.name)).size, rows.length, "matrix row names are unique");

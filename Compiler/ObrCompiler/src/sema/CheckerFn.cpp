@@ -14,7 +14,7 @@ namespace sema {
    解析器在类型位只认识名字，Sema 解析后 TypeKind 丢失「写的是枚举名」，
    所以名字类（typeName 非空且能查到）优先按名字写，保证两处文本一致。 */
 std::string Checker::fnDescText(TypeKind kind, TypeKind pointee, const std::string& typeName,
-                                const std::string& altName, bool volatilePointee) const {
+                                const std::string& altName, bool volatilePointee, bool constPointee) const {
   if (kind == TypeKind::Fn || kind == TypeKind::Closure) return typeName;
   if (kind == TypeKind::Span) return "span[" + typeName + "]";
   if (kind == TypeKind::Array) return "array[" + typeName + "]";
@@ -30,6 +30,8 @@ std::string Checker::fnDescText(TypeKind kind, TypeKind pointee, const std::stri
     } else {
       text = (typeName.empty() ? std::string(nameOf(pointee)) : typeName) + "*";
     }
+    if (constPointee && volatilePointee) return "const volatile " + text;
+    if (constPointee) return "const " + text;
     return volatilePointee ? "volatile " + text : text;
   }
   if (!typeName.empty()
@@ -48,11 +50,11 @@ std::string Checker::fnSignatureOf(const Function& function, bool closure) const
     const Param& param = function.params[index];
     if (param.mode == ParamMode::Out) text += "out ";
     else if (param.mode == ParamMode::Ref) text += "ref ";
-    text += fnDescText(param.type, param.pointee, param.typeName, param.altName, param.volatilePointee);
+    text += fnDescText(param.type, param.pointee, param.typeName, param.altName, param.volatilePointee, param.constPointee);
   }
   text += "):";
   text += fnDescText(function.ret, function.retPointee, function.retName, function.retAltName,
-                     function.retVolatilePointee);
+                     function.retVolatilePointee, function.retConstPointee);
   return text;
 }
 
@@ -151,6 +153,8 @@ void Checker::checkExprFnAddress(Expr& expr) {
   expr.type = TypeKind::Fn;
   expr.pointee = TypeKind::None;
   expr.volatilePointee = false;
+  expr.constPointee = false;
+  expr.readonly = false;
   expr.typeName = text;
   expr.alt = TypeKind::None;
   expr.altName.clear();
@@ -182,13 +186,17 @@ void Checker::checkExprFnCall(Expr& expr, bool prepared) {
     if (mode != ParamMode::None) {
       if (mapSubscript(argument)) fail("map 下标不能当 out/ref 实参");
       if (!assignableLValue(argument)) fail("out/ref 形参的实参必须是可赋值左值");
-      if (argument.type != want.type || argument.typeName != want.typeName) {
+      if (readonlyLValue(argument)) fail("只读指针指向的值不能作为 out/ref 实参");
+      if (argument.type != want.type || argument.typeName != want.typeName
+        || (want.type == TypeKind::Ptr && (argument.pointee != want.pointee
+          || argument.volatilePointee != want.volatilePointee
+          || argument.constPointee != want.constPointee))) {
         fail("out/ref 形参的实参类型要一致：" + typeText(argument.type, argument.typeName, argument.alt, argument.altName)
           + " 对 " + desc);
       }
       continue;
     }
-    if (!fits(argument, want.type, want.typeName, want.alt, want.altName, ParamMode::None, want.pointee, want.volatilePointee)) {
+    if (!fits(argument, want.type, want.typeName, want.alt, want.altName, ParamMode::None, want.pointee, want.volatilePointee, want.constPointee)) {
       rejectForeignEnum(want.typeName, want.type, argument.typeName, argument.type);
       fail("函数指针调用的实参类型不一致：" + typeText(argument.type, argument.typeName, argument.alt, argument.altName)
         + " 对 " + desc);
@@ -223,6 +231,7 @@ bool Checker::tryFnValueCall(Expr& expr, const std::string& memberName) {
     callee.type = field->type;
     callee.pointee = field->pointee;
     callee.volatilePointee = field->volatilePointee;
+    callee.constPointee = field->constPointee;
     callee.typeName = field->typeName;
     callee.alt = field->alt;
     callee.altName = field->altName;

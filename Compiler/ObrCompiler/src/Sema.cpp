@@ -3,6 +3,7 @@
 #include "Diagnostic.hpp"
 #include "intrinsic/Intrinsic.hpp"
 #include "sema/Checker.hpp"
+#include "type/Alias.hpp"
 #include "type/Type.hpp"
 
 #include <map>
@@ -47,14 +48,14 @@ std::string paramSignature(const Function& function) {
     if (index > 0) text += ",";
     const Param& param = function.params[index];
     /* M-C：out/ref 修饰词与 pointee 都进签名（`f(out long)` 与 `f(long)` 是两个函数）。 */
-    text += typeText(param.type, param.typeName, param.alt, param.altName, param.pointee, param.volatilePointee, param.mode);
+    text += typeText(param.type, param.typeName, param.alt, param.altName, param.pointee, param.volatilePointee, param.mode, param.constPointee);
   }
   text += ")";
   return text;
 }
 
 std::string signatureOf(const Function& function) {
-  return paramSignature(function) + ":" + typeText(function.ret, function.retName, function.retAlt, function.retAltName, function.retPointee, function.retVolatilePointee);
+  return paramSignature(function) + ":" + typeText(function.ret, function.retName, function.retAlt, function.retAltName, function.retPointee, function.retVolatilePointee, ParamMode::None, function.retConstPointee);
 }
 
 bool sameSignature(const Function& left, const Function& right) { return signatureOf(left) == signatureOf(right); }
@@ -186,7 +187,8 @@ void markSeparateExports(Unit& unit, const std::vector<SourceFile>& sources,
   }
 }
 
-Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& headers, bool linkMode) {
+Unit combine(std::vector<SourceFile> sources, std::vector<HeaderFile> headers, bool linkMode) {
+  resolveTypeAliases(sources, headers);
   Unit unit;
   for (const HeaderFile& header : headers) {
     for (const UsingDecl& original : header.usings) {
@@ -358,7 +360,9 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
       }
       /* 返回类型不参与重载。参数类型或个数不同才是另一份函数。 */
       const std::string key = paramSignature(function);
-      if (!seen.insert({key, 1}).second) fail("函数重复 " + function.name);
+      if (!seen.insert({key, 1}).second) {
+        fail(source.path + ":" + std::to_string(function.line > 0 ? function.line : 1) + ": 函数重复 " + function.name);
+      }
       if (!source.imports.empty()) {
         int matches = 0;
         for (const std::string& imported : source.imports) {

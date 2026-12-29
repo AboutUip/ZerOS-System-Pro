@@ -403,10 +403,18 @@ void Generator::emitStmtSwitch(const Stmt& stmt, TypeKind ret) {
           if (arm.kind == Stmt::Kind::Case) cases.push_back({arm.expr.integer, labels[index]});
         }
       }
+      const bool unsignedSelector = isUnsigned(stmt.expr.type);
+      auto caseText = [&](long long raw) {
+        if (!unsignedSelector) return std::to_string(raw);
+        unsigned long long value = static_cast<unsigned long long>(raw);
+        if (stmt.expr.type == TypeKind::UShort) value &= 65535ULL;
+        else if (stmt.expr.type == TypeKind::UInt) value &= 4294967295ULL;
+        return std::to_string(value);
+      };
       bool table = false;
       long long minValue = 0;
       long long maxValue = 0;
-      if (jumpTables_ && cases.size() >= 4) {
+      if (jumpTables_ && cases.size() >= 4 && !unsignedSelector) {
         minValue = cases[0].first;
         maxValue = cases[0].first;
         for (const auto& item : cases) {
@@ -458,10 +466,13 @@ void Generator::emitStmtSwitch(const Stmt& stmt, TypeKind ret) {
         const int selector = words_ + temp_;
         hold();
         storeSlot(selector, stmt.expr.type);
-        if (cases.size() >= 8) {
+        if (cases.size() >= 8 && !unsignedSelector) {
           /* 稀疏整数 switch：按 case 值做平衡二分，避免几十项顺序比较链。 */
           std::vector<std::pair<long long, std::string>> sorted = cases;
-          std::sort(sorted.begin(), sorted.end(), [](const auto& left, const auto& right) {
+          std::sort(sorted.begin(), sorted.end(), [&](const auto& left, const auto& right) {
+            if (unsignedSelector) {
+              return static_cast<unsigned long long>(left.first) < static_cast<unsigned long long>(right.first);
+            }
             return left.first < right.first;
           });
           std::function<void(int, int)> search = [&](int lo, int hi) {
@@ -472,13 +483,13 @@ void Generator::emitStmtSwitch(const Stmt& stmt, TypeKind ret) {
             }
             const int mid = lo + (hi - lo) / 2;
             loadSlot(selector, stmt.expr.type);
-            emit("place r1, " + std::to_string(sorted[static_cast<std::size_t>(mid)].first));
+            emit("place r1, " + caseText(sorted[static_cast<std::size_t>(mid)].first));
             emit("eq r0, r0, r1");
             emit("jnz r0, " + sorted[static_cast<std::size_t>(mid)].second);
             if (lo < mid) {
               const std::string left = fresh("b");
               loadSlot(selector, stmt.expr.type);
-              emit("place r1, " + std::to_string(sorted[static_cast<std::size_t>(mid)].first));
+              emit("place r1, " + caseText(sorted[static_cast<std::size_t>(mid)].first));
               emit("lt r0, r0, r1");
               emit("jnz r0, " + left);
               if (mid < hi) {
@@ -502,7 +513,7 @@ void Generator::emitStmtSwitch(const Stmt& stmt, TypeKind ret) {
             const Stmt& arm = stmt.body[index];
             if (arm.kind != Stmt::Kind::Case) continue;
             loadSlot(selector, stmt.expr.type);
-            emit("place r1, " + std::to_string(arm.expr.integer));
+            emit("place r1, " + caseText(arm.expr.integer));
             emit("eq r0, r0, r1");
             emit("jnz r0, " + labels[index]);
           }

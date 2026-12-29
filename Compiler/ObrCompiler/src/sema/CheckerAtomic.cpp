@@ -17,8 +17,22 @@ namespace sema {
       for (std::size_t index = 0; index < args.size(); index += 1) {
         const Param& want = function.params[index];
         if (want.mode != ParamMode::None) continue;
-        if (volatileOnlyMismatch(args[index], want.type, want.typeName, want.pointee, want.volatilePointee)) {
+        if (volatileOnlyMismatch(args[index], want.type, want.typeName, want.pointee, want.volatilePointee, want.constPointee)) {
           fail("volatile 指针和普通指针不能隐式互转，要显式转换");
+        }
+      }
+    }
+  }
+
+  void Checker::rejectConstArgShapes(const std::string& name, const std::vector<Expr>& args) const {
+    for (const Function& function : *functions_) {
+      if (function.name != name || function.params.size() != args.size()) continue;
+      for (std::size_t index = 0; index < args.size(); index += 1) {
+        const Param& want = function.params[index];
+        if (want.mode != ParamMode::None) continue;
+        if (constOnlyMismatch(args[index], want.type, want.typeName, want.pointee,
+                              want.volatilePointee, want.constPointee)) {
+          fail("只读指针不能隐式转成可写指针，要显式转换");
         }
       }
     }

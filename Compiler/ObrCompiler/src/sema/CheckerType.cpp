@@ -56,9 +56,9 @@ namespace sema {
        packed 结构体按它的 bits；普通结构体/union/span/string/集合/接口/fn 没有
        单一段的字节密度表示，返回 -1（上层给专门诊断）。 */
     if (kind == TypeKind::Byte || kind == TypeKind::Boolean) return 8;
-    if (kind == TypeKind::Short) return 16;
-    if (kind == TypeKind::Int || kind == TypeKind::Char) return 32;
-    if (kind == TypeKind::Long || kind == TypeKind::Float || kind == TypeKind::Double) return 64;
+    if (kind == TypeKind::Short || kind == TypeKind::UShort) return 16;
+    if (kind == TypeKind::Int || kind == TypeKind::Char || kind == TypeKind::UInt) return 32;
+    if (kind == TypeKind::Long || kind == TypeKind::ULong || kind == TypeKind::Float || kind == TypeKind::Double) return 64;
     if (kind == TypeKind::Ptr) return 64;
     if (kind == TypeKind::Struct) {
       int bits = 0;
@@ -139,7 +139,10 @@ namespace sema {
     if (name == "byte") return TypeKind::Byte;
     if (name == "short") return TypeKind::Short;
     if (name == "int") return TypeKind::Int;
-    if (name == "long") return TypeKind::Long;
+    if (name == "long" || name == "isize") return TypeKind::Long;
+    if (name == "ushort") return TypeKind::UShort;
+    if (name == "uint") return TypeKind::UInt;
+    if (name == "ulong" || name == "usize") return TypeKind::ULong;
     if (name == "float") return TypeKind::Float;
     if (name == "double") return TypeKind::Double;
     if (name == "boolean") return TypeKind::Boolean;
@@ -253,24 +256,45 @@ namespace sema {
       expr.typeName = desc;
       expr.pointee = TypeKind::None;
       expr.volatilePointee = false;
+      expr.constPointee = false;
       expr.alt = TypeKind::None;
       expr.altName.clear();
       return;
     }
-    /* M-D：`volatile T*` 的描述带前缀（describe 往返）；位记在 volatilePointee 上，
-       标量点类型与 parseType 同形（pointee 记值、typeName 留空）。 */
-    if (desc.rfind("volatile ", 0) == 0) {
-      fillDesc(expr, desc.substr(9));
-      expr.volatilePointee = true;
-      if (expr.type == TypeKind::Ptr && expr.pointee == TypeKind::None && !expr.typeName.empty()) {
-        const std::string pointeeName = expr.typeName;
-        if (pointeeName == "byte" || pointeeName == "short" || pointeeName == "int" || pointeeName == "long"
-          || pointeeName == "float" || pointeeName == "double" || pointeeName == "boolean" || pointeeName == "char") {
-          expr.pointee = kindOfName(pointeeName);
-          expr.typeName.clear();
+    /* M-D/方向 C：`volatile T*` / `const T*` / `const volatile T*` 描述前缀往返。 */
+    {
+      std::string rest = desc;
+      bool isConst = false;
+      bool isVolatile = false;
+      for (;;) {
+        if (rest.rfind("const ", 0) == 0) {
+          isConst = true;
+          rest = rest.substr(6);
+          continue;
         }
+        if (rest.rfind("volatile ", 0) == 0) {
+          isVolatile = true;
+          rest = rest.substr(9);
+          continue;
+        }
+        break;
       }
-      return;
+      if (isConst || isVolatile) {
+        fillDesc(expr, rest);
+        expr.volatilePointee = isVolatile;
+        expr.constPointee = isConst;
+        if (expr.type == TypeKind::Ptr && expr.pointee == TypeKind::None && !expr.typeName.empty()) {
+          const std::string pointeeName = expr.typeName;
+          if (pointeeName == "byte" || pointeeName == "short" || pointeeName == "int" || pointeeName == "long"
+            || pointeeName == "ushort" || pointeeName == "uint" || pointeeName == "ulong"
+            || pointeeName == "usize" || pointeeName == "isize"
+            || pointeeName == "float" || pointeeName == "double" || pointeeName == "boolean" || pointeeName == "char") {
+            expr.pointee = kindOfName(pointeeName);
+            expr.typeName.clear();
+          }
+        }
+        return;
+      }
     }
     /* M-B：span[元素]（typeName 是元素描述，与集合同一形状）。 */
     if (desc.rfind("span[", 0) == 0 && desc.back() == ']') {
@@ -301,6 +325,8 @@ namespace sema {
     expr.alt = TypeKind::None;
     expr.altName.clear();
     expr.pointee = TypeKind::None;
+    expr.constPointee = false;
+    expr.volatilePointee = false;
     if (findInterface(desc) != nullptr) {
       expr.type = TypeKind::Interface;
       expr.typeName = desc;
@@ -328,16 +354,18 @@ namespace sema {
     return expr.type == kind && expr.typeName == typeName && expr.altName == altName;
   }
 
-  bool Checker::fits(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind alt, const std::string& altName, ParamMode mode, TypeKind pointee, bool volatilePointee) const {
+  bool Checker::fits(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind alt, const std::string& altName, ParamMode mode, TypeKind pointee, bool volatilePointee, bool constPointee) const {
     (void)alt;
     /* M-C：out/ref 形参收可赋值左值，且类型逐位一致（写回通道不放宽、不加宽）。
        非指针类型不看 expr.pointee（`*p` 的 pointee 字段是历史口径噪声）；
        指针类型看 pointee（裸 `long*` / `string*` 靠它区分）。
-       M-D：volatile 位逐位一致——volatile↔普通指针隐式互转拒绝，显式转换才放行。 */
+       M-D：volatile 位逐位一致——volatile↔普通指针隐式互转拒绝，显式转换才放行。
+       方向 C：只读左值不能作为 out/ref；指向 const 的指针不能隐式转成可写指针。 */
     if (mode != ParamMode::None) {
       const bool pointeeOk = kind != TypeKind::Ptr
-        || (expr.pointee == pointee && expr.volatilePointee == volatilePointee);
-      return assignableLValue(expr) && expr.type == kind && expr.typeName == typeName
+        || (expr.pointee == pointee && expr.volatilePointee == volatilePointee
+            && expr.constPointee == constPointee);
+      return assignableLValue(expr) && !readonlyLValue(expr) && expr.type == kind && expr.typeName == typeName
         && pointeeOk && expr.alt == alt && expr.altName == altName;
     }
     if (kind == TypeKind::Struct) return expr.type == TypeKind::Struct && expr.typeName == typeName;
@@ -365,7 +393,10 @@ namespace sema {
       if (pointee != TypeKind::None && expr.pointee != pointee) return false;
       /* M-D：volatile↔普通指针隐式互转拒绝；都是 volatile 时点类型逐位一致（不放宽）。 */
       if (expr.volatilePointee != volatilePointee) return false;
+      /* 方向 C：T* -> const T* 允许；const T* -> T* 必须显式转换。 */
+      if (expr.constPointee && !constPointee) return false;
       if (volatilePointee && (expr.pointee != pointee || expr.typeName != typeName)) return false;
+      if (constPointee && (expr.pointee != pointee || expr.typeName != typeName)) return false;
       if (typeName.empty() || expr.typeName == typeName) return true;
       /* 类引用（Ptr + 类名）可以传给基类参数；裸指针没有类名，不放宽。 */
       return classDerivesFrom(expr.typeName, typeName);
@@ -384,6 +415,12 @@ namespace sema {
        显式转换 `(枚举名)表达式` 在检查转换时写回枚举名，这里就能通过。
        枚举赋给整数仍走下面的加宽：目标类型名不是枚举。 */
     if (findEnum(typeName) != nullptr && expr.typeName != typeName) return false;
+    if (isUnsigned(kind) && expr.kind == Expr::Kind::LitInt && !isUnsigned(expr.type)) {
+      const int bits = intBits(kind);
+      const long long number = expr.integer;
+      return number >= 0 && (bits >= 64
+        || static_cast<unsigned long long>(number) <= ((1ULL << bits) - 1));
+    }
     return expr.type == kind || canWiden(expr.type, kind);
   }
 
@@ -392,21 +429,32 @@ namespace sema {
        （同一左值两个都精确匹配时按多义拒绝，见 bad-out-overload）。
        M-D：volatile 位参与逐位比对。 */
     if (param.mode != ParamMode::None) {
-      if (!assignableLValue(expr) || volatileDeref(expr)) return false;
+      if (!assignableLValue(expr) || volatileDeref(expr) || readonlyLValue(expr)) return false;
       const bool pointeeOk = param.type != TypeKind::Ptr
-        || (expr.pointee == param.pointee && expr.volatilePointee == param.volatilePointee);
+        || (expr.pointee == param.pointee && expr.volatilePointee == param.volatilePointee
+            && expr.constPointee == param.constPointee);
       return expr.type == param.type && expr.typeName == param.typeName && pointeeOk
         && expr.alt == param.alt && expr.altName == param.altName;
     }
     return expr.type == param.type && expr.typeName == param.typeName && expr.pointee == param.pointee
-      && expr.volatilePointee == param.volatilePointee && expr.alt == param.alt && expr.altName == param.altName;
+      && expr.volatilePointee == param.volatilePointee && expr.constPointee == param.constPointee
+      && expr.alt == param.alt && expr.altName == param.altName;
   }
 
   /* M-D：只差 volatile 位的指针流转（隐式互转）——调用点给专门诊断后拒绝。
      显式转换（`volatile T*` ↔ `T*` 同点类型）才放行，见 checkExprCast。 */
-  bool Checker::volatileOnlyMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee, bool volatilePointee) const {
+  bool Checker::volatileOnlyMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee, bool volatilePointee, bool constPointee) const {
+    (void)constPointee;
     return kind == TypeKind::Ptr && expr.type == TypeKind::Ptr && expr.kind != Expr::Kind::LitNull
-      && expr.volatilePointee != volatilePointee && expr.pointee == pointee && expr.typeName == typeName;
+      && expr.volatilePointee != volatilePointee
+      && expr.pointee == pointee && expr.typeName == typeName;
+  }
+
+  bool Checker::constOnlyMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee,
+                                  bool volatilePointee, bool constPointee) const {
+    return kind == TypeKind::Ptr && expr.type == TypeKind::Ptr && expr.kind != Expr::Kind::LitNull
+      && expr.constPointee && !constPointee && expr.volatilePointee == volatilePointee
+      && expr.pointee == pointee && expr.typeName == typeName;
   }
 
   /* M-D：volatile 指针的解引用不走出参通道（out/ref 的写回是普通 store，会丢 volatile 语义）。 */
@@ -429,6 +477,9 @@ namespace sema {
         if (function.params[index].mode != ParamMode::None && !assignableLValue(args[index])) {
           fail("out/ref 形参的实参必须是可赋值左值");
         }
+        if (function.params[index].mode != ParamMode::None && readonlyLValue(args[index])) {
+          fail("只读指针指向的值不能作为 out/ref 实参");
+        }
         /* M-D：volatile 解引用不走出参通道（写回是普通 store，会丢 volatile 语义）。 */
         if (function.params[index].mode != ParamMode::None && volatileDeref(args[index])) {
           fail("volatile 解引用不能当 out/ref 实参");
@@ -449,7 +500,7 @@ namespace sema {
       for (std::size_t param = 0; param < function.params.size(); param += 1) {
         const Param& want = function.params[param];
         if (!identicalArg(args[param], want)) same = false;
-        if (!fits(args[param], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee)) fit = false;
+        if (!fits(args[param], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee, want.constPointee)) fit = false;
       }
       if (same) {
         if (exact >= 0) fail("调用 " + name + " 有多个完全匹配");
@@ -480,7 +531,7 @@ namespace sema {
       for (std::size_t param = 0; param < function.params.size(); param += 1) {
         const Param& want = function.params[param];
         if (!identicalArg(args[param], want)) same = false;
-        if (!fits(args[param], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee)) fit = false;
+        if (!fits(args[param], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee, want.constPointee)) fit = false;
       }
       if (same) {
         exact.push_back(index);
@@ -515,7 +566,11 @@ namespace sema {
 
   void Checker::layoutEnums(std::vector<EnumDecl>& enums) {
     for (const EnumDecl& decl : enums) {
-      if (decl.underlying != TypeKind::Int && decl.underlying != TypeKind::Long) fail("枚举底层类型只能是 int 或 long");
+      if (decl.underlying != TypeKind::Int && decl.underlying != TypeKind::Long
+        && decl.underlying != TypeKind::UShort && decl.underlying != TypeKind::UInt
+        && decl.underlying != TypeKind::ULong) {
+        fail("枚举底层类型只能是 int、long、ushort、uint 或 ulong");
+      }
       if (decl.values.empty()) fail("枚举至少要有一个值");
     }
     /* M-A：枚举值放开到常量表达式（`enum { A = sizeof(long) }`）——解析期只存初始化式，
@@ -679,6 +734,12 @@ namespace sema {
       expr.integer = item.value;
       expr.type = decl->underlying;
       expr.typeName = decl->name;
+      expr.pointee = TypeKind::None;
+      expr.volatilePointee = false;
+      expr.constPointee = false;
+      expr.readonly = false;
+      expr.alt = TypeKind::None;
+      expr.altName.clear();
       expr.text.clear();
       expr.kids.clear();
       return true;

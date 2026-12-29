@@ -163,6 +163,7 @@ void Checker::finishClosureExpr(Expr& expr, std::shared_ptr<LambdaDef> def) {
   sig.ret = def->ret;
   sig.retPointee = def->retPointee;
   sig.retVolatilePointee = def->retVolatilePointee;
+  sig.retConstPointee = def->retConstPointee;
   sig.retAlt = def->retAlt;
   sig.retName = def->retName;
   sig.retAltName = def->retAltName;
@@ -185,6 +186,7 @@ void Checker::finishClosureExpr(Expr& expr, std::shared_ptr<LambdaDef> def) {
   fn.ret = def->ret;
   fn.retPointee = def->retPointee;
   fn.retVolatilePointee = def->retVolatilePointee;
+  fn.retConstPointee = def->retConstPointee;
   fn.retAlt = def->retAlt;
   fn.retName = def->retName;
   fn.retAltName = def->retAltName;
@@ -201,6 +203,8 @@ void Checker::finishClosureExpr(Expr& expr, std::shared_ptr<LambdaDef> def) {
   expr.type = TypeKind::Closure;
   expr.pointee = TypeKind::None;
   expr.volatilePointee = false;
+  expr.constPointee = false;
+  expr.readonly = false;
   expr.alt = TypeKind::None;
   expr.typeName = def->signature;
   expr.altName.clear();
@@ -243,6 +247,7 @@ void Checker::checkExprLambda(Expr& expr) {
     cap.type = valueExpr.type;
     cap.pointee = valueExpr.pointee;
     cap.volatilePointee = valueExpr.volatilePointee;
+    cap.constPointee = valueExpr.constPointee;
     cap.alt = valueExpr.alt;
     cap.typeName = valueExpr.typeName;
     cap.altName = valueExpr.altName;
@@ -340,6 +345,7 @@ bool Checker::tryBoundMethodClosure(Expr& expr) {
   def->ret = method->ret;
   def->retPointee = method->retPointee;
   def->retVolatilePointee = method->retVolatilePointee;
+  def->retConstPointee = method->retConstPointee;
   def->retAlt = method->retAlt;
   def->retName = method->retName;
   def->retAltName = method->retAltName;
@@ -348,6 +354,7 @@ bool Checker::tryBoundMethodClosure(Expr& expr) {
   cap.type = receiver.type;
   cap.pointee = receiver.pointee;
   cap.volatilePointee = receiver.volatilePointee;
+  cap.constPointee = receiver.constPointee;
   cap.alt = receiver.alt;
   cap.typeName = receiver.typeName;
   cap.altName = receiver.altName;
@@ -403,14 +410,18 @@ void Checker::checkExprClosureCall(Expr& expr, bool prepared) {
     if (mode != ParamMode::None) {
       if (mapSubscript(argument)) fail("map 下标不能当 out/ref 实参");
       if (!assignableLValue(argument)) fail("out/ref 形参的实参必须是可赋值左值");
-      if (argument.type != want.type || argument.typeName != want.typeName) {
+      if (readonlyLValue(argument)) fail("只读指针指向的值不能作为 out/ref 实参");
+      if (argument.type != want.type || argument.typeName != want.typeName
+        || (want.type == TypeKind::Ptr && (argument.pointee != want.pointee
+          || argument.volatilePointee != want.volatilePointee
+          || argument.constPointee != want.constPointee))) {
         fail("闭包调用的 out/ref 实参类型要一致：" +
              typeText(argument.type, argument.typeName, argument.alt, argument.altName) + " 对 " + desc);
       }
       continue;
     }
     if (!fits(argument, want.type, want.typeName, want.alt, want.altName, ParamMode::None, want.pointee,
-              want.volatilePointee)) {
+              want.volatilePointee, want.constPointee)) {
       rejectForeignEnum(want.typeName, want.type, argument.typeName, argument.type);
       fail("闭包调用的实参类型不一致：" +
            typeText(argument.type, argument.typeName, argument.alt, argument.altName) + " 对 " + desc);

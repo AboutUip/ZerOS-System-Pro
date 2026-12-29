@@ -36,6 +36,8 @@ class Parser {
     TypeKind pointee = TypeKind::None;
     /** M-D：`volatile T*` 标记位（点类型是 volatile）。 */
     bool volatilePointee = false;
+    /** 方向 C：`const T*` 标记位（点类型只读，指针本身可变）。 */
+    bool constPointee = false;
     TypeKind alt = TypeKind::None;
     std::string typeName;
     std::string altName;
@@ -55,7 +57,12 @@ class Parser {
      或「名字*」形态才认；否则当普通标识符，保住叫 volatile 的类型和变量。 */
   bool volatileQualifier();
 
-  /* M-D：volatile 指针的点类型只接受单字标量（byte/short/int/long/float/double/boolean/char）。 */
+  /* 方向 C：语句/块开头 `const T* p = ...` 消歧为只读指针变量声明，
+     而不是旧的编译期常量 `const T x = ...`。 */
+  bool constPointerDeclAhead() const;
+
+  /* M-D：volatile 指针的点类型只接受单字标量（byte/short/int/long/float/double/boolean/char，
+     方向 A 加入 ushort/uint/ulong）。 */
   static bool volatileWord(TypeKind kind);
 
   /* M5：`[` 已在当前位置，整组闭合后紧跟 `(` 才是泛型调用（否则是下标）。 */

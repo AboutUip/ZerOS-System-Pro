@@ -61,19 +61,48 @@ namespace parse {
     if (check(Tok::Using)) {
       if (sawVisibility) fail("using 前不能写可见性");
       take();
+      if (eat(Tok::Namespace)) {
+        UsingDecl decl;
+        decl.namespaceImport = true;
+        decl.scope = space;
+        decl.line = startLine;
+        if (!check(Tok::Ident)) fail("using namespace 缺少命名空间名");
+        decl.target = qualified();
+        expect(Tok::Semi, "using 缺少 ;");
+        file.usings.push_back(std::move(decl));
+        return;
+      }
+      if (!check(Tok::Ident)) fail("using 缺少名字");
+      const std::string first = qualified();
+      if (check(Tok::LBracket)) fail("泛型类型别名暂不支持（后续）");
+      if (eat(Tok::Assign)) {
+        /* 方向 B：`using Alias = Type;` 类型别名。 */
+        if (first.find("::") != std::string::npos) fail("类型别名名字不能带命名空间限定");
+        if (check(Tok::LBracket)) fail("泛型类型别名暂不支持（后续）");
+        TypeAliasDecl alias;
+        alias.scope = space;
+        alias.file.clear();
+        alias.line = startLine;
+        alias.name = space.empty() ? first : space + "::" + first;
+        const ParsedType parsed = parseType();
+        if (parsed.kind == TypeKind::Void) fail("类型别名不能指向 void");
+        alias.kind = parsed.kind;
+        alias.pointee = parsed.pointee;
+        alias.volatilePointee = parsed.volatilePointee;
+        alias.constPointee = parsed.constPointee;
+        alias.alt = parsed.alt;
+        alias.typeName = parsed.typeName;
+        alias.altName = parsed.altName;
+        expect(Tok::Semi, "using 类型别名缺少 ;");
+        file.aliases.push_back(std::move(alias));
+        return;
+      }
       UsingDecl decl;
       decl.scope = space;
       decl.line = startLine;
-      if (eat(Tok::Namespace)) {
-        decl.namespaceImport = true;
-        if (!check(Tok::Ident)) fail("using namespace 缺少命名空间名");
-        decl.target = qualified();
-      } else {
-        if (!check(Tok::Ident)) fail("using 缺少名字");
-        decl.target = qualified();
-        if (decl.target.find("::") == std::string::npos) {
-          fail("using 引入的名字必须带命名空间限定（例如 using app::name;）");
-        }
+      decl.target = first;
+      if (decl.target.find("::") == std::string::npos) {
+        fail("using 引入的名字必须带命名空间限定（例如 using app::name;）");
       }
       expect(Tok::Semi, "using 缺少 ;");
       file.usings.push_back(std::move(decl));
@@ -268,6 +297,7 @@ namespace parse {
       field.type = parsed.kind;
       field.pointee = parsed.pointee;
       field.volatilePointee = parsed.volatilePointee;
+      field.constPointee = parsed.constPointee;
       field.alt = parsed.alt;
       field.typeName = parsed.typeName;
       field.altName = parsed.altName;
@@ -303,6 +333,7 @@ namespace parse {
       member.type = parsed.kind;
       member.pointee = parsed.pointee;
       member.volatilePointee = parsed.volatilePointee;
+      member.constPointee = parsed.constPointee;
       member.alt = parsed.alt;
       member.typeName = parsed.typeName;
       member.altName = parsed.altName;
@@ -325,6 +356,7 @@ namespace parse {
     decl.type = parsed.kind;
     decl.pointee = parsed.pointee;
     decl.volatilePointee = parsed.volatilePointee;
+    decl.constPointee = parsed.constPointee;
     decl.alt = parsed.alt;
     decl.typeName = parsed.typeName;
     decl.altName = parsed.altName;
@@ -347,8 +379,11 @@ namespace parse {
       if (!check(Tok::Ident)) fail("enum 缺少底层类型");
       const std::string underlying = take().text;
       if (underlying == "int") decl.underlying = TypeKind::Int;
-      else if (underlying == "long") decl.underlying = TypeKind::Long;
-      else fail("枚举底层类型只能是 int 或 long");
+      else if (underlying == "long" || underlying == "isize") decl.underlying = TypeKind::Long;
+      else if (underlying == "ushort") decl.underlying = TypeKind::UShort;
+      else if (underlying == "uint") decl.underlying = TypeKind::UInt;
+      else if (underlying == "ulong" || underlying == "usize") decl.underlying = TypeKind::ULong;
+      else fail("枚举底层类型只能是 int、long、ushort、uint 或 ulong");
     }
     expect(Tok::LBrace, "enum 缺少 {");
     while (!check(Tok::RBrace) && !check(Tok::End)) {
@@ -369,6 +404,9 @@ namespace parse {
         if (probe->kind == Expr::Kind::Unary && probe->op == Tok::Minus && probe->kids.size() == 1) probe = &probe->kids[0];
         if (decl.underlying == TypeKind::Int && probe->kind == Expr::Kind::LitInt && probe->type == TypeKind::Long) {
           fail("int 枚举不能写 long 常量");
+        }
+        if (decl.underlying == TypeKind::Int && probe->kind == Expr::Kind::LitInt && isUnsigned(probe->type)) {
+          fail("int 枚举不能写无符号常量");
         }
       }
       decl.values.push_back(item);
@@ -538,6 +576,7 @@ namespace parse {
       field.type = parsed.kind;
       field.pointee = parsed.pointee;
       field.volatilePointee = parsed.volatilePointee;
+      field.constPointee = parsed.constPointee;
       field.alt = parsed.alt;
       field.typeName = parsed.typeName;
       field.altName = parsed.altName;
@@ -579,6 +618,7 @@ namespace parse {
         param.type = parsed.kind;
         param.pointee = parsed.pointee;
         param.volatilePointee = parsed.volatilePointee;
+        param.constPointee = parsed.constPointee;
         param.alt = parsed.alt;
         param.typeName = parsed.typeName;
         param.altName = parsed.altName;
@@ -594,6 +634,7 @@ namespace parse {
     function.ret = ret.kind;
     function.retPointee = ret.pointee;
     function.retVolatilePointee = ret.volatilePointee;
+    function.retConstPointee = ret.constPointee;
     function.retAlt = ret.alt;
     function.retName = ret.typeName;
     function.retAltName = ret.altName;

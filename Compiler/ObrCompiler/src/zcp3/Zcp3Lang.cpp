@@ -57,13 +57,15 @@ int Generator::findMethodIndex(const std::string& className, const Function& met
       if (fn.owner != decl->name) continue;
       if (shortFunctionName(fn.name) != wanted) continue;
       if (fn.params.size() != method.params.size() + 1) continue;
-      if (fn.ret != method.ret || fn.retName != method.retName || fn.retPointee != method.retPointee) continue;
+      if (fn.ret != method.ret || fn.retName != method.retName || fn.retPointee != method.retPointee
+        || fn.retConstPointee != method.retConstPointee || fn.retVolatilePointee != method.retVolatilePointee) continue;
       bool same = true;
       for (std::size_t param = 0; param < method.params.size(); param += 1) {
         const Param& left = fn.params[param + 1];
         const Param& right = method.params[param];
         if (left.type != right.type || left.typeName != right.typeName ||
-            left.pointee != right.pointee || left.mode != right.mode) {
+            left.pointee != right.pointee || left.mode != right.mode ||
+            left.constPointee != right.constPointee || left.volatilePointee != right.volatilePointee) {
           same = false;
           break;
         }

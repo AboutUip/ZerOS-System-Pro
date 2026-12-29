@@ -48,13 +48,15 @@ int Generator::findMethodIndex(const std::string& className, const Function& met
         if (function.owner != decl->name) continue;
         if (shortFunctionName(function.name) != wanted) continue;
         if (function.params.size() != method.params.size() + 1) continue;
-        if (function.ret != method.ret || function.retName != method.retName || function.retPointee != method.retPointee) continue;
+        if (function.ret != method.ret || function.retName != method.retName || function.retPointee != method.retPointee
+          || function.retConstPointee != method.retConstPointee || function.retVolatilePointee != method.retVolatilePointee) continue;
         bool same = true;
         for (std::size_t param = 0; param < method.params.size(); param += 1) {
           const Param& left = function.params[param + 1];
           const Param& right = method.params[param];
           /* M-C：out/ref 修饰词参与接口/覆盖派发的签名比对（与 Checker::sameMethodSignature 同口径）。 */
-          if (left.type != right.type || left.typeName != right.typeName || left.pointee != right.pointee || left.mode != right.mode) {
+          if (left.type != right.type || left.typeName != right.typeName || left.pointee != right.pointee || left.mode != right.mode
+            || left.constPointee != right.constPointee || left.volatilePointee != right.volatilePointee) {
             same = false;
             break;
           }
