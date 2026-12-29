@@ -224,6 +224,54 @@ std::string fixedArrayText(const std::string& elem, long long count) {
   return "array[" + elem + "," + std::to_string(count) + "]";
 }
 
+bool splitSyntheticTypeText(const std::string& text, std::string& base, std::vector<std::string>& args) {
+  args.clear();
+  const std::size_t open = text.find('<');
+  if (open == std::string::npos || open == 0 || text.back() != '>') return false;
+  base = text.substr(0, open);
+  if (base != "tuple" && base != "Option" && base != "Result") return false;
+  const std::string inner = text.substr(open + 1, text.size() - open - 2);
+  if (inner.empty()) return false;
+  int angle = 0;
+  int square = 0;
+  int round = 0;
+  std::string current;
+  for (const char unit : inner) {
+    if (unit == '<') angle += 1;
+    else if (unit == '>') { angle -= 1; if (angle < 0) return false; }
+    else if (unit == '[') square += 1;
+    else if (unit == ']') { square -= 1; if (square < 0) return false; }
+    else if (unit == '(') round += 1;
+    else if (unit == ')') { round -= 1; if (round < 0) return false; }
+    if (unit == ',' && angle == 0 && square == 0 && round == 0) {
+      if (current.empty()) return false;
+      args.push_back(current);
+      current.clear();
+      continue;
+    }
+    current.push_back(unit);
+  }
+  if (angle != 0 || square != 0 || round != 0 || current.empty()) return false;
+  args.push_back(current);
+  return true;
+}
+
+bool isSyntheticTypeDesc(const std::string& text) {
+  std::string base;
+  std::vector<std::string> args;
+  return splitSyntheticTypeText(text, base, args);
+}
+
+std::string syntheticTypeText(const std::string& base, const std::vector<std::string>& args) {
+  std::string text = base + "<";
+  for (std::size_t index = 0; index < args.size(); index += 1) {
+    if (index > 0) text += ",";
+    text += args[index];
+  }
+  text += ">";
+  return text;
+}
+
 bool fnTypeText(const std::string& text) {
   return text.rfind("fn(", 0) == 0 || text.rfind("@Fails fn(", 0) == 0;
 }

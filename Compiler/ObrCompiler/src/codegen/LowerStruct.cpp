@@ -144,7 +144,61 @@ void Generator::emitStructBoxValue(const Expr& arg) {
    其余（变量/字段/下标/集合 pop、get/装箱引用）取值地址再拷。
    M-G：packed 结构体 / union 按字节精确拷贝（bits/8 个八位组），不盖块尾填充。 */
 
+void Generator::emitAggregateInitTo(const Expr& expr, int dstAddrSlot) {
+  if (structs_ == nullptr) fail("合成值类型表还没有准备");
+  const StructDecl* decl = nullptr;
+  for (const StructDecl& item : *structs_) {
+    if (item.name == expr.typeName) decl = &item;
+  }
+  if (decl == nullptr) fail("没有结构体 " + expr.typeName);
+  const int words = valueWordsOf(expr);
+  if (words < 1) fail("合成值类型没有大小 " + expr.typeName);
+  for (int word = 0; word < words; word += 1) {
+    loadSlot(dstAddrSlot, TypeKind::Long);
+    if (word != 0) emitLea(5, 0, static_cast<long long>(word) * 64);
+    else copy(5, 0);
+    emit("place r0, 0");
+    emit("sti.64 r0, r5");
+  }
+  for (std::size_t index = 0; index < expr.kids.size(); index += 1) {
+    if (index >= expr.labels.size()) fail("合成值类型字段标签不完整 " + expr.typeName);
+    const Field* field = nullptr;
+    for (const Field& item : decl->fields) {
+      if (item.name == expr.labels[index]) field = &item;
+    }
+    if (field == nullptr) fail("没有字段 " + expr.labels[index]);
+    const Expr& kid = expr.kids[index];
+    if (field->type == TypeKind::Struct || field->type == TypeKind::Union
+      || field->type == TypeKind::Span) {
+      const int dest = words_ + temp_;
+      hold();
+      loadSlot(dstAddrSlot, TypeKind::Long);
+      if (field->offset != 0) emitLea(0, 0, field->offset);
+      storeSlot(dest, TypeKind::Long);
+      emitStructValueTo(kid, dest);
+      release();
+    } else {
+      gen(kid);
+      if ((field->type == TypeKind::Float || field->type == TypeKind::Double)
+        && kid.type != TypeKind::Float && kid.type != TypeKind::Double) {
+        emit("itof r0, r0");
+      }
+      copy(1, 0);
+      loadSlot(dstAddrSlot, TypeKind::Long);
+      if (field->offset != 0) emitLea(5, 0, field->offset);
+      else copy(5, 0);
+      emit("sti.64 r1, r5");
+    }
+  }
+  frameHeld_ = false;
+}
+
 void Generator::emitStructValueTo(const Expr& expr, int dstAddrSlot) {
+  /* 批次 3A：元组/Option/Result 的运行时构造表达式。 */
+  if (expr.kind == Expr::Kind::AggregateInit) {
+    emitAggregateInitTo(expr, dstAddrSlot);
+    return;
+  }
   /* M-B：span 构造/子切片是两字值生产点，直写目的块（同结构体调用直写省一次拷贝）。 */
   if (expr.kind == Expr::Kind::Call && (expr.integer == -10 || expr.integer == -11)) {
     if (expr.integer == -10) emitSpanCtorTo(expr, dstAddrSlot);

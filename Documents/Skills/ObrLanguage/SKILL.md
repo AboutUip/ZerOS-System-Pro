@@ -219,6 +219,39 @@ array[array[int, 4], 3] m;
 - `&a[0]` 取首元素地址，可与指针和 `span[T](&a[0], N)` 互操作；嵌套数组用 `&a[i][0]`。`sizeof`/`alignof`/`offsetof` 折叠为常量。
 - 支持别名、泛型、namespace/using、`const T*`、对象/归档/链接、驱动和调试侧车；legacy 对声明、字段、参数/返回和布局内建带 `文件:行:` 明确拒绝。
 
+## 元组 tuple[T1, T2, ...]（批次 3A）
+
+```text
+using T = tuple[int, long];
+T t = (1, 2L);
+tuple[long, long] p = makePair();
+int x = t[0];
+t[1] += 3L;
+```
+
+- `tuple[T1, T2, ...]` 是内联元组值类型，至少两个元素，元素类型可以异构，允许标量、无符号、float32、long double、指针、struct、`@Packed struct`、union、枚举、string/集合引用、span、定长数组、fn、closure、嵌套 tuple/Option/Result。类型位只认「tuple[」形态，`tuple` 不是新保留字（变量/函数名不受牵连）。
+- 构造表达式 `(e1, e2, ...)` 至少两项，从左到右各求值一次；单元素 `(e)` 仍是括号表达式，没有逗号运算符；不支持解构。元组可用于变量、参数、返回值、普通结构体字段、数组/list/map 值、泛型、别名、namespace/using、fn/closure/接口聚合签名；类字段、union 成员、`@Packed` 结构体字段、`static`、`const` 与普通聚合一样明确拒绝或按既有规则处理。
+- 布局按普通聚合值规则：每个元素按 64 位字槽连续存放，long double/span/closure 占两槽，struct/定长数组按自身存储宽度；无堆分配、无 GC、无对象头。`sizeof(tuple[...])` 是字槽跨度（位），`alignof` 是元素最大自然宽度（位）。赋值/传参/返回/字段/集合元素都按值复制，互不影响。
+- `t[i]` 只接受编译期常量下标（支持字面量/常量表达式），越界或负下标编译期定位报错；变量下标明确拒绝并提示只支持常量索引。支持读/写/复合赋值/`++`/`--`/`out`/`ref` 实参，嵌套写 `t[0][1]`；`&t[0]` 可取元素地址（结构体聚合可取址规则），`&t` 与普通结构体一致。`length(t)` 在 Sema 折成 `int` 常量并可用于常量初值（操作数不求值）。元组不能直接 `==`/`!=` 比较，三元表达式不能选元组值（同结构体规则）。
+- 默认 ZCP3/ZBIN 支持含 float32/long double/定长数组/span/fn/closure 的元组及接口/fn/closure 聚合签名；`--legacy` 支持普通聚合元组，但对 float32/long double payload 带定位拒绝，对接口聚合返回、聚合 fn 签名和 closure 保持既有拒绝规则。回归见 `Toolchain/obr-tuples.test.mjs` 和矩阵 `tuple_values` / `tuple_float_long_double`。
+
+## Option[T] / Result[T, E] 标准值类型（批次 3A）
+
+```text
+using Maybe = Option[long];
+Maybe a = some(42L);
+Maybe b = Option[long]::None;
+long x = a.unwrapOr(7L);
+long v = a.unwrap();
+Result[long, string] r = Result[long, string]::Ok(5L);
+```
+
+- `Option[T]` 与 `Result[T, E]` 是编译器内建泛型值类型，类型位按「Option[」「Result[」上下文识别，不新增关键字。`T`/`E` 支持当前值类型（标量、无符号、float32、long double、指针、struct、tuple、union、string/集合引用、span、定长数组、fn、closure 及嵌套 Option/Result）；legacy 按既有聚合能力支持普通子集并对 float32/long double 等明确拒绝。
+- 构造入口：`some(v)` 按 `v` 推断 `Option[T]`，`none[T]()`、`ok[T, E](v)`、`err[T, E](e)` 需对应类型实参；显式写法是 `Option[T]::Some(v)`、`Option[T]::None`、`Result[T, E]::Ok(v)`、`Result[T, E]::Err(e)`；类型别名也支持 `Maybe::Some`/`Maybe::None`。`some`/`none`/`ok`/`err` 只在没有同名用户函数时作为内建构造入口。payload 类型必须匹配，不要求手写内部布局。
+- 布局是内联值：`Option` 为 tag 字 + payload 存储，`Result` 为 tag 字 + 成功/错误 payload 存储；tag 0 表示 None（含未初始化默认零值，Result 未初始化 tag 0 既非 Ok 也非 Err），1 表示 Some/Ok，2 表示 Err；无堆分配、无 GC、无对象头，多字 payload 按值完整复制。`sizeof`/`alignof` 按对应合成聚合计算。可放变量/参数/返回值/普通结构体字段/数组/list/map 值/嵌套值；类字段、union/@Packed、`static`、`const` 按聚合规则拒绝，set/map 键沿用结构体键拒绝口径；不能直接 `==`/`!=` 比较或使用三元表达式，内部字段名不可访问。
+- 方法：`isSome()`/`isNone()` 返回 `boolean`，`isOk()`/`isErr()` 返回 `boolean`；带默认值安全取值 `unwrapOr(default)`、`unwrapErrOr(default)`；不安全取值 `unwrap()`、`unwrapErr()`。无值/错误取值走既有失败值通道：Option None 的 `unwrap` 失败码是 `5`，Result Err 的 `unwrap` 失败码是 `6`，Result Ok 的 `unwrapErr` 失败码是 `7`，都可由 `try`/`catch (fail e)` 的 `e.code` 接住或由 `@Fails` 传播，未接住按既有失败链终止且 `rax = -code`；失败取值需要 `#VERSION 2`，其余判定和 `unwrapOr`/`unwrapErrOr` 不依赖失败值。
+- 求值顺序与值语义：接收者和实参各求值一次，`unwrap` 等按值复制 payload；默认值参数在调用时求值。别名、泛型函数/类方法、namespace/using、结构体字段、集合值、fn/closure/接口按各后端既有聚合规则工作；ZCP3 接口/fn/closure 聚合返回/参数可用，legacy 仍带定位拒绝接口聚合返回、聚合 fn 签名与 closure。回归见 `Toolchain/obr-option-result.test.mjs` 和矩阵 `option_result_values`。
+
 ## 出参 out / ref
 
 ```text

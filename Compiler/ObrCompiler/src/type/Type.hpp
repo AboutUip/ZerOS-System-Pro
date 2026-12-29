@@ -29,6 +29,11 @@ bool collection(TypeKind type);
 bool positiveIntText(const std::string& text, long long& value);
 bool splitFixedArrayText(const std::string& text, std::string& elem, long long& count);
 std::string fixedArrayText(const std::string& elem, long long count);
+/* 批次 3A：元组 tuple[T1,T2,...] 与 Option[T]/Result[T,E] 的规范描述文本
+   使用 `tuple<A,B>` / `Option<A>` / `Result<A,B>`（与泛型实例文本同形）。 */
+bool splitSyntheticTypeText(const std::string& text, std::string& base, std::vector<std::string>& args);
+bool isSyntheticTypeDesc(const std::string& text);
+std::string syntheticTypeText(const std::string& base, const std::vector<std::string>& args);
 /** 把类型写成 `list[long]`、`map[string,long]` 这种表面。标量只用 kind。
     M-C：pointee 进指针文本（修 `long*` / `string*` 同符号碰撞），out/ref 修饰词进签名文本。
     M-D：volatilePointee 让 `volatile long*` 与 `long*` 在签名/mangling 里分开。

@@ -448,11 +448,11 @@ namespace sema {
           repair(method.ret, method.retPointee, method.retPtrDepth, method.retAlt, method.retName, method.retAltName);
         }
         if (!zcp3_) {
-          if (method.ret == TypeKind::Struct) fail("接口方法不能返回结构体 " + decl.name + "::" + name);
-          if (method.ret == TypeKind::Union) fail("接口方法不能返回 union " + decl.name + "::" + name);
+          if (method.ret == TypeKind::Struct) fail(where + "接口方法不能返回结构体 " + decl.name + "::" + name);
+          if (method.ret == TypeKind::Union) fail(where + "接口方法不能返回 union " + decl.name + "::" + name);
           /* M-B：接口派发按字传参，span 两字值暂不进接口方法（同结构体；M-C 后随 out 再评估）。 */
-          if (method.ret == TypeKind::Span) fail("接口方法不能返回 span " + decl.name + "::" + name);
-          if (method.ret == TypeKind::FixedArray) fail("接口方法不能返回定长数组 " + decl.name + "::" + name);
+          if (method.ret == TypeKind::Span) fail(where + "接口方法不能返回 span " + decl.name + "::" + name);
+          if (method.ret == TypeKind::FixedArray) fail(where + "接口方法不能返回定长数组 " + decl.name + "::" + name);
         }
         std::string key = name + "(";
         for (Param& param : method.params) {
@@ -472,7 +472,7 @@ namespace sema {
             || (!zcp3_ && param.mode == ParamMode::None
               && (param.type == TypeKind::Struct || param.type == TypeKind::Union
                 || param.type == TypeKind::Span || param.type == TypeKind::FixedArray))) {
-            fail("接口方法参数类型不对 " + decl.name + "::" + name);
+            fail(where + "接口方法参数类型不对 " + decl.name + "::" + name);
           }
           if (key.back() != '(') key += ",";
           /* M-C：out/ref 修饰词与 pointee 都进接口方法签名键。 */

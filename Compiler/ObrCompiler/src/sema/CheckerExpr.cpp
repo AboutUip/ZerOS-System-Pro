@@ -109,6 +109,10 @@ namespace sema {
       /* M-B：span 的 sub 子切片（-11）越界走 Plan 2 失败值；下标（Binary [）同。
          M-F：间接调用（-30）在调用点判空，空指针产生失败值（code 4）——总是可失败。 */
       if (expr.integer == -30) return true;
+      if (expr.integer <= -1000) {
+        const auto found = pendingValueHelperFails_.find(static_cast<int>(expr.integer));
+        return found != pendingValueHelperFails_.end() && found->second;
+      }
       if (expr.integer < 0) return expr.integer == -21 || expr.integer == -26 || expr.integer == -11 || expr.integer == -12;
       return (*functions_)[static_cast<std::size_t>(expr.integer)].fails;
     }
@@ -136,6 +140,10 @@ namespace sema {
     /* M-A：布局内建在普通表达式里同样折成 LitInt（与常量上下文同一结果、零运行时）。 */
     if (layoutBuiltinCall(expr)) {
       expr = foldLayoutBuiltin(expr);
+      return;
+    }
+    if (expr.kind == Expr::Kind::AggregateInit) {
+      checkExprAggregateInit(expr);
       return;
     }
     if (expr.kind == Expr::Kind::StructLiteral) fail("结构体/类字面量只能用于 const");
@@ -528,6 +536,15 @@ void Checker::checkExprCall(Expr& expr) {
         checkExprInterfaceCall(expr);
         return;
       }
+      if (expr.integer == -4 && !expr.kids.empty() && expr.kids[0].type == TypeKind::Struct) {
+        std::string valueBase;
+        std::vector<std::string> valueArgs;
+        if (syntheticValueDesc(expr.kids[0].typeName, valueBase, valueArgs)
+          && (valueBase == "Option" || valueBase == "Result")) {
+          checkExprValueMethod(expr);
+          return;
+        }
+      }
       if (expr.integer == -4) {
         if (expr.kids.empty() || expr.kids[0].typeName.empty()) fail("成员调用的对象没有类");
         expr.text = expr.kids[0].typeName + "::" + expr.text;
@@ -579,7 +596,19 @@ void Checker::checkExprCall(Expr& expr) {
       }
       if (chosen < 0 && expr.text == "length" && expr.kids.size() == 1
         && (expr.kids[0].type == TypeKind::String || collection(expr.kids[0].type)
-          || expr.kids[0].type == TypeKind::FixedArray)) {
+          || expr.kids[0].type == TypeKind::FixedArray
+          || (expr.kids[0].type == TypeKind::Struct && isSyntheticTypeDesc(expr.kids[0].typeName)))) {
+        if (expr.kids[0].type == TypeKind::Struct) {
+          std::string valueBase;
+          std::vector<std::string> valueArgs;
+          if (!syntheticValueDesc(expr.kids[0].typeName, valueBase, valueArgs) || valueBase != "tuple") {
+            fail("length 只接受元组，Option/Result 请用 isSome/isOk 等方法");
+          }
+          const bool propagates = expr.propagates;
+          expr = makeIntConstant(static_cast<long long>(valueArgs.size()), TypeKind::Int);
+          expr.propagates = propagates;
+          return;
+        }
         expr.integer = -2;
         expr.type = TypeKind::Int;
         return;
@@ -591,6 +620,7 @@ void Checker::checkExprCall(Expr& expr) {
         expr.text = plainName;
         while (expr.kids.size() > plainArgs) expr.kids.erase(expr.kids.begin());
         if (tryFnValueCall(expr, memberName)) return;
+        if (expr.integer == 0 && tryBuiltinValueConstructor(expr)) return;
         /* M-C：先给 out/ref 实参形状的专门诊断（bad-out-literal 口径）。
            M-D：再给 volatile 指针隐式互转的专门诊断。
            M-F：再给 fn 失败性收窄的专门诊断。
@@ -824,6 +854,17 @@ void Checker::checkExprMember(Expr& expr) {
       /* 方向 A：定长数组只有下标和 length(a)，没有字段/成员。 */
       if (expr.kids[0].type == TypeKind::FixedArray) {
         fail("定长数组没有成员 " + expr.text + "（用 a[i] 和 length(a)）");
+      }
+      if (expr.kids[0].type == TypeKind::Struct && isSyntheticTypeDesc(expr.kids[0].typeName)) {
+        std::string valueBase;
+        std::vector<std::string> valueArgs;
+        syntheticValueDesc(expr.kids[0].typeName, valueBase, valueArgs);
+        if (valueBase == "tuple") {
+          fail("元组不能直接访问成员 " + expr.text + "（请用 t[下标]）");
+        }
+        if (expr.text.empty() || expr.text[0] != '$') {
+          fail(valueBase + " 内部字段不可访问 " + expr.text + "（请用 isSome/isNone/isOk/isErr/unwrapOr/unwrap 等方法）");
+        }
       }
       /* M-B：span 的 .data/.count 读两字（元素位地址 / 元素个数），只读不写。 */
       if (expr.kids[0].type == TypeKind::Span) {
@@ -1147,13 +1188,21 @@ void Checker::checkExprAssign(Expr& expr) {
             || (rhs.kind == Expr::Kind::Unary && rhs.op == Tok::Star);
           if (!rhsOk) fail("span 整值赋值的右边必须是变量、字段、下标或调用结果");
         } else if (dest == TypeKind::Struct || expr.kids[1].type == TypeKind::Struct) {
-          if (dest != TypeKind::Struct || expr.kids[1].type != TypeKind::Struct || expr.kids[0].typeName != expr.kids[1].typeName) fail("结构体赋值必须是同一类型");
-          /* 值拷贝：右边必须是能给出地址的结构体值（变量、字段、下标、调用结果）。 */
+          if (dest != TypeKind::Struct || expr.kids[1].type != TypeKind::Struct || expr.kids[0].typeName != expr.kids[1].typeName) {
+            if (dest == TypeKind::Struct && isSyntheticTypeDesc(expr.kids[0].typeName)) {
+              fail("值类型赋值类型不一致：需要 " + expr.kids[0].typeName + "，得到 " +
+                   typeText(expr.kids[1].type, expr.kids[1].typeName, expr.kids[1].alt, expr.kids[1].altName,
+                            expr.kids[1].pointee, expr.kids[1].volatilePointee, ParamMode::None,
+                            expr.kids[1].constPointee, expr.kids[1].ptrDepth));
+            }
+            fail("结构体赋值必须是同一类型");
+          }
+          /* 值拷贝：右边必须是能给出地址的结构体值（变量、字段、下标、调用结果或聚合构造）。 */
           const Expr& rhs = expr.kids[1];
           const bool rhsOk = rhs.kind == Expr::Kind::Name || rhs.kind == Expr::Kind::Member
             || (rhs.kind == Expr::Kind::Binary && rhs.op == Tok::LBracket)
             || rhs.kind == Expr::Kind::Call || rhs.kind == Expr::Kind::VirtualCall
-            || rhs.kind == Expr::Kind::Dispatch
+            || rhs.kind == Expr::Kind::Dispatch || rhs.kind == Expr::Kind::AggregateInit
             || (rhs.kind == Expr::Kind::Unary && rhs.op == Tok::Star);
           if (!rhsOk) fail("结构体整值赋值的右边必须是变量、字段、下标或调用结果");
         } else if (dest == TypeKind::Union || expr.kids[1].type == TypeKind::Union) {
@@ -1253,6 +1302,10 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
     const TypeKind left = expr.kids[0].type;
     const TypeKind right = expr.kids[1].type;
     if (expr.op == Tok::LBracket) {
+      if (left == TypeKind::Struct && isSyntheticTypeDesc(expr.kids[0].typeName)) {
+        if (tryTupleSubscript(expr)) return;
+        fail("下标只能用于字符串、array、list、map、指针和元组");
+      }
       if (left == TypeKind::Ptr || left == TypeKind::Interface || left == TypeKind::Fn) {
         if (left != TypeKind::Ptr || !pointerArithEligible(expr.kids[0])) {
           fail("这种指针/引用不支持下标：只有一层 T*（指向标量、结构体、union 或指针）支持指针下标");
@@ -1310,6 +1363,15 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
     if (expr.op == Tok::Eq || expr.op == Tok::Ne) {
       const bool leftNull = expr.kids[0].kind == Expr::Kind::LitNull;
       const bool rightNull = expr.kids[1].kind == Expr::Kind::LitNull;
+      if ((expr.kids[0].type == TypeKind::Struct && isSyntheticTypeDesc(expr.kids[0].typeName))
+        || (expr.kids[1].type == TypeKind::Struct && isSyntheticTypeDesc(expr.kids[1].typeName))) {
+        const std::string& synthetic = expr.kids[0].type == TypeKind::Struct ? expr.kids[0].typeName : expr.kids[1].typeName;
+        std::string valueBase;
+        std::vector<std::string> valueArgs;
+        syntheticValueDesc(synthetic, valueBase, valueArgs);
+        if (valueBase == "tuple") fail("元组不能直接比较（== / != 不支持，请逐元素比较）");
+        fail(valueBase + " 不能直接比较（先用 isSome/isNone/isOk/isErr 判定）");
+      }
       if (expr.kids[0].type == TypeKind::Struct || expr.kids[1].type == TypeKind::Struct) fail("结构体不能比较（按字段比较）");
       /* M-G：union 同结构体，不能整值比较（按成员的当前重解释视图比较）。 */
       if (expr.kids[0].type == TypeKind::Union || expr.kids[1].type == TypeKind::Union) fail("union 不能比较（按成员比较）");

@@ -769,6 +769,23 @@ namespace sema {
     Expr expr = source;
     /* M-A：布局内建在常量上下文与普通表达式折出同一结果。 */
     if (layoutBuiltinCall(expr)) return foldLayoutBuiltin(expr);
+    if (expr.kind == Expr::Kind::Call && expr.text == "length" && expr.kids.size() == 1) {
+      const Expr& operand = expr.kids[0];
+      long long count = -1;
+      if (operand.kind == Expr::Kind::Name) {
+        Slot* slot = find(operand.text);
+        if (slot != nullptr && slot->type == TypeKind::Struct && isSyntheticTypeDesc(slot->typeName)) {
+          std::string base;
+          std::vector<std::string> args;
+          if (splitSyntheticTypeText(slot->typeName, base, args) && base == "tuple") {
+            count = static_cast<long long>(args.size());
+          }
+        }
+      } else if (operand.kind == Expr::Kind::AggregateInit && operand.text.empty() && operand.kids.size() >= 2) {
+        count = static_cast<long long>(operand.kids.size());
+      }
+      if (count >= 0) return makeIntConstant(count, TypeKind::Int);
+    }
     if (expr.kind == Expr::Kind::LitFloat
       && (expr.type == TypeKind::Float32 || expr.type == TypeKind::LongDouble) && !zcp3_) {
       fail(std::string(nameOf(expr.type)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
@@ -822,6 +839,9 @@ namespace sema {
       }
       if (takeEnum(expr)) return expr;
       fail("常量只能使用字面量、枚举或已定义常量 " + expr.text);
+    }
+    if (expr.kind == Expr::Kind::AggregateInit) {
+      fail("元组/Option/Result 构造不能用于 const 常量");
     }
     if (expr.kind == Expr::Kind::StructLiteral) {
       const StructDecl* structDecl = findStruct(expr.text);

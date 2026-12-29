@@ -119,6 +119,23 @@ bool Generator::tryScaled(const Expr& address, const Expr* value, TypeKind type)
 }
 
 void Generator::emitAddress(const Expr& expr) {
+  if (expr.kind == Expr::Kind::AggregateInit) {
+    const int count = valueWordsOf(expr);
+    if (count < 1) fail("合成值类型没有大小 " + expr.typeName);
+    const int block = words_ + temp_;
+    for (int index = 0; index < count; index += 1) hold();
+    const int dest = words_ + temp_;
+    hold();
+    address(block);
+    copy(0, 5);
+    storeSlot(dest, TypeKind::Long);
+    emitAggregateInitTo(expr, dest);
+    loadSlot(dest, TypeKind::Long);
+    release();
+    for (int index = 0; index < count; index += 1) release();
+    frameHeld_ = false;
+    return;
+  }
   if (expr.kind == Expr::Kind::StructConst) {
     if (expr.integer < 0 || expr.integer >= static_cast<long long>(structAddresses_.size())) fail("结构体常量编号越界");
     emitAddressValue(0, structAddresses_[static_cast<std::size_t>(expr.integer)]);

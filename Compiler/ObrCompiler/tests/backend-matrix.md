@@ -5,7 +5,7 @@
 - ZCP3 列使用默认 ZCP3/ZBIN 后端的 `-zbin` 编译，产物为 `ZBIN`；执行走 `ZbinRuntime`/`Zcp3Core`。
 - legacy 列使用 `--legacy` 编译；本矩阵的 `both` 正例产物都是原生 `ZNB1`，执行走 `NativeRun`。失败/差异负例检查退出码、stderr 明确定位诊断和“无输出文件”。
 - 工作目录是仓库内 `dev/tmp/obr-backend-matrix-*` 唯一临时目录，测试 `finally` 清理；不依赖网络、浏览器或全量 build-guest。
-- 三类分布：**both 26 + zcp3-only 16 + legacy-intentional 7 = 49 条**。实际运行结果：49/49 通过。
+- 三类分布：**both 28 + zcp3-only 17 + legacy-intentional 7 = 52 条**。实际运行结果：52/52 通过。
 
 ## 矩阵
 
@@ -60,6 +60,9 @@
 | 47 | zcp3-only | `span_value_elements` | 值元素切片 `span[Struct]`/`span[@Packed]`/`span[union]`/`span[long double]`/`span[float32]` 字段修改回写、整值赋值与越界/长度布局 | 编译 `ZBIN`，执行 `r0=0` | 退出 1，带 `文件:行: main:` 明确拒绝 `span 的 struct/union 元素只在 ZCP3/ZBIN 后端支持（--legacy 不支持）`，无输出 |
 | 48 | both | `multilevel_pointer` | 多级指针 `int**`/`long***` 声明、多层解引用读写/复合赋值/`++`/`--`、`&p`、`out`/`ref`、`const T**`/`volatile T**` 分层与中间槽写、重载区分、字段与结构体指针 | 编译 `ZBIN`，执行 `r0=0` | 编译 `ZNB1`，执行 `r0=0` |
 | 49 | zcp3-only | `multilevel_pointer_arithmetic` | `T**` 外层指针算术/下标：`pp[0][0]`、`pp + 1`（步长 8）、`pp + 1 - pp`、`++`/`--` | 编译运行 `r0=0`（外层元素是 `T*`，步长 8） | 退出 1，带 `文件:行: main:` 明确拒绝 `指针算术/下标只在 ZCP3/ZBIN 后端支持`，无输出 |
+| 50 | both | `tuple_values` | 元组 `tuple[T1,T2]`：布局 `sizeof/alignof`、字面量、下标读写、值拷贝、`ref` 元素、`length`、结构体字段与堆数组元素 | 编译 `ZBIN`，执行 `r0=0` | 编译 `ZNB1`，执行 `r0=0` |
+| 51 | both | `option_result_values` | `Option[T]`/`Result[T,E]`：`Type::Variant` 构造、`isSome/isNone/isOk/isErr`、`unwrapOr`、`unwrap/unwrapErr` 失败值 code 5/6/7、结构体/元组 payload、数组值 | 编译 `ZBIN`，执行 `r0=0` | 编译 `ZNB1`，执行 `r0=0` |
+| 52 | zcp3-only | `tuple_float_long_double` | 元组内 `long double`/`float32` payload 布局与值 | 编译 `ZBIN`，执行 `r0=0` | 退出 1，带定位诊断 `float32 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）`，无输出 |
 
 补充：第 21 行覆盖 `.obr namespace` / `using`/`using namespace` 在两种后端的正向执行；更细的 `.mr` 匹配、版本化导入、public/private、歧义诊断、闭包/泛型/对象归档路径见 `Toolchain/obr-namespace-using.test.mjs`。第 40/41/42 行另行覆盖无符号整数族、`using Alias = Type;` 与 `const T*` 的两后端正向执行；更细的字面量边界、回绕、`sizeof`/`alignof`/`offsetof`/packed/span/指针步长、泛型/头文件版本化导入/对象归档链接、别名成环/冲突和只读指针负例见 `Toolchain/obr-type-integers.test.mjs` 与 `Toolchain/obr-type-alias-constptr.test.mjs`。旧后端不能正确计算 64 位无符号 `/`、`%`、`>>`、`>>>`（旧 `udiv` 只接受 `< 2^63`，右移为算术右移），Sema 用 `文件:行:` 明确拒绝；旧后端也不支持 `const T*` 的指针算术（沿用现有 legacy 指针算术拒绝），均不静默错算。第 24/25 行用 struct 作代表；`zcp3-obr2.test.mjs` 已覆盖 struct/@Packed/union/span 四类聚合函数指针，以及 legacy 对四类聚合函数指针/接口聚合返回的拒绝。`both` 中简单程序在 legacy 侧都走原生 `ZNB1`，未用 `ZPB1` 解释器。
 
@@ -73,4 +76,6 @@
 
 补充（批次 2B）：第 48/49 行覆盖多级指针 `T**`/`T***` 的两后端正向执行与 ZCP3 外层指针算术/下标、legacy 定位拒绝；更细的任意层声明、`&` 字段/下标、多层 `const`/`volatile` 正负例、非法目标诊断（void/string/class/interface/collection/span/fixed/fn/closure）、结构体/`@Packed`/union/类字段、集合/`array[T, N]`/`span[T**]` 元素、别名/namespace/泛型/fn/closure/接口、out/ref、对象/归档/链接/共享库/驱动、调试侧车与确定性见 `Toolchain/obr-multilevel-pointer.test.mjs`。多层 `const` 规则：`const T**` 的中间指针槽 `*pp` 可重新赋值但类型为 `const T*`，`**pp` 写入被拒；`T** -> const T**` 隐式拒绝（显式强转才放行）；`volatile T**` 沿解引用链逐层按 volatile 访问，volatile 与普通指针隐式互转仍拒绝。
 
-本轮矩阵探测的 49 条在根 `obrc.exe` 上全部通过；**未发现本矩阵覆盖的文档已声明特性存在“文档说支持但当前 ZCP3 编译器失败”的疑似缺口**。若后续并行改动重建了 `obrc.exe`，请以新二进制重跑本矩阵。
+补充（批次 3A）：第 50/51/52 行覆盖元组值类型 `tuple[T1,T2,...]` 与标准值类型 `Option[T]`/`Result[T,E]` 的两后端正向执行及 ZCP3 `float32`/`long double` 元组 payload、legacy 定位拒绝；更细的异构/嵌套布局、跨参数返回/结构体字段/集合/泛型/别名/namespace/fn/closure/接口、取址与 out/ref、Option/Result 多字 payload/嵌套/`try`/`@Fails`/未接住失败码、对象归档链接与负例诊断见 `Toolchain/obr-tuples.test.mjs` 与 `Toolchain/obr-option-result.test.mjs`。两者均以普通内联 struct 聚合值语义承载（无堆分配/无 GC/无对象头）；legacy 支持普通聚合元组与 Option/Result，但对 float32/long double payload、接口聚合返回、聚合 fn 签名和 closure 按既有规则明确拒绝。
+
+本轮矩阵探测的 52 条在根 `obrc.exe` 上全部通过；**未发现本矩阵覆盖的文档已声明特性存在“文档说支持但当前 ZCP3 编译器失败”的疑似缺口**。若后续并行改动重建了 `obrc.exe`，请以新二进制重跑本矩阵。

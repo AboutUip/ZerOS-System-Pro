@@ -119,6 +119,12 @@ class Parser {
   /* M-B：span[元素]（两字切片值类型）。 */
   ParsedType parseSpan();
 
+  /* 批次 3A：tuple[T1,T2,...] / Option[T] / Result[T,E] 内置值类型。
+     规范描述文本写成 tuple<...>/Option<...>/Result<...>；只在类型位「名字[」识别。 */
+  bool syntheticTypeWord(const std::string& name) const;
+  ParsedType parseSynthetic(const std::string& base);
+  bool variantCtorAhead() const;
+
   /* M-F：`fn(参数): 返回` 函数指针类型（可失败形 `@Fails fn(...)`）。
      进来时当前记号是 fn，或 @Fails 的 @；值 = 裸 64 位代码地址，不带闭包上下文。 */
   ParsedType parseFn();

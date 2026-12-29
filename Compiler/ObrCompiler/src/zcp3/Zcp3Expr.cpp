@@ -451,12 +451,19 @@ void Generator::compileExpr(const Expr& expr) {
     case Expr::Kind::Lambda:
       compileLambda(expr);
       return;
+    case Expr::Kind::AggregateInit:
+      compileAggregateInit(expr);
+      return;
     default:
       failAt(std::string(exprKindName(expr.kind)) + " expressions are not supported by the ZCP3 subset");
   }
 }
 
 void Generator::compileAddress(const Expr& expr) {
+  if (expr.kind == Expr::Kind::AggregateInit) {
+    compileAggregateInit(expr);
+    return;
+  }
   if (expr.kind == Expr::Kind::StructConst || expr.kind == Expr::Kind::ClassConst) {
     const std::size_t symbol = expr.kind == Expr::Kind::StructConst
                                    ? ensureConstStruct(static_cast<int>(expr.integer))
@@ -514,13 +521,19 @@ void Generator::compileAddress(const Expr& expr) {
       return;
     }
     if (!expr.kids.empty() && expr.kids[0].type == TypeKind::Map) {
+      if (aggregateType(expr.type)) {
+        /* 集合里的聚合值是装箱引用；读出后 r0 就是堆副本的值地址，可供字段/元组下标读取。 */
+        compileExpr(expr);
+        return;
+      }
       failAt("map subscript has no address; use assignment, get or put");
     }
     compileArrayElementAddress(expr);
     return;
   }
-  if (expr.kind == Expr::Kind::Call && aggregateType(expr.type)) {
-    /* Aggregate direct and indirect calls both leave their destination block
+  if ((expr.kind == Expr::Kind::Call || expr.kind == Expr::Kind::Dispatch
+       || expr.kind == Expr::Kind::VirtualCall) && aggregateType(expr.type)) {
+    /* Aggregate direct/indirect/interface calls both leave their destination block
        address in r0.  Member access can use that address directly, including
        a nested field chain such as makeHolder().pair.first. */
     compileExpr(expr);
@@ -2288,7 +2301,74 @@ void Generator::compileIndirectCall(const Expr& expr) {
   }
 }
 
+void Generator::compileAggregateInit(const Expr& expr) {
+  const StructDecl* decl = nullptr;
+  for (const StructDecl& item : unit_.structs) {
+    if (item.name == expr.typeName) decl = &item;
+  }
+  if (decl == nullptr) failAt("unknown aggregate type '" + expr.typeName + "'");
+  const int bytes = aggregateBytes(expr);
+  if (bytes <= 0) failAt("aggregate init has no bytes");
+  const int words = (bytes + 7) / 8;
+  const std::size_t block = reserveTempBlock(static_cast<std::size_t>(words));
+  const std::size_t dstTemp = reserveTemp();
+  emitMov(0, 63);
+  const uint64_t blockOffset = tempOffset(block);
+  if (blockOffset != 0) {
+    emitConst(9, blockOffset);
+    emitRegOp(op::kAdd, 0, 0, 9);
+  }
+  storeTemp(dstTemp, 0);
+  loadTemp(10, dstTemp);
+  emitZeroBytes(10, static_cast<uint64_t>(bytes));
+  for (std::size_t index = 0; index < expr.kids.size(); index += 1) {
+    if (index >= expr.labels.size()) failAt("aggregate init field labels are incomplete");
+    const Field* field = nullptr;
+    for (const Field& item : decl->fields) {
+      if (item.name == expr.labels[index]) field = &item;
+    }
+    if (field == nullptr) failAt("aggregate init has unknown field '" + expr.labels[index] + "'");
+    if (field->offset % 8 != 0) failAt("aggregate field offset is not byte aligned");
+    const int64_t offset = field->offset / 8;
+    const Expr& kid = expr.kids[index];
+    if (longDoubleType(field->type)) {
+      compileLongDoubleSource(kid);
+      emitMov(11, 0);
+      loadTemp(10, dstTemp);
+      if (offset != 0) {
+        emitConst(9, static_cast<uint64_t>(offset));
+        emitRegOp(op::kAdd, 10, 10, 9);
+      }
+      emitCopyBytes(10, 11, 16);
+    } else if (aggregateType(field->type)) {
+      const int fieldBytes = aggregateTypeBytes(field->type, field->typeName);
+      if (fieldBytes <= 0) failAt("aggregate field has no bytes");
+      compileAggregateSource(kid, fieldBytes);
+      emitMov(11, 0);
+      loadTemp(10, dstTemp);
+      if (offset != 0) {
+        emitConst(9, static_cast<uint64_t>(offset));
+        emitRegOp(op::kAdd, 10, 10, 9);
+      }
+      emitCopyBytes(10, 11, static_cast<uint64_t>(fieldBytes));
+    } else {
+      if (!supportedValueType(field->type) && field->type != TypeKind::Long) {
+        failAt("aggregate scalar field type is not supported");
+      }
+      compileExpr(kid);
+      emitConvertValue(kid.type, field->type);
+      loadTemp(10, dstTemp);
+      emitStore(10, 0, 8, offset);
+    }
+  }
+  loadTemp(0, dstTemp);
+}
+
 std::size_t Generator::compileAggregateSource(const Expr& expr, int bytes) {
+  if (expr.kind == Expr::Kind::AggregateInit) {
+    compileAggregateInit(expr);
+    return 0;
+  }
   if (expr.kind == Expr::Kind::LitNull && bytes > 0) {
     const int words = (bytes + 7) / 8;
     const std::size_t block = reserveTempBlock(static_cast<std::size_t>(words));

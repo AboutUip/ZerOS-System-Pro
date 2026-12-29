@@ -138,6 +138,9 @@ namespace sema {
       || base == "float" || base == "double" || base == "float32" || base == "long double"
       || base == "boolean" || base == "char" || base == "string") {
       baseKind = kindOfName(base);
+    } else if (isSyntheticTypeDesc(base)) {
+      baseKind = TypeKind::Struct;
+      baseName = base;
     } else if (findStruct(base) != nullptr) {
       baseKind = TypeKind::Struct;
       baseName = base;
@@ -156,6 +159,20 @@ namespace sema {
   void Checker::resolveType(TypeKind& kind, TypeKind& pointee, int& ptrDepth, const std::string& typeName) {
     if ((kind == TypeKind::Float32 || kind == TypeKind::LongDouble) && !zcp3_) {
       fail(std::string(nameOf(kind)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
+    }
+    if (!typeName.empty() && isSyntheticTypeDesc(typeName)) {
+      if (!zcp3_) {
+        if (typeName.find("float32") != std::string::npos) {
+          fail("float32 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
+        }
+        if (typeName.find("long double") != std::string::npos) {
+          fail("long double 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
+        }
+      }
+      if (kind == TypeKind::None || kind == TypeKind::Struct
+        || (kind == TypeKind::Ptr && (pointee == TypeKind::Void || pointee == TypeKind::None))) {
+        ensureSyntheticType(typeName);
+      }
     }
     /* M-F：函数指针类型在解析期就以字符串成形（fn(...) / @Fails fn(...)），
        不需要名字解析。动态库/PIE 的地址跨映像不通用，直接拒绝。 */
@@ -263,6 +280,7 @@ namespace sema {
     if (name.rfind("set[", 0) == 0) return TypeKind::Set;
     if (name.rfind("map[", 0) == 0) return TypeKind::Map;
     if (name.rfind("span[", 0) == 0) return TypeKind::Span;
+    if (isSyntheticTypeDesc(name)) return TypeKind::Struct;
     /* M-F：函数指针签名文本（`fn(` / `@Fails fn(`）。方向 A：`closure(...)`。 */
     if (fnTypeText(name)) return TypeKind::Fn;
     if (closureTypeText(name)) return TypeKind::Closure;
@@ -300,6 +318,10 @@ namespace sema {
   void Checker::validateDesc(const std::string& desc) {
     /* M-B：槽密度区不用 span——集合元素不能是 span（元素槽是一字，span 是两字值）。 */
     if (desc.rfind("span[", 0) == 0) fail("集合元素不能是 span");
+    if (isSyntheticTypeDesc(desc)) {
+      ensureSyntheticType(desc);
+      return;
+    }
     {
       std::string elem;
       long long count = 0;
@@ -351,6 +373,10 @@ namespace sema {
       return;
     }
     if (desc.empty()) fail("定长数组缺少元素类型");
+    if (isSyntheticTypeDesc(desc)) {
+      ensureSyntheticType(desc);
+      return;
+    }
     if (desc == "void") fail("定长数组的元素类型不能是 void");
     {
       std::string base;
@@ -396,6 +422,7 @@ namespace sema {
         fail("span 的元素类型只接受标量、指针、枚举、struct、union 或 long double");
       }
     }
+    if (isSyntheticTypeDesc(desc)) ensureSyntheticType(desc);
     if (desc == "void" || desc.rfind("array[", 0) == 0 || desc.rfind("list[", 0) == 0
       || desc.rfind("set[", 0) == 0 || desc.rfind("map[", 0) == 0 || desc.rfind("span[", 0) == 0) {
       fail("span 的元素类型只接受标量、指针、枚举、struct、union 或 long double");
@@ -542,6 +569,19 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
       return;
     }
     if (isConst || isVolatile) fail("const/volatile 只能修饰指针类型，要写 const T*");
+    if (isSyntheticTypeDesc(rest)) {
+      ensureSyntheticType(rest);
+      expr.type = TypeKind::Struct;
+      expr.typeName = rest;
+      expr.pointee = TypeKind::None;
+      expr.ptrDepth = 0;
+      expr.alt = TypeKind::None;
+      expr.altName.clear();
+      expr.constPointee = false;
+      expr.volatilePointee = false;
+      expr.readonly = false;
+      return;
+    }
     /* M-B：span[元素]（typeName 是元素描述，与集合同一形状）。 */
     if (rest.rfind("span[", 0) == 0 && rest.back() == ']') {
       expr.type = TypeKind::Span;
@@ -962,8 +1002,10 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
              方向 A：closure 字段是两字（代码入口 + 环境指针），值语义同 span。 */
           field.words = 2;
         } else if (field.type == TypeKind::Union) {
-          /* M-G：union 是裸重解释的值；结构体不内嵌 union（要组合请用指针）。 */
-          fail("结构体字段不能内嵌 union " + field.name);
+          /* M-G：union 是裸重解释的值；普通结构体不内嵌 union（要组合请用指针）。
+             批次 3A：Option/Result/tuple 的合成结构体允许值内联 union payload。 */
+          if (!isSyntheticTypeDesc(decl.name)) fail("结构体字段不能内嵌 union " + field.name);
+          field.words = unionWords(field.typeName);
         } else {
           field.words = 1;
         }
@@ -976,7 +1018,7 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
         }
         /* M-G：@Packed 字段按值自然宽度连续摆放、无填充；偏移是位偏移且必须 8 位对齐。 */
         const int width = memberBits(field.type, field.pointee, field.typeName);
-        if (width < 0) fail("packed 结构体的字段只能是标量、指针、枚举或 packed 结构体 " + field.name);
+        if (width < 0) fail(declWhere + "packed 结构体的字段只能是标量、指针、枚举或 packed 结构体 " + field.name);
         if (bits % 8 != 0) fail("packed 结构体的字段偏移必须是 8 位对齐 " + field.name);
         field.offset = bits;
         field.width = width;
@@ -1025,7 +1067,7 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
           fail("带 @Destruct 的类引用不能入 union " + field.name);
         }
         const int width = memberBits(field.type, field.pointee, field.typeName);
-        if (width < 0) fail("union 成员只能是无析构的值类型（标量、指针、枚举或 packed 结构体）" + field.name);
+        if (width < 0) fail(declWhere + "union 成员只能是无析构的值类型（标量、指针、枚举或 packed 结构体）" + field.name);
         field.owner = decl.name;
         field.offset = 0;
         field.width = width;
@@ -1041,27 +1083,25 @@ void Checker::fillDesc(Expr& expr, const std::string& desc) {
 
   void Checker::resolveClassFields(std::vector<ClassDecl>& classes) {
     for (ClassDecl& decl : classes) {
+      const std::string where = decl.file.empty() ? std::string()
+        : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
       for (Field& field : decl.fields) {
         resolveType(field.type, field.pointee, field.ptrDepth, field.typeName);
         repair(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName);
-        if (field.type == TypeKind::Struct) fail("类字段不能内嵌结构体 " + field.name);
+        if (field.type == TypeKind::Struct) fail(where + "类字段不能内嵌结构体 " + field.name);
         /* M-G：union 是裸重解释的值，类字段是一字槽（同结构体不内嵌）。 */
-        if (field.type == TypeKind::Union) fail("类字段不能内嵌 union " + field.name);
+        if (field.type == TypeKind::Union) fail(where + "类字段不能内嵌 union " + field.name);
         /* M-B：span 是两字值，类字段是一字槽（同结构体不内嵌）。 */
-        if (field.type == TypeKind::Span) fail("类字段不能内嵌 span " + field.name);
+        if (field.type == TypeKind::Span) fail(where + "类字段不能内嵌 span " + field.name);
         /* 方向 A：闭包是两字值，类字段是一字槽；放到结构体字段或普通变量。 */
-        if (field.type == TypeKind::Closure) fail("类字段不能内嵌闭包 closure " + field.name);
+        if (field.type == TypeKind::Closure) fail(where + "类字段不能内嵌闭包 closure " + field.name);
         if (field.type == TypeKind::FixedArray) {
-          const std::string where = decl.file.empty() ? std::string()
-            : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
           fail(where + "类字段不能内嵌定长数组 " + field.name);
         }
         if (field.type == TypeKind::LongDouble) {
-          const std::string where = decl.file.empty() ? std::string()
-            : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
           fail(where + "类字段不能内嵌 long double " + field.name);
         }
-        if (field.type == TypeKind::Void || field.type == TypeKind::None) fail("字段类型不对 " + field.name);
+        if (field.type == TypeKind::Void || field.type == TypeKind::None) fail(where + "字段类型不对 " + field.name);
       }
     }
   }

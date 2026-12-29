@@ -19,6 +19,10 @@ std::string legacyIntegerText(const Expr& expr) {
 }  // namespace
 
 void Generator::gen(const Expr& expr) {
+    if (expr.kind == Expr::Kind::AggregateInit) {
+      emitAddress(expr);
+      return;
+    }
     if (expr.kind == Expr::Kind::LitInt) {
       emit("place r0, " + legacyIntegerText(expr));
       return;

@@ -278,6 +278,8 @@ class Generator {
   void emitFailHaltRoutine();
   void emitFailureSite(int failSlot, bool noObjectChain, bool wrap);
   void emitStructCopyFrom(int count, int dstAddrSlot);
+  /* 批次 3A：元组/Option/Result 构造直写目的地址（零块 + 按字段名写，值只求值一次）。 */
+  void emitAggregateInitTo(const Expr& expr, int dstAddrSlot);
   /* M-G：packed 结构体 / union 的字节精确拷贝（只搬 ceil(bits/8) 个八位组，
      不碰块尾填充——写进 wire 缓冲时不能盖掉相邻字节）。 */
   void emitPackedCopyFrom(int bits, int dstAddrSlot);

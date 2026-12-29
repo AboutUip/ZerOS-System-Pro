@@ -425,6 +425,7 @@ class Generator {
   void compileClosureCall(const Expr& expr);
   void compileLambda(const Expr& expr);
   std::size_t compileAggregateSource(const Expr& expr, int bytes);
+  void compileAggregateInit(const Expr& expr);
   void compileBuiltinCall(const Expr& expr, const Function& target);
   void compileMemoryBuiltin(const Expr& expr, const Function& target);
   void compileMemoryAlloc(const Expr& expr);

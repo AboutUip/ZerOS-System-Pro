@@ -787,6 +787,78 @@ deRfun main(): int {
   return 0;
 }
 `,
+  tupleValues: `#VERSION 2
+using T = tuple[int, long];
+struct Pair { long a; long b; }
+struct Wrap { T v; }
+deRfun bump(ref int v): void { v += 2; }
+deRfun makeT(long a, long b): tuple[long, long] { return (a, b); }
+deRfun sumT(tuple[long, long] t): long { return t[0] + t[1]; }
+deRfun main(): int {
+  if (sizeof(T) != 128L || alignof(T) != 64L) return 1;
+  T t = (3, 4L);
+  T c = t;
+  c[0] = 9;
+  if (t[0] != 3 || c[0] != 9) return 2;
+  bump(t[0]);
+  if (t[0] != 5 || t[1] != 4L || length(t) != 2) return 3;
+  tuple[long, long] p = makeT(10L, 20L);
+  if (sumT(p) != 30L) return 4;
+  Wrap w;
+  w.v = t;
+  w.v[1] = 7L;
+  if (t[1] != 4L || w.v[1] != 7L) return 5;
+  array[T] arr = new array[T](1);
+  arr[0] = c;
+  if (arr[0][0] != 9) return 6;
+  return 0;
+}
+`,
+  optionResultValues: `#VERSION 2
+using Maybe = Option[long];
+using Res = Result[long, string];
+struct Pair { long a; long b; }
+deRfun main(): int {
+  Maybe a = Maybe::Some(42L);
+  Maybe b = Maybe::None;
+  if (!a.isSome() || a.isNone() || b.isSome() || !b.isNone()) return 1;
+  if (a.unwrap() != 42L || a.unwrapOr(1L) != 42L || b.unwrapOr(7L) != 7L) return 2;
+  Res okv = Result[long, string]::Ok(5L);
+  Res errv = Result[long, string]::Err("e");
+  if (!okv.isOk() || okv.isErr() || errv.isOk() || !errv.isErr()) return 3;
+  if (okv.unwrap() != 5L || errv.unwrapOr(9L) != 9L || errv.unwrapErr() != "e") return 4;
+  long code = 0L;
+  try { b.unwrap(); } catch (fail e) { code = e.code; }
+  if (code != 5L) return 5;
+  code = 0L;
+  try { errv.unwrap(); } catch (fail e) { code = e.code; }
+  if (code != 6L) return 6;
+  code = 0L;
+  try { okv.unwrapErr(); } catch (fail e) { code = e.code; }
+  if (code != 7L) return 7;
+  Pair p;
+  p.a = 3L;
+  p.b = 4L;
+  Option[Pair] op = Option[Pair]::Some(p);
+  if (op.unwrap().a != 3L || op.unwrap().b != 4L) return 8;
+  Option[tuple[long, int]] ot = Option[tuple[long, int]]::Some((8L, 9));
+  if (!ot.isSome() || ot.unwrap()[1] != 9) return 9;
+  array[Maybe] arr = new array[Maybe](2);
+  arr[0] = a;
+  arr[1] = b;
+  if (!arr[0].isSome() || arr[1].isSome()) return 10;
+  return 0;
+}
+`,
+  zcp3TupleFloat: `#VERSION 2
+deRfun main(): int {
+  if (sizeof(tuple[long double, float32]) != 192L) return 1;
+  if (alignof(tuple[long double, float32]) != 64L) return 2;
+  tuple[long double, float32] t = (1.5LD, 2.5F32);
+  if (t[0] != 1.5LD || t[1] != 2.5F32) return 3;
+  return 0;
+}
+`,
   multilevelPointer: `#VERSION 2
 struct Node { long v; int** pp; }
 deRfun bumpI(ref int x): void { x += 2; }
@@ -1013,6 +1085,10 @@ try {
 
   row("both", "multilevel_pointer", () =>
     compileBothAndRun("both_multilevel_pointer", sources.multilevelPointer));
+  row("both", "tuple_values", () =>
+    compileBothAndRun("both_tuple_values", sources.tupleValues));
+  row("both", "option_result_values", () =>
+    compileBothAndRun("both_option_result_values", sources.optionResultValues));
 
   /* ---------------------------------------------------------------------- */
   /* zcp3-only: ZCP3 accepts and runs; legacy rejects explicitly (or keeps  */
@@ -1134,6 +1210,13 @@ try {
       "zcp3_multilevel_pointer_arithmetic",
       sources.zcp3MultilevelArith,
       /\.obr:\d+: main: 指针算术\/下标只在 ZCP3\/ZBIN 后端支持/,
+    );
+  });
+  row("zcp3-only", "tuple_float_long_double", () => {
+    assertZcp3Only(
+      "zcp3_tuple_float_long_double",
+      sources.zcp3TupleFloat,
+      /float32.*只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/,
     );
   });
   row("zcp3-only", "zcp3_only_flags", () => {
@@ -1296,7 +1379,7 @@ try {
   };
   assert.deepEqual(
     counts,
-    { both: 26, "zcp3-only": 16, "legacy-intentional": 7 },
+    { both: 28, "zcp3-only": 17, "legacy-intentional": 7 },
     `matrix row count changed: ${JSON.stringify(counts)}`,
   );
   assert.equal(new Set(rows.map((item) => item.name)).size, rows.length, "matrix row names are unique");

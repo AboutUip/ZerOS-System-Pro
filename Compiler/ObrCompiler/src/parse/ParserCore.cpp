@@ -88,6 +88,30 @@ namespace parse {
     return name == "span";
   }
 
+  bool Parser::syntheticTypeWord(const std::string& name) const {
+    return name == "tuple" || name == "Option" || name == "Result";
+  }
+
+  bool Parser::variantCtorAhead() const {
+    if (!check(Tok::Ident)) return false;
+    const std::string word = peek().text;
+    if (word != "Option" && word != "Result") return false;
+    const int size = static_cast<int>(tokens_.size());
+    int index = at_ + 1;
+    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::LBracket) return false;
+    int depth = 0;
+    for (; index < size; index += 1) {
+      const Tok kind = tokens_[static_cast<std::size_t>(index)].kind;
+      if (kind == Tok::LBracket) depth += 1;
+      else if (kind == Tok::RBracket) {
+        depth -= 1;
+        if (depth == 0) { index += 1; break; }
+      } else if (kind == Tok::End) return false;
+    }
+    if (depth != 0 || index >= size) return false;
+    return tokens_[static_cast<std::size_t>(index)].kind == Tok::Scope;
+  }
+
   /* M-C：参数位开头的 `out` / `ref` 修饰词。只有后跟「类型 + 参数名」形态才认：
      类型关键字、集合/span（名字[）、限定名（名字::）、指针（名字*）、命名类型（名字 名字）。
      其余形态（`out x)` 的类型名用法、变量名）不动，叫 out/ref 的类型仍能当参数类型写。 */

@@ -12,7 +12,7 @@ namespace obr {
 struct LambdaDef;
 
 struct Expr {
-  enum class Kind { LitInt, LitFloat, LitBool, LitChar, LitString, LitStringStatic, LitNull, LitUndefined, Name, Unary, Binary, Assign, Update, Ternary, Call, Cast, New, Member, Dispatch, StructLiteral, StructConst, ClassConst, Await, VirtualCall, FnAddr, Lambda };
+  enum class Kind { LitInt, LitFloat, LitBool, LitChar, LitString, LitStringStatic, LitNull, LitUndefined, Name, Unary, Binary, Assign, Update, Ternary, Call, Cast, New, Member, Dispatch, StructLiteral, StructConst, ClassConst, Await, VirtualCall, FnAddr, Lambda, AggregateInit };
   Kind kind = Kind::LitInt;
   Tok op = Tok::End;
   bool prefix = true;

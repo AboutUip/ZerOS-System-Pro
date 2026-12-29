@@ -362,6 +362,33 @@ namespace parse {
        type/pointee/alt/typeName/altName 五元组里，offsetof 的字段名存在 labels[0]；
        Sema 期直接折成 LitInt，不新增 AST 节点。 */
     if (layoutBuiltinAhead()) return parseLayoutBuiltin();
+    /* 批次 3A：Option[T]::Some(v) / Option[T]::None / Result[T,E]::Ok(v) / Result[T,E]::Err(e)
+       以及 some(v)/none[T]()/ok[T,E](v)/err[T,E](e) 都收成 AggregateInit。 */
+    if (variantCtorAhead()) {
+      const ParsedType parsed = parseType();
+      expect(Tok::Scope, "变体构造缺少 ::");
+      if (!check(Tok::Ident)) fail("变体构造缺少变体名");
+      Expr expr;
+      expr.kind = Expr::Kind::AggregateInit;
+      expr.text = take().text;
+      expr.type = parsed.kind;
+      expr.pointee = parsed.pointee;
+      expr.ptrDepth = parsed.ptrDepth;
+      expr.volatilePointee = parsed.volatilePointee;
+      expr.constPointee = parsed.constPointee;
+      expr.alt = parsed.alt;
+      expr.typeName = parsed.typeName;
+      expr.altName = parsed.altName;
+      if (eat(Tok::LParen)) {
+        if (!check(Tok::RParen)) {
+          do {
+            expr.kids.push_back(parseExpr());
+          } while (eat(Tok::Comma));
+        }
+        expect(Tok::RParen, "变体构造缺少 )");
+      }
+      return expr;
+    }
     if (check(Tok::Ident)) {
       const std::string name = qualified();
       if (eat(Tok::LBrace)) {
@@ -453,6 +480,18 @@ namespace parse {
         return expr;
       }
       Expr expr = parseExpr();
+      if (eat(Tok::Comma)) {
+        Expr tuple;
+        tuple.kind = Expr::Kind::AggregateInit;
+        tuple.kids.push_back(std::move(expr));
+        if (check(Tok::RParen)) fail("元组字面量缺少元素");
+        do {
+          if (check(Tok::RParen)) fail("元组字面量缺少元素");
+          tuple.kids.push_back(parseExpr());
+        } while (eat(Tok::Comma));
+        expect(Tok::RParen, "元组字面量缺少 )");
+        return tuple;
+      }
       expect(Tok::RParen, "表达式缺少 )");
       return expr;
     }

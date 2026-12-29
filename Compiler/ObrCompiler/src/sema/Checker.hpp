@@ -85,7 +85,7 @@ class Checker {
   bool pie_ = false;
   /** 显式 -zbin/-zcp3 后端：仅在该后端放开的语言扩展（旧默认后端保持原拒绝语义）。 */
   bool zcp3_ = false;
-  const std::vector<StructDecl>* structs_ = nullptr;
+  std::vector<StructDecl>* structs_ = nullptr;
   /** M-G：union 表（layoutUnions 之后 fields 全在偏移 0）。 */
   const std::vector<UnionDecl>* unions_ = nullptr;
   const std::vector<EnumDecl>* enums_ = nullptr;
@@ -265,6 +265,9 @@ class Checker {
   static void rejectReservedName(const std::string& name);
 
   Expr adaptConstant(Expr value, TypeKind type, const std::string& typeName);
+
+  /* 构造/取值的结果类型可能来自一个尚未落地的合成类型；确保它在求 fits 前已建立。 */
+  bool syntheticValueDesc(const std::string& desc, std::string& base, std::vector<std::string>& args) const;
 
   void loadConstants(const std::vector<ConstDecl>& decls);
 
@@ -468,6 +471,42 @@ class Checker {
   void checkConstAccess(const std::string& name);
 
   int structWords(const std::string& name) const;
+
+  /* ===== 批次 3A：tuple[T1,...] 与标准值类型 Option[T]/Result[T,E] =====
+     三者都用规范描述（tuple<...>/Option<...>/Result<...>）合成普通 StructDecl 承载内联值语义；
+     布局/复制/参数/返回/集合/对象归档复用既有聚合通道。内部字段用 $tag/$value/$error
+     （词法器写不出 $ 开头的标识符），元组字段 _0.._N-1 只经受检下标访问。 */
+  bool structuresLaidOut_ = false;
+  struct PendingValueHelper {
+    int fakeId = 0;
+    Function function;
+  };
+  std::vector<PendingValueHelper> pendingValueHelpers_;
+  std::map<std::string, int> valueHelperIds_;
+  std::map<int, bool> pendingValueHelperFails_;
+  int nextValueHelperId_ = 0;
+  void collectSyntheticTypes(Unit& unit);
+  void collectSyntheticExpr(const Expr& expr, std::vector<std::string>& out) const;
+  void collectSyntheticStmt(const Stmt& stmt, std::vector<std::string>& out) const;
+  void ensureSyntheticInText(const std::string& text);
+  void ensureSyntheticType(const std::string& desc);
+  void fillSyntheticField(Field& field, const std::string& desc);
+  void layoutSyntheticStruct(StructDecl& decl);
+  void checkExprAggregateInit(Expr& expr);
+  void checkExprValueMethod(Expr& expr);
+  bool tryBuiltinValueConstructor(Expr& expr);
+  bool tryTupleSubscript(Expr& expr);
+  bool hasUserValueName(const std::string& base) const;
+  std::string exprTypeDesc(const Expr& expr) const;
+  Expr makeCheckedMemberExpr(Expr base, const Field& field) const;
+  const Field* findSyntheticField(const std::string& desc, const std::string& name) const;
+  int requestValueHelper(const std::string& desc, const std::string& method);
+  void appendPendingValueHelpers();
+  void patchPendingHelperExpr(Expr& expr, const std::map<int, int>& mapping) const;
+  void patchPendingHelperStmt(Stmt& stmt, const std::map<int, int>& mapping) const;
+  void fillValueMetadata(TypeKind& kind, TypeKind& pointee, int& ptrDepth, TypeKind& alt,
+                         std::string& typeName, std::string& altName,
+                         bool& volatilePointee, bool& constPointee, const std::string& desc);
 
   /* 方向 A：定长数组 array[T, N] 的真实元素步长（字节）与 64 位字存储跨度。 */
   long long fixedArrayElementStrideBytes(const std::string& elemDesc) const;

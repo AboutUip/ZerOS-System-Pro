@@ -73,6 +73,10 @@ namespace sema {
     prepareNameScopes(unit);
     /* M5：泛型单态化——先把所有 Name<...> 请求实例化成普通类/函数，再走常规管线。 */
     instantiateAll();
+    /* 批次 3A：扫描全部类型描述，提前登记 tuple/Option/Result 的合成结构体声明，
+       让后续 layoutStructs/常量折值/签名解析能像普通 struct 一样使用它们。 */
+    structuresLaidOut_ = false;
+    collectSyntheticTypes(unit);
     /* M-A 管道调序：布局先于常量折叠。sizeof/offsetof/alignof 与枚举值常量表达式都要
        用布局结果；布局本身只依赖类型名（字段类型解析），不读常量，无循环依赖。
        常量按 loadConstants 的声明序求值（头文件常量先于源文件常量）；头文件常量
@@ -82,6 +86,7 @@ namespace sema {
     layoutStructs(unit.structs, true);
     layoutUnions(unit.unions);
     layoutStructs(unit.structs, false);
+    structuresLaidOut_ = true;
     layoutInterfaces(unit.interfaces);
     resolveClassFields(unit.classes);
     layoutClasses(unit.classes);
@@ -119,6 +124,7 @@ namespace sema {
       if (pendingClosures_.empty()) break;
       appendPendingClosures();
     }
+    appendPendingValueHelpers();
     checkMain();
     unit.staticCount = staticNext_;
   }

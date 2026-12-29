@@ -73,6 +73,31 @@ namespace parse {
     return parsed;
   }
 
+  /* 批次 3A：tuple/Option/Result 的方括号实参；内部规范描述使用尖括号。
+     这里只验证个数与非空类型，具体能用哪些元素类型由 Sema 带定位检查。 */
+  Parser::ParsedType Parser::parseSynthetic(const std::string& base) {
+    expect(Tok::LBracket, base + " 缺少 [");
+    if (check(Tok::RBracket)) fail(base + " 缺少类型参数");
+    std::vector<ParsedType> args;
+    for (;;) {
+      if (check(Tok::Comma)) fail(base + " 的类型参数不能为空");
+      args.push_back(parseType());
+      if (!eat(Tok::Comma)) break;
+      if (check(Tok::RBracket)) fail(base + " 的类型参数不能为空");
+    }
+    expect(Tok::RBracket, base + " 缺少 ]");
+    if (base == "tuple" && args.size() < 2) fail("tuple 至少需要两个元素类型");
+    if (base == "Option" && args.size() != 1) fail("Option 需要且只接受一个类型参数");
+    if (base == "Result" && args.size() != 2) fail("Result 需要且只接受两个类型参数（T, E）");
+    std::vector<std::string> texts;
+    for (const ParsedType& arg : args) texts.push_back(describe(arg));
+    ParsedType parsed;
+    parsed.kind = TypeKind::None;
+    parsed.typeName = syntheticTypeText(base, texts);
+    if (parsed.typeName.empty()) fail(base + " 缺少类型参数");
+    return parsed;
+  }
+
   /* M-F：函数指针类型。语法 `fn(参数表): 返回`，可失败形 `@Fails fn(...)`。
      参数可带 out/ref 修饰词（取 out/ref 形参函数的地址时签名保留修饰词）。
      签名文本是规范形（逗号分隔、无空格），参与赋值/重载/接口比对与 mangling。 */
@@ -156,6 +181,20 @@ namespace parse {
       if (next < static_cast<int>(tokens_.size()) && tokens_[static_cast<std::size_t>(next)].kind == Tok::LBracket) {
         take();
         return parseSpan();
+      }
+    }
+    if (check(Tok::Ident) && syntheticTypeWord(peek().text)) {
+      const int next = at_ + 1;
+      if (next < static_cast<int>(tokens_.size()) && tokens_[static_cast<std::size_t>(next)].kind == Tok::LBracket) {
+        const std::string base = take().text;
+        ParsedType parsed = parseSynthetic(base);
+        const int stars = takePointerStars();
+        if (stars > 0) {
+          parsed.kind = TypeKind::Ptr;
+          parsed.pointee = TypeKind::Void;
+          parsed.ptrDepth = stars;
+        }
+        return parsed;
       }
     }
     if (!check(Tok::Ident)) fail("缺少类型");

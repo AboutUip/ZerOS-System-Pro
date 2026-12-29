@@ -23,6 +23,7 @@ set(OBR_CORE_SOURCES
   src/sema/CheckerScope.cpp
   src/sema/CheckerConst.cpp
   src/sema/CheckerType.cpp
+  src/sema/CheckerValue.cpp
   src/sema/CheckerDecl.cpp
   src/sema/CheckerGeneric.cpp
   src/sema/CheckerStmt.cpp

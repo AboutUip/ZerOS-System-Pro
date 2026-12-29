@@ -336,9 +336,15 @@ void Checker::checkStmtDecl(Stmt& stmt) {
           const bool addressable = init.kind == Expr::Kind::Name || init.kind == Expr::Kind::Member
             || (init.kind == Expr::Kind::Binary && init.op == Tok::LBracket)
             || init.kind == Expr::Kind::Call || init.kind == Expr::Kind::VirtualCall
-            || init.kind == Expr::Kind::Dispatch
+            || init.kind == Expr::Kind::Dispatch || init.kind == Expr::Kind::AggregateInit
             || (init.kind == Expr::Kind::Unary && init.op == Tok::Star);
           if (!fromStruct || !addressable) {
+            if (stmt.type == TypeKind::Struct && isSyntheticTypeDesc(stmt.typeName)) {
+              fail(std::string("值类型初值类型不匹配：需要 ") + stmt.typeName + "，得到 " +
+                   typeText(stmt.expr.type, stmt.expr.typeName, stmt.expr.alt, stmt.expr.altName,
+                            stmt.expr.pointee, stmt.expr.volatilePointee, ParamMode::None,
+                            stmt.expr.constPointee, stmt.expr.ptrDepth));
+            }
             fail(stmt.type == TypeKind::Union
               ? "union 初值必须是同类型的变量、字段、下标或调用结果"
               : (stmt.type == TypeKind::FixedArray

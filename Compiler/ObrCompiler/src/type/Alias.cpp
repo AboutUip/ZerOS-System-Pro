@@ -809,6 +809,21 @@ class AliasResolver {
           + expandDesc(parts[1], ctx, line, validate) + "]";
       }
     }
+    {
+      std::string sbase;
+      std::vector<std::string> sargs;
+      if (splitSyntheticTypeText(text, sbase, sargs)) {
+        if (sbase == "tuple" && sargs.size() < 2) failAt(ctx.file, line, "tuple 至少需要两个元素类型");
+        if (sbase == "Option" && sargs.size() != 1) failAt(ctx.file, line, "Option 需要且只接受一个类型参数");
+        if (sbase == "Result" && sargs.size() != 2) failAt(ctx.file, line, "Result 需要且只接受两个类型参数（T, E）");
+        std::string out = sbase + "<";
+        for (std::size_t index = 0; index < sargs.size(); index += 1) {
+          if (index > 0) out += ",";
+          out += expandDesc(sargs[index], ctx, line, validate);
+        }
+        return out + ">";
+      }
+    }
     std::string base = text;
     std::vector<std::string> args;
     if (splitGeneric(text, base, args)) return expandGeneric(base, args, ctx, line, validate);
@@ -870,6 +885,43 @@ class AliasResolver {
 void AliasResolver::expandExpr(Expr& expr, const Context& ctx) {
   expandTuple(expr.type, expr.pointee, expr.ptrDepth, expr.alt, expr.typeName, expr.altName,
               expr.volatilePointee, expr.constPointee, ctx, ctx.line);
+  /* 类型别名指向 Option/Result 时，Maybe::Some(v)/Maybe::None 也走变体构造。 */
+  const bool variantCall = expr.kind == Expr::Kind::Call && expr.integer == 0 && !expr.kids.empty();
+  const bool variantNone = expr.kind == Expr::Kind::Name && expr.kids.empty();
+  if (variantCall || variantNone) {
+    const std::size_t sep = expr.text.rfind("::");
+    if (sep != std::string::npos && sep > 0) {
+      const std::string variant = expr.text.substr(sep + 2);
+      const bool hasParen = variantCall;
+      const bool valid = (variant == "Some" && expr.kids.size() == 1)
+        || (variant == "Ok" && expr.kids.size() == 1)
+        || (variant == "Err" && expr.kids.size() == 1)
+        || (variant == "None" && !hasParen);
+      if (valid) {
+        const std::string prefix = expr.text.substr(0, sep);
+        const int alias = lookupAlias(prefix, ctx, ctx.line, false);
+        if (alias >= 0) {
+          const std::string target = ensureResolved(alias);
+          std::string sbase;
+          std::vector<std::string> sargs;
+          if (splitSyntheticTypeText(target, sbase, sargs) && (sbase == "Option" || sbase == "Result")) {
+            expr.kind = Expr::Kind::AggregateInit;
+            expr.text = variant;
+            expr.type = TypeKind::None;
+            expr.pointee = TypeKind::None;
+            expr.ptrDepth = 0;
+            expr.alt = TypeKind::None;
+            expr.typeName = target;
+            expr.altName.clear();
+            expr.volatilePointee = false;
+            expr.constPointee = false;
+            expr.integer = 0;
+            expr.labels.clear();
+          }
+        }
+      }
+    }
+  }
   if (expr.kind == Expr::Kind::New && expr.integer != -6 && !expr.text.empty()) {
     expr.text = expandNamed(expr.text, ctx, ctx.line);
   } else if (expr.kind == Expr::Kind::StructLiteral && !expr.text.empty()) {
