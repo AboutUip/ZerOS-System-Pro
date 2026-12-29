@@ -495,7 +495,7 @@ void Generator::compileSpanCtor(const Expr& expr) {
 void Generator::compileSpanSub(const Expr& expr) {
   if (expr.kids.size() != 3) failAt("span sub requires object, start and count");
   const TypeKind elem = expr.pointee;
-  const int stride = spanStrideBytes(elem);
+  const int stride = spanStrideBytes(elem, expr.typeName);
   const std::size_t base = nextTemp_;
   const std::size_t objTemp = reserveTemp();
   const std::size_t startTemp = reserveTemp();
@@ -555,7 +555,8 @@ void Generator::compileSpanSub(const Expr& expr) {
 void Generator::compileSpanElementAddress(const Expr& expr) {
   if (expr.kids.size() < 2) failAt("span subscript has missing operands");
   const TypeKind elem = expr.type != TypeKind::None ? expr.type : expr.kids[0].pointee;
-  const int stride = spanStrideBytes(elem);
+  const std::string elemName = expr.type != TypeKind::None ? expr.typeName : expr.kids[0].typeName;
+  const int stride = spanStrideBytes(elem, elemName);
   const std::size_t base = nextTemp_;
   const std::size_t objTemp = reserveTemp();
   const std::size_t idxTemp = reserveTemp();
@@ -575,7 +576,8 @@ void Generator::compileSpanElementAddress(const Expr& expr) {
   emitConst(13, 0);
   emitRegOp(op::kLt, 14, 12, 13);
   emitBranchIfNonZero(14, bad);
-  emitRegOp(op::kUlt, 14, 12, 11);
+  /* 有符号比较同时挡住负 count（空/非法切片所有下标都越界）。 */
+  emitRegOp(op::kLt, 14, 12, 11);
   emitBranchIfNonZero(14, ok);
   bindLabel(bad);
   emitConst(1, 1);
@@ -589,6 +591,39 @@ void Generator::compileSpanElementAddress(const Expr& expr) {
   emitConst(12, static_cast<uint64_t>(stride));
   emitRegOp(op::kMul, 13, 11, 12);
   emitRegOp(op::kAdd, 0, 10, 13);
+  nextTemp_ = base;
+}
+
+/* 方向 A：a[i] 元素地址（带越界检查 code=1），步长 = 元素真实布局字节宽度。 */
+void Generator::compileFixedArrayElementAddress(const Expr& expr) {
+  if (expr.kids.size() < 2) failAt("fixed array subscript has missing operands");
+  const Expr& arrayExpr = expr.kids[0];
+  long long count = 0;
+  {
+    std::string elem;
+    if (!splitFixedArrayText(arrayExpr.typeName, elem, count)) {
+      failAt("fixed array subscript requires array[T, N]");
+    }
+  }
+  const int stride = layoutValueBytes(expr.type, expr.typeName);
+  const std::size_t base = nextTemp_;
+  const std::size_t addrTemp = reserveTemp();
+  const std::size_t idxTemp = reserveTemp();
+  compileAddress(arrayExpr);
+  storeTemp(addrTemp, 0);
+  compileExpr(expr.kids[1]);
+  normalizeType(expr.kids[1].type);
+  storeTemp(idxTemp, 0);
+  loadTemp(12, idxTemp);
+  emitConst(11, static_cast<uint64_t>(count));
+  emitBoundsRoute(12, 11);
+  loadTemp(9, addrTemp);
+  loadTemp(10, idxTemp);
+  if (stride != 1) {
+    emitConst(11, static_cast<uint64_t>(stride));
+    emitRegOp(op::kMul, 10, 10, 11);
+  }
+  emitRegOp(op::kAdd, 0, 9, 10);
   nextTemp_ = base;
 }
 

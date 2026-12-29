@@ -120,6 +120,7 @@ const char* nameOf(TypeKind type) {
   if (type == TypeKind::Struct) return "结构体";
   if (type == TypeKind::Union) return "union";
   if (type == TypeKind::Array) return "array";
+  if (type == TypeKind::FixedArray) return "定长数组";
   if (type == TypeKind::List) return "list";
   if (type == TypeKind::Set) return "set";
   if (type == TypeKind::Map) return "map";
@@ -140,6 +141,7 @@ std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, c
   (void)alt;
   std::string text;
   if (kind == TypeKind::Array) text = "array[" + typeName + "]";
+  else if (kind == TypeKind::FixedArray) text = typeName;
   else if (kind == TypeKind::List) text = "list[" + typeName + "]";
   else if (kind == TypeKind::Set) text = "set[" + typeName + "]";
   else if (kind == TypeKind::Map) text = "map[" + typeName + "," + altName + "]";
@@ -168,6 +170,50 @@ std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, c
   if (mode == ParamMode::Out) return "out " + text;
   if (mode == ParamMode::Ref) return "ref " + text;
   return text;
+}
+
+bool positiveIntText(const std::string& text, long long& value) {
+  if (text.empty()) return false;
+  long long result = 0;
+  for (const char unit : text) {
+    if (unit < '0' || unit > '9') return false;
+    const int digit = unit - '0';
+    if (result > (9223372036854775807LL - digit) / 10) return false;
+    result = result * 10 + digit;
+  }
+  if (result < 1) return false;
+  value = result;
+  return true;
+}
+
+bool splitFixedArrayText(const std::string& text, std::string& elem, long long& count) {
+  if (text.rfind("array[", 0) != 0 || text.size() < 9 || text.back() != ']') return false;
+  const std::string inner = text.substr(6, text.size() - 7);
+  int depth = 0;
+  std::size_t comma = std::string::npos;
+  for (std::size_t index = 0; index < inner.size(); index += 1) {
+    const char unit = inner[index];
+    if (unit == '(' || unit == '[' || unit == '<') depth += 1;
+    else if (unit == ')' || unit == ']' || unit == '>') depth -= 1;
+    if (unit == ',' && depth == 0) {
+      if (comma != std::string::npos) return false;
+      comma = index;
+      continue;
+    }
+  }
+  if (comma == std::string::npos) return false;
+  const std::string elemText = inner.substr(0, comma);
+  const std::string countText = inner.substr(comma + 1);
+  if (elemText.empty()) return false;
+  long long parsed = 0;
+  if (!positiveIntText(countText, parsed)) return false;
+  elem = elemText;
+  count = parsed;
+  return true;
+}
+
+std::string fixedArrayText(const std::string& elem, long long count) {
+  return "array[" + elem + "," + std::to_string(count) + "]";
 }
 
 bool fnTypeText(const std::string& text) {

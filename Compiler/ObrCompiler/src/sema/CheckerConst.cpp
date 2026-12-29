@@ -504,6 +504,9 @@ namespace sema {
     if (!zcp3_ && (expr.type == TypeKind::Float32 || expr.type == TypeKind::LongDouble)) {
       fail(std::string(nameOf(expr.type)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
     }
+    if (!zcp3_ && expr.type == TypeKind::FixedArray) {
+      fail("定长数组 array[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+    }
     /* M-A：sizeof/offsetof/alignof 的唯一求值点：普通表达式与常量上下文都从这里走，
        同一结果（Sema 期折成 LitInt(long)，零运行时、零新指令）。单位是位。 */
     if (expr.text == "offsetof") {
@@ -527,6 +530,8 @@ namespace sema {
       return static_cast<long long>(structWords(typeName)) * 64;
     }
     if (kind == TypeKind::Union) return unionBits(typeName);
+    /* 方向 A：定长数组 sizeof 是 64 位字补齐后的存储跨度 */
+    if (kind == TypeKind::FixedArray) return static_cast<long long>(fixedArrayWords(typeName)) * 64;
     /* M-B：span 是两字值（元素位地址 + 元素个数），槽跨度 2×64。
        方向 A：closure 是两字值（代码入口 + 环境指针），同 128。 */
     if (kind == TypeKind::Span || kind == TypeKind::Closure) return 128;
@@ -574,6 +579,18 @@ namespace sema {
         }
         return align < 1 ? 64 : align;
       }
+    }
+    if (kind == TypeKind::FixedArray) {
+      std::string elem;
+      long long count = 0;
+      if (!splitFixedArrayText(typeName, elem, count)) fail("定长数组类型不完整 " + typeName);
+      std::string inner;
+      long long innerCount = 0;
+      if (splitFixedArrayText(elem, inner, innerCount)) {
+        return alignOfDesc(TypeKind::FixedArray, TypeKind::None, elem, false);
+      }
+      const TypeKind elemKind = kindOfName(elem);
+      return alignOfDesc(elemKind, TypeKind::None, elem, false);
     }
     if (kind == TypeKind::Struct || named) {
       const StructDecl* decl = findStruct(typeName);

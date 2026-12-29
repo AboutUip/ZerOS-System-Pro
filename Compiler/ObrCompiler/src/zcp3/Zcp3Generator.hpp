@@ -335,6 +335,9 @@ class Generator {
   void emitLongDoubleCompare(Tok op, const Expr& left, const Expr& right);
   int valueWords(TypeKind type, const std::string& typeName) const;
   int elementBytes(TypeKind type, const std::string& typeName) const;
+  int layoutValueBytes(TypeKind type, const std::string& typeName) const;
+  int fixedArrayWords(const std::string& typeName) const;
+  long long fixedArrayLength(const std::string& typeName) const;
   int arrayStride(const std::string& typeName, bool& aggregate) const;
   int structWords(const std::string& name) const;
   int unionWords(const std::string& name) const;
@@ -445,7 +448,9 @@ class Generator {
   void compileSpanCtor(const Expr& expr);
   void compileSpanSub(const Expr& expr);
   void compileSpanElementAddress(const Expr& expr);
-  int spanStrideBytes(TypeKind elem) const;
+  void compileFixedArrayElementAddress(const Expr& expr);
+  void compileFixedArrayForIn(const Stmt& stmt);
+  int spanStrideBytes(TypeKind elem, const std::string& elemName) const;
   void compileCollectionCall(const Expr& expr, int code);
   void compileMapSubscript(const Expr& expr, const Expr* value);
   void emitMapGetValue(const Expr& mapExpr, const Expr& keyExpr);

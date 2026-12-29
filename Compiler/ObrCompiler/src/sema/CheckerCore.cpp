@@ -77,8 +77,11 @@ namespace sema {
        用布局结果；布局本身只依赖类型名（字段类型解析），不读常量，无循环依赖。
        常量按 loadConstants 的声明序求值（头文件常量先于源文件常量）；头文件常量
        引用另一头文件尚未轮到的常量时按需先折，同模块与源文件常量仍保持声明序。 */
-    layoutStructs(unit.structs);
+    /* 方向 A：先布局 @Packed 结构体（union 的字节宽度依赖它），再布局 union，
+       最后布局普通结构体（可内联带 union/结构体元素的定长数组）。 */
+    layoutStructs(unit.structs, true);
     layoutUnions(unit.unions);
+    layoutStructs(unit.structs, false);
     layoutInterfaces(unit.interfaces);
     resolveClassFields(unit.classes);
     layoutClasses(unit.classes);
@@ -266,12 +269,26 @@ namespace sema {
       currentScope_ = function.scope;
       currentFile_ = function.file;
       currentLine_ = function.line;
+      const std::string where = (function.origin.empty() ? std::string()
+        : function.origin + ":" + std::to_string(function.line > 0 ? function.line : 1) + ": ")
+        + function.name + ": ";
+      auto validateValueType = [&](TypeKind& kind, TypeKind& pointee, TypeKind& alt,
+                                   std::string& typeName, std::string& altName) {
+        if (kind != TypeKind::FixedArray && kind != TypeKind::Span) return;
+        try {
+          repair(kind, pointee, alt, typeName, altName);
+        } catch (const Error& error) {
+          fail(where + error.what());
+        }
+      };
       resolveType(function.ret, function.retPointee, function.retName);
       if (function.ret == TypeKind::None) fail("没有类型 " + function.retName);
+      validateValueType(function.ret, function.retPointee, function.retAlt, function.retName, function.retAltName);
       for (Param& param : function.params) {
         resolveType(param.type, param.pointee, param.typeName);
         if (param.type == TypeKind::Void) fail("参数不能是 void");
         if (param.type == TypeKind::None) fail("没有类型 " + param.typeName);
+        validateValueType(param.type, param.pointee, param.alt, param.typeName, param.altName);
         /* M-C：out/ref 只面向普通与导入函数。指令头/编译器内建库的出参继续 `long*` + `&x`
            （同一 ABI 槽），它们的调用点是逐函数手写的种植管道。 */
         if (param.mode != ParamMode::None && !function.opcode.empty()) {
@@ -311,7 +328,7 @@ namespace sema {
        M-B：span 是两字值类型，按同一结构体返回通道（retSlot 隐藏目的槽）。 */
     if (function.ret == TypeKind::Struct || function.ret == TypeKind::Union ||
         function.ret == TypeKind::Span || function.ret == TypeKind::Closure ||
-        function.ret == TypeKind::LongDouble) {
+        function.ret == TypeKind::LongDouble || function.ret == TypeKind::FixedArray) {
       function.retSlot = words_;
       words_ += 1;
     }

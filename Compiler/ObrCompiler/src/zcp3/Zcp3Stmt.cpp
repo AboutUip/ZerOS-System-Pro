@@ -570,6 +570,10 @@ void Generator::compileForIn(const Stmt& stmt) {
     compileSpanForIn(stmt);
     return;
   }
+  if (stmt.expr.type == TypeKind::FixedArray) {
+    compileFixedArrayForIn(stmt);
+    return;
+  }
   if (stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map) {
     /* ZCP3 sets/maps are dense arrays (remove swaps in the last slot). Map
        slots are key/value pairs, but for-in reads only the key at offset 0.
@@ -763,11 +767,11 @@ void Generator::compileForIn(const Stmt& stmt) {
 
 void Generator::compileSpanForIn(const Stmt& stmt) {
   if (stmt.slot < 0) failAt("span for-in variable has no stack slot");
-  if ((aggregateType(stmt.type) && !longDoubleType(stmt.type)) || !supportedValueType(stmt.type)) {
-    failAt("span for-in variable must be a scalar, pointer or long double value");
+  if (!aggregateType(stmt.type) && !supportedValueType(stmt.type)) {
+    failAt("span for-in variable must be a scalar, pointer, long double, struct or union value");
   }
-  const bool isAggregate = longDoubleType(stmt.type);
-  const int stride = spanStrideBytes(stmt.expr.pointee);
+  const bool isAggregate = aggregateType(stmt.type);
+  const int stride = spanStrideBytes(stmt.expr.pointee, stmt.expr.typeName);
   const std::size_t base = nextTemp_;
   const std::size_t spanTemp = reserveTemp();
   const std::size_t dataTemp = reserveTemp();
@@ -809,13 +813,77 @@ void Generator::compileSpanForIn(const Stmt& stmt) {
       emitConst(11, offset);
       emitRegOp(op::kAdd, 10, 10, 11);
     }
-    emitCopyBytes(10, 9, 16);
+    emitZeroBytes(10, static_cast<uint64_t>(valueWords(stmt.type, stmt.typeName)) * 8u);
+    const int bytes = aggregateTypeBytes(stmt.type, stmt.typeName);
+    emitCopyBytes(10, 9, static_cast<uint64_t>(bytes));
   } else {
     emitLoad(0, 9, typeWidth(stmt.type), 0);
     normalizeType(stmt.type);
     storeSlot(stmt.slot, 0);
   }
 
+  loops_.push_back(LoopTarget{endLabel, stepLabel, true, scopes_.size()});
+  pushScope();
+  compileStmtList(stmt.body);
+  popScope(true);
+  loops_.pop_back();
+  bindLabel(stepLabel);
+  loadTemp(9, idxTemp);
+  emitConst(10, 1);
+  emitRegOp(op::kAdd, 9, 9, 10);
+  storeTemp(idxTemp, 9);
+  emitJump(headLabel);
+  bindLabel(endLabel);
+  nextTemp_ = base;
+}
+
+/* 方向 A：定长数组 for-in。数组值只求值一次取基址；下标固定 0..N-1，每轮按元素
+   真实步长复制到循环变量槽（值拷贝，改写循环变量不回写数组）。 */
+void Generator::compileFixedArrayForIn(const Stmt& stmt) {
+  if (stmt.slot < 0) failAt("fixed array for-in variable has no stack slot");
+  if (!aggregateType(stmt.type) && !supportedValueType(stmt.type)) {
+    failAt("fixed array for-in variable type is not supported");
+  }
+  if (!supportedType(stmt.type, stmt.typeName)) failAt("fixed array for-in variable type is not supported");
+  const long long count = fixedArrayLength(stmt.expr.typeName);
+  const int stride = layoutValueBytes(stmt.type, stmt.typeName);
+  const std::size_t base = nextTemp_;
+  const std::size_t addrTemp = reserveTemp();
+  const std::size_t idxTemp = reserveTemp();
+  compileExpr(stmt.expr);
+  storeTemp(addrTemp, 0);
+  emitConst(0, 0);
+  storeTemp(idxTemp, 0);
+  const int headLabel = newLabel();
+  const int stepLabel = newLabel();
+  const int endLabel = newLabel();
+  bindLabel(headLabel);
+  loadTemp(9, idxTemp);
+  emitConst(10, static_cast<uint64_t>(count));
+  emitRegOp(op::kLt, 0, 9, 10);
+  emitBranchIfZero(0, endLabel);
+  loadTemp(9, addrTemp);
+  loadTemp(10, idxTemp);
+  if (stride != 1) {
+    emitConst(11, static_cast<uint64_t>(stride));
+    emitRegOp(op::kMul, 10, 10, 11);
+  }
+  emitRegOp(op::kAdd, 9, 9, 10);
+  if (aggregateType(stmt.type)) {
+    emitMov(10, 63);
+    const uint64_t offset = frameOffset(stmt.slot);
+    if (offset != 0) {
+      emitConst(11, offset);
+      emitRegOp(op::kAdd, 10, 10, 11);
+    }
+    emitZeroBytes(10, static_cast<uint64_t>(valueWords(stmt.type, stmt.typeName)) * 8u);
+    const int bytes = aggregateTypeBytes(stmt.type, stmt.typeName);
+    emitCopyBytes(10, 9, static_cast<uint64_t>(bytes));
+  } else {
+    emitLoad(0, 9, typeWidth(stmt.type), 0);
+    normalizeType(stmt.type);
+    storeSlot(stmt.slot, 0);
+  }
   loops_.push_back(LoopTarget{endLabel, stepLabel, true, scopes_.size()});
   pushScope();
   compileStmtList(stmt.body);

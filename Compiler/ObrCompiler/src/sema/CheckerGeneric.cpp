@@ -86,7 +86,20 @@ namespace sema {
     }
     for (const std::string& word : {std::string("array["), std::string("list["), std::string("set["), std::string("span[")}) {
       if (text.rfind(word, 0) == 0 && text.back() == ']') {
-        return word + substText(text.substr(word.size(), text.size() - word.size() - 1), map) + "]";
+        const std::string inner = text.substr(word.size(), text.size() - word.size() - 1);
+        if (word == "array[") {
+          std::vector<std::string> parts;
+          splitTop(inner, parts);
+          if (parts.size() == 2) {
+            long long count = 0;
+            if (positiveIntText(parts[1], count)) {
+              return fixedArrayText(substText(parts[0], map), count);
+            }
+            /* 非定长写法（如 array[T,N] 里 T 替换成带逗号的类型仍是第二个逗号）交给原样拼接。 */
+            return word + substText(inner, map) + "]";
+          }
+        }
+        return word + substText(inner, map) + "]";
       }
     }
     if (text.rfind("map[", 0) == 0 && text.back() == ']') {
@@ -128,8 +141,17 @@ namespace sema {
     }
     for (const std::string& word : {std::string("array["), std::string("list["), std::string("set["), std::string("span[")}) {
       if (text.rfind(word, 0) == 0 && text.back() == ']') {
-        if (word == "array[") arg.kind = TypeKind::Array;
-        else if (word == "list[") arg.kind = TypeKind::List;
+        if (word == "array[") {
+          std::string elem;
+          long long count = 0;
+          if (splitFixedArrayText(text, elem, count)) {
+            arg.kind = TypeKind::FixedArray;
+            arg.typeName = text;
+            arg.pointee = kindOfName(elem);
+            return arg;
+          }
+          arg.kind = TypeKind::Array;
+        } else if (word == "list[") arg.kind = TypeKind::List;
         else if (word == "set[") arg.kind = TypeKind::Set;
         else arg.kind = TypeKind::Span;
         arg.typeName = text.substr(word.size(), text.size() - word.size() - 1);
@@ -180,9 +202,15 @@ namespace sema {
   void Checker::substDesc(TypeKind& kind, TypeKind& pointee, TypeKind& alt, std::string& typeName, std::string& altName,
                           const std::map<std::string, TypeArg>& map, bool* volatilePointee, bool* constPointee) {
     if (map.empty()) return;
-    if (kind == TypeKind::Array || kind == TypeKind::List || kind == TypeKind::Set || kind == TypeKind::Map || kind == TypeKind::Span) {
+    if (kind == TypeKind::Array || kind == TypeKind::FixedArray || kind == TypeKind::List
+      || kind == TypeKind::Set || kind == TypeKind::Map || kind == TypeKind::Span) {
       if (!typeName.empty()) typeName = substText(typeName, map);
       if (!altName.empty()) altName = substText(altName, map);
+      if (kind == TypeKind::FixedArray) {
+        std::string elem;
+        long long count = 0;
+        if (splitFixedArrayText(typeName, elem, count)) pointee = kindOfName(elem);
+      }
       return;
     }
     if (!typeName.empty()) {

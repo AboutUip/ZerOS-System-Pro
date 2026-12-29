@@ -252,6 +252,7 @@ namespace parse {
 
   std::string Parser::describe(const ParsedType& type) const {
     if (type.kind == TypeKind::Array) return "array[" + type.typeName + "]";
+    if (type.kind == TypeKind::FixedArray) return type.typeName;
     if (type.kind == TypeKind::List) return "list[" + type.typeName + "]";
     if (type.kind == TypeKind::Set) return "set[" + type.typeName + "]";
     if (type.kind == TypeKind::Map) return "map[" + type.typeName + "," + type.altName + "]";
@@ -337,6 +338,10 @@ namespace parse {
         if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Comma) return false;
         index += 1;
         if (!scanTypeAt(index)) return false;
+      } else if (name == "array" && index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Comma) {
+        index += 1;
+        if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Int) return false;
+        index += 1;
       }
       if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RBracket) return false;
       index += 1;

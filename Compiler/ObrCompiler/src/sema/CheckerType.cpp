@@ -140,7 +140,7 @@ namespace sema {
     fail("没有类型 " + typeName);
   }
 
-  TypeKind Checker::kindOfName(const std::string& name) {
+  TypeKind Checker::kindOfName(const std::string& name) const {
     if (name == "byte") return TypeKind::Byte;
     if (name == "short") return TypeKind::Short;
     if (name == "int") return TypeKind::Int;
@@ -155,7 +155,12 @@ namespace sema {
     if (name == "boolean") return TypeKind::Boolean;
     if (name == "char") return TypeKind::Char;
     if (name == "string") return TypeKind::String;
-    if (name.rfind("array[", 0) == 0) return TypeKind::Array;
+    if (name.rfind("array[", 0) == 0) {
+      std::string elem;
+      long long count = 0;
+      if (splitFixedArrayText(name, elem, count)) return TypeKind::FixedArray;
+      return TypeKind::Array;
+    }
     if (name.rfind("list[", 0) == 0) return TypeKind::List;
     if (name.rfind("set[", 0) == 0) return TypeKind::Set;
     if (name.rfind("map[", 0) == 0) return TypeKind::Map;
@@ -197,6 +202,14 @@ namespace sema {
   void Checker::validateDesc(const std::string& desc) {
     /* M-B：槽密度区不用 span——集合元素不能是 span（元素槽是一字，span 是两字值）。 */
     if (desc.rfind("span[", 0) == 0) fail("集合元素不能是 span");
+    {
+      std::string elem;
+      long long count = 0;
+      if (splitFixedArrayText(desc, elem, count)) {
+        validateFixedArrayDesc(desc);
+        return;
+      }
+    }
     if (closureTypeText(desc)) {
       if (version_ < 2) fail("闭包需要 #VERSION 2");
       if (!zcp3_) fail("closure 闭包只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
@@ -222,26 +235,83 @@ namespace sema {
     (void)kindOfName(desc);
   }
 
+  /* 方向 A：定长数组元素类型校验（与 span 类似，但 ZCP3 也接受 struct/union/嵌套定长数组）。
+     集合/接口/string/span/fn/closure/void/undefined 没有稳定字节密度，明确拒绝。 */
+  void Checker::validateFixedArrayDesc(const std::string& desc) {
+    std::string elem;
+    long long count = 0;
+    if (splitFixedArrayText(desc, elem, count)) {
+      validateFixedArrayDesc(elem);
+      return;
+    }
+    if (desc.empty()) fail("定长数组缺少元素类型");
+    if (desc == "void") fail("定长数组的元素类型不能是 void");
+    if (desc.rfind("span[", 0) == 0 || desc.rfind("list[", 0) == 0 || desc.rfind("set[", 0) == 0
+      || desc.rfind("map[", 0) == 0 || desc.rfind("array[", 0) == 0) {
+      fail("定长数组的元素类型只接受标量、指针、枚举、struct、union 或嵌套定长数组");
+    }
+    if (fnTypeText(desc) || closureTypeText(desc)) {
+      fail("定长数组的元素类型不能是函数指针或闭包");
+    }
+    const TypeKind kind = kindOfName(desc);
+    if (kind == TypeKind::String || kind == TypeKind::Interface || kind == TypeKind::Void
+      || kind == TypeKind::Undefined || kind == TypeKind::None || collection(kind)
+      || kind == TypeKind::Span || kind == TypeKind::Closure || kind == TypeKind::Fn
+      || kind == TypeKind::FixedArray) {
+      fail("定长数组的元素类型只接受标量、指针、枚举、struct、union 或嵌套定长数组");
+    }
+  }
+
   /* M-B：span[T] 元素类型 = 八位组区值宽度（M-A alignof）定得死的形态：标量、指针（含类
-     引用与 `T*`）、枚举（底层 int/long）。string/集合/结构体/接口/void/嵌套 span 拒绝——
-     那些是槽密度或引用语义，raw 区读出没有单一值宽度。 */
+     引用与 `T*`）、枚举（底层 int/long）。方向 B：ZCP3 起还接受 struct、@Packed struct、
+     union、long double（按真实布局字节步长）；string/集合/接口/void/嵌套 span/fn/closure/
+     定长数组拒绝。legacy 对新增聚合/long double/float32 元素明确拒绝。 */
   void Checker::validateSpan(TypeKind& pointee, const std::string& desc) {
     if (desc.empty()) fail("span 缺少元素类型");
+    {
+      std::string elem;
+      long long count = 0;
+      if (splitFixedArrayText(desc, elem, count)) {
+        fail("span 的元素类型只接受标量、指针、枚举、struct、union 或 long double");
+      }
+    }
     if (desc == "void" || desc.rfind("array[", 0) == 0 || desc.rfind("list[", 0) == 0
       || desc.rfind("set[", 0) == 0 || desc.rfind("map[", 0) == 0 || desc.rfind("span[", 0) == 0) {
-      fail("span 的元素类型只接受标量和指针");
+      fail("span 的元素类型只接受标量、指针、枚举、struct、union 或 long double");
+    }
+    if (closureTypeText(desc)) {
+      fail("span 的元素类型只接受标量、指针、枚举、struct、union 或 long double");
     }
     pointee = kindOfName(desc);
-    if (pointee == TypeKind::String || pointee == TypeKind::Struct || pointee == TypeKind::Union
-      || pointee == TypeKind::Interface || pointee == TypeKind::Void || collection(pointee)
-      || pointee == TypeKind::Span || pointee == TypeKind::Closure) {
-      fail("span 的元素类型只接受标量和指针");
+    if (pointee == TypeKind::String || pointee == TypeKind::Interface || pointee == TypeKind::Void
+      || collection(pointee) || pointee == TypeKind::Span || pointee == TypeKind::Closure
+      || pointee == TypeKind::FixedArray) {
+      fail("span 的元素类型只接受标量、指针、枚举、struct、union 或 long double");
+    }
+    if (!zcp3_ && (pointee == TypeKind::Struct || pointee == TypeKind::Union)) {
+      fail("span 的 struct/union 元素只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+    }
+    if (!zcp3_ && (pointee == TypeKind::Float32 || pointee == TypeKind::LongDouble)) {
+      fail(std::string(nameOf(pointee)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
     }
   }
 
   void Checker::repair(TypeKind kind, TypeKind& pointee, TypeKind& alt, std::string& typeName, std::string& altName) {
     if (kind == TypeKind::Span) {
       validateSpan(pointee, typeName);
+      return;
+    }
+    if (kind == TypeKind::FixedArray) {
+      if (!zcp3_) fail("定长数组 array[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+      std::string elem;
+      long long count = 0;
+      if (!splitFixedArrayText(typeName, elem, count)) {
+        fail("定长数组类型不完整，要写 array[T, N]（N 是正整数）");
+      }
+      validateFixedArrayDesc(elem);
+      pointee = kindOfName(elem);
+      alt = TypeKind::None;
+      altName.clear();
       return;
     }
     if (!collection(kind)) return;
@@ -253,10 +323,14 @@ namespace sema {
     if (kind == TypeKind::Set && pointee == TypeKind::LongDouble) {
       fail("set 的元素不能是 long double");
     }
+    if (kind == TypeKind::Set && pointee == TypeKind::FixedArray) {
+      fail("set 的元素不能是定长数组");
+    }
     if (kind == TypeKind::Map) {
       validateDesc(altName);
       alt = kindOfName(altName);
       if (pointee == TypeKind::LongDouble) fail("map 的键不能是 long double");
+      if (pointee == TypeKind::FixedArray) fail("map 的键不能是定长数组");
     }
   }
 
@@ -316,6 +390,19 @@ namespace sema {
       expr.alt = TypeKind::None;
       expr.altName.clear();
       return;
+    }
+    /* 方向 A：array[T, N] 定长数组（typeName 存完整规范文本）。 */
+    {
+      std::string elem;
+      long long count = 0;
+      if (splitFixedArrayText(desc, elem, count)) {
+        expr.type = TypeKind::FixedArray;
+        expr.typeName = desc;
+        expr.pointee = kindOfName(elem);
+        expr.alt = TypeKind::None;
+        expr.altName.clear();
+        return;
+      }
     }
     if (desc.rfind("array[", 0) == 0 || desc.rfind("list[", 0) == 0 || desc.rfind("set[", 0) == 0 || desc.rfind("map[", 0) == 0) {
       if (desc.rfind("array[", 0) == 0) expr.type = TypeKind::Array;
@@ -383,6 +470,8 @@ namespace sema {
     if (kind == TypeKind::Struct) return expr.type == TypeKind::Struct && expr.typeName == typeName;
     /* M-G：union 值只按同一 union 名收（裸重解释不跨类型隐式转换）。 */
     if (kind == TypeKind::Union) return expr.type == TypeKind::Union && expr.typeName == typeName;
+    /* 方向 A：定长数组值按完整类型文本精确匹配（元素类型与长度都必须一致）。 */
+    if (kind == TypeKind::FixedArray) return expr.type == TypeKind::FixedArray && expr.typeName == typeName;
     /* M-B：span 值只按同元素描述收（两字值语义同结构体）。 */
     if (kind == TypeKind::Span) return expr.type == TypeKind::Span && expr.typeName == typeName;
     /* M-F：fn 值按签名收；null 可以赋给 fn；失败性按加宽规则（可失败 fn 收不可失败函数地址）。
@@ -591,24 +680,105 @@ namespace sema {
     for (EnumDecl& decl : enums) foldEnumDecl(decl, enums, state);
   }
 
-  void Checker::layoutStructs(std::vector<StructDecl>& structs) {
+  long long Checker::fixedArrayElementStrideBytes(const std::string& elemDesc) const {
+    std::string inner;
+    long long innerCount = 0;
+    if (splitFixedArrayText(elemDesc, inner, innerCount)) {
+      /* 嵌套定长数组按元素数组的存储大小（64 位字补齐后）作为外层步长。 */
+      const int words = fixedArrayWords(elemDesc);
+      return static_cast<long long>(words) * 8;
+    }
+    const TypeKind kind = kindOfName(elemDesc);
+    if (kind == TypeKind::Struct) {
+      const StructDecl* decl = findStruct(elemDesc);
+      if (decl == nullptr) fail("没有结构体 " + elemDesc);
+      if (decl->packed) {
+        if (decl->bits < 1) fail("packed 结构体布局未完成 " + elemDesc);
+        return (decl->bits + 7) / 8;
+      }
+      if (decl->words < 1) fail("结构体布局未完成 " + elemDesc);
+      return static_cast<long long>(decl->words) * 8;
+    }
+    if (kind == TypeKind::Union) {
+      const UnionDecl* decl = findUnion(elemDesc);
+      if (decl == nullptr) fail("没有 union " + elemDesc);
+      if (decl->bits < 1) fail("union 布局未完成 " + elemDesc);
+      return (decl->bits + 7) / 8;
+    }
+    if (kind == TypeKind::Byte || kind == TypeKind::Boolean) return 1;
+    if (kind == TypeKind::Short || kind == TypeKind::UShort) return 2;
+    if (kind == TypeKind::Int || kind == TypeKind::Char || kind == TypeKind::UInt
+      || kind == TypeKind::Float32) return 4;
+    if (kind == TypeKind::Long || kind == TypeKind::ULong || kind == TypeKind::Float
+      || kind == TypeKind::Double || kind == TypeKind::Ptr) return 8;
+    if (kind == TypeKind::LongDouble) return 16;
+    fail("定长数组元素类型没有稳定字节宽度 " + elemDesc);
+  }
+
+  int Checker::fixedArrayWords(const std::string& typeName) const {
+    std::string elem;
+    long long count = 0;
+    if (!splitFixedArrayText(typeName, elem, count)) fail("定长数组类型不完整 " + typeName);
+    const long long stride = fixedArrayElementStrideBytes(elem);
+    if (count > 0 && stride > 0 && count > (9223372036854775807LL / stride)) {
+      fail("定长数组总字节数溢出 " + typeName);
+    }
+    const long long total = count * stride;
+    const long long words = (total + 7) / 8;
+    if (words < 1 || words > 2147483647LL) fail("定长数组大小超出编译器限制 " + typeName);
+    return static_cast<int>(words);
+  }
+
+  void Checker::layoutStructs(std::vector<StructDecl>& structs, bool packedOnly) {
     std::map<std::string, int> state;
     const auto layoutOne = [&](auto&& self, StructDecl& decl) -> void {
+      if (packedOnly && !decl.packed) return;
       const int mark = state[decl.name];
       if (mark == 2) return;
       if (mark == 1) fail("结构体成环 " + decl.name);
       state[decl.name] = 1;
       int words = 0;
       int bits = 0;
+      const std::string declWhere = decl.file.empty() ? std::string()
+        : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
       for (Field& field : decl.fields) {
         resolveType(field.type, field.pointee, field.typeName);
-        repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
+        if (field.type == TypeKind::FixedArray || field.type == TypeKind::Span) {
+          try {
+            repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
+          } catch (const Error& error) {
+            fail(declWhere + error.what());
+          }
+        } else {
+          repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
+        }
         if (field.type == TypeKind::Void || field.type == TypeKind::None) fail("字段类型不对 " + field.name);
+        if (decl.packed && field.type == TypeKind::FixedArray) {
+          fail(declWhere + "packed 结构体不能内嵌定长数组 " + field.name);
+        }
         if (field.type == TypeKind::Struct) {
           StructDecl* nested = findStructMut(structs, field.typeName);
           if (nested == nullptr) fail("没有结构体 " + field.typeName);
           self(self, *nested);
           field.words = nested->words;
+        } else if (field.type == TypeKind::FixedArray) {
+          /* 方向 A：结构体字段内联定长数组；元素是结构体时先递归布局。 */
+          std::string elem;
+          long long count = 0;
+          if (!splitFixedArrayText(field.typeName, elem, count)) fail("定长数组类型不完整 " + field.name);
+          std::string elemDesc = elem;
+          while (true) {
+            std::string inner;
+            long long innerCount = 0;
+            if (splitFixedArrayText(elemDesc, inner, innerCount)) {
+              elemDesc = inner;
+              continue;
+            }
+            break;
+          }
+          if (StructDecl* nested = findStructMut(structs, elemDesc)) self(self, *nested);
+          field.words = fixedArrayWords(field.typeName);
+          if (field.words < 1) fail("定长数组字段没有大小 " + field.name);
         } else if (field.type == TypeKind::Span || field.type == TypeKind::Closure
           || field.type == TypeKind::LongDouble) {
           /* M-B：span 字段是两字（元素位地址 + 元素个数）。
@@ -658,10 +828,21 @@ namespace sema {
   void Checker::layoutUnions(std::vector<UnionDecl>& unions) {
     for (UnionDecl& decl : unions) {
       int bits = 0;
+      const std::string declWhere = decl.file.empty() ? std::string()
+        : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
       for (Field& field : decl.fields) {
         resolveType(field.type, field.pointee, field.typeName);
-        repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
+        if (field.type == TypeKind::FixedArray || field.type == TypeKind::Span) {
+          try {
+            repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
+          } catch (const Error& error) {
+            fail(declWhere + error.what());
+          }
+        } else {
+          repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
+        }
         if (field.type == TypeKind::Void || field.type == TypeKind::None) fail("union 成员类型不对 " + field.name);
+        if (field.type == TypeKind::FixedArray) fail(declWhere + "union 成员不能是定长数组 " + field.name);
         /* 带 @Destruct 的类引用不得入 union（析构会按所有权跑，union 没有所有权语义）。 */
         if (field.type == TypeKind::Ptr && !field.typeName.empty() && findDtor(field.typeName) != nullptr) {
           fail("带 @Destruct 的类引用不能入 union " + field.name);
@@ -693,6 +874,11 @@ namespace sema {
         if (field.type == TypeKind::Span) fail("类字段不能内嵌 span " + field.name);
         /* 方向 A：闭包是两字值，类字段是一字槽；放到结构体字段或普通变量。 */
         if (field.type == TypeKind::Closure) fail("类字段不能内嵌闭包 closure " + field.name);
+        if (field.type == TypeKind::FixedArray) {
+          const std::string where = decl.file.empty() ? std::string()
+            : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
+          fail(where + "类字段不能内嵌定长数组 " + field.name);
+        }
         if (field.type == TypeKind::LongDouble) {
           const std::string where = decl.file.empty() ? std::string()
             : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";

@@ -21,6 +21,12 @@ bool canWiden(TypeKind from, TypeKind to);
 bool integerNarrowing(TypeKind from, TypeKind to);
 const char* nameOf(TypeKind type);
 bool collection(TypeKind type);
+/* 方向 A：内联定长数组 array[T, N]（值类型，与堆集合 array[T] 分开）。
+   规范类型文本是完整的 `array[<元素描述>,<N>]`，存在 typeName；N 必须是正整数
+   字面量（编译期常量）。pointee 存元素类型（布局时重算）。 */
+bool positiveIntText(const std::string& text, long long& value);
+bool splitFixedArrayText(const std::string& text, std::string& elem, long long& count);
+std::string fixedArrayText(const std::string& elem, long long count);
 /** 把类型写成 `list[long]`、`map[string,long]` 这种表面。标量只用 kind。
     M-C：pointee 进指针文本（修 `long*` / `string*` 同符号碰撞），out/ref 修饰词进签名文本。
     M-D：volatilePointee 让 `volatile long*` 与 `long*` 在签名/mangling 里分开。

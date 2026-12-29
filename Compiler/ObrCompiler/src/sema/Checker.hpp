@@ -460,11 +460,16 @@ class Checker {
 
   int structWords(const std::string& name) const;
 
+  /* 方向 A：定长数组 array[T, N] 的真实元素步长（字节）与 64 位字存储跨度。 */
+  long long fixedArrayElementStrideBytes(const std::string& elemDesc) const;
+  int fixedArrayWords(const std::string& typeName) const;
+
   /* M-B：多字值类型的字数：struct = 字段数、span = 2（元素位地址 + 元素个数），
-     M-G：union = ceil(sizeof/64)；其余一槽。 */
+     M-G：union = ceil(sizeof/64)、定长数组 = ceil(N × 元素步长 / 8)；其余一槽。 */
   int valueWords(TypeKind kind, const std::string& typeName) const {
     if (kind == TypeKind::Struct) return structWords(typeName);
     if (kind == TypeKind::Union) return unionWords(typeName);
+    if (kind == TypeKind::FixedArray) return fixedArrayWords(typeName);
     return (kind == TypeKind::Span || kind == TypeKind::Closure || kind == TypeKind::LongDouble) ? 2 : 1;
   }
 
@@ -472,7 +477,7 @@ class Checker {
   // 名字后面的 * 在解析阶段把 pointee 标成 Void，用来和已经解析过的类指针区分。
   void resolveType(TypeKind& kind, TypeKind& pointee, const std::string& typeName);
 
-  TypeKind kindOfName(const std::string& name);
+  TypeKind kindOfName(const std::string& name) const;
 
   std::string unwrap(const std::string& desc) const;
 
@@ -480,8 +485,12 @@ class Checker {
 
   void validateDesc(const std::string& desc);
 
-  /* M-B：span[T] 元素类型检查（标量/指针/枚举；string/集合/结构体/接口/void/嵌套 span 拒绝）。 */
+  /* M-B：span[T] 元素类型检查（标量/指针/枚举；ZCP3 起还接受 struct/@Packed/union/long double；
+     string/集合/接口/void/嵌套 span/fn/closure/定长数组拒绝）。 */
   void validateSpan(TypeKind& pointee, const std::string& desc);
+
+  /* 方向 A：定长数组元素描述校验（标量、指针、枚举、struct、union、嵌套定长数组）。 */
+  void validateFixedArrayDesc(const std::string& desc);
 
   void repair(TypeKind kind, TypeKind& pointee, TypeKind& alt, std::string& typeName, std::string& altName);
 
@@ -590,7 +599,7 @@ class Checker {
 
   void layoutEnums(std::vector<EnumDecl>& enums);
 
-  void layoutStructs(std::vector<StructDecl>& structs);
+  void layoutStructs(std::vector<StructDecl>& structs, bool packedOnly = false);
 
   /* M-G：union 布局——成员全在偏移 0；成员只能是无析构的值类型
      （标量/指针/枚举/packed 结构体），带 @Destruct 的类引用拒绝。 */

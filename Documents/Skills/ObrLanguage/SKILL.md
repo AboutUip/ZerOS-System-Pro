@@ -35,7 +35,7 @@ Objective-R 原仓库太远，不作为本方言的权威。那里的草案和�
 
 ## 现在接受
 
-数值复合赋值 `+=`、`-=`、`*=`、`/=`、`%=` 对字段、数组和列表元素以及解引用都执行读、运算、写回。左侧对象和下标只求值一次，在右侧求值前读取旧值。列表在右侧扩容后按原对象和下标重新定位，紧密布局字段按实际位宽写回。`map` 和 `span` 下标仍只支持 `=`。回归见 `examples/compound-field.obr`、`examples/compound-location.obr` 和 `Toolchain/Build/CheckCompound.mjs`。
+数值复合赋值 `+=`、`-=`、`*=`、`/=`、`%=` 对字段、数组和列表元素以及解引用都执行读、运算、写回。左侧对象和下标只求值一次，在右侧求值前读取旧值。列表在右侧扩容后按原对象和下标重新定位，紧密布局字段按实际位宽写回。`map` 下标仍只支持 `=`；ZCP3 的 `span` 下标支持复合赋值/`++`/`--`（legacy 的 `span` 下标复合赋值仍拒绝）。回归见 `examples/compound-field.obr`、`examples/compound-location.obr` 和 `Toolchain/Build/CheckCompound.mjs`。
 
 `string + char`、`char + string` 和 `char + char` 都按原顺序拼接，结果是字符串。装箱保留另一侧的值；U+0000 也计一个标量。回归见 `examples/string-char-concat.obr`。
 
@@ -98,7 +98,7 @@ Objective-R 原仓库太远，不作为本方言的权威。那里的草案和�
 
 一层普通 `T*`（点类型为标量、结构体、`@Packed struct`、union、指针或枚举底层）在默认 ZCP3/ZBIN 后端支持指针算术：`p + n`、`n + p`、`p - n`（`n` 为整数或 `char`，拒绝浮点/指针；按真实布局步进：byte/boolean 1、short/ushort 2、int/char/uint 4、long/ulong/float/double/指针 8、普通结构体 `words×8`、packed 结构体/union `bits/8`），同点类型 `p - q` 返回 `long` 元素差；`p[i]` 读写元素，可赋值、复合赋值、`++`/`--`、作 out/ref 实参，规则同 `*p`（只读 `const T*` 仍禁止写入，算术结果保留只读位，见「只读指针」）；`p += n`、`p -= n`、`++p`、`--p` 同样按步长移动。`--legacy` 对指针算术/下标带 `文件:行:` 明确拒绝，绝不按位地址静默计算；类/接口引用、string/集合、函数指针和 `T**` 不做指针算术并明确拒绝。原始指针算术不做隐藏边界检查（安全切片仍用 `span[T]`）；空指针/越界解引用与既有 `*p` 同一停机/失败口径。显式堆接口在 `import memory;` 后可用：`memory::alloc(long bytes): byte*` 返回至少 16 字节对齐且清零的显式堆块，`bytes <= 0`、超大或堆耗尽返回 `null` 不 halt；`memory::free(byte* block): long` 对 `null` 和成功释放返回 0，对未对齐/非法/重复释放/块头块尾损坏返回 -22。显式块与编译器 bump 分配（字符串/集合/闭包/fail 等自动对象）共用 DATA 堆高水位、互不踩踏；`free` 只回收显式块、不回收自动对象（无 GC），仅 ZCP3/ZBIN 可执行/驱动支持（默认 `-pie` 兼容布局可用），`--legacy` 与 `-shared` 在 Sema 明确拒绝；不要和 guest 任务窗口堆 `obr.mem.heap` 混用。回归是 `Toolchain/obr-pointer-memory.test.mjs`。
 
-`array`、`list`、`set`、`map` 不是关键字，只在类型位置写成 `array[long]`、`list[string]`、`set[long]`、`map[string, long]`。后面紧跟名字才是声明，所以 `set(地址, 值)` 仍是函数调用。集合已经是一个 64 位堆引用，再写 `array[long]*` 会拒绝。元素可以是标量、枚举、类、指针、结构体（装箱副本，见「结构体」），或另一层集合；集合的键不能是结构体。`null` 可以赋给集合，未写初值的局部变量是 0，拿去用会在运行时停机。集合的 `==` 和 `!=` 比的是引用，包括和 `null` 比。没有垃圾回收，堆只往后长。
+`array`、`list`、`set`、`map` 不是关键字，只在类型位置写成 `array[long]`、`array[long, 4]`（内联定长数组，见专节）、`list[string]`、`set[long]`、`map[string, long]`。后面紧跟名字才是声明，所以 `set(地址, 值)` 仍是函数调用。集合已经是一个 64 位堆引用，再写 `array[long]*` 会拒绝。元素可以是标量、枚举、类、指针、结构体（装箱副本，见「结构体」），或另一层集合；集合的键不能是结构体。`null` 可以赋给集合，未写初值的局部变量是 0，拿去用会在运行时停机。集合的 `==` 和 `!=` 比的是引用，包括和 `null` 比。没有垃圾回收，堆只往后长。
 
 `new array[long](n)` 要一个整数长度，负数停机，0 只有头。`new list[string]()`、`new set[long]()`、`new map[string, long]()` 不要参数。`length` 读字 0 的个数。`下标` 给数组、列表和映射。数组和列表越界停机（版本 2 是失败值 code 1）；字符串下标仍是只读的 `char`。映射的 `m[k]` 读出当前值，和 `get` 一样，没有这个键就停机（版本 2 是失败值 code 3：接住后不再停机，未接住终止且 `rax` 是 -3）。`m[k] = v` 写入，和 `put` 一样：已有的键换值，个数不增加；没有的键就放进去。集合没有下标，写出来编译失败。后缀可以任意交错：`a[0].b`、`a.b[0].c`、`a.pop().x` 都能写。列表有 `push` 和 `pop`，空列表 `pop` 停机。集合和映射有 `has`、`add` 或 `put`、`remove`；映射还有 `get`。`add` 遇到已有的键什么都不做。`put` 换掉原值，个数不增加。`remove` 没有这个键也成功。正例是 `examples/map-index.obr`（写入、读回、覆盖已有键）和 `examples/map-index-miss.obr`（缺键停机）；`examples/bad-set-index.obr` 仍然编译失败。
 
@@ -108,7 +108,7 @@ Objective-R 原仓库太远，不作为本方言的权威。那里的草案和�
 
 未写初值的局部变量是 0。`undefined` 可以赋给基础类型，布尔上下文为假。`null` 在布尔上下文为假。`static` 只在第一次执行到声明时赋初值。`public static` 与 `private static` 只是写出 `static` 的两种前缀，不检查可见性。
 
-语句：`if` / `else`、`while`、`for (初始; 条件; 步进)`、`for (var[类型] 名字 in array/list/set/map/span/string)`、`for (类型 名字 in array/list/set/map/span/string)`、`for (已有变量 in array/list/set/map/span/string)`、`switch (整数、枚举或 string) { case 常量: ... default: ... }`、`break`、`continue`、`fallthrough;`、`return`、`goto 标号` 与单独成句的 `标号:`。`for` 的空条件当作真。`continue` 先做步进再回到条件。`for-in` 先求值集合一次：`array`/`list` 按下标遍历，`string` 按 Unicode 标量从 0 走到 length-1；类或接口只要实现 `Iterable`（`deRfun hasNext(): boolean;` 和 `deRfun next(): 元素类型;`）就按 `hasNext`/`next` 遍历。`break` 跳出循环，`continue` 进入下一次下标或下一次 `hasNext`。循环变量类型必须和元素类型一致；`Iterable` 需要 `#VERSION 2`，没有泛型时 `next` 通常返回 `long`。ZCP3 的类接收者与 `Iterable` 接口接收者还支持 `next()` 返回 struct、`@Packed struct`、union 或 span：结果经隐藏目的槽返回，每轮按值复制到循环变量，修改循环副本不会回写隐藏返回块或迭代器源值；聚合类型的种类和名称必须完全一致，span 的元素类型也须一致。legacy 后端仍拒绝接口聚合返回。`break`/`continue`、循环体每轮 defer 与析构 LIFO 不变，array/list/set/map/span/string 的遍历规则不变。迭代规则：array 长度固定，元素写入对后续迭代可见；list 在循环开始时记下长度，循环中 push 不会扩展本次遍历，pop 等缩短后按当前长度提前结束，不越界；set/map 按后端当前内部存储顺序遍历（legacy 跳过空槽与墓碑，ZCP3 扫紧凑数组），不作排序承诺；入口快照初始元素个数，set 的 add 或 map 的 put 触发 rehash/扩容不扩大本轮可产出键数的上限，remove 或逐项删除清空会按当前个数提前结束，每轮重读容量和槽指针以避免失效地址，结构修改后具体访问哪些成员不作稳定承诺；map 没有单独 clear 原语，逐项 remove 即清空；`for (K key in map)` 只遍历键，值由用户在循环体中通过 `map[key]` 获取，map 的值类型不参与循环变量匹配；循环变量是元素/键的值或引用拷贝，set 的元素描述和 map 的键描述必须精确一致（含枚举名、指针点类型/volatile、类/接口名和 fn 签名），struct/union/span 聚合键明确诊断拒绝；span 在入口快照 data/count，负 count 和空切片不进循环，每轮按元素类型精确读取并复制到循环变量，改写源 span 头不改变本轮地址与长度，底层元素写入对后续迭代可见；自定义 Iterable 每轮重新调用 `hasNext`/`next`，body 内修改迭代器状态会影响后续迭代。null 集合是运行时错误。字符串的循环变量必须是 `char`，否则编译失败；`for (char 名字 in 字符串)` 和 `for (var[char] 名字 in 字符串)` 都是声明。空串不进入循环体。空引用和 null 集合一样停机。字符串不可变，按进入循环时的长度走完。`break` / `continue` 与 array/list 的 for-in 相同。正例是 `examples/string-span.obr`，变量不是 char 见 `examples/bad-string-for.obr`。`break` 跳出最近的循环或 `switch`；`continue` 只能写在循环里。`switch` 的选择子是整数或枚举时，case 常量必须是整数或枚举、不能重复；选择子是 `string` 时，case 必须是字符串字面量或 `const string`，按标量内容命中，内容重复编译失败，不走跳转表。最多一个 `default`。选择子是枚举时，case 要写成同一个枚举的 `名字::值` 或 `(枚举名)表达式`；正例是 `examples/string-eq.obr`，重复字符串 case 见 `examples/bad-switch-string.obr`。空 case 共享下一段 case/default 体；非空 case 默认执行完即跳出，不隐式 fallthrough，需要时写 `fallthrough;`。密集整数 case 在原生映像里用跳转表，稀疏 case 和链接程序用比较链；这属于代码生成策略，不改变语义。`++` / `--` 用于数值可赋值左值：局部变量（含 `ref` 形参）、普通/嵌套结构体字段、类字段、packed 结构体与 union 的数值成员、array/list/span/指针下标和 `*指针`；一层 `T*` 变量也支持 `++`/`--`（按点类型步长，同指针算术段）。prefix 返回写回后的新值，postfix 返回旧值；base 和 index 各求值一次，list 在两者都完成后定位元素，index 内 `push` 扩容不会使命中地址失效。普通结构体/类字段和 array/list 槽保持 64 位访问，packed/union/span/指针按目标值宽读写；volatile 解引用在 legacy 使用 `vld` / `vst`。`map` 下标、枚举、非数值、非左值、const、span 的 `.data` / `.count` 和 `out` 形参仍拒绝；只读指针指向的值（`*cp`、`cp[i]`、`cp.field` 及继承只读）不可作写目标，见「只读指针（const T*）」；一般复合赋值的既有范围不变。双后端回归是 `Compiler/ObrCompiler/tests/update-lvalue.obr` 与 `Toolchain/update-lvalue.test.mjs`。
+语句：`if` / `else`、`while`、`for (初始; 条件; 步进)`、`for (var[类型] 名字 in array/list/set/map/span/string)`、`for (类型 名字 in array/list/set/map/span/string)`、`for (已有变量 in array/list/set/map/span/string)`、`switch (整数、枚举或 string) { case 常量: ... default: ... }`、`break`、`continue`、`fallthrough;`、`return`、`goto 标号` 与单独成句的 `标号:`。`for` 的空条件当作真。`continue` 先做步进再回到条件。`for-in` 先求值集合一次：`array`/`list`/定长数组按下标遍历，`string` 按 Unicode 标量从 0 走到 length-1；类或接口只要实现 `Iterable`（`deRfun hasNext(): boolean;` 和 `deRfun next(): 元素类型;`）就按 `hasNext`/`next` 遍历。`break` 跳出循环，`continue` 进入下一次下标或下一次 `hasNext`。循环变量类型必须和元素类型一致；`Iterable` 需要 `#VERSION 2`，没有泛型时 `next` 通常返回 `long`。ZCP3 的类接收者与 `Iterable` 接口接收者还支持 `next()` 返回 struct、`@Packed struct`、union 或 span：结果经隐藏目的槽返回，每轮按值复制到循环变量，修改循环副本不会回写隐藏返回块或迭代器源值；聚合类型的种类和名称必须完全一致，span 的元素类型也须一致。legacy 后端仍拒绝接口聚合返回。`break`/`continue`、循环体每轮 defer 与析构 LIFO 不变，array/list/set/map/span/string 的遍历规则不变。迭代规则：array 长度固定，元素写入对后续迭代可见；list 在循环开始时记下长度，循环中 push 不会扩展本次遍历，pop 等缩短后按当前长度提前结束，不越界；set/map 按后端当前内部存储顺序遍历（legacy 跳过空槽与墓碑，ZCP3 扫紧凑数组），不作排序承诺；入口快照初始元素个数，set 的 add 或 map 的 put 触发 rehash/扩容不扩大本轮可产出键数的上限，remove 或逐项删除清空会按当前个数提前结束，每轮重读容量和槽指针以避免失效地址，结构修改后具体访问哪些成员不作稳定承诺；map 没有单独 clear 原语，逐项 remove 即清空；`for (K key in map)` 只遍历键，值由用户在循环体中通过 `map[key]` 获取，map 的值类型不参与循环变量匹配；循环变量是元素/键的值或引用拷贝，set 的元素描述和 map 的键描述必须精确一致（含枚举名、指针点类型/volatile、类/接口名和 fn 签名），struct/union/span 聚合键明确诊断拒绝；span 在入口快照 data/count，负 count 和空切片不进循环，每轮按元素类型精确读取并复制到循环变量，改写源 span 头不改变本轮地址与长度，底层元素写入对后续迭代可见；自定义 Iterable 每轮重新调用 `hasNext`/`next`，body 内修改迭代器状态会影响后续迭代。null 集合是运行时错误。字符串的循环变量必须是 `char`，否则编译失败；`for (char 名字 in 字符串)` 和 `for (var[char] 名字 in 字符串)` 都是声明。空串不进入循环体。空引用和 null 集合一样停机。字符串不可变，按进入循环时的长度走完。`break` / `continue` 与 array/list 的 for-in 相同。正例是 `examples/string-span.obr`，变量不是 char 见 `examples/bad-string-for.obr`。`break` 跳出最近的循环或 `switch`；`continue` 只能写在循环里。`switch` 的选择子是整数或枚举时，case 常量必须是整数或枚举、不能重复；选择子是 `string` 时，case 必须是字符串字面量或 `const string`，按标量内容命中，内容重复编译失败，不走跳转表。最多一个 `default`。选择子是枚举时，case 要写成同一个枚举的 `名字::值` 或 `(枚举名)表达式`；正例是 `examples/string-eq.obr`，重复字符串 case 见 `examples/bad-switch-string.obr`。空 case 共享下一段 case/default 体；非空 case 默认执行完即跳出，不隐式 fallthrough，需要时写 `fallthrough;`。密集整数 case 在原生映像里用跳转表，稀疏 case 和链接程序用比较链；这属于代码生成策略，不改变语义。`++` / `--` 用于数值可赋值左值：局部变量（含 `ref` 形参）、普通/嵌套结构体字段、类字段、packed 结构体与 union 的数值成员、array/list/span/定长数组/指针下标和 `*指针`；一层 `T*` 变量也支持 `++`/`--`（按点类型步长，同指针算术段）。prefix 返回写回后的新值，postfix 返回旧值；base 和 index 各求值一次，list 在两者都完成后定位元素，index 内 `push` 扩容不会使命中地址失效。普通结构体/类字段和 array/list 槽保持 64 位访问，packed/union/span/指针按目标值宽读写；volatile 解引用在 legacy 使用 `vld` / `vst`。`map` 下标、枚举、非数值、非左值、const、span 的 `.data` / `.count` 和 `out` 形参仍拒绝；只读指针指向的值（`*cp`、`cp[i]`、`cp.field` 及继承只读）不可作写目标，见「只读指针（const T*）」；一般复合赋值的既有范围不变。双后端回归是 `Compiler/ObrCompiler/tests/update-lvalue.obr` 与 `Toolchain/update-lvalue.test.mjs`。
 
 `__zap__ {` 与 `}` 之间的每一行原样成为 ZAP。唯一的改写：`load.64` / `store.64` 的立即数若正好是 0 号核心的帧指针字 `70729728`，编译器换成当前布局的帧指针字（`-pie` 用用户窗口，`-slot` 用该核心的槽）。其它立即数不动。`main` 没有参数、函数体又只有这一条时，这些行放在程序开头，没有 `call main`，也没有栈帧。带 `array[string]` 的 `main` 不走这条捷径。`lea r目的, r基址, 位移` 是没有变址的寻址：目的等于基址加上这个位移，位移要放得进有符号 32 位。它和五操作数的 `lea` 是同一条处理器指令。`aidx r结果, r数组, r下标` 算出数组元素位地址。不写下标检查的第四个立即数时，越界把 `rax` 写成 -1 并停止；写成 `aidx r结果, r数组, r下标, 1` 时越界不停止，`r1` 写成 1，成功时写成 0，结果寄存器不能是 `r1`。空指针两种都停机且不改结果。
 
@@ -174,11 +174,13 @@ var[span[byte]] t = s.sub(起, 个数);
   只在类型位置识别 `span[T]`；裸 `span(...)` 调用保持现状（`obr::ui::span`、`obr::text::span` 不受牵连）。
 - 构造 `span[T](地址, 个数)`：地址来源必须是指针或整数位址（沿 `(long*)4096` 强转口径），个数是整数。
   构造不分配、不检查；负个数的切片任何访问都越界。
-- **元素步长 = T 的值宽度**（`alignof(T)`）：byte 8、short 16、int/char 32、long/float/double/指针 64 位。
+- **元素步长按真实布局字节宽度**：标量/指针/类引用/fn 按自然宽度（byte/boolean 1、short/ushort 2、int/char/uint/float32 4、long/ulong/float/double/指针/fn 8、long double 16），普通 struct `words×8`、`@Packed struct` 与 union `bits/8` 向上取整、枚举取底层宽度；嵌套定长数组按内层数组补齐后的存储字节数。
   `s[i]` 取元素、`s[i] = v` 写元素按这个步长在八位组区走；`byte` 元素读出压回 0..255，`boolean` 是 0/1。
-- `span[T]` 元素类型只接受标量和指针（byte/short/int/long/float/double/char/boolean、`T*`/类引用、枚举取底层宽度）；
-  string、集合、结构体、接口、void、嵌套 span 拒绝——槽密度或引用语义没有单一值宽度。
-- `s.sub(起, 个数)` 子切片：起/个数非负且起 + 个数 ≤ `s.count`，返回两字新值（`data + 起 × 步长`、个数）。
+- `span[T]` 元素类型只接受标量、指针、类引用、枚举、`fn(...)`，ZCP3 另外只接受 `struct`、`@Packed struct`、`union`、`long double` 与 `float32`；string、集合、接口、void、定长数组、嵌套 span 和 closure 拒绝。
+- 值元素切片（ZCP3）：`s[i]` 按值读出，修改副本不回写底层；`s[i].field = v`、`s[i].field += v` 和字段 `++`/`--` 直接修改并回写底层；`s[i] = v` 整值回写同一类型；`s[i]` 可作 `out`/`ref` 实参。`s[i]` 下标、复合赋值和 `++`/`--` 对数值/指针元素可用（含 `span[float32]`、`span[long double]`）。
+- legacy 的 span 下标复合赋值仍拒绝；legacy 对新增的 struct/union/long double/float32 值元素切片带 `文件:行:` 明确拒绝，既有标量/指针/枚举/fn 切片行为不变。
+- `s.sub(起, 个数)` 子切片：起/个数非负且起 + 个数 ≤ `s.count`，返回两字新值（`data + 起 × 步长`、个数）；越界为失败值 `code = 1`，值元素切片仍按真实布局步长移动。
+- 值元素切片的 for-in 每轮按元素真实步长复制一份值到循环变量，修改循环副本不回写底层，底层元素写入对后续迭代可见；负 count 和空切片不进循环。
 - `.data` / `.count` 读两字（元素位地址、元素个数），只读不写；`span` 变量不能取址，要地址写 `.data`。
 - **下标与子切片越界是 Plan 2 失败值**（`code = 1` 下标越界；`?` / `throw` / `fail.of` 可接；
   未接住终止 `rax = -code`），不 halt、不另设停机。写越界（`s[i] = v`）同一种失败。
@@ -191,6 +193,21 @@ var[span[byte]] t = s.sub(起, 个数);
   `read/write` 缓冲与 `listAt` 的 raw 分页缓冲都用 `span[byte]`；`read/write` 的存量 `(address, count)` 签名转调 span，目录分页走 ZNP2 list64 的 64 位 snapshot/cursor，旧固定目录窗/`readdirCached`/`readdirAt` 已删除。
   `obr.sys.oct` 的 span `get/put` 标 `@Fails`（下标越界 code 1），`copy/zero/eq` 不失败。
 - ZCP3 可把局部 `span[byte]`（含 `.data + 常量偏移`）的规范 `while` 循环降级为 `repeat`、`move`、`span`、`locate`、`compare`、`scan`；循环入口快照相关 `.data/.count`。起始下标、空循环、块长、剩余容量、MMIO/当前帧/操作数槽重叠均有运行时守卫，失败回退完整原标量循环；动态复制只在目标不高于源或范围不重叠时降级，错误方向重叠与 volatile 回退。裸地址、其他元素类型及 vector/transcode/spread 不在此扩展内。
+
+## 内联定长数组 array[T, N]（方向 A）
+
+```text
+array[int, 4] v;
+array[array[int, 4], 3] m;
+```
+
+- `array[T, N]` 是内联定长数组值类型，N 必须是正整数整数字面量；与堆集合 `array[T]` 分开，`array[T]` 的堆引用语义、`new array[T](n)` 和下标行为不变。多维写成嵌套 `array[array[T, M], N]`，行主序连续。
+- 元素按行主序连续存放，元素步长 = 元素类型真实布局字节宽度（标量/指针/枚举按自然宽度，普通 struct `words×8`，`@Packed struct` 与 union `bits/8` 向上取整，float32 4，long double 16，嵌套定长数组按内层数组补齐后的存储字节数）；元素之间无额外填充，整个数组值按 64 位字补齐。`sizeof(array[int, 4])` 按位返回补齐后的存储跨度（128），`alignof(array[T, N])` 是元素自然宽度（位），`offsetof` 按结构体字段的词槽位偏移计；嵌套定长数组的步长是内层数组补齐后的存储字节数。
+- 元素类型只接受标量、指针、枚举、普通 struct、`@Packed struct`、union 或嵌套定长数组；string、堆集合、接口、fn、closure、span、void 明确拒绝。
+- 局部变量、参数、返回值、普通结构体字段、嵌套数组、array/list 元素（及 map 值）都按值拷贝，不分配堆对象、无 GC、无对象头。类字段、union 成员、`@Packed` 结构体字段、`static`、`const`、`new array[T, N]`、整值取址和 `array[T, N]*` 明确拒绝。
+- `a[i]` 支持读/写/复合赋值/`++`/`--`/`out`/`ref` 实参（索引可为变量或常量），`length(a)` 返回 N，for-in 每轮复制元素值；负索引或 `i >= N` 是失败值 `code = 1`（`try`/`@Fails` 接住，未接住按既有失败链停机 `rax = -1`）。定长数组是值类型、无空引用，N 必须大于 0，没有数组字面量。
+- `&a[0]` 取首元素地址，可与指针和 `span[T](&a[0], N)` 互操作；嵌套数组用 `&a[i][0]`。`sizeof`/`alignof`/`offsetof` 折叠为常量。
+- 支持别名、泛型、namespace/using、`const T*`、对象/归档/链接、驱动和调试侧车；legacy 对声明、字段、参数/返回和布局内建带 `文件:行:` 明确拒绝。
 
 ## 出参 out / ref
 
@@ -416,7 +433,7 @@ class 派生 : 基类 { }
 - 两种类型只在默认 ZCP3/ZBIN 后端支持，`--legacy` 对类型、字面量和函数签名明确编译失败并带诊断。它们支持类型别名、`const` 标量与结构体常量、重载、泛型函数/类、`namespace`/`using`、接口、函数指针 `fn(...)`、闭包、调试侧车、`sizeof`/`alignof`/`offsetof`、显式转换 `(float32)`/`(long double)`、算术四则、比较、复合赋值、`++`/`--`、一元正负号与逻辑非、三元表达式、参数/返回值、局部变量、结构体、`@Packed` 结构体、union、数组、列表、`span`、指针、`set` 和 `map` 值。普通结构体里的 `float32` 字段占 1 个 64 位槽，`long double` 字段占 2 个槽并在类字段中明确拒绝。`map` 只支持 `float32` 键，`set` 不接受 `long double`，`map` 的键不接受 `long double`，`static long double` 和 `volatile long double*` 不支持；`long double` 的 map 值、数组、列表、`span` 和结构体成员按值 16 字节完整复制。
 - 提升顺序固定为 `long double > double > float > float32 > long > int`（无符号仍只与无符号混合）。赋值、参数、返回和显式转换按目标类型归一：`float32` 值只保留低 32 位 IEEE 位型且高 32 位清零，`long double` 是 binary128 128 位位型，低字在前、高字在后。`float32` 的 `sizeof` 为 32 位，`alignof` 为 32 位，packed 字段宽 32 位，`span[float32]` 与 `float32*` 步长 4 字节，普通局部/参数仍占 64 位槽。`long double` 的 `sizeof` 为 128 位，二字的 Obr 值规则让 `alignof` 为 64 位，packed 字段宽 128 位，`span[long double]` 与 `long double*` 步长 16 字节，参数占两个 64 位字，返回走隐藏目的槽 ABI。
 - 运算语义按 IEEE 754 binary32 / binary128：最近偶数舍入，保留次正规数和有符号零。NaN 结果规范为 binary32 `0x7fc00000`、binary128 `0x7fff8000000000000000000000000000`。比较有序，NaN 使 `==`/`<`/`<=` 为假，`!=` 由 `!eq` 得到真。浮点除零按 IEEE 754 得到 INF 或 NaN，不陷入。浮点向有符号整数转换向零截断，NaN/非有限为运行时 INVALID，越界为 OVERFLOW。向无符号整数转换拒绝负数、NaN/非有限和越界（运行时 OVERFLOW/INVALID），正值按无符号结果归一。
-- 明确限制：`float32`/`long double` 的 `%` 和 `**` 编译期拒绝（未实现 fmod/fpow）。`switch` 的 `case` 常量仍要求整数常量，所以浮点 case 不支持。`map` 和 `span` 下标仍只支持 `=`。`@Packed` 结构体的常量聚合字面量沿用既有拒绝规则，运行时字段赋值可用。ZCP3 扩展指令 `f32op`（opcode 54，子操作 0..12）和 `f128op`（opcode 55，子操作 0..14）是唯一执行面，详见 `Documents/Protocol/PhysicalHardware/Cpu/ZCP3.md` 与 `Toolchain/obr-float-types.test.mjs`。
+- 明确限制：`float32`/`long double` 的 `%` 和 `**` 编译期拒绝（未实现 fmod/fpow）。`switch` 的 `case` 常量仍要求整数常量，所以浮点 case 不支持。`map` 下标仍只支持 `=`；ZCP3 的 `span` 下标支持复合赋值和 `++`/`--`（legacy 的 `span` 下标复合赋值仍明确拒绝）。`@Packed` 结构体的常量聚合字面量沿用既有拒绝规则，运行时字段赋值可用。ZCP3 扩展指令 `f32op`（opcode 54，子操作 0..12）和 `f128op`（opcode 55，子操作 0..14）是唯一执行面，详见 `Documents/Protocol/PhysicalHardware/Cpu/ZCP3.md` 与 `Toolchain/obr-float-types.test.mjs`。
 
 ## 布局常量
 

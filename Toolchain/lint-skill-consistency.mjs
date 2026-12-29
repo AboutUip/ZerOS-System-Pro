@@ -261,10 +261,24 @@ const FACTS = [
   {
     id: "span-element",
     kind: "lint",
-    desc: "span[T] 元素类型只接受标量和指针（string/集合/void/嵌套 span 静态报错；结构体/接口/类名由编译器管）",
-    governs: /`span\[T\]` 元素类型只接受标量和指针/,
-    evidence: [/`span\[T\]` 元素类型只接受标量和指针/],
-    lint: [/span 的元素类型只接受标量和指针/],
+    desc: "span[T] 元素类型只接受标量/指针/类引用/枚举/fn，ZCP3 另接受 struct/@Packed/union/long double/float32；string/集合/接口/void/定长数组/嵌套 span/closure 拒绝",
+    governs: /`span\[T\]` 元素类型只接受/,
+    evidence: [/`span\[T\]` 元素类型只接受标量、指针、类引用、枚举、`fn\(\.\.\.\)`/],
+    lint: [/span 的元素类型只接受/],
+  },
+  {
+    id: "span-value-elements",
+    kind: "compiler",
+    desc: "span 值元素按真实布局字节宽度、字段修改回写、越界 code 1、for-in 值拷贝；legacy 对新增值元素明确拒绝",
+    governs: /span\[/,
+    evidence: [/真实布局字节宽度/, /直接修改并回写底层/, /`code = 1`/],
+  },
+  {
+    id: "inline-fixed-array",
+    kind: "compiler",
+    desc: "内联定长数组 array[T, N] 值类型：行主序连续、真实布局步长、64 位字补齐、越界 code 1、不支持位置明确拒绝",
+    governs: /array\[/,
+    evidence: [/`array\[T, N\]` 是内联定长数组值类型/, /元素之间无额外填充/, /失败值 `code = 1`/],
   },
   {
     id: "span-ctor-address",

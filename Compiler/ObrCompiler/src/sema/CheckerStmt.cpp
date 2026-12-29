@@ -35,6 +35,7 @@ namespace sema {
     if (stmt.kind == Stmt::Kind::Const) {
       resolveType(stmt.type, stmt.pointee, stmt.typeName);
       repair(stmt.type, stmt.pointee, stmt.alt, stmt.typeName, stmt.altName);
+      if (stmt.type == TypeKind::FixedArray) fail("定长数组不支持 const 变量（没有数组字面量）");
       if (!constScalar(stmt.type)) fail("Plan 1 首批 const 只支持标量 " + stmt.name);
       Expr value = constantValue(stmt.expr);
       if (isUnsigned(stmt.type) && !isUnsigned(value.type)
@@ -196,12 +197,19 @@ void Checker::checkStmtForIn(Stmt& stmt) {
         element.type = TypeKind::Char;
       } else if (stmt.expr.type == TypeKind::Array || stmt.expr.type == TypeKind::List
         || stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map
-        || stmt.expr.type == TypeKind::Span) {
+        || stmt.expr.type == TypeKind::Span || stmt.expr.type == TypeKind::FixedArray) {
         if (stmt.expr.typeName.empty()) fail("for-in 的集合缺少元素类型");
-        fillDesc(element, stmt.expr.typeName);
+        if (stmt.expr.type == TypeKind::FixedArray) {
+          std::string elemDesc;
+          long long count = 0;
+          if (!splitFixedArrayText(stmt.expr.typeName, elemDesc, count)) fail("定长数组类型不完整");
+          fillDesc(element, elemDesc);
+        } else {
+          fillDesc(element, stmt.expr.typeName);
+        }
         const bool keyed = stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map;
         if (keyed && (element.type == TypeKind::Struct || element.type == TypeKind::Union
-          || element.type == TypeKind::Span)) {
+          || element.type == TypeKind::Span || element.type == TypeKind::FixedArray)) {
           fail(stmt.expr.type == TypeKind::Map
             ? "map for-in 的键不能是 struct、union 或 span"
             : "set for-in 的元素不能是 struct、union 或 span");
@@ -254,7 +262,7 @@ void Checker::checkStmtForIn(Stmt& stmt) {
         stmt.constPointee = slot->constPointee;
       }
       const bool namedAggregate = stmt.type == TypeKind::Struct || stmt.type == TypeKind::Union
-        || stmt.type == TypeKind::Span;
+        || stmt.type == TypeKind::Span || stmt.type == TypeKind::FixedArray;
       const bool exactSpanType = stmt.expr.type == TypeKind::Span
         && (element.type == TypeKind::Fn || stmt.type == TypeKind::Fn
           || findEnum(element.typeName) != nullptr || findEnum(stmt.typeName) != nullptr);
@@ -302,6 +310,7 @@ void Checker::checkStmtDecl(Stmt& stmt) {
       if (stmt.type == TypeKind::None) fail("没有类型 " + stmt.typeName);
       if (stmt.type == TypeKind::Struct && stmt.isStatic) fail("结构体不能是 static");
       if (stmt.type == TypeKind::Union && stmt.isStatic) fail("union 不能是 static");
+      if (stmt.type == TypeKind::FixedArray && stmt.isStatic) fail("定长数组不能是 static（值类型内联，请用局部变量或结构体字段）");
       if (stmt.type == TypeKind::Span && stmt.isStatic) fail("span 不能是 static");
       if (stmt.type == TypeKind::Closure && stmt.isStatic) fail("闭包不能是 static");
       if (stmt.type == TypeKind::LongDouble && stmt.isStatic) fail("static long double 不支持（两字值请用局部变量或 const）");
@@ -309,8 +318,10 @@ void Checker::checkStmtDecl(Stmt& stmt) {
       stmt.words = count;
       if (hasInit) {
         checkExpr(stmt.expr);
-        /* M-B：span 初值同结构体——只能用同类型、可给出地址的两字值（值拷贝初值）。 */
-        if (stmt.type == TypeKind::Struct || stmt.type == TypeKind::Span || stmt.type == TypeKind::Union) {
+        /* M-B：span 初值同结构体——只能用同类型、可给出地址的两字值（值拷贝初值）。
+           方向 A：定长数组初值同样按存储块值拷贝。 */
+        if (stmt.type == TypeKind::Struct || stmt.type == TypeKind::Span || stmt.type == TypeKind::Union
+          || stmt.type == TypeKind::FixedArray) {
           const Expr& init = stmt.expr;
           const bool fromStruct = init.type == stmt.type && init.typeName == stmt.typeName;
           const bool addressable = init.kind == Expr::Kind::Name || init.kind == Expr::Kind::Member
@@ -321,7 +332,9 @@ void Checker::checkStmtDecl(Stmt& stmt) {
           if (!fromStruct || !addressable) {
             fail(stmt.type == TypeKind::Union
               ? "union 初值必须是同类型的变量、字段、下标或调用结果"
-              : "结构体初值必须是同类型的变量、字段、下标或调用结果");
+              : (stmt.type == TypeKind::FixedArray
+                ? "定长数组初值必须是同类型的变量、字段、下标或调用结果"
+                : "结构体初值必须是同类型的变量、字段、下标或调用结果"));
           }
         }
         if (volatileOnlyMismatch(stmt.expr, stmt.type, stmt.typeName, stmt.pointee, stmt.volatilePointee, stmt.constPointee)) {

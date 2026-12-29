@@ -342,7 +342,8 @@ bool Generator::isLvalue(const Expr& expr) const {
   if (expr.kind == Expr::Kind::Member) return true;
   if (expr.kind == Expr::Kind::Unary && expr.op == Tok::Star) return true;
   if (expr.kind == Expr::Kind::Binary && expr.op == Tok::LBracket && !expr.kids.empty() &&
-      (expr.kids[0].type == TypeKind::Array || expr.kids[0].type == TypeKind::List ||
+      (expr.kids[0].type == TypeKind::Array || expr.kids[0].type == TypeKind::FixedArray ||
+       expr.kids[0].type == TypeKind::List ||
        expr.kids[0].type == TypeKind::Span || expr.kids[0].type == TypeKind::Map ||
        expr.kids[0].type == TypeKind::Ptr)) {
     return true;
@@ -506,6 +507,10 @@ void Generator::compileAddress(const Expr& expr) {
     }
     if (!expr.kids.empty() && expr.kids[0].type == TypeKind::Span) {
       compileSpanElementAddress(expr);
+      return;
+    }
+    if (!expr.kids.empty() && expr.kids[0].type == TypeKind::FixedArray) {
+      compileFixedArrayElementAddress(expr);
       return;
     }
     if (!expr.kids.empty() && expr.kids[0].type == TypeKind::Map) {
@@ -689,8 +694,9 @@ void Generator::compileUpdate(const Expr& expr) {
   } else if (target.kind == Expr::Kind::Unary ||
              (target.kind == Expr::Kind::Name && target.integer >= 0) ||
              (target.kind == Expr::Kind::Binary && target.op == Tok::LBracket && !target.kids.empty() &&
-              (target.kids[0].type == TypeKind::Span || target.kids[0].type == TypeKind::Ptr))) {
-    /* ref 形参、span/指针下标元素和 *指针按点类型宽度；普通/static/集合槽仍是 64 位。 */
+              (target.kids[0].type == TypeKind::Span || target.kids[0].type == TypeKind::FixedArray
+                || target.kids[0].type == TypeKind::Ptr))) {
+    /* ref 形参、span/定长数组/指针下标元素和 *指针按点类型宽度；普通/static/集合槽仍是 64 位。 */
     width = typeWidth(type);
   }
   const std::size_t addrTemp = reserveTemp();
@@ -1102,6 +1108,14 @@ void Generator::compileBinary(const Expr& expr) {
       normalizeType(expr.type);
       return;
     }
+    if (expr.kids[0].type == TypeKind::FixedArray) {
+      compileFixedArrayElementAddress(expr);
+      if (aggregateType(expr.type)) return;
+      emitMov(9, 0);
+      emitLoad(0, 9, typeWidth(expr.type), 0);
+      normalizeType(expr.type);
+      return;
+    }
     if (expr.kids[0].type == TypeKind::Array || expr.kids[0].type == TypeKind::List) {
       compileArrayElementAddress(expr);
       if (aggregateType(expr.type)) return;
@@ -1469,6 +1483,11 @@ void Generator::compileNew(const Expr& expr) {
     if (!expr.kids.empty()) failAt("list new accepts no arguments");
     int elemStride = 8;
     if (expr.type == TypeKind::List && !expr.typeName.empty()) {
+      {
+        std::string elem;
+        long long count = 0;
+        if (splitFixedArrayText(expr.typeName, elem, count)) elemStride = fixedArrayWords(expr.typeName) * 8;
+      }
       for (const StructDecl& decl : unit_.structs) {
         if (expr.typeName == decl.name) {
           elemStride = decl.packed && decl.bits > 0 ? (decl.bits + 7) / 8 : decl.words * 8;
@@ -1547,6 +1566,12 @@ void Generator::compileNew(const Expr& expr) {
 
 void Generator::compileCall(const Expr& expr) {
   if (expr.integer < 0) {
+    if (expr.integer == -2 && expr.kids.size() == 1 && expr.kids[0].type == TypeKind::FixedArray) {
+      compileExpr(expr.kids[0]);
+      emitConst(0, static_cast<uint64_t>(fixedArrayLength(expr.kids[0].typeName)));
+      normalizeType(expr.type);
+      return;
+    }
     if (expr.integer == -2 && expr.kids.size() == 1 &&
         (expr.kids[0].type == TypeKind::String || expr.kids[0].type == TypeKind::Array ||
          expr.kids[0].type == TypeKind::List || expr.kids[0].type == TypeKind::Set ||
@@ -2088,7 +2113,16 @@ void Generator::resolveFnDesc(const std::string& desc, TypeKind& type, std::stri
   } else if (text.rfind("span[", 0) == 0 && text.back() == ']') {
     type = TypeKind::Span;
     typeName = text.substr(5, text.size() - 6);
-  } else if (text.rfind("array[", 0) == 0) type = TypeKind::Array;
+  } else if (text.rfind("array[", 0) == 0) {
+    std::string elem;
+    long long count = 0;
+    if (splitFixedArrayText(text, elem, count)) {
+      type = TypeKind::FixedArray;
+      typeName = text;
+    } else {
+      type = TypeKind::Array;
+    }
+  }
   else if (text.rfind("list[", 0) == 0) type = TypeKind::List;
   else if (text.rfind("set[", 0) == 0) type = TypeKind::Set;
   else if (text.rfind("map[", 0) == 0) type = TypeKind::Map;

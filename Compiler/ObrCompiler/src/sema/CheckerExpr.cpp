@@ -99,7 +99,8 @@ namespace sema {
       return (*functions_)[static_cast<std::size_t>(expr.integer)].fails;
     }
     if (expr.kind == Expr::Kind::Binary && expr.op == Tok::LBracket) {
-      return collection(expr.kids[0].type) || expr.kids[0].type == TypeKind::Span || expr.kids[0].type == TypeKind::String;
+      return collection(expr.kids[0].type) || expr.kids[0].type == TypeKind::Span
+        || expr.kids[0].type == TypeKind::FixedArray || expr.kids[0].type == TypeKind::String;
     }
     return false;
   }
@@ -180,7 +181,8 @@ namespace sema {
       }
       if (target.kind == Expr::Kind::Binary && target.op == Tok::LBracket && !target.kids.empty()
         && target.kids[0].type != TypeKind::Array && target.kids[0].type != TypeKind::List
-        && target.kids[0].type != TypeKind::Span && target.kids[0].type != TypeKind::Ptr) {
+        && target.kids[0].type != TypeKind::Span && target.kids[0].type != TypeKind::FixedArray
+        && target.kids[0].type != TypeKind::Ptr) {
         fail("++ 和 -- 只能用于数值左值");
       }
       if (!assignableLValue(target)) fail("++ 和 -- 只能用于数值左值");
@@ -212,6 +214,7 @@ namespace sema {
       if (expr.kids[1].type == TypeKind::Union || expr.kids[2].type == TypeKind::Union) fail("三元表达式不能选 union 值");
       /* M-B：span 是两字值，三元同结构体不选。 */
       if (expr.kids[1].type == TypeKind::Span || expr.kids[2].type == TypeKind::Span) fail("三元表达式不能选 span 值");
+      if (expr.kids[1].type == TypeKind::FixedArray || expr.kids[2].type == TypeKind::FixedArray) fail("三元表达式不能选定长数组值");
       if (expr.kids[1].type == TypeKind::Closure || expr.kids[2].type == TypeKind::Closure) fail("三元表达式不能选闭包值");
       if (expr.kids[1].type != expr.kids[2].type) fail("三元表达式的两个分支类型必须相同");
       expr.type = expr.kids[1].type;
@@ -287,6 +290,7 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         /* M-G：union 同结构体——键按装箱引用散列会失去裸重解释的值语义。 */
         if (keyed && object.pointee == TypeKind::Union) fail("集合的键不能是 union");
         if (keyed && object.pointee == TypeKind::LongDouble) fail("集合的键不能是 long double");
+        if (keyed && object.pointee == TypeKind::FixedArray) fail("集合的键不能是定长数组");
         if (keyed && method == "has" && expr.kids.size() == 2) {
           Expr want;
           fillDesc(want, object.typeName);
@@ -548,7 +552,9 @@ void Checker::checkExprCall(Expr& expr) {
           }
         }
       }
-      if (chosen < 0 && expr.text == "length" && expr.kids.size() == 1 && (expr.kids[0].type == TypeKind::String || collection(expr.kids[0].type))) {
+      if (chosen < 0 && expr.text == "length" && expr.kids.size() == 1
+        && (expr.kids[0].type == TypeKind::String || collection(expr.kids[0].type)
+          || expr.kids[0].type == TypeKind::FixedArray)) {
         expr.integer = -2;
         expr.type = TypeKind::Int;
         return;
@@ -702,6 +708,9 @@ void Checker::checkExprNew(Expr& expr) {
             expr.pointee == TypeKind::Union) {
           fail("集合的键不能是 union");
         }
+        if (expr.type == TypeKind::FixedArray) {
+          fail("定长数组是内联值类型，不能 new；直接声明 array[T, N] 变量");
+        }
         if (expr.type == TypeKind::Array) {
           if (expr.kids.size() != 1 || !integral(expr.kids[0].type)) fail("array 的 new 要一个整数长度");
         } else if (!expr.kids.empty()) {
@@ -782,6 +791,10 @@ void Checker::checkExprNew(Expr& expr) {
 
 void Checker::checkExprMember(Expr& expr) {
       checkExpr(expr.kids[0]);
+      /* 方向 A：定长数组只有下标和 length(a)，没有字段/成员。 */
+      if (expr.kids[0].type == TypeKind::FixedArray) {
+        fail("定长数组没有成员 " + expr.text + "（用 a[i] 和 length(a)）");
+      }
       /* M-B：span 的 .data/.count 读两字（元素位地址 / 元素个数），只读不写。 */
       if (expr.kids[0].type == TypeKind::Span) {
         if (expr.text != "data" && expr.text != "count") fail("span 只有 .data、.count 和 sub");
@@ -918,6 +931,9 @@ void Checker::checkExprCast(Expr& expr) {
       const bool sourceFloat = source == TypeKind::Float || source == TypeKind::Double
         || source == TypeKind::Float32 || source == TypeKind::LongDouble;
       const bool sourcePtr = source == TypeKind::Ptr;
+      if (target == TypeKind::FixedArray || source == TypeKind::FixedArray) {
+        fail("定长数组不能显式转换");
+      }
       if (target == TypeKind::Float || target == TypeKind::Double
         || target == TypeKind::Float32 || target == TypeKind::LongDouble) {
         if (!sourceInteger && !sourceFloat) fail("转成浮点的来源必须是数值、char 或 boolean");
@@ -965,7 +981,16 @@ void Checker::checkExprUnary(Expr& expr) {
       }
       checkExpr(expr.kids[0]);
       if (expr.op == Tok::BitAnd) {
-        if (expr.kids[0].kind != Expr::Kind::Name) fail("& 只能取变量或函数的地址（不支持闭包/绑定方法）");
+        const bool fixedElement = expr.kids[0].kind == Expr::Kind::Binary
+          && expr.kids[0].op == Tok::LBracket && !expr.kids[0].kids.empty()
+          && expr.kids[0].kids[0].type == TypeKind::FixedArray;
+        if (expr.kids[0].kind != Expr::Kind::Name && !fixedElement) {
+          fail("& 只能取变量、定长数组元素或函数的地址（不支持闭包/绑定方法）");
+        }
+        /* 方向 A：定长数组整体不开放取址，要首元素地址写 &a[0]。 */
+        if (expr.kids[0].type == TypeKind::FixedArray) {
+          fail("定长数组不能整体取址，请取元素地址 &a[i]");
+        }
         /* M-B：span 是两字值，不开放取址（要地址写 .data）。 */
         if (expr.kids[0].type == TypeKind::Span) fail("span 变量不能取址，用 .data/.count");
         expr.type = TypeKind::Ptr;
@@ -994,6 +1019,7 @@ void Checker::checkExprUnary(Expr& expr) {
         expr.type = TypeKind::Boolean;
         return;
       }
+      if (expr.kids[0].type == TypeKind::FixedArray) fail("定长数组不能用于一元运算");
       if (!numeric(expr.kids[0].type)) fail("一元正负号只能用于数值");
       if (expr.op == Tok::BitNot) {
         if (!integral(expr.kids[0].type)) fail("~ 目前只接受整数");
@@ -1014,17 +1040,31 @@ void Checker::checkExprAssign(Expr& expr) {
       if (expr.kids[0].kind == Expr::Kind::Member && !expr.kids[0].kids.empty() && expr.kids[0].kids[0].type == TypeKind::Span) {
         fail("span 的 .data 和 .count 只读");
       }
-      if (index && expr.kids[0].kids[0].type != TypeKind::Array && expr.kids[0].kids[0].type != TypeKind::List && expr.kids[0].kids[0].type != TypeKind::Span && expr.kids[0].kids[0].type != TypeKind::Map && expr.kids[0].kids[0].type != TypeKind::Ptr) {
-        fail("只有 array、list、span、map 和指针能按下标赋值");
+      if (index && expr.kids[0].kids[0].type != TypeKind::Array && expr.kids[0].kids[0].type != TypeKind::List && expr.kids[0].kids[0].type != TypeKind::Span && expr.kids[0].kids[0].type != TypeKind::FixedArray && expr.kids[0].kids[0].type != TypeKind::Map && expr.kids[0].kids[0].type != TypeKind::Ptr) {
+        fail("只有 array、list、span、定长数组、map 和指针能按下标赋值");
       }
-      /* M-B：span 下标写元素只支持 `=`（s[i] = v）；复合赋值不落到元素地址。 */
-      if (index && expr.kids[0].kids[0].type == TypeKind::Span && expr.op != Tok::Assign) fail("span 下标赋值只支持 =");
+      /* M-B：legacy span 下标写元素只支持 `=`；ZCP3 起复合赋值落到元素地址。 */
+      if (index && expr.kids[0].kids[0].type == TypeKind::Span && expr.op != Tok::Assign && !zcp3_) {
+        fail("span 下标赋值只支持 =");
+      }
       /* 映射下标写入就是 put，只有 `=`。复合赋值要先读旧值，缺键时和 get 一样停机，这里不开放。 */
       if (index && expr.kids[0].kids[0].type == TypeKind::Map && expr.op != Tok::Assign) fail("map 下标赋值只支持 =");
       if (expr.op == Tok::Assign) {
         const TypeKind dest = expr.kids[0].type;
-        /* M-B：span 整值赋值 = 两字拷贝，同结构体的值语义（同元素类型才拷）。 */
-        if (dest == TypeKind::Span || expr.kids[1].type == TypeKind::Span) {
+        /* 方向 A：定长数组整值赋值 = 存储字节块拷贝（同类型才拷）。 */
+        if (dest == TypeKind::FixedArray || expr.kids[1].type == TypeKind::FixedArray) {
+          if (dest != TypeKind::FixedArray || expr.kids[1].type != TypeKind::FixedArray
+            || expr.kids[0].typeName != expr.kids[1].typeName) {
+            fail("定长数组赋值必须是同一类型");
+          }
+          const Expr& rhs = expr.kids[1];
+          const bool rhsOk = rhs.kind == Expr::Kind::Name || rhs.kind == Expr::Kind::Member
+            || (rhs.kind == Expr::Kind::Binary && rhs.op == Tok::LBracket)
+            || rhs.kind == Expr::Kind::Call || rhs.kind == Expr::Kind::VirtualCall
+            || rhs.kind == Expr::Kind::Dispatch
+            || (rhs.kind == Expr::Kind::Unary && rhs.op == Tok::Star);
+          if (!rhsOk) fail("定长数组整值赋值的右边必须是变量、字段、下标或调用结果");
+        } else if (dest == TypeKind::Span || expr.kids[1].type == TypeKind::Span) {
           if (dest != TypeKind::Span || expr.kids[1].type != TypeKind::Span || expr.kids[0].typeName != expr.kids[1].typeName) {
             fail("span 赋值必须是同一类型");
           }
@@ -1154,12 +1194,21 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
         fillDesc(expr, expr.kids[0].typeName);
         return;
       }
+      /* 方向 A：定长数组下标读元素（越界走失败值 code 1），步长按元素真实布局。 */
+      if (left == TypeKind::FixedArray && (integral(right) || right == TypeKind::Char)) {
+        std::string elem;
+        long long count = 0;
+        if (!splitFixedArrayText(expr.kids[0].typeName, elem, count)) fail("定长数组类型不完整");
+        fillDesc(expr, elem);
+        return;
+      }
       /* 集合没有下标。映射下标的键和 get 一样，不必是整数。 */
       if (left == TypeKind::Set) fail("集合没有下标");
       if (left == TypeKind::Map) {
         if (expr.kids[0].pointee == TypeKind::Struct) fail("集合的键不能是结构体");
         if (expr.kids[0].pointee == TypeKind::Union) fail("集合的键不能是 union");
         if (expr.kids[0].pointee == TypeKind::LongDouble) fail("集合的键不能是 long double");
+        if (expr.kids[0].pointee == TypeKind::FixedArray) fail("集合的键不能是定长数组");
         Expr key;
         fillDesc(key, expr.kids[0].typeName);
         if (!fits(expr.kids[1], key.type, key.typeName, key.alt, key.altName,
@@ -1190,6 +1239,9 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
       if (expr.kids[0].type == TypeKind::Union || expr.kids[1].type == TypeKind::Union) fail("union 不能比较（按成员比较）");
       /* M-B：span 是两字值，同结构体不比较（按 .data/.count 比较）。 */
       if (expr.kids[0].type == TypeKind::Span || expr.kids[1].type == TypeKind::Span) fail("span 不能比较（按 .data/.count 比较）");
+      if (expr.kids[0].type == TypeKind::FixedArray || expr.kids[1].type == TypeKind::FixedArray) {
+        fail("定长数组不能比较（逐元素比较）");
+      }
       if (left == TypeKind::Closure || right == TypeKind::Closure) {
         if (left == TypeKind::Closure && right == TypeKind::Closure) fail("闭包之间不能比较，只能用 == null / != null");
         const bool nullSide = left == TypeKind::Closure ? rightNull : leftNull;

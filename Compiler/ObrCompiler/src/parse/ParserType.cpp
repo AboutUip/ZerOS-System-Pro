@@ -16,13 +16,35 @@ namespace parse {
     expect(Tok::LBracket, "集合缺少 [");
     const ParsedType elem = parseType();
     ParsedType value;
+    long long fixedCount = 0;
+    bool fixed = false;
     if (which == "map") {
       expect(Tok::Comma, "map 要写成 map[键, 值]");
       value = parseType();
+    } else if (which == "array" && eat(Tok::Comma)) {
+      /* 方向 A：array[T, N] 是内联定长数组值类型；N 是正整数整数字面量。
+         array[T]（不带逗号）保持堆集合原语义。 */
+      if (check(Tok::Minus) || check(Tok::Plus)) fail("array 长度必须是正整数常量");
+      if (!check(Tok::Int)) fail("array 长度必须是正整数常量");
+      const Token length = take();
+      if (length.integer <= 0) fail("array 长度必须是正整数常量");
+      if (eat(Tok::Comma)) fail("array 只接受 array[T] 或 array[T, N]；多维请写成嵌套 array[array[T, M], N]");
+      fixedCount = length.integer;
+      fixed = true;
     }
     expect(Tok::RBracket, "集合缺少 ]");
-    if (check(Tok::Star)) fail("集合已经是引用");
+    if (check(Tok::Star)) {
+      if (fixed) fail("定长数组是内联值类型，不能写 *（要取首元素地址请写 &a[0]）");
+      fail("集合已经是引用");
+    }
     ParsedType parsed;
+    if (fixed) {
+      parsed.kind = TypeKind::FixedArray;
+      parsed.pointee = elem.kind;
+      parsed.typeName = fixedArrayText(describe(elem), fixedCount);
+      if (parsed.typeName.empty()) fail("集合缺少元素类型");
+      return parsed;
+    }
     if (which == "array") parsed.kind = TypeKind::Array;
     else if (which == "list") parsed.kind = TypeKind::List;
     else if (which == "set") parsed.kind = TypeKind::Set;

@@ -18,6 +18,7 @@ std::string Checker::fnDescText(TypeKind kind, TypeKind pointee, const std::stri
   if (kind == TypeKind::Fn || kind == TypeKind::Closure) return typeName;
   if (kind == TypeKind::Span) return "span[" + typeName + "]";
   if (kind == TypeKind::Array) return "array[" + typeName + "]";
+  if (kind == TypeKind::FixedArray) return typeName;
   if (kind == TypeKind::List) return "list[" + typeName + "]";
   if (kind == TypeKind::Set) return "set[" + typeName + "]";
   if (kind == TypeKind::Map) return "map[" + typeName + "," + altName + "]";
@@ -80,6 +81,13 @@ void Checker::validateFnTypeText(const std::string& text) const {
   auto rejectAggregate = [&](const std::string& desc) {
     std::string rest;
     fnParamMode(desc, rest);
+    {
+      std::string elem;
+      long long count = 0;
+      if (splitFixedArrayText(rest, elem, count)) {
+        fail("定长数组只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+      }
+    }
     if (rest.rfind("span[", 0) == 0) {
       fail("fn 的签名只接受单字类型，span 要写成 span 变量再多加一层地址或用指针 " + desc);
     }

@@ -154,9 +154,10 @@ const negatives = [
     diagnostic: /map 下标赋值只支持 =/,
   },
   {
-    name: "span-compound-unchanged",
+    name: "span-compound-legacy-only",
     source: main("  byte value = (byte)1;\n  var[span[byte]] bytes = span[byte]((long)&value, 1);\n  bytes[0] += (byte)1;"),
     diagnostic: /span 下标赋值只支持 =/,
+    backends: ["legacy"],
   },
 ];
 
@@ -173,13 +174,21 @@ try {
   for (const item of negatives) {
     const source = path.join(work, `${item.name}.obr`);
     fs.writeFileSync(source, item.source, "utf8");
-    for (const backend of ["legacy", "zcp3"]) {
+    for (const backend of item.backends ?? ["legacy", "zcp3"]) {
       const { output, result } = compile(source, backend, item.name, 1);
       assert.match(`${result.stdout}\n${result.stderr}`, item.diagnostic, `${backend} ${item.name} diagnostic`);
       assert.equal(fs.existsSync(output), false, `${backend} ${item.name} writes no binary`);
     }
   }
-  console.log(`update-lvalue: legacy + ZCP3 execution, volatile access, and ${negatives.length * 2} negative compiles ok`);
+  /* ZCP3 now supports compound assignment on span elements (direction B). */
+  {
+    const source = path.join(work, "span-compound-zcp3.obr");
+    fs.writeFileSync(source, main("  byte value = (byte)1;\n  var[span[byte]] bytes = span[byte]((long)&value, 1);\n  bytes[0] += (byte)1;\n  if ((long)value != 2L) return 1;"), "utf8");
+    const compiled = compile(source, "zcp3", "span-compound-zcp3", 0);
+    executeZcp3(fs.readFileSync(compiled.output));
+  }
+  const negativeChecks = negatives.reduce((total, item) => total + (item.backends ?? ["legacy", "zcp3"]).length, 0) + 1;
+  console.log(`update-lvalue: legacy + ZCP3 execution, volatile access, and ${negativeChecks} negative compiles ok`);
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }

@@ -658,7 +658,8 @@ bool Generator::isOutRefSlot(int slot) const {
 
 bool Generator::aggregateType(TypeKind type) const {
   return type == TypeKind::Struct || type == TypeKind::Union || type == TypeKind::Span ||
-         type == TypeKind::Closure || type == TypeKind::LongDouble;
+         type == TypeKind::Closure || type == TypeKind::LongDouble ||
+         type == TypeKind::FixedArray;
 }
 
 bool Generator::supportedValueType(TypeKind type) const {
@@ -700,7 +701,8 @@ bool Generator::longDoubleType(TypeKind type) const {
   return type == TypeKind::LongDouble;
 }
 
-int Generator::elementBytes(TypeKind type, const std::string& typeName) const {
+int Generator::layoutValueBytes(TypeKind type, const std::string& typeName) const {
+  if (type == TypeKind::FixedArray) return fixedArrayWords(typeName) * 8;
   if (type == TypeKind::Closure) return 16;
   if (type == TypeKind::LongDouble) return 16;
   if (type == TypeKind::Struct) {
@@ -713,7 +715,83 @@ int Generator::elementBytes(TypeKind type, const std::string& typeName) const {
     if (bits > 0) return (bits + 7) / 8;
     return unionWords(typeName) * 8;
   }
-  return 8;
+  switch (type) {
+    case TypeKind::Byte:
+    case TypeKind::Boolean:
+      return 1;
+    case TypeKind::Short:
+    case TypeKind::UShort:
+      return 2;
+    case TypeKind::Int:
+    case TypeKind::Char:
+    case TypeKind::UInt:
+    case TypeKind::Float32:
+      return 4;
+    case TypeKind::Long:
+    case TypeKind::ULong:
+    case TypeKind::Float:
+    case TypeKind::Double:
+    case TypeKind::Ptr:
+    case TypeKind::Fn:
+      return 8;
+    default:
+      failAt("type has no stable value byte width");
+  }
+}
+
+namespace {
+TypeKind fixedElementKind(const Unit& unit, const std::string& desc) {
+  std::string elem;
+  long long count = 0;
+  if (splitFixedArrayText(desc, elem, count)) return TypeKind::FixedArray;
+  if (!desc.empty() && desc.back() == '*') return TypeKind::Ptr;
+  if (desc == "byte") return TypeKind::Byte;
+  if (desc == "short") return TypeKind::Short;
+  if (desc == "int") return TypeKind::Int;
+  if (desc == "long" || desc == "isize") return TypeKind::Long;
+  if (desc == "ushort") return TypeKind::UShort;
+  if (desc == "uint") return TypeKind::UInt;
+  if (desc == "ulong" || desc == "usize") return TypeKind::ULong;
+  if (desc == "float") return TypeKind::Float;
+  if (desc == "double") return TypeKind::Double;
+  if (desc == "float32") return TypeKind::Float32;
+  if (desc == "long double") return TypeKind::LongDouble;
+  if (desc == "boolean") return TypeKind::Boolean;
+  if (desc == "char") return TypeKind::Char;
+  for (const EnumDecl& decl : unit.enums) if (decl.name == desc) return decl.underlying;
+  for (const StructDecl& decl : unit.structs) if (decl.name == desc) return TypeKind::Struct;
+  for (const UnionDecl& decl : unit.unions) if (decl.name == desc) return TypeKind::Union;
+  for (const ClassDecl& decl : unit.classes) if (decl.name == desc) return TypeKind::Ptr;
+  return TypeKind::None;
+}
+}  // namespace
+
+int Generator::fixedArrayWords(const std::string& typeName) const {
+  std::string elem;
+  long long count = 0;
+  if (!splitFixedArrayText(typeName, elem, count)) failAt("fixed array type is malformed: " + typeName);
+  const TypeKind elemKind = fixedElementKind(unit_, elem);
+  if (elemKind == TypeKind::None) failAt("fixed array element type has no stable byte width: " + elem);
+  const int stride = layoutValueBytes(elemKind, elem);
+  if (stride <= 0) failAt("fixed array element has no stable byte width");
+  if (count > 0 && static_cast<long long>(stride) > 9223372036854775807LL / count) {
+    failAt("fixed array byte size overflows");
+  }
+  const long long total = count * stride;
+  const long long words = (total + 7) / 8;
+  if (words < 1 || words > 2147483647LL) failAt("fixed array size exceeds compiler limit");
+  return static_cast<int>(words);
+}
+
+long long Generator::fixedArrayLength(const std::string& typeName) const {
+  std::string elem;
+  long long count = 0;
+  if (!splitFixedArrayText(typeName, elem, count)) failAt("fixed array type is malformed: " + typeName);
+  return count;
+}
+
+int Generator::elementBytes(TypeKind type, const std::string& typeName) const {
+  return layoutValueBytes(type, typeName);
 }
 
 int Generator::arrayStride(const std::string& typeName, bool& aggregate) const {
@@ -724,6 +802,14 @@ int Generator::arrayStride(const std::string& typeName, bool& aggregate) const {
   if (typeName == "long double") {
     aggregate = true;
     return 16;
+  }
+  {
+    std::string elem;
+    long long count = 0;
+    if (splitFixedArrayText(typeName, elem, count)) {
+      aggregate = true;
+      return fixedArrayWords(typeName) * 8;
+    }
   }
   for (const StructDecl& decl : unit_.structs) {
     if (decl.name != typeName) continue;
@@ -776,6 +862,7 @@ int Generator::unionBits(const std::string& name) const {
 int Generator::valueWords(TypeKind type, const std::string& typeName) const {
   if (type == TypeKind::Struct) return structWords(typeName);
   if (type == TypeKind::Union) return unionWords(typeName);
+  if (type == TypeKind::FixedArray) return fixedArrayWords(typeName);
   if (type == TypeKind::Span || type == TypeKind::Closure || type == TypeKind::LongDouble) return 2;
   return 1;
 }
@@ -783,6 +870,7 @@ int Generator::valueWords(TypeKind type, const std::string& typeName) const {
 int Generator::aggregateTypeBytes(TypeKind type, const std::string& typeName) const {
   if (type == TypeKind::Closure) return 16;
   if (type == TypeKind::LongDouble) return 16;
+  if (type == TypeKind::FixedArray) return fixedArrayWords(typeName) * 8;
   if (type == TypeKind::Struct) {
     const int bits = packedBits(typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -815,6 +903,7 @@ bool Generator::supportedType(TypeKind type) const {
 int Generator::aggregateBytes(const Expr& expr) const {
   if (expr.type == TypeKind::Closure) return 16;
   if (expr.type == TypeKind::LongDouble) return 16;
+  if (expr.type == TypeKind::FixedArray) return fixedArrayWords(expr.typeName) * 8;
   if (expr.type == TypeKind::Struct) {
     const int bits = packedBits(expr.typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -832,6 +921,9 @@ int Generator::aggregateBytes(const Expr& expr) const {
 int Generator::aggregateBytes(const Stmt& stmt) const {
   if (stmt.type == TypeKind::Closure) return 16;
   if (stmt.type == TypeKind::LongDouble) return 16;
+  if (stmt.type == TypeKind::FixedArray) {
+    return (stmt.words > 0 ? stmt.words : fixedArrayWords(stmt.typeName)) * 8;
+  }
   if (stmt.type == TypeKind::Struct) {
     const int bits = packedBits(stmt.typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -848,24 +940,8 @@ int Generator::aggregateBytes(const Stmt& stmt) const {
   return 0;
 }
 
-int Generator::spanStrideBytes(TypeKind elem) const {
-  switch (elem) {
-    case TypeKind::Byte:
-    case TypeKind::Boolean:
-      return 1;
-    case TypeKind::Short:
-    case TypeKind::UShort:
-      return 2;
-    case TypeKind::Int:
-    case TypeKind::Char:
-    case TypeKind::UInt:
-    case TypeKind::Float32:
-      return 4;
-    case TypeKind::LongDouble:
-      return 16;
-    default:
-      return 8;
-  }
+int Generator::spanStrideBytes(TypeKind elem, const std::string& elemName) const {
+  return layoutValueBytes(elem, elemName);
 }
 
 bool Generator::signedType(TypeKind type) const {

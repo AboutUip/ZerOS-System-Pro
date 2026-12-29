@@ -739,6 +739,54 @@ deRfun main(): int {
   return 0;
 }
 `,
+  zcp3InlineArray: `#VERSION 2
+struct P { long x; long y; }
+deRfun main(): int {
+  if (sizeof(array[int, 4]) != 128L || sizeof(P) != 128L) return 1;
+  array[int, 4] a;
+  a[0] = 3; a[3] = 7;
+  array[int, 4] b = a;
+  b[0] = 9;
+  if (a[0] != 3 || b[0] != 9 || length(a) != 4) return 2;
+  long sum = 0L;
+  for (int v in a) sum += (long)v;
+  if (sum != 10L) return 3;
+  array[P, 2] ps;
+  ps[1].x = 5L;
+  span[P] sp = span[P](&ps[0], 2L);
+  if (sp[1].x != 5L) return 4;
+  return 0;
+}
+`,
+  zcp3SpanValues: `#VERSION 2
+struct P { long x; long y; }
+@Packed struct W { byte a; short b; int c; }
+union U { long whole; byte first; }
+deRfun main(): int {
+  P p;
+  span[P] sp = span[P](&p, 1L);
+  sp[0].x = 3L;
+  sp[0].y = 9L;
+  if (p.x != 3L || p.y != 9L) return 1;
+  W w;
+  span[W] sw = span[W](&w, 1L);
+  sw[0].c = 7;
+  if (w.c != 7) return 2;
+  U u;
+  span[U] su = span[U](&u, 1L);
+  su[0].whole = 0x1122334455667788L;
+  if ((long)su[0].first != 0x88L) return 3;
+  long double ld = 0.0LD;
+  span[long double] sl = span[long double](&ld, 1L);
+  sl[0] = 2.5LD;
+  if (ld != 2.5LD) return 4;
+  float32 f32 = 0.0F32;
+  span[float32] sf = span[float32](&f32, 1L);
+  sf[0] = 1.5F32;
+  if (f32 != 1.5F32) return 5;
+  return 0;
+}
+`,
   legacyZapLine: `#VERSION 2
 deRfun main(): int {
   __zap__ {
@@ -1004,6 +1052,20 @@ try {
       /float32.*只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/,
     );
   });
+  row("zcp3-only", "inline_fixed_array", () => {
+    assertZcp3Only(
+      "zcp3_inline_fixed_array",
+      sources.zcp3InlineArray,
+      /\.obr:\d+: main: 定长数组 array\[T, N\] 只在 ZCP3\/ZBIN 后端支持/,
+    );
+  });
+  row("zcp3-only", "span_value_elements", () => {
+    assertZcp3Only(
+      "zcp3_span_value_elements",
+      sources.zcp3SpanValues,
+      /\.obr:\d+: main: span 的 struct\/union 元素只在 ZCP3\/ZBIN 后端支持/,
+    );
+  });
   row("zcp3-only", "zcp3_only_flags", () => {
     const sourcePath = writeUtf8("zcp3_only_flags.obr", simpleSource);
     const gp = compile(sourcePath, "zcp3", "zcp3_flag_guest_panic", ["--guest-panic"]);
@@ -1164,7 +1226,7 @@ try {
   };
   assert.deepEqual(
     counts,
-    { both: 25, "zcp3-only": 13, "legacy-intentional": 7 },
+    { both: 25, "zcp3-only": 15, "legacy-intentional": 7 },
     `matrix row count changed: ${JSON.stringify(counts)}`,
   );
   assert.equal(new Set(rows.map((item) => item.name)).size, rows.length, "matrix row names are unique");

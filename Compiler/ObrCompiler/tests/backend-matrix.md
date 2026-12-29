@@ -5,7 +5,7 @@
 - ZCP3 列使用默认 ZCP3/ZBIN 后端的 `-zbin` 编译，产物为 `ZBIN`；执行走 `ZbinRuntime`/`Zcp3Core`。
 - legacy 列使用 `--legacy` 编译；本矩阵的 `both` 正例产物都是原生 `ZNB1`，执行走 `NativeRun`。失败/差异负例检查退出码、stderr 明确定位诊断和“无输出文件”。
 - 工作目录是仓库内 `dev/tmp/obr-backend-matrix-*` 唯一临时目录，测试 `finally` 清理；不依赖网络、浏览器或全量 build-guest。
-- 三类分布：**both 25 + zcp3-only 13 + legacy-intentional 7 = 45 条**。实际运行结果：45/45 通过。
+- 三类分布：**both 25 + zcp3-only 15 + legacy-intentional 7 = 47 条**。实际运行结果：47/47 通过。
 
 ## 矩阵
 
@@ -56,6 +56,8 @@
 | 43 | zcp3-only | `ulong_high_division_shift` | `ulong` 高位无符号除/余/右移/比较与 `switch` 边界 | 编译运行 `r0=0` | 退出 1，带 `文件:行: main:` 明确拒绝 `无符号 64 位除法/取余只在 ZCP3/ZBIN 后端支持`，无输出 |
 | 44 | zcp3-only | `const_pointer_arithmetic` | `const T*` 指针算术/下标/`++`/`--` 保留只读属性 | 编译运行 `r0=0` | 退出 1，带 `文件:行: main:` 明确拒绝 `指针算术/下标只在 ZCP3/ZBIN 后端支持`，无输出 |
 | 45 | zcp3-only | `float32_long_double` | `float32`/`long double` 真 IEEE 精度、字面量后缀/转换/常量折叠、布局 `sizeof/alignof/offsetof`、结构体/`@Packed`/union/array/list/span/指针、接口/fn/closure/set/map | 编译 `ZBIN`，执行 `r0=0` | 退出 1，明确拒绝 `float32 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）`，无输出 |
+| 46 | zcp3-only | `inline_fixed_array` | 内联定长数组 `array[T, N]`：布局 `sizeof`、`length`、下标读写、按值复制、`for-in`、结构体字段与 `span[Struct]` 视图互操作 | 编译 `ZBIN`，执行 `r0=0` | 退出 1，带 `文件:行: main:` 明确拒绝 `定长数组 array[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）`，无输出 |
+| 47 | zcp3-only | `span_value_elements` | 值元素切片 `span[Struct]`/`span[@Packed]`/`span[union]`/`span[long double]`/`span[float32]` 字段修改回写、整值赋值与越界/长度布局 | 编译 `ZBIN`，执行 `r0=0` | 退出 1，带 `文件:行: main:` 明确拒绝 `span 的 struct/union 元素只在 ZCP3/ZBIN 后端支持（--legacy 不支持）`，无输出 |
 
 补充：第 21 行覆盖 `.obr namespace` / `using`/`using namespace` 在两种后端的正向执行；更细的 `.mr` 匹配、版本化导入、public/private、歧义诊断、闭包/泛型/对象归档路径见 `Toolchain/obr-namespace-using.test.mjs`。第 40/41/42 行另行覆盖无符号整数族、`using Alias = Type;` 与 `const T*` 的两后端正向执行；更细的字面量边界、回绕、`sizeof`/`alignof`/`offsetof`/packed/span/指针步长、泛型/头文件版本化导入/对象归档链接、别名成环/冲突和只读指针负例见 `Toolchain/obr-type-integers.test.mjs` 与 `Toolchain/obr-type-alias-constptr.test.mjs`。旧后端不能正确计算 64 位无符号 `/`、`%`、`>>`、`>>>`（旧 `udiv` 只接受 `< 2^63`，右移为算术右移），Sema 用 `文件:行:` 明确拒绝；旧后端也不支持 `const T*` 的指针算术（沿用现有 legacy 指针算术拒绝），均不静默错算。第 24/25 行用 struct 作代表；`zcp3-obr2.test.mjs` 已覆盖 struct/@Packed/union/span 四类聚合函数指针，以及 legacy 对四类聚合函数指针/接口聚合返回的拒绝。`both` 中简单程序在 legacy 侧都走原生 `ZNB1`，未用 `ZPB1` 解释器。
 
@@ -65,4 +67,6 @@
 2. **`-no-block-lower` 被 `--legacy` 静默接受**：README 将它列在 ZCP3/ZBIN 选项下；实测 `--legacy -no-block-lower` 退出 0 并产出 `ZNB1`（legacy 没有块降级路径，等同忽略）。未纳入矩阵门禁，建议明确它是兼容别名还是应在旧链路拒绝，并在文档中写清。
 3. **非 ASCII 路径上的 `import` 查找崩溃（环境观察）**：源文件/输出位于含中文用户名等非 ASCII 路径时，编译带 `import memory;` 的源会以 `std::filesystem::filesystem_error: Cannot convert character sequence: Illegal byte sequence` 崩溃（无 `-I` 时在 import 查找阶段）。本测试使用仓库内 ASCII 唯一临时目录规避；未纳入语言特性矩阵，但属于可复现的宿主路径健壮性缺口。
 
-本轮矩阵探测的 45 条在根 `obrc.exe` 上全部通过；**未发现本矩阵覆盖的文档已声明特性存在“文档说支持但当前 ZCP3 编译器失败”的疑似缺口**。若后续并行改动重建了 `obrc.exe`，请以新二进制重跑本矩阵。
+补充（批次 2A）：第 46/47 行覆盖内联定长数组 `array[T, N]` 与值元素切片 `span[Struct]`/`span[@Packed Struct]`/`span[union]`/`span[long double]`/`span[float32]` 的 ZCP3 正向执行与 legacy 定位拒绝；更细的布局步长、嵌套数组、下标边界/失败链、值拷贝、集合元素、泛型/别名/namespace、对象/归档/链接和负例诊断见 `Toolchain/obr-inline-array.test.mjs` 与 `Toolchain/obr-span-value-elements.test.mjs`。legacy 对新增的定长数组与聚合/long double/float32 span 值元素均明确拒绝，不静默错算；旧 `span[byte]`/标量/指针切片与 `array[T]` 堆集合语义保持不变。
+
+本轮矩阵探测的 47 条在根 `obrc.exe` 上全部通过；**未发现本矩阵覆盖的文档已声明特性存在“文档说支持但当前 ZCP3 编译器失败”的疑似缺口**。若后续并行改动重建了 `obrc.exe`，请以新二进制重跑本矩阵。

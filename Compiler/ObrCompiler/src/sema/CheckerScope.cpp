@@ -431,7 +431,18 @@ namespace sema {
     }
     for (const std::string& word : {std::string("array["), std::string("list["), std::string("set["), std::string("span[")}) {
       if (desc.rfind(word, 0) == 0 && desc.back() == ']') {
-        return word + normalizeTypeDesc(desc.substr(word.size(), desc.size() - word.size() - 1), params) + "]";
+        const std::string inner = desc.substr(word.size(), desc.size() - word.size() - 1);
+        if (word == "array[") {
+          std::vector<std::string> parts;
+          splitTop(inner, parts);
+          if (parts.size() == 2) {
+            long long count = 0;
+            if (positiveIntText(parts[1], count)) {
+              return fixedArrayText(normalizeTypeDesc(parts[0], params), count);
+            }
+          }
+        }
+        return word + normalizeTypeDesc(inner, params) + "]";
       }
     }
     if (desc.rfind("map[", 0) == 0 && desc.back() == ']') {
@@ -492,8 +503,8 @@ namespace sema {
                                     const std::set<std::string>& params) {
     (void)pointee;
     if (typeName.empty()) return;
-    if (kind == TypeKind::Array || kind == TypeKind::List || kind == TypeKind::Set
-      || kind == TypeKind::Span || kind == TypeKind::Map) {
+    if (kind == TypeKind::Array || kind == TypeKind::FixedArray || kind == TypeKind::List
+      || kind == TypeKind::Set || kind == TypeKind::Span || kind == TypeKind::Map) {
       typeName = normalizeTypeDesc(typeName, params);
       if (kind == TypeKind::Map && !altName.empty()) altName = normalizeTypeDesc(altName, params);
       return;
@@ -512,7 +523,7 @@ namespace sema {
       typeName = normalizeNamedTypeText(typeName, params);
     }
     if (!altName.empty()) {
-      if (alt == TypeKind::Array || alt == TypeKind::List || alt == TypeKind::Set
+      if (alt == TypeKind::Array || alt == TypeKind::FixedArray || alt == TypeKind::List || alt == TypeKind::Set
         || alt == TypeKind::Map || alt == TypeKind::Span) {
         altName = normalizeTypeDesc(altName, params);
       }

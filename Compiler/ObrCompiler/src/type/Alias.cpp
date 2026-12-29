@@ -71,6 +71,7 @@ TypeKind builtinKind(const std::string& name) {
 
 std::string typeDescText(const TypeDesc& type) {
   if (type.kind == TypeKind::Array) return "array[" + type.typeName + "]";
+  if (type.kind == TypeKind::FixedArray) return type.typeName;
   if (type.kind == TypeKind::List) return "list[" + type.typeName + "]";
   if (type.kind == TypeKind::Set) return "set[" + type.typeName + "]";
   if (type.kind == TypeKind::Map) return "map[" + type.typeName + "," + type.altName + "]";
@@ -137,10 +138,35 @@ bool splitGeneric(const std::string& text, std::string& base, std::vector<std::s
 
 bool parseTypeDesc(const std::string& raw, TypeDesc& out, int line);
 
+std::string trimDescSpace(const std::string& text) {
+  std::size_t begin = 0;
+  std::size_t end = text.size();
+  while (begin < end && std::isspace(static_cast<unsigned char>(text[begin]))) begin += 1;
+  while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1]))) end -= 1;
+  return text.substr(begin, end - begin);
+}
+
 bool parseCollectionDesc(const std::string& text, TypeDesc& out, int line, const std::string& word, TypeKind kind) {
   if (text.rfind(word, 0) != 0 || text.back() != ']') return false;
   const std::string inner = text.substr(word.size(), text.size() - word.size() - 1);
   out = TypeDesc{};
+  if (kind == TypeKind::Array) {
+    std::vector<std::string> parts;
+    splitTopComma(inner, parts);
+    if (parts.size() == 2) {
+      const std::string elemText = trimDescSpace(parts[0]);
+      const std::string countText = trimDescSpace(parts[1]);
+      long long count = 0;
+      if (!positiveIntText(countText, count)) fail("array 长度必须是正整数常量");
+      TypeDesc elem;
+      if (!parseTypeDesc(elemText, elem, line)) return false;
+      out.kind = TypeKind::FixedArray;
+      out.typeName = fixedArrayText(elemText, count);
+      out.pointee = elem.kind;
+      return true;
+    }
+    if (parts.size() > 2) fail("array 只接受 array[T] 或 array[T, N]；多维请写成嵌套 array[array[T, M], N]");
+  }
   out.kind = kind;
   if (kind == TypeKind::Map) {
     std::vector<std::string> parts;
@@ -169,6 +195,7 @@ bool parsePointerDesc(const std::string& text, TypeDesc& out, int line, bool isC
   if (!parseTypeDesc(baseText, base, line)) return false;
   if (base.kind == TypeKind::Ptr) fail("这一版只接受一层指针");
   if (base.kind == TypeKind::Void) fail("不能指向 void");
+  if (base.kind == TypeKind::FixedArray) fail("定长数组是内联值类型，不能写 *（要取首元素地址请写 &a[0]）");
   if (collection(base.kind) || base.kind == TypeKind::Fn || base.kind == TypeKind::Closure) {
     fail("集合/函数已经是引用，不能再写 *");
   }
@@ -725,7 +752,24 @@ class AliasResolver {
     for (const std::string& word : {std::string("array["), std::string("list["),
                                     std::string("set["), std::string("span[")}) {
       if (text.rfind(word, 0) == 0 && text.back() == ']') {
-        return word + expandDesc(text.substr(word.size(), text.size() - word.size() - 1), ctx, line, validate) + "]";
+        const std::string inner = text.substr(word.size(), text.size() - word.size() - 1);
+        if (word == "array[") {
+          std::vector<std::string> parts;
+          splitTopComma(inner, parts);
+          if (parts.size() == 2) {
+            const std::string elemText = trimDescSpace(parts[0]);
+            const std::string countText = trimDescSpace(parts[1]);
+            long long count = 0;
+            if (!positiveIntText(countText, count)) {
+              failAt(ctx.file, line, "array 长度必须是正整数常量");
+            }
+            return fixedArrayText(expandDesc(elemText, ctx, line, validate), count);
+          }
+          if (parts.size() > 2) {
+            failAt(ctx.file, line, "array 只接受 array[T] 或 array[T, N]；多维请写成嵌套 array[array[T, M], N]");
+          }
+        }
+        return word + expandDesc(inner, ctx, line, validate) + "]";
       }
     }
     if (text.rfind("map[", 0) == 0 && text.back() == ']') {
