@@ -14,6 +14,7 @@ namespace zcp3 {
    普通结构体按 64 位槽字宽、@Packed 结构体按 bits/8、union 按成员最大宽度 bits/8。
    类/接口引用、string/集合、span/closure、void 等不支持指针算术（Sema 已拒绝）。 */
 int Generator::pointerElementBytes(const Expr& pointer) const {
+  if (effectivePtrDepth(pointer.type, pointer.ptrDepth) > 1) return 8;
   const TypeKind pointee = pointer.pointee;
   if (pointee == TypeKind::Struct) {
     const int bits = packedBits(pointer.typeName);

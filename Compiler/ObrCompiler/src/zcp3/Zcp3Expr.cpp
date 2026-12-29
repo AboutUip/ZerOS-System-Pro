@@ -2089,7 +2089,11 @@ void Generator::compileFailOf(const Expr& expr) {
 
 void Generator::resolveFnDesc(const std::string& desc, TypeKind& type, std::string& typeName) const {
   std::string text = desc;
-  if (text.rfind("volatile ", 0) == 0) text = text.substr(9);
+  for (;;) {
+    if (text.rfind("const ", 0) == 0) { text = text.substr(6); continue; }
+    if (text.rfind("volatile ", 0) == 0) { text = text.substr(9); continue; }
+    break;
+  }
   typeName.clear();
   if (text == "void") type = TypeKind::Void;
   else if (text == "byte") type = TypeKind::Byte;
@@ -2128,7 +2132,9 @@ void Generator::resolveFnDesc(const std::string& desc, TypeKind& type, std::stri
   else if (text.rfind("map[", 0) == 0) type = TypeKind::Map;
   else if (text.size() > 1 && text.back() == '*') {
     type = TypeKind::Ptr;
-    typeName = text.substr(0, text.size() - 1);
+    std::size_t cut = text.size();
+    while (cut > 0 && text[cut - 1] == '*') cut -= 1;
+    typeName = text.substr(0, cut);
   } else {
     for (const EnumDecl& decl : unit_.enums) {
       if (decl.name == text) {

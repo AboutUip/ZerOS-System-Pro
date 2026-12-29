@@ -40,7 +40,7 @@ deRfun usePtr(long* p): void {
   setOut(*p);
 }
 
-/* 出参类型可以是指针（Node** 场景的正解是 out Node*，T** 仍拒绝）。 */
+/* 出参类型可以是指针（out Node* 让调用方传 Node*；out long** 直接写 long** 变量，支持多层）。 */
 deRfun find(long key, out Node* result): long {
   result = (Node*)2097152;
   return key;

@@ -48,14 +48,14 @@ std::string paramSignature(const Function& function) {
     if (index > 0) text += ",";
     const Param& param = function.params[index];
     /* M-C：out/ref 修饰词与 pointee 都进签名（`f(out long)` 与 `f(long)` 是两个函数）。 */
-    text += typeText(param.type, param.typeName, param.alt, param.altName, param.pointee, param.volatilePointee, param.mode, param.constPointee);
+    text += typeText(param.type, param.typeName, param.alt, param.altName, param.pointee, param.volatilePointee, param.mode, param.constPointee, param.ptrDepth);
   }
   text += ")";
   return text;
 }
 
 std::string signatureOf(const Function& function) {
-  return paramSignature(function) + ":" + typeText(function.ret, function.retName, function.retAlt, function.retAltName, function.retPointee, function.retVolatilePointee, ParamMode::None, function.retConstPointee);
+  return paramSignature(function) + ":" + typeText(function.ret, function.retName, function.retAlt, function.retAltName, function.retPointee, function.retVolatilePointee, ParamMode::None, function.retConstPointee, function.retPtrDepth);
 }
 
 bool sameSignature(const Function& left, const Function& right) { return signatureOf(left) == signatureOf(right); }

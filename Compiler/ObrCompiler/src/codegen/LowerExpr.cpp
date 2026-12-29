@@ -683,12 +683,8 @@ void Generator::genCast(const Expr& expr) {
 
 void Generator::genUnary(const Expr& expr) {
       if (expr.op == Tok::BitAnd) {
-        /* M-C：&x 对 out/ref 形参给出它指向的位置（槽里的地址字），与 `T*` + `&x` 互调。 */
-        if (outModeOf(static_cast<int>(expr.integer)) != ParamMode::None) {
-          loadSlot(static_cast<int>(expr.integer), TypeKind::Long);
-          return;
-        }
-        emitSlotAddress(static_cast<int>(expr.integer));
+        /* 变量/字段/下标/*指针统一走左值地址发射；out/ref 形参给出它指向的地址字。 */
+        emitArgAddress(expr.kids[0]);
         return;
       }
       if (expr.op == Tok::Star) {

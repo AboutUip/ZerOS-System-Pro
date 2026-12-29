@@ -228,6 +228,7 @@ namespace parse {
       const ParsedType parsed = parseType();
       stmt.type = parsed.kind;
       stmt.pointee = parsed.pointee;
+      stmt.ptrDepth = parsed.ptrDepth;
       stmt.volatilePointee = parsed.volatilePointee;
       stmt.constPointee = parsed.constPointee;
       stmt.alt = parsed.alt;
@@ -291,6 +292,7 @@ namespace parse {
           const ParsedType parsed = parseType();
           stmt.type = parsed.kind;
           stmt.pointee = parsed.pointee;
+          stmt.ptrDepth = parsed.ptrDepth;
           stmt.volatilePointee = parsed.volatilePointee;
           stmt.constPointee = parsed.constPointee;
           stmt.alt = parsed.alt;
@@ -303,6 +305,7 @@ namespace parse {
           const ParsedType parsed = parseType();
           stmt.type = parsed.kind;
           stmt.pointee = parsed.pointee;
+          stmt.ptrDepth = parsed.ptrDepth;
           stmt.volatilePointee = parsed.volatilePointee;
           stmt.constPointee = parsed.constPointee;
           stmt.alt = parsed.alt;
@@ -343,6 +346,7 @@ namespace parse {
       const ParsedType parsed = parseType();
       stmt.type = parsed.kind;
       stmt.pointee = parsed.pointee;
+      stmt.ptrDepth = parsed.ptrDepth;
       stmt.volatilePointee = parsed.volatilePointee;
       stmt.constPointee = parsed.constPointee;
       stmt.alt = parsed.alt;
@@ -364,6 +368,7 @@ namespace parse {
       const ParsedType parsed = parseType();
       stmt.type = parsed.kind;
       stmt.pointee = parsed.pointee;
+      stmt.ptrDepth = parsed.ptrDepth;
       stmt.volatilePointee = parsed.volatilePointee;
       stmt.constPointee = parsed.constPointee;
       stmt.alt = parsed.alt;
@@ -384,6 +389,7 @@ namespace parse {
       const ParsedType parsed = parseType();
       stmt.type = parsed.kind;
       stmt.pointee = parsed.pointee;
+      stmt.ptrDepth = parsed.ptrDepth;
       stmt.volatilePointee = parsed.volatilePointee;
       stmt.constPointee = parsed.constPointee;
       stmt.alt = parsed.alt;

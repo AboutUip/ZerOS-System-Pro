@@ -34,6 +34,8 @@ class Parser {
   struct ParsedType {
     TypeKind kind = TypeKind::None;
     TypeKind pointee = TypeKind::None;
+    /** 多级指针层数；kind==Ptr 时有效（0 按 1 兼容）。 */
+    int ptrDepth = 0;
     /** M-D：`volatile T*` 标记位（点类型是 volatile）。 */
     bool volatilePointee = false;
     /** 方向 C：`const T*` 标记位（点类型只读，指针本身可变）。 */
@@ -125,6 +127,9 @@ class Parser {
   Expr parseLambda(bool fails);
 
   ParsedType parseType();
+
+  /* 多级指针后缀：连续消费 `*` / `**`（Pow）记号，返回星号个数。 */
+  int takePointerStars();
 
   TypeKind typeOf(const std::string& name);
 

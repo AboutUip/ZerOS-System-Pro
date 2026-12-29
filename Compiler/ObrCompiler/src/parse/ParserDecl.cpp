@@ -88,6 +88,7 @@ namespace parse {
         if (parsed.kind == TypeKind::Void) fail("类型别名不能指向 void");
         alias.kind = parsed.kind;
         alias.pointee = parsed.pointee;
+        alias.ptrDepth = parsed.ptrDepth;
         alias.volatilePointee = parsed.volatilePointee;
         alias.constPointee = parsed.constPointee;
         alias.alt = parsed.alt;
@@ -296,6 +297,7 @@ namespace parse {
       Field field;
       field.type = parsed.kind;
       field.pointee = parsed.pointee;
+      field.ptrDepth = parsed.ptrDepth;
       field.volatilePointee = parsed.volatilePointee;
       field.constPointee = parsed.constPointee;
       field.alt = parsed.alt;
@@ -332,6 +334,7 @@ namespace parse {
       Field member;
       member.type = parsed.kind;
       member.pointee = parsed.pointee;
+      member.ptrDepth = parsed.ptrDepth;
       member.volatilePointee = parsed.volatilePointee;
       member.constPointee = parsed.constPointee;
       member.alt = parsed.alt;
@@ -355,6 +358,7 @@ namespace parse {
     const ParsedType parsed = parseType();
     decl.type = parsed.kind;
     decl.pointee = parsed.pointee;
+    decl.ptrDepth = parsed.ptrDepth;
     decl.volatilePointee = parsed.volatilePointee;
     decl.constPointee = parsed.constPointee;
     decl.alt = parsed.alt;
@@ -575,6 +579,7 @@ namespace parse {
       Field field;
       field.type = parsed.kind;
       field.pointee = parsed.pointee;
+      field.ptrDepth = parsed.ptrDepth;
       field.volatilePointee = parsed.volatilePointee;
       field.constPointee = parsed.constPointee;
       field.alt = parsed.alt;
@@ -617,6 +622,7 @@ namespace parse {
         const ParsedType parsed = parseType();
         param.type = parsed.kind;
         param.pointee = parsed.pointee;
+        param.ptrDepth = parsed.ptrDepth;
         param.volatilePointee = parsed.volatilePointee;
         param.constPointee = parsed.constPointee;
         param.alt = parsed.alt;
@@ -633,6 +639,7 @@ namespace parse {
     const ParsedType ret = parseType();
     function.ret = ret.kind;
     function.retPointee = ret.pointee;
+    function.retPtrDepth = ret.ptrDepth;
     function.retVolatilePointee = ret.volatilePointee;
     function.retConstPointee = ret.constPointee;
     function.retAlt = ret.alt;

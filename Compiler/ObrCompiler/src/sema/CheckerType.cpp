@@ -69,7 +69,91 @@ namespace sema {
     return -1;
   }
 
-  void Checker::resolveType(TypeKind& kind, TypeKind& pointee, const std::string& typeName) {
+  void Checker::validatePointer(TypeKind kind, TypeKind pointee, const std::string& typeName, int ptrDepth) const {
+    if (kind != TypeKind::Ptr) return;
+    const int depth = ptrDepth > 1 ? ptrDepth : 1;
+    if (pointee == TypeKind::Void) fail("不能指向 void");
+    if (pointee == TypeKind::None) {
+      if (!typeName.empty() && findClass(typeName) != nullptr && depth > 1) {
+        fail("类名本身就是指针 " + typeName);
+      }
+      return;
+    }
+    if (depth >= 2) {
+      if (pointee == TypeKind::String) {
+        fail("多级指针不能指向 string（string 已经是一字引用，仅支持一层 string*）");
+      }
+      if (pointee == TypeKind::Interface) fail("接口本身就是引用，不能再写 *");
+      if (collection(pointee) || pointee == TypeKind::Span || pointee == TypeKind::Fn
+        || pointee == TypeKind::Closure || pointee == TypeKind::FixedArray) {
+        fail("多级指针的目标只接受标量、结构体、union 或枚举");
+      }
+    } else {
+      if (pointee == TypeKind::Interface) fail("接口本身就是引用，不能再写 *");
+      if (collection(pointee) || pointee == TypeKind::Span || pointee == TypeKind::Fn
+        || pointee == TypeKind::Closure || pointee == TypeKind::FixedArray) {
+        fail("集合/函数已经是引用，不能再写 *");
+      }
+    }
+    if (!typeName.empty() && findClass(typeName) != nullptr) fail("类名本身就是指针 " + typeName);
+  }
+
+  bool Checker::pointerDescriptorStars(const std::string& desc, std::string& base, int& stars) const {
+    std::string text = desc;
+    for (;;) {
+      if (text.rfind("const ", 0) == 0) { text = text.substr(6); continue; }
+      if (text.rfind("volatile ", 0) == 0) { text = text.substr(9); continue; }
+      break;
+    }
+    stars = 0;
+    std::size_t cut = text.size();
+    while (cut > 0 && text[cut - 1] == '*') { stars += 1; cut -= 1; }
+    if (stars < 1) return false;
+    base = text.substr(0, cut);
+    return !base.empty();
+  }
+
+  void Checker::validatePointerDescShape(const std::string& desc) const {
+    std::string base;
+    int stars = 0;
+    if (!pointerDescriptorStars(desc, base, stars)) {
+      if (desc.find('*') != std::string::npos) fail("指针类型描述不完整 " + desc);
+      return;
+    }
+    if (base.rfind("const ", 0) == 0 || base.rfind("volatile ", 0) == 0) {
+      fail("限定词只能写在类型最前面（不支持 T* const）");
+    }
+    if (base == "void") fail("不能指向 void");
+    if (base.rfind("array[", 0) == 0 || base.rfind("list[", 0) == 0 || base.rfind("set[", 0) == 0
+      || base.rfind("map[", 0) == 0 || base.rfind("span[", 0) == 0
+      || fnTypeText(base) || closureTypeText(base)) {
+      fail("集合/函数已经是引用，不能再写 *");
+    }
+    if (findClass(base) != nullptr) fail("类名本身就是指针 " + base);
+    if (findInterface(base) != nullptr) fail("接口本身就是引用，不能再写 *");
+    TypeKind baseKind = TypeKind::None;
+    std::string baseName;
+    if (base == "byte" || base == "short" || base == "int" || base == "long"
+      || base == "ushort" || base == "uint" || base == "ulong" || base == "usize" || base == "isize"
+      || base == "float" || base == "double" || base == "float32" || base == "long double"
+      || base == "boolean" || base == "char" || base == "string") {
+      baseKind = kindOfName(base);
+    } else if (findStruct(base) != nullptr) {
+      baseKind = TypeKind::Struct;
+      baseName = base;
+    } else if (findUnion(base) != nullptr) {
+      baseKind = TypeKind::Union;
+      baseName = base;
+    } else if (findEnum(base) != nullptr) {
+      baseKind = findEnum(base)->underlying;
+      baseName = base;
+    } else {
+      baseKind = kindOfName(base);
+    }
+    validatePointer(TypeKind::Ptr, baseKind, baseName, stars);
+  }
+
+  void Checker::resolveType(TypeKind& kind, TypeKind& pointee, int& ptrDepth, const std::string& typeName) {
     if ((kind == TypeKind::Float32 || kind == TypeKind::LongDouble) && !zcp3_) {
       fail(std::string(nameOf(kind)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
     }
@@ -88,24 +172,31 @@ namespace sema {
       if (shared_ || pie_) fail("闭包不能跨映像传递：动态库/PIE 不使用 closure");
       return;
     }
+    if (kind == TypeKind::Ptr && ptrDepth < 1) ptrDepth = 1;
     if (typeName.empty()) {
       if (kind == TypeKind::None) fail("缺少类型");
+      if (kind == TypeKind::Ptr) validatePointer(kind, pointee, typeName, ptrDepth);
       return;
     }
     /* M-J：private 类型只在本模块可见（空模块 = 布局/常量装载前置阶段，不检查）。 */
     checkTypeAccess(typeName);
     if (kind != TypeKind::None && kind != TypeKind::Ptr) return;
-    if (kind == TypeKind::Ptr && pointee != TypeKind::Void && pointee != TypeKind::None) return;
+    if (kind == TypeKind::Ptr && pointee != TypeKind::Void && pointee != TypeKind::None) {
+      validatePointer(kind, pointee, typeName, ptrDepth);
+      return;
+    }
     const bool wroteStar = kind == TypeKind::Ptr && pointee == TypeKind::Void;
     if (findInterface(typeName) != nullptr) {
       if (wroteStar) fail("接口本身就是引用，不能再写 *");
       kind = TypeKind::Interface;
       pointee = TypeKind::None;
+      ptrDepth = 0;
       return;
     }
     if (const EnumDecl* decl = findEnum(typeName)) {
       if (wroteStar) {
         pointee = decl->underlying;
+        validatePointer(kind, pointee, typeName, ptrDepth);
         return;
       }
       if (kind == TypeKind::Ptr) return;
@@ -115,6 +206,7 @@ namespace sema {
     if (findStruct(typeName) != nullptr) {
       if (wroteStar) {
         pointee = TypeKind::Struct;
+        validatePointer(kind, pointee, typeName, ptrDepth);
         return;
       }
       if (kind == TypeKind::Ptr) return;
@@ -124,6 +216,7 @@ namespace sema {
     if (findUnion(typeName) != nullptr) {
       if (wroteStar) {
         pointee = TypeKind::Union;
+        validatePointer(kind, pointee, typeName, ptrDepth);
         return;
       }
       if (kind == TypeKind::Ptr) return;
@@ -132,9 +225,14 @@ namespace sema {
     }
     if (findClass(typeName) != nullptr) {
       if (wroteStar) fail("类名本身就是指针 " + typeName);
-      if (kind == TypeKind::Ptr) return;
+      if (kind == TypeKind::Ptr) {
+        validatePointer(kind, pointee, typeName, ptrDepth);
+        return;
+      }
       kind = TypeKind::Ptr;
       pointee = TypeKind::None;
+      if (ptrDepth < 1) ptrDepth = 1;
+      validatePointer(kind, pointee, typeName, ptrDepth);
       return;
     }
     fail("没有类型 " + typeName);
@@ -232,6 +330,14 @@ namespace sema {
       validateDesc(value);
       return;
     }
+    {
+      std::string base;
+      int stars = 0;
+      if (pointerDescriptorStars(desc, base, stars)) {
+        validatePointerDescShape(desc);
+        return;
+      }
+    }
     (void)kindOfName(desc);
   }
 
@@ -246,6 +352,21 @@ namespace sema {
     }
     if (desc.empty()) fail("定长数组缺少元素类型");
     if (desc == "void") fail("定长数组的元素类型不能是 void");
+    {
+      std::string base;
+      int stars = 0;
+      if (pointerDescriptorStars(desc, base, stars)) {
+        validatePointerDescShape(desc);
+        const TypeKind pkind = kindOfName(desc);
+        if (pkind == TypeKind::String || pkind == TypeKind::Interface || pkind == TypeKind::Void
+          || pkind == TypeKind::Undefined || pkind == TypeKind::None || collection(pkind)
+          || pkind == TypeKind::Span || pkind == TypeKind::Closure || pkind == TypeKind::Fn
+          || pkind == TypeKind::FixedArray) {
+          fail("定长数组的元素类型只接受标量、指针、枚举、struct、union 或嵌套定长数组");
+        }
+        return;
+      }
+    }
     if (desc.rfind("span[", 0) == 0 || desc.rfind("list[", 0) == 0 || desc.rfind("set[", 0) == 0
       || desc.rfind("map[", 0) == 0 || desc.rfind("array[", 0) == 0) {
       fail("定长数组的元素类型只接受标量、指针、枚举、struct、union 或嵌套定长数组");
@@ -282,6 +403,15 @@ namespace sema {
     if (closureTypeText(desc)) {
       fail("span 的元素类型只接受标量、指针、枚举、struct、union 或 long double");
     }
+    {
+      std::string base;
+      int stars = 0;
+      if (pointerDescriptorStars(desc, base, stars)) {
+        validatePointerDescShape(desc);
+        pointee = TypeKind::Ptr;
+        return;
+      }
+    }
     pointee = kindOfName(desc);
     if (pointee == TypeKind::String || pointee == TypeKind::Interface || pointee == TypeKind::Void
       || collection(pointee) || pointee == TypeKind::Span || pointee == TypeKind::Closure
@@ -296,7 +426,11 @@ namespace sema {
     }
   }
 
-  void Checker::repair(TypeKind kind, TypeKind& pointee, TypeKind& alt, std::string& typeName, std::string& altName) {
+  void Checker::repair(TypeKind kind, TypeKind& pointee, int& ptrDepth, TypeKind& alt, std::string& typeName, std::string& altName) {
+    if (kind == TypeKind::Ptr) {
+      validatePointer(kind, pointee, typeName, ptrDepth);
+      return;
+    }
     if (kind == TypeKind::Span) {
       validateSpan(pointee, typeName);
       return;
@@ -310,16 +444,18 @@ namespace sema {
       }
       validateFixedArrayDesc(elem);
       pointee = kindOfName(elem);
+      ptrDepth = 0;
       alt = TypeKind::None;
       altName.clear();
       return;
     }
-    if (!collection(kind)) return;
+    if (!collection(kind)) { ptrDepth = 0; return; }
     validateDesc(typeName);
     if (closureTypeText(typeName) && (kind == TypeKind::Set || kind == TypeKind::Map)) {
       fail("集合的键不能是闭包");
     }
     pointee = kindOfName(typeName);
+    ptrDepth = 0;
     if (kind == TypeKind::Set && pointee == TypeKind::LongDouble) {
       fail("set 的元素不能是 long double");
     }
@@ -334,59 +470,86 @@ namespace sema {
     }
   }
 
-  void Checker::fillDesc(Expr& expr, const std::string& desc) {
+void Checker::fillDesc(Expr& expr, const std::string& desc) {
     /* M-F：函数指针签名文本（typeName 就是规范签名）。方向 A：闭包同形。 */
     if (fnTypeText(desc) || closureTypeText(desc)) {
       expr.type = fnTypeText(desc) ? TypeKind::Fn : TypeKind::Closure;
       expr.typeName = desc;
       expr.pointee = TypeKind::None;
+      expr.ptrDepth = 0;
       expr.volatilePointee = false;
       expr.constPointee = false;
       expr.alt = TypeKind::None;
       expr.altName.clear();
       return;
     }
-    /* M-D/方向 C：`volatile T*` / `const T*` / `const volatile T*` 描述前缀往返。 */
-    {
-      std::string rest = desc;
-      bool isConst = false;
-      bool isVolatile = false;
-      for (;;) {
-        if (rest.rfind("const ", 0) == 0) {
-          isConst = true;
-          rest = rest.substr(6);
-          continue;
-        }
-        if (rest.rfind("volatile ", 0) == 0) {
-          isVolatile = true;
-          rest = rest.substr(9);
-          continue;
-        }
-        break;
-      }
-      if (isConst || isVolatile) {
-        fillDesc(expr, rest);
-        expr.volatilePointee = isVolatile;
-        expr.constPointee = isConst;
-        if (expr.type == TypeKind::Ptr && expr.pointee == TypeKind::None && !expr.typeName.empty()) {
-          const std::string pointeeName = expr.typeName;
-          if (pointeeName == "byte" || pointeeName == "short" || pointeeName == "int" || pointeeName == "long"
-            || pointeeName == "ushort" || pointeeName == "uint" || pointeeName == "ulong"
-            || pointeeName == "usize" || pointeeName == "isize"
-            || pointeeName == "float" || pointeeName == "double" || pointeeName == "float32"
-            || pointeeName == "long double" || pointeeName == "boolean" || pointeeName == "char") {
-            expr.pointee = kindOfName(pointeeName);
-            expr.typeName.clear();
-          }
-        }
-        return;
-      }
+    bool isConst = false;
+    bool isVolatile = false;
+    std::string rest = desc;
+    for (;;) {
+      if (rest.rfind("const ", 0) == 0) { isConst = true; rest = rest.substr(6); continue; }
+      if (rest.rfind("volatile ", 0) == 0) { isVolatile = true; rest = rest.substr(9); continue; }
+      break;
     }
+    if (!rest.empty() && rest.back() == '*') {
+      std::string baseText;
+      int stars = 0;
+      if (!pointerDescriptorStars(rest, baseText, stars)) {
+        fail("指针类型描述不完整 " + desc);
+      }
+      if (baseText.rfind("const ", 0) == 0 || baseText.rfind("volatile ", 0) == 0) {
+        fail("限定词只能写在类型最前面（不支持 T* const）");
+      }
+      if (baseText == "void") fail("不能指向 void");
+      if (baseText.rfind("array[", 0) == 0 || baseText.rfind("list[", 0) == 0
+        || baseText.rfind("set[", 0) == 0 || baseText.rfind("map[", 0) == 0
+        || baseText.rfind("span[", 0) == 0 || fnTypeText(baseText) || closureTypeText(baseText)) {
+        fail("集合/函数已经是引用，不能再写 *");
+      }
+      if (findClass(baseText) != nullptr) fail("类名本身就是指针 " + baseText);
+      if (findInterface(baseText) != nullptr) fail("接口本身就是引用，不能再写 *");
+      TypeKind baseKind = TypeKind::None;
+      std::string baseName;
+      if (baseText == "byte" || baseText == "short" || baseText == "int" || baseText == "long"
+        || baseText == "ushort" || baseText == "uint" || baseText == "ulong"
+        || baseText == "usize" || baseText == "isize"
+        || baseText == "float" || baseText == "double" || baseText == "float32"
+        || baseText == "long double" || baseText == "boolean" || baseText == "char"
+        || baseText == "string") {
+        baseKind = kindOfName(baseText);
+      } else if (findStruct(baseText) != nullptr) {
+        baseKind = TypeKind::Struct;
+        baseName = baseText;
+      } else if (findUnion(baseText) != nullptr) {
+        baseKind = TypeKind::Union;
+        baseName = baseText;
+      } else if (findEnum(baseText) != nullptr) {
+        baseKind = findEnum(baseText)->underlying;
+        baseName = baseText;
+      } else {
+        baseKind = kindOfName(baseText);
+      }
+      expr.type = TypeKind::Ptr;
+      expr.pointee = baseKind;
+      expr.typeName = baseName;
+      expr.ptrDepth = stars;
+      expr.constPointee = isConst;
+      expr.volatilePointee = isVolatile;
+      expr.readonly = false;
+      expr.alt = TypeKind::None;
+      expr.altName.clear();
+      validatePointer(expr.type, expr.pointee, expr.typeName, expr.ptrDepth);
+      return;
+    }
+    if (isConst || isVolatile) fail("const/volatile 只能修饰指针类型，要写 const T*");
     /* M-B：span[元素]（typeName 是元素描述，与集合同一形状）。 */
-    if (desc.rfind("span[", 0) == 0 && desc.back() == ']') {
+    if (rest.rfind("span[", 0) == 0 && rest.back() == ']') {
       expr.type = TypeKind::Span;
-      expr.typeName = unwrap(desc);
+      expr.typeName = unwrap(rest);
       expr.pointee = kindOfName(expr.typeName);
+      expr.ptrDepth = 0;
+      expr.constPointee = false;
+      expr.volatilePointee = false;
       expr.alt = TypeKind::None;
       expr.altName.clear();
       return;
@@ -395,26 +558,32 @@ namespace sema {
     {
       std::string elem;
       long long count = 0;
-      if (splitFixedArrayText(desc, elem, count)) {
+      if (splitFixedArrayText(rest, elem, count)) {
         expr.type = TypeKind::FixedArray;
-        expr.typeName = desc;
+        expr.typeName = rest;
         expr.pointee = kindOfName(elem);
+        expr.ptrDepth = 0;
+        expr.constPointee = false;
+        expr.volatilePointee = false;
         expr.alt = TypeKind::None;
         expr.altName.clear();
         return;
       }
     }
-    if (desc.rfind("array[", 0) == 0 || desc.rfind("list[", 0) == 0 || desc.rfind("set[", 0) == 0 || desc.rfind("map[", 0) == 0) {
-      if (desc.rfind("array[", 0) == 0) expr.type = TypeKind::Array;
-      else if (desc.rfind("list[", 0) == 0) expr.type = TypeKind::List;
-      else if (desc.rfind("set[", 0) == 0) expr.type = TypeKind::Set;
+    if (rest.rfind("array[", 0) == 0 || rest.rfind("list[", 0) == 0 || rest.rfind("set[", 0) == 0 || rest.rfind("map[", 0) == 0) {
+      if (rest.rfind("array[", 0) == 0) expr.type = TypeKind::Array;
+      else if (rest.rfind("list[", 0) == 0) expr.type = TypeKind::List;
+      else if (rest.rfind("set[", 0) == 0) expr.type = TypeKind::Set;
       else expr.type = TypeKind::Map;
+      expr.ptrDepth = 0;
+      expr.constPointee = false;
+      expr.volatilePointee = false;
       if (expr.type == TypeKind::Map) {
-        splitMap(unwrap(desc), expr.typeName, expr.altName);
+        splitMap(unwrap(rest), expr.typeName, expr.altName);
         expr.pointee = kindOfName(expr.typeName);
         expr.alt = kindOfName(expr.altName);
       } else {
-        expr.typeName = unwrap(desc);
+        expr.typeName = unwrap(rest);
         expr.pointee = kindOfName(expr.typeName);
         expr.alt = TypeKind::None;
         expr.altName.clear();
@@ -424,46 +593,38 @@ namespace sema {
     expr.alt = TypeKind::None;
     expr.altName.clear();
     expr.pointee = TypeKind::None;
+    expr.ptrDepth = 0;
     expr.constPointee = false;
     expr.volatilePointee = false;
-    if (findInterface(desc) != nullptr) {
+    if (findInterface(rest) != nullptr) {
       expr.type = TypeKind::Interface;
-      expr.typeName = desc;
+      expr.typeName = rest;
       return;
     }
-    expr.type = kindOfName(desc);
+    expr.type = kindOfName(rest);
     expr.typeName.clear();
-    if (findEnum(desc) != nullptr || findClass(desc) != nullptr || findStruct(desc) != nullptr
-      || findUnion(desc) != nullptr) expr.typeName = desc;
-    if (expr.type == TypeKind::Ptr && desc.size() > 1 && desc.back() == '*') expr.typeName = desc.substr(0, desc.size() - 1);
-    /* 裸指针元素描述与变量槽同形：long* 的点类型放 pointee，枚举名留 typeName。
-       集合方法、下标、for-in 和解引用因此共享同一份精确类型信息。 */
-    if (expr.type == TypeKind::Ptr && expr.pointee == TypeKind::None && !expr.typeName.empty()) {
-      const std::string pointeeName = expr.typeName;
-      const TypeKind pointee = kindOfName(pointeeName);
-      if (pointee != TypeKind::Ptr) {
-        expr.pointee = pointee;
-        if (pointee != TypeKind::Struct && pointee != TypeKind::Union
-          && findEnum(pointeeName) == nullptr) expr.typeName.clear();
-      }
+    if (findEnum(rest) != nullptr || findClass(rest) != nullptr || findStruct(rest) != nullptr
+      || findUnion(rest) != nullptr) expr.typeName = rest;
+    if (expr.type == TypeKind::Ptr && findClass(rest) != nullptr) {
+      expr.pointee = TypeKind::None;
+      expr.ptrDepth = 1;
+      expr.typeName = rest;
+      return;
     }
+    if (expr.type == TypeKind::Ptr) expr.ptrDepth = 1;
   }
 
   bool Checker::sameCollection(const Expr& expr, TypeKind kind, const std::string& typeName, const std::string& altName) const {
     return expr.type == kind && expr.typeName == typeName && expr.altName == altName;
   }
 
-  bool Checker::fits(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind alt, const std::string& altName, ParamMode mode, TypeKind pointee, bool volatilePointee, bool constPointee) const {
+  bool Checker::fits(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind alt, const std::string& altName, ParamMode mode, TypeKind pointee, bool volatilePointee, bool constPointee, int ptrDepth) const {
     (void)alt;
-    /* M-C：out/ref 形参收可赋值左值，且类型逐位一致（写回通道不放宽、不加宽）。
-       非指针类型不看 expr.pointee（`*p` 的 pointee 字段是历史口径噪声）；
-       指针类型看 pointee（裸 `long*` / `string*` 靠它区分）。
-       M-D：volatile 位逐位一致——volatile↔普通指针隐式互转拒绝，显式转换才放行。
-       方向 C：只读左值不能作为 out/ref；指向 const 的指针不能隐式转成可写指针。 */
     if (mode != ParamMode::None) {
       const bool pointeeOk = kind != TypeKind::Ptr
         || (expr.pointee == pointee && expr.volatilePointee == volatilePointee
-            && expr.constPointee == constPointee);
+            && expr.constPointee == constPointee
+            && effectivePtrDepth(expr.type, expr.ptrDepth) == effectivePtrDepth(kind, ptrDepth));
       return assignableLValue(expr) && !readonlyLValue(expr) && expr.type == kind && expr.typeName == typeName
         && pointeeOk && expr.alt == alt && expr.altName == altName;
     }
@@ -490,17 +651,23 @@ namespace sema {
     if (kind == TypeKind::Ptr) {
       if (expr.kind == Expr::Kind::LitNull) return true;
       if (expr.type != TypeKind::Ptr) return false;
+      const int wantDepth = effectivePtrDepth(kind, ptrDepth);
+      const int haveDepth = effectivePtrDepth(expr.type, expr.ptrDepth);
+      if (wantDepth != haveDepth) return false;
       /* 调用方给出裸指针点类型时逐位一致；类引用 pointee=None，仍允许向基类加宽。 */
       if (pointee != TypeKind::None && expr.pointee != pointee) return false;
       /* M-D：volatile↔普通指针隐式互转拒绝；都是 volatile 时点类型逐位一致（不放宽）。 */
       if (expr.volatilePointee != volatilePointee) return false;
-      /* 方向 C：T* -> const T* 允许；const T* -> T* 必须显式转换。 */
+      /* 方向 C：一层 T* -> const T* 允许；const T* -> T* 必须显式转换。
+         多层 T** -> const T** 有 const 漏洞，隐式拒绝（显式强转才放行）。 */
       if (expr.constPointee && !constPointee) return false;
+      if (wantDepth >= 2 && constPointee && !expr.constPointee) return false;
       if (volatilePointee && (expr.pointee != pointee || expr.typeName != typeName)) return false;
       if (constPointee && (expr.pointee != pointee || expr.typeName != typeName)) return false;
       if (typeName.empty() || expr.typeName == typeName) return true;
       /* 类引用（Ptr + 类名）可以传给基类参数；裸指针没有类名，不放宽。 */
-      return classDerivesFrom(expr.typeName, typeName);
+      if (wantDepth == 1 && pointee == TypeKind::None) return classDerivesFrom(expr.typeName, typeName);
+      return false;
     }
     if (collection(kind)) {
       if (expr.kind == Expr::Kind::LitNull) return true;
@@ -533,32 +700,42 @@ namespace sema {
       if (!assignableLValue(expr) || volatileDeref(expr) || readonlyLValue(expr)) return false;
       const bool pointeeOk = param.type != TypeKind::Ptr
         || (expr.pointee == param.pointee && expr.volatilePointee == param.volatilePointee
-            && expr.constPointee == param.constPointee);
+            && expr.constPointee == param.constPointee
+            && effectivePtrDepth(expr.type, expr.ptrDepth) == effectivePtrDepth(param.type, param.ptrDepth));
       return expr.type == param.type && expr.typeName == param.typeName && pointeeOk
         && expr.alt == param.alt && expr.altName == param.altName;
     }
     return expr.type == param.type && expr.typeName == param.typeName && expr.pointee == param.pointee
       && expr.volatilePointee == param.volatilePointee && expr.constPointee == param.constPointee
+      && effectivePtrDepth(expr.type, expr.ptrDepth) == effectivePtrDepth(param.type, param.ptrDepth)
       && expr.alt == param.alt && expr.altName == param.altName;
   }
 
-  /* M-D：只差 volatile 位的指针流转（隐式互转）——调用点给专门诊断后拒绝。
-     显式转换（`volatile T*` ↔ `T*` 同点类型）才放行，见 checkExprCast。 */
-  bool Checker::volatileOnlyMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee, bool volatilePointee, bool constPointee) const {
+  bool Checker::volatileOnlyMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee, bool volatilePointee, bool constPointee, int ptrDepth) const {
     (void)constPointee;
     return kind == TypeKind::Ptr && expr.type == TypeKind::Ptr && expr.kind != Expr::Kind::LitNull
       && expr.volatilePointee != volatilePointee
+      && effectivePtrDepth(expr.type, expr.ptrDepth) == effectivePtrDepth(kind, ptrDepth)
       && expr.pointee == pointee && expr.typeName == typeName;
   }
 
   bool Checker::constOnlyMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee,
-                                  bool volatilePointee, bool constPointee) const {
+                                  bool volatilePointee, bool constPointee, int ptrDepth) const {
     return kind == TypeKind::Ptr && expr.type == TypeKind::Ptr && expr.kind != Expr::Kind::LitNull
       && expr.constPointee && !constPointee && expr.volatilePointee == volatilePointee
+      && effectivePtrDepth(expr.type, expr.ptrDepth) == effectivePtrDepth(kind, ptrDepth)
       && expr.pointee == pointee && expr.typeName == typeName;
   }
 
-  /* M-D：volatile 指针的解引用不走出参通道（out/ref 的写回是普通 store，会丢 volatile 语义）。 */
+  bool Checker::constWidenMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee,
+                                   bool volatilePointee, bool constPointee, int ptrDepth) const {
+    return kind == TypeKind::Ptr && expr.type == TypeKind::Ptr && expr.kind != Expr::Kind::LitNull
+      && effectivePtrDepth(kind, ptrDepth) >= 2
+      && !expr.constPointee && constPointee && expr.volatilePointee == volatilePointee
+      && effectivePtrDepth(expr.type, expr.ptrDepth) == effectivePtrDepth(kind, ptrDepth)
+      && expr.pointee == pointee && expr.typeName == typeName;
+  }
+
   bool Checker::volatileDeref(const Expr& expr) const {
     if (expr.kind == Expr::Kind::Unary && expr.op == Tok::Star && !expr.kids.empty()
       && expr.kids[0].volatilePointee) return true;
@@ -601,7 +778,7 @@ namespace sema {
       for (std::size_t param = 0; param < function.params.size(); param += 1) {
         const Param& want = function.params[param];
         if (!identicalArg(args[param], want)) same = false;
-        if (!fits(args[param], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee, want.constPointee)) fit = false;
+        if (!fits(args[param], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee, want.constPointee, want.ptrDepth)) fit = false;
       }
       if (same) {
         if (exact >= 0) fail("调用 " + name + " 有多个完全匹配");
@@ -632,7 +809,7 @@ namespace sema {
       for (std::size_t param = 0; param < function.params.size(); param += 1) {
         const Param& want = function.params[param];
         if (!identicalArg(args[param], want)) same = false;
-        if (!fits(args[param], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee, want.constPointee)) fit = false;
+        if (!fits(args[param], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee, want.constPointee, want.ptrDepth)) fit = false;
       }
       if (same) {
         exact.push_back(index);
@@ -742,15 +919,15 @@ namespace sema {
       const std::string declWhere = decl.file.empty() ? std::string()
         : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
       for (Field& field : decl.fields) {
-        resolveType(field.type, field.pointee, field.typeName);
+        resolveType(field.type, field.pointee, field.ptrDepth, field.typeName);
         if (field.type == TypeKind::FixedArray || field.type == TypeKind::Span) {
           try {
-            repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
+            repair(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName);
           } catch (const Error& error) {
             fail(declWhere + error.what());
           }
         } else {
-          repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
+          repair(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName);
         }
         if (field.type == TypeKind::Void || field.type == TypeKind::None) fail("字段类型不对 " + field.name);
         if (decl.packed && field.type == TypeKind::FixedArray) {
@@ -831,15 +1008,15 @@ namespace sema {
       const std::string declWhere = decl.file.empty() ? std::string()
         : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
       for (Field& field : decl.fields) {
-        resolveType(field.type, field.pointee, field.typeName);
+        resolveType(field.type, field.pointee, field.ptrDepth, field.typeName);
         if (field.type == TypeKind::FixedArray || field.type == TypeKind::Span) {
           try {
-            repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
+            repair(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName);
           } catch (const Error& error) {
             fail(declWhere + error.what());
           }
         } else {
-          repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
+          repair(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName);
         }
         if (field.type == TypeKind::Void || field.type == TypeKind::None) fail("union 成员类型不对 " + field.name);
         if (field.type == TypeKind::FixedArray) fail(declWhere + "union 成员不能是定长数组 " + field.name);
@@ -865,8 +1042,8 @@ namespace sema {
   void Checker::resolveClassFields(std::vector<ClassDecl>& classes) {
     for (ClassDecl& decl : classes) {
       for (Field& field : decl.fields) {
-        resolveType(field.type, field.pointee, field.typeName);
-        repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
+        resolveType(field.type, field.pointee, field.ptrDepth, field.typeName);
+        repair(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName);
         if (field.type == TypeKind::Struct) fail("类字段不能内嵌结构体 " + field.name);
         /* M-G：union 是裸重解释的值，类字段是一字槽（同结构体不内嵌）。 */
         if (field.type == TypeKind::Union) fail("类字段不能内嵌 union " + field.name);

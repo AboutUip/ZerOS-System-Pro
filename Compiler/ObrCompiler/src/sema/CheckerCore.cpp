@@ -145,7 +145,7 @@ namespace sema {
     return nullptr;
   }
 
-  int Checker::alloc(const std::string& name, TypeKind type, TypeKind pointee, int count) {
+  int Checker::alloc(const std::string& name, TypeKind type, TypeKind pointee, int count, int ptrDepth) {
     if (count < 1) fail("类型没有大小 " + name);
     if (scopes_.back().contains(name)) fail("变量重复 " + name);
     const int slot = words_;
@@ -153,30 +153,33 @@ namespace sema {
     Slot saved;
     saved.type = type;
     saved.pointee = pointee;
+    saved.ptrDepth = ptrDepth;
     saved.index = slot;
     saved.words = count;
     scopes_.back()[name] = saved;
     return slot;
   }
 
-  int Checker::allocStatic(const std::string& name, TypeKind type, TypeKind pointee) {
+  int Checker::allocStatic(const std::string& name, TypeKind type, TypeKind pointee, int ptrDepth) {
     if (scopes_.back().contains(name)) fail("变量重复 " + name);
     const int slot = -1 - staticNext_;
     staticNext_ += 1;
     Slot saved;
     saved.type = type;
     saved.pointee = pointee;
+    saved.ptrDepth = ptrDepth;
     saved.index = slot;
     scopes_.back()[name] = saved;
     return slot;
   }
 
-  void Checker::allocConst(const std::string& name, TypeKind type, TypeKind pointee, TypeKind alt, const std::string& typeName, const std::string& altName, Expr value) {
+  void Checker::allocConst(const std::string& name, TypeKind type, TypeKind pointee, TypeKind alt, const std::string& typeName, const std::string& altName, Expr value, int ptrDepth) {
     if (scopes_.back().contains(name)) fail("名字重复 " + name);
     rejectReservedName(name);
     Slot saved;
     saved.type = type;
     saved.pointee = pointee;
+    saved.ptrDepth = ptrDepth;
     saved.alt = alt;
     saved.typeName = typeName;
     saved.altName = altName;
@@ -234,8 +237,8 @@ namespace sema {
     currentLine_ = decl.line;
     currentConstFromHeader_ = decl.fromHeader;
     rejectReservedName(decl.name);
-    resolveType(decl.type, decl.pointee, decl.typeName);
-    repair(decl.type, decl.pointee, decl.alt, decl.typeName, decl.altName);
+    resolveType(decl.type, decl.pointee, decl.ptrDepth, decl.typeName);
+    repair(decl.type, decl.pointee, decl.ptrDepth, decl.alt, decl.typeName, decl.altName);
     if (!constScalar(decl.type)) fail("const 只支持标量或 string " + decl.name);
     Expr value = constantValue(decl.expr);
     if (isUnsigned(decl.type) && !isUnsigned(value.type)
@@ -248,7 +251,7 @@ namespace sema {
         fail(where + "常量超出 " + nameOf(decl.type) + " 范围；需要截断请显式转换");
       }
     }
-    if (!fits(value, decl.type, decl.typeName, decl.alt, decl.altName, ParamMode::None, decl.pointee, decl.volatilePointee, decl.constPointee)) {
+    if (!fits(value, decl.type, decl.typeName, decl.alt, decl.altName, ParamMode::None, decl.pointee, decl.volatilePointee, decl.constPointee, decl.ptrDepth)) {
       rejectForeignEnum(decl.typeName, decl.type, value.typeName, value.type);
       fail("常量 " + decl.name + " 的初值类型不匹配");
     }
@@ -272,23 +275,23 @@ namespace sema {
       const std::string where = (function.origin.empty() ? std::string()
         : function.origin + ":" + std::to_string(function.line > 0 ? function.line : 1) + ": ")
         + function.name + ": ";
-      auto validateValueType = [&](TypeKind& kind, TypeKind& pointee, TypeKind& alt,
+      auto validateValueType = [&](TypeKind& kind, TypeKind& pointee, int& ptrDepth, TypeKind& alt,
                                    std::string& typeName, std::string& altName) {
         if (kind != TypeKind::FixedArray && kind != TypeKind::Span) return;
         try {
-          repair(kind, pointee, alt, typeName, altName);
+          repair(kind, pointee, ptrDepth, alt, typeName, altName);
         } catch (const Error& error) {
           fail(where + error.what());
         }
       };
-      resolveType(function.ret, function.retPointee, function.retName);
+      resolveType(function.ret, function.retPointee, function.retPtrDepth, function.retName);
       if (function.ret == TypeKind::None) fail("没有类型 " + function.retName);
-      validateValueType(function.ret, function.retPointee, function.retAlt, function.retName, function.retAltName);
+      validateValueType(function.ret, function.retPointee, function.retPtrDepth, function.retAlt, function.retName, function.retAltName);
       for (Param& param : function.params) {
-        resolveType(param.type, param.pointee, param.typeName);
+        resolveType(param.type, param.pointee, param.ptrDepth, param.typeName);
         if (param.type == TypeKind::Void) fail("参数不能是 void");
         if (param.type == TypeKind::None) fail("没有类型 " + param.typeName);
-        validateValueType(param.type, param.pointee, param.alt, param.typeName, param.altName);
+        validateValueType(param.type, param.pointee, param.ptrDepth, param.alt, param.typeName, param.altName);
         /* M-C：out/ref 只面向普通与导入函数。指令头/编译器内建库的出参继续 `long*` + `&x`
            （同一 ABI 槽），它们的调用点是逐函数手写的种植管道。 */
         if (param.mode != ParamMode::None && !function.opcode.empty()) {
@@ -312,14 +315,15 @@ namespace sema {
     currentScope_ = function.scope;
     currentFile_ = function.file;
     currentLine_ = function.line;
-    resolveType(function.ret, function.retPointee, function.retName);
+    resolveType(function.ret, function.retPointee, function.retPtrDepth, function.retName);
     if (function.ret == TypeKind::None) fail("没有类型 " + function.retName);
-    repair(function.ret, function.retPointee, function.retAlt, function.retName, function.retAltName);
+    repair(function.ret, function.retPointee, function.retPtrDepth, function.retAlt, function.retName, function.retAltName);
     ret_ = function.ret;
     retName_ = function.retName;
     retAlt_ = function.retAlt;
     retAltName_ = function.retAltName;
     retPointee_ = function.retPointee;
+    retPtrDepth_ = function.retPtrDepth;
     retVolatilePointee_ = function.retVolatilePointee;
     retConstPointee_ = function.retConstPointee;
     labels_.clear();
@@ -333,17 +337,18 @@ namespace sema {
       words_ += 1;
     }
     for (Param& param : function.params) {
-      resolveType(param.type, param.pointee, param.typeName);
+      resolveType(param.type, param.pointee, param.ptrDepth, param.typeName);
       if (param.type == TypeKind::Void) fail("参数不能是 void");
       if (param.type == TypeKind::None) fail("没有类型 " + param.typeName);
-      repair(param.type, param.pointee, param.alt, param.typeName, param.altName);
+      repair(param.type, param.pointee, param.ptrDepth, param.alt, param.typeName, param.altName);
       /* M-C：out/ref 形参在被调方序言就是一个地址字槽（ABI 与 T* 同）。 */
       const int paramCount = param.mode == ParamMode::None ? valueWords(param.type, param.typeName) : 1;
-      param.slot = alloc(param.name, param.type, param.pointee, paramCount);
+      param.slot = alloc(param.name, param.type, param.pointee, paramCount, param.ptrDepth);
       if (Slot* saved = find(param.name)) {
         saved->typeName = param.typeName;
         saved->volatilePointee = param.volatilePointee;
         saved->constPointee = param.constPointee;
+        saved->ptrDepth = param.ptrDepth;
         saved->alt = param.alt;
         saved->altName = param.altName;
       }
@@ -353,11 +358,12 @@ namespace sema {
       for (ClosureCapture& capture : function.captures) {
         const int count = valueWords(capture.type, capture.typeName);
         capture.words = count;
-        capture.slot = alloc(capture.name, capture.type, capture.pointee, count);
+        capture.slot = alloc(capture.name, capture.type, capture.pointee, count, capture.ptrDepth);
         if (Slot* saved = find(capture.name)) {
           saved->typeName = capture.typeName;
           saved->volatilePointee = capture.volatilePointee;
           saved->constPointee = capture.constPointee;
+          saved->ptrDepth = capture.ptrDepth;
           saved->alt = capture.alt;
           saved->altName = capture.altName;
         }

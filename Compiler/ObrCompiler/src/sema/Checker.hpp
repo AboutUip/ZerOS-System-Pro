@@ -36,6 +36,7 @@ inline bool layoutBuiltinCall(const Expr& expr) {
 struct Slot {
   TypeKind type = TypeKind::None;
   TypeKind pointee = TypeKind::None;
+  int ptrDepth = 0;
   /** M-D：`volatile T*` 标记位。方向 C：`const T*` 标记位。 */
   bool volatilePointee = false;
   bool constPointee = false;
@@ -158,6 +159,7 @@ class Checker {
   std::string retAltName_;
   /** M-D：返回类型的指针点类型与 volatile 位（return 检查逐位比对用）。 */
   TypeKind retPointee_ = TypeKind::None;
+  int retPtrDepth_ = 0;
   bool retVolatilePointee_ = false;
   bool retConstPointee_ = false;
   std::vector<std::map<std::string, Slot>> scopes_;
@@ -189,11 +191,11 @@ class Checker {
 
   Slot* find(const std::string& name);
 
-  int alloc(const std::string& name, TypeKind type, TypeKind pointee, int count);
+  int alloc(const std::string& name, TypeKind type, TypeKind pointee, int count, int ptrDepth = 0);
 
-  int allocStatic(const std::string& name, TypeKind type, TypeKind pointee);
+  int allocStatic(const std::string& name, TypeKind type, TypeKind pointee, int ptrDepth = 0);
 
-  void allocConst(const std::string& name, TypeKind type, TypeKind pointee, TypeKind alt, const std::string& typeName, const std::string& altName, Expr value);
+  void allocConst(const std::string& name, TypeKind type, TypeKind pointee, TypeKind alt, const std::string& typeName, const std::string& altName, Expr value, int ptrDepth = 0);
 
   bool constScalar(TypeKind type) const;
 
@@ -353,6 +355,7 @@ class Checker {
   struct TypeArg {
     TypeKind kind = TypeKind::None;
     TypeKind pointee = TypeKind::None;
+    int ptrDepth = 0;
     TypeKind alt = TypeKind::None;
     bool volatilePointee = false;
     bool constPointee = false;
@@ -369,7 +372,7 @@ class Checker {
 
   TypeArg typeArgFromText(const std::string& text);
 
-  void substDesc(TypeKind& kind, TypeKind& pointee, TypeKind& alt, std::string& typeName, std::string& altName,
+  void substDesc(TypeKind& kind, TypeKind& pointee, int& ptrDepth, TypeKind& alt, std::string& typeName, std::string& altName,
                  const std::map<std::string, TypeArg>& map, bool* volatilePointee = nullptr, bool* constPointee = nullptr);
 
   void substExpr(Expr& expr, const std::map<std::string, TypeArg>& map);
@@ -444,6 +447,12 @@ class Checker {
      不是字节密度值，返回 -1。 */
   int memberBits(TypeKind kind, TypeKind pointee, const std::string& typeName) const;
 
+  /* 指针目标与层数校验：一层保留既有 string/struct/union/标量等；
+     多层只允许标量/结构体/union/枚举，文档化拒绝 string/class/接口/集合/span/closure/void。 */
+  void validatePointer(TypeKind kind, TypeKind pointee, const std::string& typeName, int ptrDepth) const;
+  bool pointerDescriptorStars(const std::string& desc, std::string& base, int& stars) const;
+  void validatePointerDescShape(const std::string& desc) const;
+
   /* M-G：packed 结构体的字节总宽（位）；不是 packed 结构体时 *bits 不动、返回 false。 */
   bool packedBits(const std::string& name, int& bits) const;
 
@@ -475,7 +484,7 @@ class Checker {
 
   // 类名、结构体名、枚举名都先写成名字。类名解析成指针，结构体解析成值，枚举解析成底层整数并保留枚举名。
   // 名字后面的 * 在解析阶段把 pointee 标成 Void，用来和已经解析过的类指针区分。
-  void resolveType(TypeKind& kind, TypeKind& pointee, const std::string& typeName);
+  void resolveType(TypeKind& kind, TypeKind& pointee, int& ptrDepth, const std::string& typeName);
 
   TypeKind kindOfName(const std::string& name) const;
 
@@ -492,7 +501,7 @@ class Checker {
   /* 方向 A：定长数组元素描述校验（标量、指针、枚举、struct、union、嵌套定长数组）。 */
   void validateFixedArrayDesc(const std::string& desc);
 
-  void repair(TypeKind kind, TypeKind& pointee, TypeKind& alt, std::string& typeName, std::string& altName);
+  void repair(TypeKind kind, TypeKind& pointee, int& ptrDepth, TypeKind& alt, std::string& typeName, std::string& altName);
 
   void fillDesc(Expr& expr, const std::string& desc);
 
@@ -500,7 +509,7 @@ class Checker {
 
   bool fits(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind alt, const std::string& altName,
             ParamMode mode = ParamMode::None, TypeKind pointee = TypeKind::None, bool volatilePointee = false,
-            bool constPointee = false) const;
+            bool constPointee = false, int ptrDepth = 0) const;
 
   /* 完全匹配看类型名，不看返回类型。Foo* 和 Bar* 都是指针，不能算成同一个候选。 */
   bool identicalArg(const Expr& expr, const Param& param) const;
@@ -510,10 +519,13 @@ class Checker {
 
   /* M-D：只差 volatile 位的指针流转 = 隐式互转，拒绝并给专门诊断（显式转换才放行）。 */
   bool volatileOnlyMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee,
-                            bool volatilePointee, bool constPointee = false) const;
+                            bool volatilePointee, bool constPointee = false, int ptrDepth = 0) const;
   /* 方向 C：只差 const 位（const T* -> T*）的隐式流转拒绝。 */
   bool constOnlyMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee,
-                         bool volatilePointee, bool constPointee) const;
+                         bool volatilePointee, bool constPointee, int ptrDepth = 0) const;
+  /* 多层 const 安全规则：T** 不能隐式转成 const T**（防 const 漏洞）。 */
+  bool constWidenMismatch(const Expr& expr, TypeKind kind, const std::string& typeName, TypeKind pointee,
+                          bool volatilePointee, bool constPointee, int ptrDepth) const;
   /* M-D：volatile 指针的解引用不走出参通道（out/ref 写回是普通 store，会丢 volatile 语义）。 */
   bool volatileDeref(const Expr& expr) const;
   /* M-D：调用实参里只差 volatile 位的指针——专门诊断（同 rejectOutArgShapes 口径）。 */
@@ -544,7 +556,7 @@ class Checker {
   /* 签名文本渲染：与 Parser::describe 同形（类/结构体/枚举名保留原名，指针带 *，
      out/ref 修饰词进参数文本）。 */
   std::string fnDescText(TypeKind kind, TypeKind pointee, const std::string& typeName,
-                         const std::string& altName, bool volatilePointee, bool constPointee = false) const;
+                         const std::string& altName, bool volatilePointee, bool constPointee = false, int ptrDepth = 0) const;
 
   /* 函数的 fn 签名文本（`@Fails fn(...)` 或 `fn(...)`）。&函数名 的静态类型。 */
   std::string fnSignatureOf(const Function& function, bool closure = false) const;

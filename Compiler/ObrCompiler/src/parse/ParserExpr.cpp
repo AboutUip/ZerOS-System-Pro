@@ -72,6 +72,22 @@ namespace parse {
 
   Expr Parser::parseUnary() {
     const Tok op = peek().kind;
+    if (op == Tok::Pow) {
+      /* 词法器把连续两个 `*` 收成 Pow；表达式前缀位的 `**` 是两层解引用
+         （前缀幂没有左操作数，不会和二元 `a ** b` 冲突）。 */
+      take();
+      Expr first;
+      first.kind = Expr::Kind::Unary;
+      first.op = Tok::Star;
+      first.prefix = true;
+      first.kids.push_back(parseUnary());
+      Expr outer;
+      outer.kind = Expr::Kind::Unary;
+      outer.op = Tok::Star;
+      outer.prefix = true;
+      outer.kids.push_back(std::move(first));
+      return outer;
+    }
     if (op == Tok::Await) {
       take();
       Expr expr;
@@ -188,6 +204,7 @@ namespace parse {
         const ParsedType parsed = parseType();
         param.type = parsed.kind;
         param.pointee = parsed.pointee;
+        param.ptrDepth = parsed.ptrDepth;
         param.volatilePointee = parsed.volatilePointee;
         param.constPointee = parsed.constPointee;
         param.alt = parsed.alt;
@@ -204,6 +221,7 @@ namespace parse {
     const ParsedType ret = parseType();
     def->ret = ret.kind;
     def->retPointee = ret.pointee;
+    def->retPtrDepth = ret.ptrDepth;
     def->retVolatilePointee = ret.volatilePointee;
     def->retConstPointee = ret.constPointee;
     def->retAlt = ret.alt;
@@ -305,6 +323,7 @@ namespace parse {
           expr.integer = -6;
           expr.type = parsed.kind;
           expr.pointee = parsed.pointee;
+          expr.ptrDepth = parsed.ptrDepth;
           expr.volatilePointee = parsed.volatilePointee;
           expr.constPointee = parsed.constPointee;
           expr.alt = parsed.alt;
@@ -370,6 +389,7 @@ namespace parse {
         expr.integer = -10;
         expr.type = parsed.kind;
         expr.pointee = parsed.pointee;
+        expr.ptrDepth = parsed.ptrDepth;
         expr.volatilePointee = parsed.volatilePointee;
         expr.constPointee = parsed.constPointee;
         expr.alt = parsed.alt;
@@ -425,6 +445,7 @@ namespace parse {
         expr.kind = Expr::Kind::Cast;
         expr.type = parsed.kind;
         expr.pointee = parsed.pointee;
+        expr.ptrDepth = parsed.ptrDepth;
         expr.volatilePointee = parsed.volatilePointee;
         expr.constPointee = parsed.constPointee;
         expr.typeName = parsed.typeName;
@@ -457,6 +478,7 @@ namespace parse {
     expr.text = name;
     expr.type = parsed.kind;
     expr.pointee = parsed.pointee;
+    expr.ptrDepth = parsed.ptrDepth;
     expr.volatilePointee = parsed.volatilePointee;
     expr.constPointee = parsed.constPointee;
     expr.alt = parsed.alt;

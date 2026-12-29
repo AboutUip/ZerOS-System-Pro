@@ -1,6 +1,7 @@
 #include "Intrinsic.hpp"
 
 #include "../Diagnostic.hpp"
+#include "../type/Type.hpp"
 
 #include <initializer_list>
 #include <string>
@@ -124,7 +125,8 @@ bool sameShape(const Function& function, std::initializer_list<TypeKind> kinds, 
    load/store 由旁边的 obr.sys.atomic.obr 用 volatile 解引用提供，不再是内建。
    cas/fetchAdd 返回旧值；信箱服务与 fence 的发射见 LowerAtomic.cpp。 */
 bool volatileLongPtr(const Param& param) {
-  return param.type == TypeKind::Ptr && param.pointee == TypeKind::Long && param.volatilePointee
+  return param.type == TypeKind::Ptr && effectivePtrDepth(param.type, param.ptrDepth) == 1
+    && param.pointee == TypeKind::Long && param.volatilePointee
     && !param.constPointee && param.mode == ParamMode::None;
 }
 
@@ -153,14 +155,17 @@ bool libraryFunction(const Function& function) {
   if (function.name == "memory::fence") return sameShape(function, {}, TypeKind::Void);
   /* 方向 2：显式运行时堆分配/释放（ZCP3/ZBIN 可执行/驱动本地堆；legacy/shared 在 Sema 拒绝）。 */
   if (function.name == "memory::alloc") {
-    return function.ret == TypeKind::Ptr && function.retPointee == TypeKind::Byte
+    return function.ret == TypeKind::Ptr && effectivePtrDepth(function.ret, function.retPtrDepth) == 1
+      && function.retPointee == TypeKind::Byte
       && function.retName.empty() && function.retVolatilePointee == false && function.retConstPointee == false
       && function.params.size() == 1 && function.params[0].type == TypeKind::Long
       && function.params[0].mode == ParamMode::None;
   }
   if (function.name == "memory::free") {
     return function.ret == TypeKind::Long && function.params.size() == 1
-      && function.params[0].type == TypeKind::Ptr && function.params[0].pointee == TypeKind::Byte
+      && function.params[0].type == TypeKind::Ptr
+      && effectivePtrDepth(function.params[0].type, function.params[0].ptrDepth) == 1
+      && function.params[0].pointee == TypeKind::Byte
       && function.params[0].typeName.empty() && function.params[0].volatilePointee == false
       && function.params[0].constPointee == false
       && function.params[0].mode == ParamMode::None;
@@ -208,7 +213,9 @@ void useObrInstructionBody(Function& function, const OpcodeSpec& spec) {
 bool opcodeShape(const Function& function, const OpcodeSpec& spec) {
   if (std::string(spec.opcode) == "inbox" || std::string(spec.opcode) == "take") {
     return function.ret == TypeKind::Long && function.params.size() == 1
-      && function.params[0].type == TypeKind::Ptr && function.params[0].pointee == TypeKind::Long
+      && function.params[0].type == TypeKind::Ptr
+      && effectivePtrDepth(function.params[0].type, function.params[0].ptrDepth) == 1
+      && function.params[0].pointee == TypeKind::Long
       && !function.params[0].constPointee;
   }
   return function.ret == spec.ret && static_cast<int>(function.params.size()) == spec.count;

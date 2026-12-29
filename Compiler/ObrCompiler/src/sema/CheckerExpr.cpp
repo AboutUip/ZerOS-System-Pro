@@ -22,6 +22,7 @@ namespace sema {
      普通指针（枚举取其底层整数宽度）；类/接口引用、string/集合指针、函数指针等拒绝。 */
   bool pointerArithEligible(const Expr& expr) {
     if (expr.type != TypeKind::Ptr) return false;
+    if (effectivePtrDepth(expr.type, expr.ptrDepth) > 1) return true;
     switch (expr.pointee) {
       case TypeKind::Byte:
       case TypeKind::Short:
@@ -52,13 +53,15 @@ namespace sema {
   bool samePointerArithType(const Expr& left, const Expr& right) {
     return left.type == TypeKind::Ptr && right.type == TypeKind::Ptr
       && left.pointee == right.pointee && left.typeName == right.typeName
-      && left.volatilePointee == right.volatilePointee;
+      && left.volatilePointee == right.volatilePointee
+      && effectivePtrDepth(left.type, left.ptrDepth) == effectivePtrDepth(right.type, right.ptrDepth);
   }
 
   void copyPointerResult(Expr& out, const Expr& pointer) {
     out.type = TypeKind::Ptr;
     out.pointee = pointer.pointee;
     out.typeName = pointer.typeName;
+    out.ptrDepth = pointer.ptrDepth;
     out.volatilePointee = pointer.volatilePointee;
     out.constPointee = pointer.constPointee;
     out.alt = pointer.alt;
@@ -67,10 +70,24 @@ namespace sema {
   }
 
   void copyPointerDerefResult(Expr& out, const Expr& pointer) {
+    const int depth = effectivePtrDepth(pointer.type, pointer.ptrDepth);
+    if (depth > 1) {
+      out.type = TypeKind::Ptr;
+      out.pointee = pointer.pointee;
+      out.typeName = pointer.typeName;
+      out.ptrDepth = depth - 1;
+      out.volatilePointee = pointer.volatilePointee;
+      out.constPointee = pointer.constPointee;
+      out.alt = TypeKind::None;
+      out.altName.clear();
+      out.readonly = false;
+      return;
+    }
     out.type = pointer.pointee;
     out.typeName = pointer.typeName;
     out.pointee = (pointer.pointee == TypeKind::Struct || pointer.pointee == TypeKind::Union)
       ? TypeKind::None : pointer.pointee;
+    out.ptrDepth = 0;
     out.volatilePointee = false;
     out.constPointee = false;
     out.alt = TypeKind::None;
@@ -146,6 +163,7 @@ namespace sema {
       expr.type = expr.kids[0].type;
       expr.typeName = expr.kids[0].typeName;
       expr.pointee = expr.kids[0].pointee;
+      expr.ptrDepth = expr.kids[0].ptrDepth;
       expr.volatilePointee = expr.kids[0].volatilePointee;
       expr.constPointee = expr.kids[0].constPointee;
       expr.readonly = false;
@@ -190,7 +208,11 @@ namespace sema {
         if (!pointerArithEligible(target)) rejectUnsupportedPointerArith();
         if (!zcp3_) rejectLegacyPointerArith();
         expr.type = target.type;
+        expr.typeName = target.typeName;
         expr.pointee = target.pointee;
+        expr.ptrDepth = target.ptrDepth;
+        expr.alt = target.alt;
+        expr.altName = target.altName;
         expr.volatilePointee = target.volatilePointee;
         expr.constPointee = target.constPointee;
         return;
@@ -219,9 +241,11 @@ namespace sema {
       if (expr.kids[1].type != expr.kids[2].type) fail("三元表达式的两个分支类型必须相同");
       expr.type = expr.kids[1].type;
       /* 两个分支都带着同一个类型名时，结果仍是这个类型。枚举因此还是枚举，不会变成裸整数。 */
-      if (!expr.kids[1].typeName.empty() && expr.kids[1].typeName == expr.kids[2].typeName) {
+      if ((!expr.kids[1].typeName.empty() && expr.kids[1].typeName == expr.kids[2].typeName)
+        || (expr.kids[1].type == TypeKind::Ptr && expr.kids[2].type == TypeKind::Ptr)) {
         expr.typeName = expr.kids[1].typeName;
         expr.pointee = expr.kids[1].pointee;
+        expr.ptrDepth = expr.kids[1].ptrDepth;
         expr.alt = expr.kids[1].alt;
         expr.altName = expr.kids[1].altName;
         expr.volatilePointee = expr.kids[1].volatilePointee;
@@ -266,7 +290,7 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         auto element = [&](Expr& target) { fillDesc(target, object.type == TypeKind::Map ? object.altName : object.typeName); };
         auto collectionFits = [&](const Expr& actual, const Expr& want) {
           return fits(actual, want.type, want.typeName, want.alt, want.altName,
-            ParamMode::None, want.pointee, want.volatilePointee, want.constPointee);
+            ParamMode::None, want.pointee, want.volatilePointee, want.constPointee, want.ptrDepth);
         };
         if (object.type == TypeKind::List && method == "push" && expr.kids.size() == 2) {
           Expr want;
@@ -416,7 +440,7 @@ void Checker::checkExprInterfaceCall(Expr& expr) {
           for (std::size_t param = 0; param < method.params.size(); param += 1) {
             const Param& want = method.params[param];
             if (!identicalArg(expr.kids[param + 1], want)) same = false;
-            if (!fits(expr.kids[param + 1], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee, want.constPointee)) fit = false;
+            if (!fits(expr.kids[param + 1], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee, want.constPointee, want.ptrDepth)) fit = false;
           }
           if (same) {
             if (methodIndex >= 0) fail("接口方法有多个匹配 " + expr.text);
@@ -454,6 +478,7 @@ void Checker::checkExprInterfaceCall(Expr& expr) {
         expr.type = method.ret;
         expr.typeName = method.retName;
         expr.pointee = method.retPointee;
+        expr.ptrDepth = method.retPtrDepth;
         expr.volatilePointee = method.retVolatilePointee;
         expr.constPointee = method.retConstPointee;
         expr.readonly = false;
@@ -603,6 +628,7 @@ void Checker::checkExprCall(Expr& expr) {
       expr.type = (*functions_)[static_cast<std::size_t>(chosen)].ret;
       expr.typeName = (*functions_)[static_cast<std::size_t>(chosen)].retName;
       expr.pointee = (*functions_)[static_cast<std::size_t>(chosen)].retPointee;
+      expr.ptrDepth = (*functions_)[static_cast<std::size_t>(chosen)].retPtrDepth;
       expr.volatilePointee = (*functions_)[static_cast<std::size_t>(chosen)].retVolatilePointee;
       expr.constPointee = (*functions_)[static_cast<std::size_t>(chosen)].retConstPointee;
       expr.readonly = false;
@@ -643,6 +669,7 @@ void Checker::checkExprName(Expr& expr) {
               expr.integer = field.offset;
               expr.type = field.type;
               expr.pointee = field.pointee;
+              expr.ptrDepth = field.ptrDepth;
               expr.volatilePointee = field.volatilePointee;
               expr.constPointee = field.constPointee;
               expr.readonly = false;
@@ -688,6 +715,7 @@ void Checker::checkExprName(Expr& expr) {
       if (slot == nullptr) fail("没有变量 " + expr.text);
       expr.type = slot->type;
       expr.pointee = slot->pointee;
+      expr.ptrDepth = slot->ptrDepth;
       expr.volatilePointee = slot->volatilePointee;
       expr.constPointee = slot->constPointee;
       expr.readonly = false;
@@ -703,7 +731,7 @@ void Checker::checkExprNew(Expr& expr) {
         for (Expr& argument : expr.kids) checkExpr(argument);
         expr.constPointee = false;
         expr.volatilePointee = false;
-        repair(expr.type, expr.pointee, expr.alt, expr.typeName, expr.altName);
+        repair(expr.type, expr.pointee, expr.ptrDepth, expr.alt, expr.typeName, expr.altName);
         if (zcp3_ && (expr.type == TypeKind::Set || expr.type == TypeKind::Map) &&
             expr.pointee == TypeKind::Union) {
           fail("集合的键不能是 union");
@@ -733,6 +761,8 @@ void Checker::checkExprNew(Expr& expr) {
       const ClassDecl* decl = findClass(expr.text);
       if (decl == nullptr) fail("没有类 " + expr.text);
       expr.type = TypeKind::Ptr;
+      expr.pointee = TypeKind::None;
+      expr.ptrDepth = 1;
       expr.typeName = expr.text;
       for (Expr& argument : expr.kids) checkExpr(argument);
       const std::string ctorName = expr.text + "::" + shortFunctionName(expr.text);
@@ -750,7 +780,7 @@ void Checker::checkExprNew(Expr& expr) {
         for (std::size_t param = 0; param < expr.kids.size(); param += 1) {
           const Param& want = function.params[param + 1];
           if (!identicalArg(expr.kids[param], want)) same = false;
-          if (!fits(expr.kids[param], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee, want.constPointee)) fit = false;
+          if (!fits(expr.kids[param], want.type, want.typeName, want.alt, want.altName, want.mode, want.pointee, want.volatilePointee, want.constPointee, want.ptrDepth)) fit = false;
         }
         if (same) {
           if (exact >= 0) fail("调用 " + ctorName + " 有多个完全匹配");
@@ -809,7 +839,13 @@ void Checker::checkExprMember(Expr& expr) {
       }
       const bool aggregate = expr.kids[0].type == TypeKind::Struct || expr.kids[0].type == TypeKind::Union;
       const bool structPointer = expr.kids[0].type == TypeKind::Ptr
+        && effectivePtrDepth(expr.kids[0].type, expr.kids[0].ptrDepth) == 1
         && (expr.kids[0].pointee == TypeKind::Struct || expr.kids[0].pointee == TypeKind::Union);
+      if (expr.kids[0].type == TypeKind::Ptr
+        && effectivePtrDepth(expr.kids[0].type, expr.kids[0].ptrDepth) > 1
+        && (expr.kids[0].pointee == TypeKind::Struct || expr.kids[0].pointee == TypeKind::Union)) {
+        fail("多层指针不能直接访问成员，要先解引用");
+      }
       const bool inheritedReadonly = expr.kids[0].readonly
         || (expr.kids[0].type == TypeKind::Ptr && expr.kids[0].constPointee);
       if (aggregate || structPointer) {
@@ -825,6 +861,7 @@ void Checker::checkExprMember(Expr& expr) {
             expr.integer = member.offset;
             expr.type = member.type;
             expr.pointee = member.pointee;
+            expr.ptrDepth = member.ptrDepth;
             expr.alt = member.alt;
             expr.typeName = member.typeName;
             expr.altName = member.altName;
@@ -846,6 +883,7 @@ void Checker::checkExprMember(Expr& expr) {
           expr.integer = field.offset;
           expr.type = field.type;
           expr.pointee = field.pointee;
+          expr.ptrDepth = field.ptrDepth;
           expr.alt = field.alt;
           expr.typeName = field.typeName;
           expr.altName = field.altName;
@@ -868,6 +906,7 @@ void Checker::checkExprMember(Expr& expr) {
         expr.integer = field.offset;
         expr.type = field.type;
         expr.pointee = field.pointee;
+        expr.ptrDepth = field.ptrDepth;
         expr.alt = field.alt;
         expr.typeName = field.typeName;
         expr.altName = field.altName;
@@ -884,11 +923,13 @@ void Checker::checkExprCast(Expr& expr) {
       /* (类名*)引用 是类引用强转：与 (Pair*)addr 的结构体指针转换同族写法（(名字*) 才是转换，
          见 Parser 的注释），但来源必须是类引用。派生→基类是加宽（fits 已允许隐式方向）；
          基类→派生必须显式写出，并按对象头 class ID 做运行时检查。 */
-      if (expr.type == TypeKind::Ptr && expr.pointee == TypeKind::Void && findClass(expr.typeName) != nullptr) {
+      if (expr.type == TypeKind::Ptr && effectivePtrDepth(expr.type, expr.ptrDepth) == 1
+        && expr.pointee == TypeKind::Void && findClass(expr.typeName) != nullptr) {
         const ClassDecl* dst = findClass(expr.typeName);
         if (expr.kids[0].kind == Expr::Kind::LitNull) {
           expr.type = TypeKind::Ptr;
           expr.pointee = TypeKind::None;
+          expr.ptrDepth = 1;
           return;
         }
         const std::string srcName = expr.kids[0].typeName;
@@ -906,9 +947,10 @@ void Checker::checkExprCast(Expr& expr) {
         }
         expr.type = TypeKind::Ptr;
         expr.pointee = TypeKind::None;
+        expr.ptrDepth = 1;
         return;
       }
-      resolveType(expr.type, expr.pointee, expr.typeName);
+      resolveType(expr.type, expr.pointee, expr.ptrDepth, expr.typeName);
       /* `(枚举名)表达式` 解析期 kind 还是 None，resolveType 收成底层整数并留下枚举名。
          结果必须带着这个名字，否则显式转换又变成裸整数，赋不回枚举。 */
       const bool enumValueCast = expr.type != TypeKind::Ptr && findEnum(expr.typeName) != nullptr;
@@ -921,9 +963,11 @@ void Checker::checkExprCast(Expr& expr) {
            `volatile T*` ↔ `T*` 显式转换才放行，隐式互转见 fits。
            方向 C：const T* -> T* 的显式强转是低层内存写入口，允许。 */
         if (source == TypeKind::Ptr && (expr.volatilePointee || expr.kids[0].volatilePointee)
-          && (expr.kids[0].pointee != expr.pointee || expr.kids[0].typeName != expr.typeName)) {
+          && (expr.kids[0].pointee != expr.pointee || expr.kids[0].typeName != expr.typeName
+            || effectivePtrDepth(expr.kids[0].type, expr.kids[0].ptrDepth) != effectivePtrDepth(expr.type, expr.ptrDepth))) {
           fail("无关指针不能互转（volatile 指针转换只在同点类型之间放行）");
         }
+        if (expr.type == TypeKind::Ptr) validatePointer(expr.type, expr.pointee, expr.typeName, expr.ptrDepth);
         expr.readonly = false;
         return;
       }
@@ -948,6 +992,7 @@ void Checker::checkExprCast(Expr& expr) {
       }
       expr.type = target;
       expr.pointee = TypeKind::None;
+      expr.ptrDepth = 0;
       expr.volatilePointee = false;
       expr.constPointee = false;
       expr.readonly = false;
@@ -972,7 +1017,6 @@ void Checker::checkExprUnary(Expr& expr) {
       /* 方向 A：`&对象.方法` 生成绑定方法闭包（捕获对象引用）；只支持 ZCP3/ZBIN。 */
       if (expr.op == Tok::BitAnd && expr.kids.size() == 1 && expr.kids[0].kind == Expr::Kind::Member) {
         if (tryBoundMethodClosure(expr)) return;
-        fail("& 不能取绑定方法的地址：函数指针是裸代码地址，绑定方法要写 closure 或检查对象类型");
       }
       if (expr.op == Tok::BitAnd && expr.kids.size() == 1 && expr.kids[0].kind == Expr::Kind::Name
         && find(expr.kids[0].text) == nullptr && moduleConsts_.find(expr.kids[0].text) == moduleConsts_.end()) {
@@ -981,36 +1025,63 @@ void Checker::checkExprUnary(Expr& expr) {
       }
       checkExpr(expr.kids[0]);
       if (expr.op == Tok::BitAnd) {
-        const bool fixedElement = expr.kids[0].kind == Expr::Kind::Binary
-          && expr.kids[0].op == Tok::LBracket && !expr.kids[0].kids.empty()
-          && expr.kids[0].kids[0].type == TypeKind::FixedArray;
-        if (expr.kids[0].kind != Expr::Kind::Name && !fixedElement) {
-          fail("& 只能取变量、定长数组元素或函数的地址（不支持闭包/绑定方法）");
+        Expr& target = expr.kids[0];
+        const bool element = target.kind == Expr::Kind::Binary && target.op == Tok::LBracket
+          && !target.kids.empty()
+          && (target.kids[0].type == TypeKind::Array || target.kids[0].type == TypeKind::List
+            || target.kids[0].type == TypeKind::Span || target.kids[0].type == TypeKind::FixedArray
+            || target.kids[0].type == TypeKind::Ptr);
+        const bool lvalueShape = target.kind == Expr::Kind::Name || target.kind == Expr::Kind::Member
+          || (target.kind == Expr::Kind::Unary && target.op == Tok::Star) || element;
+        if (!lvalueShape) {
+          fail("& 只能取变量、字段、下标或 *指针的地址（不支持闭包/绑定方法）");
         }
-        /* 方向 A：定长数组整体不开放取址，要首元素地址写 &a[0]。 */
-        if (expr.kids[0].type == TypeKind::FixedArray) {
+        if (target.type == TypeKind::FixedArray) {
           fail("定长数组不能整体取址，请取元素地址 &a[i]");
         }
-        /* M-B：span 是两字值，不开放取址（要地址写 .data）。 */
-        if (expr.kids[0].type == TypeKind::Span) fail("span 变量不能取址，用 .data/.count");
-        expr.type = TypeKind::Ptr;
-        expr.pointee = expr.kids[0].type;
-        expr.typeName = expr.kids[0].typeName;
-        expr.volatilePointee = false;
-        expr.constPointee = false;
+        if (target.type == TypeKind::Span) fail("span 变量不能取址，用 .data/.count");
+        /* 兼容既有取址形态：类引用变量、接口/集合/回调/闭包变量只作地址字使用（如传 span 或转整数），
+           不按新可声明多层指针目标限制校验；普通指针变量按层数递增并校验目标。 */
+        const bool classRef = target.type == TypeKind::Ptr && target.pointee == TypeKind::None
+          && !target.typeName.empty() && findClass(target.typeName) != nullptr;
+        const bool legacyAddressOnly = classRef || target.type == TypeKind::Interface
+          || target.type == TypeKind::Fn || target.type == TypeKind::Closure || collection(target.type);
+        const bool targetReadonly = readonlyLValue(target);
+        if (classRef) {
+          expr.type = TypeKind::Ptr;
+          expr.pointee = target.type;
+          expr.typeName = target.typeName;
+          expr.ptrDepth = 1;
+          expr.volatilePointee = false;
+          expr.constPointee = targetReadonly;
+        } else if (target.type == TypeKind::Ptr) {
+          const int depth = effectivePtrDepth(target.type, target.ptrDepth);
+          expr.type = TypeKind::Ptr;
+          expr.pointee = target.pointee;
+          expr.typeName = target.typeName;
+          expr.ptrDepth = depth + 1;
+          expr.volatilePointee = target.volatilePointee;
+          expr.constPointee = target.constPointee || targetReadonly;
+        } else {
+          expr.type = TypeKind::Ptr;
+          expr.pointee = target.type;
+          expr.typeName = target.typeName;
+          expr.ptrDepth = 1;
+          expr.volatilePointee = false;
+          expr.constPointee = targetReadonly;
+        }
+        expr.alt = TypeKind::None;
+        expr.altName.clear();
         expr.readonly = false;
-        expr.integer = expr.kids[0].integer;
+        expr.integer = target.integer;
+        if (!legacyAddressOnly) {
+          validatePointer(expr.type, expr.pointee, expr.typeName, expr.ptrDepth);
+        }
         return;
       }
       if (expr.op == Tok::Star) {
         if (expr.kids[0].type != TypeKind::Ptr) fail("* 只能用于指针");
-        expr.type = expr.kids[0].pointee;
-        expr.typeName = expr.kids[0].typeName;
-        expr.pointee = (expr.kids[0].pointee == TypeKind::Struct || expr.kids[0].pointee == TypeKind::Union)
-          ? TypeKind::None : expr.kids[0].pointee;
-        expr.volatilePointee = false;
-        expr.constPointee = false;
-        expr.readonly = expr.kids[0].constPointee;
+        copyPointerDerefResult(expr, expr.kids[0]);
         return;
       }
       if (expr.op == Tok::Not) {
@@ -1095,15 +1166,17 @@ void Checker::checkExprAssign(Expr& expr) {
             || rhs.kind == Expr::Kind::Dispatch
             || (rhs.kind == Expr::Kind::Unary && rhs.op == Tok::Star);
           if (!rhsOk) fail("union 整值赋值的右边必须是变量、字段、下标或调用结果");
-        } else if (volatileOnlyMismatch(expr.kids[1], dest, expr.kids[0].typeName, expr.kids[0].pointee, expr.kids[0].volatilePointee, expr.kids[0].constPointee)) {
+        } else if (volatileOnlyMismatch(expr.kids[1], dest, expr.kids[0].typeName, expr.kids[0].pointee, expr.kids[0].volatilePointee, expr.kids[0].constPointee, expr.kids[0].ptrDepth)) {
           /* M-D：volatile↔普通指针隐式互转拒绝，显式转换才放行。 */
           fail("volatile 指针和普通指针不能隐式互转，要显式转换");
-        } else if (constOnlyMismatch(expr.kids[1], dest, expr.kids[0].typeName, expr.kids[0].pointee, expr.kids[0].volatilePointee, expr.kids[0].constPointee)) {
+        } else if (constOnlyMismatch(expr.kids[1], dest, expr.kids[0].typeName, expr.kids[0].pointee, expr.kids[0].volatilePointee, expr.kids[0].constPointee, expr.kids[0].ptrDepth)) {
           fail("只读指针不能隐式转成可写指针，要显式转换");
+        } else if (constWidenMismatch(expr.kids[1], dest, expr.kids[0].typeName, expr.kids[0].pointee, expr.kids[0].volatilePointee, expr.kids[0].constPointee, expr.kids[0].ptrDepth)) {
+          fail("可写多层指针不能隐式转成只读多层指针，要显式转换");
         } else if (fnFailsNarrowing(expr.kids[1], dest, expr.kids[0].typeName)) {
           /* M-F：失败性收窄拒绝（可失败 fn 不能赋给不可失败 fn）。 */
           fail("可失败 fn 不能赋给不可失败 fn（失败性不能收窄）");
-        } else if (!fits(expr.kids[1], dest, expr.kids[0].typeName, expr.kids[0].alt, expr.kids[0].altName, ParamMode::None, expr.kids[0].pointee, expr.kids[0].volatilePointee, expr.kids[0].constPointee) && !(dest == TypeKind::Ptr && integral(expr.kids[1].type))) {
+        } else if (!fits(expr.kids[1], dest, expr.kids[0].typeName, expr.kids[0].alt, expr.kids[0].altName, ParamMode::None, expr.kids[0].pointee, expr.kids[0].volatilePointee, expr.kids[0].constPointee, expr.kids[0].ptrDepth) && !(dest == TypeKind::Ptr && integral(expr.kids[1].type))) {
           rejectForeignEnum(expr.kids[0].typeName, dest, expr.kids[1].typeName, expr.kids[1].type);
           /* long 赋给 int、int 赋给 short：按目标位宽截断。byte 和枚举不在这里放行。 */
           if (!integerNarrowing(expr.kids[1].type, dest)) fail("赋值类型不一致");
@@ -1112,6 +1185,7 @@ void Checker::checkExprAssign(Expr& expr) {
         if (dest == TypeKind::Ptr && expr.kids[1].type == TypeKind::Ptr) expr.pointee = expr.kids[1].pointee;
         expr.typeName = expr.kids[0].typeName;
         expr.pointee = expr.kids[0].pointee;
+        expr.ptrDepth = expr.kids[0].ptrDepth;
         expr.volatilePointee = expr.kids[0].volatilePointee;
         expr.constPointee = expr.kids[0].constPointee;
       } else if (expr.kids[0].type == TypeKind::Ptr) {
@@ -1132,7 +1206,7 @@ void Checker::checkExprAssign(Expr& expr) {
           || expr.kids[1].type == TypeKind::Float32 || expr.kids[1].type == TypeKind::LongDouble)
         && !fits(expr.kids[1], expr.kids[0].type, expr.kids[0].typeName, expr.kids[0].alt,
                  expr.kids[0].altName, ParamMode::None, expr.kids[0].pointee,
-                 expr.kids[0].volatilePointee, expr.kids[0].constPointee)) {
+                 expr.kids[0].volatilePointee, expr.kids[0].constPointee, expr.kids[0].ptrDepth)) {
         fail("复合赋值右侧类型必须能加宽到目标 float32/long double 类型");
       }
       if (!zcp3_ && (expr.op == Tok::SlashEq || expr.op == Tok::PercentEq)
@@ -1152,7 +1226,9 @@ void Checker::checkExprAssign(Expr& expr) {
         }
       }
       expr.type = expr.kids[0].type;
+      expr.typeName = expr.kids[0].typeName;
       expr.pointee = expr.kids[0].pointee;
+      expr.ptrDepth = expr.kids[0].ptrDepth;
       expr.volatilePointee = expr.kids[0].volatilePointee;
       expr.constPointee = expr.kids[0].constPointee;
       return;
@@ -1212,7 +1288,7 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
         Expr key;
         fillDesc(key, expr.kids[0].typeName);
         if (!fits(expr.kids[1], key.type, key.typeName, key.alt, key.altName,
-          ParamMode::None, key.pointee, key.volatilePointee, key.constPointee)) {
+          ParamMode::None, key.pointee, key.volatilePointee, key.constPointee, key.ptrDepth)) {
           rejectForeignEnum(key.typeName, key.type, expr.kids[1].typeName, expr.kids[1].type);
           fail("下标的键类型不一致");
         }
@@ -1256,7 +1332,15 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
       /* 类引用/接口引用的 == 是引用相等，可与 null 比较。M-F：fn 值同样按代码地址比较（可与 null 比）。 */
       const bool leftRef = left == TypeKind::Ptr || left == TypeKind::Interface || left == TypeKind::Fn;
       const bool rightRef = right == TypeKind::Ptr || right == TypeKind::Interface || right == TypeKind::Fn;
-      if (leftRef && (rightNull || (rightRef && left == right && expr.kids[0].typeName == expr.kids[1].typeName))) {
+      auto sameRefType = [&](const Expr& a, const Expr& b) {
+        if (a.type != b.type) return false;
+        if (a.type == TypeKind::Ptr) {
+          return effectivePtrDepth(a.type, a.ptrDepth) == effectivePtrDepth(b.type, b.ptrDepth)
+            && a.pointee == b.pointee && a.typeName == b.typeName;
+        }
+        return a.typeName == b.typeName;
+      };
+      if (leftRef && (rightNull || (rightRef && sameRefType(expr.kids[0], expr.kids[1])))) {
         expr.type = TypeKind::Boolean;
         return;
       }
@@ -1349,6 +1433,7 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
           if (!zcp3_) rejectLegacyPointerArith();
           expr.type = TypeKind::Long;
           expr.pointee = TypeKind::None;
+          expr.ptrDepth = 0;
           expr.typeName.clear();
           expr.volatilePointee = false;
           expr.constPointee = false;

@@ -136,8 +136,13 @@ bool collection(TypeKind type) {
   return type == TypeKind::Array || type == TypeKind::List || type == TypeKind::Set || type == TypeKind::Map;
 }
 
+int effectivePtrDepth(TypeKind kind, int depth) {
+  if (kind != TypeKind::Ptr) return 0;
+  return depth > 1 ? depth : 1;
+}
+
 std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, const std::string& altName,
-                     TypeKind pointee, bool volatilePointee, ParamMode mode, bool constPointee) {
+                     TypeKind pointee, bool volatilePointee, ParamMode mode, bool constPointee, int ptrDepth) {
   (void)alt;
   std::string text;
   if (kind == TypeKind::Array) text = "array[" + typeName + "]";
@@ -152,13 +157,16 @@ std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, c
   else if (kind == TypeKind::Ptr) {
     /* M-C：pointee 进指针文本——`long*` 和 `string*` 不再是同一个「指针」符号；
        类引用（pointee 空）仍写类名（类名本身是指针），结构体指针/枚举指针补 `*`。
-       M-D：volatile 进签名——`volatile long*` 与 `long*` 是两个符号。 */
+       M-D：volatile 进签名——`volatile long*` 与 `long*` 是两个符号。
+       多层指针按 depth 追加星号；depth=1 与旧输出逐字节一致。 */
+    const int depth = effectivePtrDepth(kind, ptrDepth);
     if (pointee == TypeKind::None || pointee == TypeKind::Void) {
       text = typeName.empty() ? nameOf(kind) : typeName;
-    } else if (pointee == TypeKind::Struct || pointee == TypeKind::Union) {
-      text = typeName + "*";
     } else {
-      text = (typeName.empty() ? std::string(nameOf(pointee)) : typeName) + "*";
+      const std::string base = (pointee == TypeKind::Struct || pointee == TypeKind::Union)
+        ? typeName
+        : (typeName.empty() ? std::string(nameOf(pointee)) : typeName);
+      text = base + std::string(static_cast<std::size_t>(depth), '*');
     }
     if (constPointee && volatilePointee) text = "const volatile " + text;
     else if (constPointee) text = "const " + text;

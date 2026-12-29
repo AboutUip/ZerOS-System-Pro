@@ -505,17 +505,25 @@ namespace sema {
       fail(std::string(nameOf(expr.type)) + " 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
     }
     if (!zcp3_ && expr.type == TypeKind::FixedArray) {
-      fail("定长数组 array[T, N] 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+      fail("定长数组 array[T, N] 只在 ZCP3/ZBIN 后端支持（-legacy 不支持）");
     }
+    TypeKind kind = expr.type;
+    TypeKind pointee = expr.pointee;
+    int ptrDepth = expr.ptrDepth;
+    TypeKind alt = expr.alt;
+    std::string typeName = expr.typeName;
+    std::string altName = expr.altName;
+    resolveType(kind, pointee, ptrDepth, typeName);
+    repair(kind, pointee, ptrDepth, alt, typeName, altName);
     /* M-A：sizeof/offsetof/alignof 的唯一求值点：普通表达式与常量上下文都从这里走，
        同一结果（Sema 期折成 LitInt(long)，零运行时、零新指令）。单位是位。 */
     if (expr.text == "offsetof") {
       if (expr.labels.size() != 1) fail("offsetof 要写成 offsetof(类型, 字段名)");
-      return makeIntConstant(layoutFieldOffset(expr.type, expr.pointee, expr.typeName, expr.labels[0]), TypeKind::Long);
+      return makeIntConstant(layoutFieldOffset(kind, pointee, typeName, expr.labels[0]), TypeKind::Long);
     }
     const long long value = expr.text == "alignof"
-      ? layoutAlign(expr.type, expr.pointee, expr.typeName)
-      : layoutSpan(expr.type, expr.pointee, expr.typeName);
+      ? layoutAlign(kind, pointee, typeName)
+      : layoutSpan(kind, pointee, typeName);
     return makeIntConstant(value, TypeKind::Long);
   }
 
@@ -842,7 +850,7 @@ namespace sema {
         if (structDecl != nullptr && field.type == TypeKind::Struct) fail("常量结构体暂不支持嵌套结构体字段 " + field.name);
         if (classDecl != nullptr && field.type == TypeKind::Struct) fail("类字段不能内嵌结构体");
         Expr value = constantValue(expr.kids[item]);
-        if (!fits(value, field.type, field.typeName, field.alt, field.altName, ParamMode::None, field.pointee, field.volatilePointee, field.constPointee)) {
+        if (!fits(value, field.type, field.typeName, field.alt, field.altName, ParamMode::None, field.pointee, field.volatilePointee, field.constPointee, field.ptrDepth)) {
           rejectForeignEnum(field.typeName, field.type, value.typeName, value.type);
           fail(kindName + "字面量字段类型不匹配 " + field.name);
         }

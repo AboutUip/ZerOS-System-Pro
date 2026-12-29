@@ -327,9 +327,9 @@ const FACTS = [
   {
     id: "out-ref-tptr",
     kind: "compiler",
-    desc: "出参类型可以是任意一层指针（out Node* 是 Node** 场景正解），T** 仍拒绝",
+    desc: "出参类型可以是任意层指针（out Node* 与 out long** 均可用）",
     governs: /(?<![:.\w])(?:out|ref)\b/,
-    evidence: [/任意一层指针/, /`T\*\*` 语法仍拒绝/],
+    evidence: [/任意层指针/, /`out long\*\*` 现在也支持/],
   },
   {
     id: "out-span",
@@ -362,12 +362,11 @@ const FACTS = [
     lint: [/参数不能是 void/],
   },
   {
-    id: "out-ref-no-tptr",
-    kind: "lint",
-    desc: "out/ref 形参不能写 T**（只接受一层指针）",
+    id: "out-ref-multilevel",
+    kind: "compiler",
+    desc: "out/ref 出参支持多层指针，非法多层目标按多级指针规则拒绝",
     governs: /(?<![:.\w])(?:out|ref)\b/,
-    evidence: [/也不能写 `T\*\*`/],
-    lint: [/这一版只接受一层指针/],
+    evidence: [/多层指针目标限制与普通指针一致/, /`out string\*\*` 拒绝/],
   },
   /* M-D：volatile 指针（MMIO/共享字访问面）。M-E：obr::atomic / MemoryOrder / memory::fence。
      共用宽 governs（同 out-ref 先例），evidence 按各自事实取证。 */

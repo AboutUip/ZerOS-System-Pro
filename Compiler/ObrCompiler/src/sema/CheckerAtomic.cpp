@@ -17,7 +17,7 @@ namespace sema {
       for (std::size_t index = 0; index < args.size(); index += 1) {
         const Param& want = function.params[index];
         if (want.mode != ParamMode::None) continue;
-        if (volatileOnlyMismatch(args[index], want.type, want.typeName, want.pointee, want.volatilePointee, want.constPointee)) {
+        if (volatileOnlyMismatch(args[index], want.type, want.typeName, want.pointee, want.volatilePointee, want.constPointee, want.ptrDepth)) {
           fail("volatile 指针和普通指针不能隐式互转，要显式转换");
         }
       }
@@ -31,8 +31,12 @@ namespace sema {
         const Param& want = function.params[index];
         if (want.mode != ParamMode::None) continue;
         if (constOnlyMismatch(args[index], want.type, want.typeName, want.pointee,
-                              want.volatilePointee, want.constPointee)) {
+                              want.volatilePointee, want.constPointee, want.ptrDepth)) {
           fail("只读指针不能隐式转成可写指针，要显式转换");
+        }
+        if (constWidenMismatch(args[index], want.type, want.typeName, want.pointee,
+                               want.volatilePointee, want.constPointee, want.ptrDepth)) {
+          fail("可写多层指针不能隐式转成只读多层指针，要显式转换");
         }
       }
     }

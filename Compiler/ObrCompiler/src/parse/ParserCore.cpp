@@ -172,8 +172,13 @@ namespace parse {
       }
       if (depth != 0) return false;
     }
-    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Star) return false;
-    index += 1;
+    int stars = 0;
+    while (index < size && (tokens_[static_cast<std::size_t>(index)].kind == Tok::Star
+      || tokens_[static_cast<std::size_t>(index)].kind == Tok::Pow)) {
+      stars += tokens_[static_cast<std::size_t>(index)].kind == Tok::Pow ? 2 : 1;
+      index += 1;
+    }
+    if (stars < 1) return false;
     if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
     index += 1;
     if (index >= size) return true;
@@ -261,9 +266,11 @@ namespace parse {
     /* M-F：函数指针的 typeName 就是完整签名文本；方向 A：闭包同形。 */
     if (type.kind == TypeKind::Fn || type.kind == TypeKind::Closure) return type.typeName;
     if (type.kind == TypeKind::Ptr) {
+      const int depth = type.ptrDepth > 1 ? type.ptrDepth : 1;
+      const std::string stars(static_cast<std::size_t>(depth), '*');
       std::string text;
-      if (!type.typeName.empty() && type.pointee == TypeKind::Void) text = type.typeName + "*";
-      else text = std::string(nameOf(type.pointee)) + "*";
+      if (!type.typeName.empty() && (type.pointee == TypeKind::Void || type.pointee == TypeKind::None)) text = type.typeName + stars;
+      else text = std::string(nameOf(type.pointee)) + stars;
       /* M-D/方向 C：`volatile T*` / `const T*` / `const volatile T*` 前缀规范序。 */
       if (type.constPointee && type.volatilePointee) return "const volatile " + text;
       if (type.constPointee) return "const " + text;
@@ -345,18 +352,22 @@ namespace parse {
       }
       if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RBracket) return false;
       index += 1;
+      while (index < size && (tokens_[static_cast<std::size_t>(index)].kind == Tok::Star
+        || tokens_[static_cast<std::size_t>(index)].kind == Tok::Pow)) index += 1;
       return true;
     }
     if (name == "long" && index + 1 < size
       && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident
       && tokens_[static_cast<std::size_t>(index + 1)].text == "double") {
       index += 2;
-      if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Star) index += 1;
+      while (index < size && (tokens_[static_cast<std::size_t>(index)].kind == Tok::Star
+        || tokens_[static_cast<std::size_t>(index)].kind == Tok::Pow)) index += 1;
       return true;
     }
     if (typeName(name)) {
       index += 1;
-      if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Star) index += 1;
+      while (index < size && (tokens_[static_cast<std::size_t>(index)].kind == Tok::Star
+        || tokens_[static_cast<std::size_t>(index)].kind == Tok::Pow)) index += 1;
       return true;
     }
     index += 1;
@@ -375,7 +386,8 @@ namespace parse {
       if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RBracket) return false;
       index += 1;
     }
-    if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Star) index += 1;
+    while (index < size && (tokens_[static_cast<std::size_t>(index)].kind == Tok::Star
+      || tokens_[static_cast<std::size_t>(index)].kind == Tok::Pow)) index += 1;
     return true;
   }
 
@@ -404,7 +416,13 @@ namespace parse {
         index += 2;
       }
     }
-    return index + 1 < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Star && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::RParen;
+    int stars = 0;
+    while (index < size && (tokens_[static_cast<std::size_t>(index)].kind == Tok::Star
+      || tokens_[static_cast<std::size_t>(index)].kind == Tok::Pow)) {
+      stars += tokens_[static_cast<std::size_t>(index)].kind == Tok::Pow ? 2 : 1;
+      index += 1;
+    }
+    return stars > 0 && index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::RParen;
   }
 
   bool Parser::scalarCastName(const std::string& name) const {

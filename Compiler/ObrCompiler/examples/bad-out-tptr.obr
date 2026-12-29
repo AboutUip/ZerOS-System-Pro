@@ -1,10 +1,10 @@
-/* M-C 反例：`T**` 仍拒绝——出参类型可以是任意一层指针（`out Node*` 就是 Node** 场景
-   的正解，见 out-ref.obr），双重指针语法不放开。
-   编译应当失败：这一版只接受一层指针。*/
+/* M-C 反例：out 出参支持多层指针（out long** 合法），但多级指针不能指向 string；
+   非法目标仍拒绝（out string**），见 out-ref.obr 与 obr-multilevel-pointer 回归。
+   编译应当失败：多级指针不能指向 string。*/
 #VERSION 2
 
-deRfun bad(out long** p): void {
-  p = (long**)0;
+deRfun bad(out string** p): void {
+  p = (string**)0;
 }
 
 deRfun main(): long {

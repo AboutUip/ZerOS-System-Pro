@@ -156,6 +156,7 @@ namespace sema {
 
   bool Checker::sameOverrideSignature(const Function& left, const Function& right) const {
     if (left.ret != right.ret || left.retName != right.retName || left.retPointee != right.retPointee
+      || effectivePtrDepth(left.ret, left.retPtrDepth) != effectivePtrDepth(right.ret, right.retPtrDepth)
       || left.retVolatilePointee != right.retVolatilePointee
       || left.retConstPointee != right.retConstPointee) return false;
     if (left.fails != right.fails) return false;
@@ -165,6 +166,7 @@ namespace sema {
       const Param& b = right.params[index];
       /* M-C：out/ref 修饰词参与覆盖签名比对。M-D/方向 C：volatile/const 位同参。 */
       if (a.type != b.type || a.typeName != b.typeName || a.pointee != b.pointee
+        || effectivePtrDepth(a.type, a.ptrDepth) != effectivePtrDepth(b.type, b.ptrDepth)
         || a.volatilePointee != b.volatilePointee || a.constPointee != b.constPointee
         || a.mode != b.mode) return false;
     }
@@ -399,6 +401,7 @@ namespace sema {
   bool Checker::sameMethodSignature(const Function& impl, const Function& iface) const {
     if (impl.params.size() != iface.params.size() + 1) return false;
     if (impl.ret != iface.ret || impl.retName != iface.retName || impl.retPointee != iface.retPointee
+      || effectivePtrDepth(impl.ret, impl.retPtrDepth) != effectivePtrDepth(iface.ret, iface.retPtrDepth)
       || impl.retVolatilePointee != iface.retVolatilePointee
       || impl.retConstPointee != iface.retConstPointee) return false;
     if (impl.fails != iface.fails) return false;
@@ -407,6 +410,7 @@ namespace sema {
       const Param& right = iface.params[index];
       /* M-C：out/ref 修饰词参与签名比对。M-D/方向 C：volatile/const 位同参。 */
       if (left.type != right.type || left.typeName != right.typeName || left.pointee != right.pointee
+        || effectivePtrDepth(left.type, left.ptrDepth) != effectivePtrDepth(right.type, right.ptrDepth)
         || left.volatilePointee != right.volatilePointee || left.constPointee != right.constPointee
         || left.mode != right.mode) return false;
     }
@@ -433,15 +437,15 @@ namespace sema {
         : decl.file + ":" + std::to_string(decl.line > 0 ? decl.line : 1) + ": ";
       for (Function& method : decl.methods) {
         const std::string name = shortFunctionName(method.name);
-        resolveType(method.ret, method.retPointee, method.retName);
+        resolveType(method.ret, method.retPointee, method.retPtrDepth, method.retName);
         if (method.ret == TypeKind::FixedArray || method.ret == TypeKind::Span) {
           try {
-            repair(method.ret, method.retPointee, method.retAlt, method.retName, method.retAltName);
+            repair(method.ret, method.retPointee, method.retPtrDepth, method.retAlt, method.retName, method.retAltName);
           } catch (const Error& error) {
             fail(where + error.what());
           }
         } else {
-          repair(method.ret, method.retPointee, method.retAlt, method.retName, method.retAltName);
+          repair(method.ret, method.retPointee, method.retPtrDepth, method.retAlt, method.retName, method.retAltName);
         }
         if (!zcp3_) {
           if (method.ret == TypeKind::Struct) fail("接口方法不能返回结构体 " + decl.name + "::" + name);
@@ -452,15 +456,15 @@ namespace sema {
         }
         std::string key = name + "(";
         for (Param& param : method.params) {
-          resolveType(param.type, param.pointee, param.typeName);
+          resolveType(param.type, param.pointee, param.ptrDepth, param.typeName);
           if (param.type == TypeKind::FixedArray || param.type == TypeKind::Span) {
             try {
-              repair(param.type, param.pointee, param.alt, param.typeName, param.altName);
+              repair(param.type, param.pointee, param.ptrDepth, param.alt, param.typeName, param.altName);
             } catch (const Error& error) {
               fail(where + error.what());
             }
           } else {
-            repair(param.type, param.pointee, param.alt, param.typeName, param.altName);
+            repair(param.type, param.pointee, param.ptrDepth, param.alt, param.typeName, param.altName);
           }
           /* M-B：span/结构体两字值暂不按值进接口方法（同展平密度约束）。
              M-C：out/ref 形参是一个地址字，收 span/结构体出参没有密度问题，放行。 */
@@ -472,7 +476,7 @@ namespace sema {
           }
           if (key.back() != '(') key += ",";
           /* M-C：out/ref 修饰词与 pointee 都进接口方法签名键。 */
-          key += typeText(param.type, param.typeName, param.alt, param.altName, param.pointee, param.volatilePointee, param.mode, param.constPointee);
+          key += typeText(param.type, param.typeName, param.alt, param.altName, param.pointee, param.volatilePointee, param.mode, param.constPointee, param.ptrDepth);
         }
         key += ")";
         /* 返回类型不参与区分。参数相同就是同一个方法，不能靠返回类型再写一份。 */

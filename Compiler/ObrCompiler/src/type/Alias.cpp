@@ -17,6 +17,7 @@ namespace {
 struct TypeDesc {
   TypeKind kind = TypeKind::None;
   TypeKind pointee = TypeKind::None;
+  int ptrDepth = 0;
   TypeKind alt = TypeKind::None;
   std::string typeName;
   std::string altName;
@@ -78,11 +79,13 @@ std::string typeDescText(const TypeDesc& type) {
   if (type.kind == TypeKind::Span) return "span[" + type.typeName + "]";
   if (type.kind == TypeKind::Fn || type.kind == TypeKind::Closure) return type.typeName;
   if (type.kind == TypeKind::Ptr) {
+    const int depth = type.ptrDepth > 1 ? type.ptrDepth : 1;
+    const std::string stars(static_cast<std::size_t>(depth), '*');
     std::string text;
     if (!type.typeName.empty() && (type.pointee == TypeKind::Void || type.pointee == TypeKind::None)) {
-      text = type.typeName + "*";
+      text = type.typeName + stars;
     } else {
-      text = std::string(nameOf(type.pointee)) + "*";
+      text = std::string(nameOf(type.pointee)) + stars;
     }
     if (type.constPointee && type.volatilePointee) return "const volatile " + text;
     if (type.constPointee) return "const " + text;
@@ -92,12 +95,13 @@ std::string typeDescText(const TypeDesc& type) {
   return nameOf(type.kind);
 }
 
-TypeDesc fieldsToDesc(TypeKind kind, TypeKind pointee, TypeKind alt,
+TypeDesc fieldsToDesc(TypeKind kind, TypeKind pointee, int ptrDepth, TypeKind alt,
                       const std::string& typeName, const std::string& altName,
                       bool volatilePointee, bool constPointee) {
   TypeDesc out;
   out.kind = kind;
   out.pointee = pointee;
+  out.ptrDepth = ptrDepth;
   out.alt = alt;
   out.typeName = typeName;
   out.altName = altName;
@@ -107,7 +111,7 @@ TypeDesc fieldsToDesc(TypeKind kind, TypeKind pointee, TypeKind alt,
 }
 
 TypeDesc aliasTypeDesc(const TypeAliasDecl& decl) {
-  return fieldsToDesc(decl.kind, decl.pointee, decl.alt, decl.typeName, decl.altName,
+  return fieldsToDesc(decl.kind, decl.pointee, decl.ptrDepth, decl.alt, decl.typeName, decl.altName,
                       decl.volatilePointee, decl.constPointee);
 }
 
@@ -189,18 +193,35 @@ bool parseCollectionDesc(const std::string& text, TypeDesc& out, int line, const
 }
 
 bool parsePointerDesc(const std::string& text, TypeDesc& out, int line, bool isConst, bool isVolatile) {
-  if (text.size() < 2 || text.back() != '*') return false;
-  const std::string baseText = text.substr(0, text.size() - 1);
+  int stars = 0;
+  std::size_t cut = text.size();
+  while (cut > 0 && text[cut - 1] == '*') { stars += 1; cut -= 1; }
+  if (stars < 1) return false;
+  const std::string baseText = text.substr(0, cut);
   TypeDesc base;
   if (!parseTypeDesc(baseText, base, line)) return false;
-  if (base.kind == TypeKind::Ptr) fail("这一版只接受一层指针");
+  if (base.kind == TypeKind::Ptr) {
+    TypeDesc merged = base;
+    merged.ptrDepth = (base.ptrDepth > 1 ? base.ptrDepth : 1) + stars;
+    merged.constPointee = base.constPointee || isConst;
+    merged.volatilePointee = base.volatilePointee || isVolatile;
+    out = merged;
+    return true;
+  }
   if (base.kind == TypeKind::Void) fail("不能指向 void");
   if (base.kind == TypeKind::FixedArray) fail("定长数组是内联值类型，不能写 *（要取首元素地址请写 &a[0]）");
   if (collection(base.kind) || base.kind == TypeKind::Fn || base.kind == TypeKind::Closure) {
     fail("集合/函数已经是引用，不能再写 *");
   }
+  if (stars >= 2 && base.kind == TypeKind::String) {
+    fail("多级指针不能指向 string（string 已经是一字引用，仅支持一层 string*）");
+  }
+  if (stars >= 2 && base.kind == TypeKind::Interface) {
+    fail("多级指针不能指向接口（接口本身就是引用）");
+  }
   out = TypeDesc{};
   out.kind = TypeKind::Ptr;
+  out.ptrDepth = stars;
   out.constPointee = isConst;
   out.volatilePointee = isVolatile;
   if (base.kind == TypeKind::None) {
@@ -211,14 +232,16 @@ bool parsePointerDesc(const std::string& text, TypeDesc& out, int line, bool isC
     out.typeName = base.typeName;
   }
   if (isVolatile) {
-    const bool word = out.pointee == TypeKind::Byte || out.pointee == TypeKind::Short
-      || out.pointee == TypeKind::Int || out.pointee == TypeKind::Long
-      || out.pointee == TypeKind::UShort || out.pointee == TypeKind::UInt || out.pointee == TypeKind::ULong
-      || out.pointee == TypeKind::Float || out.pointee == TypeKind::Double
-      || out.pointee == TypeKind::Float32
-      || out.pointee == TypeKind::Boolean || out.pointee == TypeKind::Char;
+    const TypeKind point = out.pointee;
+    const bool word = point == TypeKind::Byte || point == TypeKind::Short
+      || point == TypeKind::Int || point == TypeKind::Long
+      || point == TypeKind::UShort || point == TypeKind::UInt || point == TypeKind::ULong
+      || point == TypeKind::Float || point == TypeKind::Double
+      || point == TypeKind::Float32
+      || point == TypeKind::Boolean || point == TypeKind::Char;
     if (!word) fail("volatile 指针的点类型只能是单字标量");
   }
+  (void)line;
   return true;
 }
 
@@ -724,9 +747,12 @@ class AliasResolver {
       return out;
     }
     if (!text.empty() && text.back() == '*') {
-      std::string pointee = text.substr(0, text.size() - 1);
+      int stars = 0;
+      std::size_t cut = text.size();
+      while (cut > 0 && text[cut - 1] == '*') { stars += 1; cut -= 1; }
+      std::string pointee = text.substr(0, cut);
       if (pointee.rfind("const ", 0) == 0 || pointee.rfind("volatile ", 0) == 0) {
-        failAt(ctx.file, line, "这一版只接受一层指针");
+        failAt(ctx.file, line, "限定词只能写在类型最前面（不支持 T* const）");
       }
       pointee = expandDesc(pointee, ctx, line, validate);
       if (!pointee.empty() && pointee.back() == '*') failAt(ctx.file, line, "这一版只接受一层指针");
@@ -736,7 +762,10 @@ class AliasResolver {
         || fnTypeText(pointee) || closureTypeText(pointee)) {
         failAt(ctx.file, line, "集合/函数已经是引用，不能再写 *");
       }
-      std::string result = pointee + "*";
+      if (stars >= 2 && pointee == "string") {
+        failAt(ctx.file, line, "多级指针不能指向 string（string 已经是一字引用，仅支持一层 string*）");
+      }
+      std::string result = pointee + std::string(static_cast<std::size_t>(stars), '*');
       if (isConst && isVolatile) result = "const volatile " + result;
       else if (isConst) result = "const " + result;
       else if (isVolatile) result = "volatile " + result;
@@ -806,13 +835,13 @@ class AliasResolver {
     return name;
   }
 
-  void expandTuple(TypeKind& kind, TypeKind& pointee, TypeKind& alt,
+  void expandTuple(TypeKind& kind, TypeKind& pointee, int& ptrDepth, TypeKind& alt,
                    std::string& typeName, std::string& altName,
                    bool& volatilePointee, bool& constPointee,
                    const Context& ctx, int line) {
     if (kind == TypeKind::None && typeName.empty()) return;
     if (kind == TypeKind::Void && typeName.empty()) return;
-    const TypeDesc raw = fieldsToDesc(kind, pointee, alt, typeName, altName, volatilePointee, constPointee);
+    const TypeDesc raw = fieldsToDesc(kind, pointee, ptrDepth, alt, typeName, altName, volatilePointee, constPointee);
     const std::string before = typeDescText(raw);
     if (before.empty()) return;
     const std::string after = expandDesc(before, ctx, line, false);
@@ -821,6 +850,7 @@ class AliasResolver {
     if (!parseTypeDesc(after, parsed, line)) failAt(ctx.file, line, "类型别名展开结果不合法 " + after);
     kind = parsed.kind;
     pointee = parsed.pointee;
+    ptrDepth = parsed.ptrDepth;
     alt = parsed.alt;
     typeName = parsed.typeName;
     altName = parsed.altName;
@@ -838,7 +868,7 @@ class AliasResolver {
 };
 
 void AliasResolver::expandExpr(Expr& expr, const Context& ctx) {
-  expandTuple(expr.type, expr.pointee, expr.alt, expr.typeName, expr.altName,
+  expandTuple(expr.type, expr.pointee, expr.ptrDepth, expr.alt, expr.typeName, expr.altName,
               expr.volatilePointee, expr.constPointee, ctx, ctx.line);
   if (expr.kind == Expr::Kind::New && expr.integer != -6 && !expr.text.empty()) {
     expr.text = expandNamed(expr.text, ctx, ctx.line);
@@ -854,10 +884,10 @@ void AliasResolver::expandExpr(Expr& expr, const Context& ctx) {
     Context inner = ctx;
     inner.line = line;
     for (Param& param : expr.lambda->params) {
-      expandTuple(param.type, param.pointee, param.alt, param.typeName, param.altName,
+      expandTuple(param.type, param.pointee, param.ptrDepth, param.alt, param.typeName, param.altName,
                   param.volatilePointee, param.constPointee, inner, line);
     }
-    expandTuple(expr.lambda->ret, expr.lambda->retPointee, expr.lambda->retAlt,
+    expandTuple(expr.lambda->ret, expr.lambda->retPointee, expr.lambda->retPtrDepth, expr.lambda->retAlt,
                 expr.lambda->retName, expr.lambda->retAltName,
                 expr.lambda->retVolatilePointee, expr.lambda->retConstPointee, inner, line);
     for (Stmt& stmt : expr.lambda->body) expandStmt(stmt, inner);
@@ -869,7 +899,7 @@ void AliasResolver::expandExpr(Expr& expr, const Context& ctx) {
 void AliasResolver::expandStmt(Stmt& stmt, const Context& ctx) {
   Context inner = ctx;
   if (stmt.line > 0) inner.line = stmt.line;
-  expandTuple(stmt.type, stmt.pointee, stmt.alt, stmt.typeName, stmt.altName,
+  expandTuple(stmt.type, stmt.pointee, stmt.ptrDepth, stmt.alt, stmt.typeName, stmt.altName,
               stmt.volatilePointee, stmt.constPointee, inner, inner.line);
   expandExpr(stmt.expr, inner);
   for (Stmt& child : stmt.body) expandStmt(child, inner);
@@ -885,10 +915,10 @@ void AliasResolver::expandFunction(Function& fn, const std::string& file, const 
   for (const std::string& param : fn.typeParams) ctx.params.insert(param);
   const auto ownerParams = templateParams_.find(fn.owner);
   if (ownerParams != templateParams_.end()) ctx.params.insert(ownerParams->second.begin(), ownerParams->second.end());
-  expandTuple(fn.ret, fn.retPointee, fn.retAlt, fn.retName, fn.retAltName,
+  expandTuple(fn.ret, fn.retPointee, fn.retPtrDepth, fn.retAlt, fn.retName, fn.retAltName,
               fn.retVolatilePointee, fn.retConstPointee, ctx, ctx.line);
   for (Param& param : fn.params) {
-    expandTuple(param.type, param.pointee, param.alt, param.typeName, param.altName,
+    expandTuple(param.type, param.pointee, param.ptrDepth, param.alt, param.typeName, param.altName,
                 param.volatilePointee, param.constPointee, ctx, ctx.line);
   }
   for (std::string& bound : fn.typeParamBounds) bound = expandNamed(bound, ctx, ctx.line);
@@ -897,7 +927,7 @@ void AliasResolver::expandFunction(Function& fn, const std::string& file, const 
 
 void AliasResolver::expandStructFields(std::vector<Field>& fields, const Context& ctx) {
   for (Field& field : fields) {
-    expandTuple(field.type, field.pointee, field.alt, field.typeName, field.altName,
+    expandTuple(field.type, field.pointee, field.ptrDepth, field.alt, field.typeName, field.altName,
                 field.volatilePointee, field.constPointee, ctx, ctx.line);
   }
 }
@@ -944,7 +974,7 @@ void AliasResolver::expandSourceDecls(SourceFile& source, const Context& sctx) {
     Context ctx = sctx;
     ctx.scope = decl.scope;
     ctx.line = decl.line > 0 ? decl.line : 1;
-    expandTuple(decl.type, decl.pointee, decl.alt, decl.typeName, decl.altName,
+    expandTuple(decl.type, decl.pointee, decl.ptrDepth, decl.alt, decl.typeName, decl.altName,
                 decl.volatilePointee, decl.constPointee, ctx, ctx.line);
     expandExpr(decl.expr, ctx);
   }
@@ -981,7 +1011,7 @@ void AliasResolver::expandAll(std::vector<SourceFile>& sources, std::vector<Head
       Context ctx = hctx;
       ctx.scope = decl.scope;
       ctx.line = decl.line > 0 ? decl.line : 1;
-      expandTuple(decl.type, decl.pointee, decl.alt, decl.typeName, decl.altName,
+      expandTuple(decl.type, decl.pointee, decl.ptrDepth, decl.alt, decl.typeName, decl.altName,
                   decl.volatilePointee, decl.constPointee, ctx, ctx.line);
       expandExpr(decl.expr, ctx);
     }

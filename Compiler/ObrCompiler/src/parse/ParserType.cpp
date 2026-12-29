@@ -33,7 +33,7 @@ namespace parse {
       fixed = true;
     }
     expect(Tok::RBracket, "集合缺少 ]");
-    if (check(Tok::Star)) {
+    if (check(Tok::Star) || check(Tok::Pow)) {
       if (fixed) fail("定长数组是内联值类型，不能写 *（要取首元素地址请写 &a[0]）");
       fail("集合已经是引用");
     }
@@ -64,7 +64,7 @@ namespace parse {
     expect(Tok::LBracket, "span 缺少 [");
     const ParsedType elem = parseType();
     expect(Tok::RBracket, "span 缺少 ]");
-    if (check(Tok::Star)) fail("span 已经是引用");
+    if (check(Tok::Star) || check(Tok::Pow)) fail("span 已经是引用");
     ParsedType parsed;
     parsed.kind = TypeKind::Span;
     parsed.pointee = elem.kind;
@@ -111,6 +111,15 @@ namespace parse {
     return parsed;
   }
 
+  int Parser::takePointerStars() {
+    int stars = 0;
+    while (check(Tok::Star) || check(Tok::Pow)) {
+      stars += check(Tok::Pow) ? 2 : 1;
+      take();
+    }
+    return stars;
+  }
+
   Parser::ParsedType Parser::parseType() {
     /* M-D：`volatile T*` 是指向 volatile 的指针（MMIO/共享字访问面）。
        限定词只在「标量类型」「名字*」「名字::」「集合/span[」形态后认，见 volatileQualifier。 */
@@ -133,7 +142,11 @@ namespace parse {
     }
     /* M-F：fn(参数): 返回 是函数指针类型；@Fails fn(...) 是可失败形。
        类型位的 `@` 只出现在失败性标注；声明前的 @Fails 由 parseTop/parseClass 收。 */
-    if (check(Tok::Fn) || check(Tok::Closure) || check(Tok::At)) return parseFn();
+    if (check(Tok::Fn) || check(Tok::Closure) || check(Tok::At)) {
+      ParsedType parsed = parseFn();
+      if (check(Tok::Star) || check(Tok::Pow)) fail("集合/函数已经是引用，不能再写 *");
+      return parsed;
+    }
     if (check(Tok::Ident) && collectionWord(peek().text)) {
       const int next = at_ + 1;
       if (next < static_cast<int>(tokens_.size()) && tokens_[static_cast<std::size_t>(next)].kind == Tok::LBracket) return parseCollection();
@@ -156,11 +169,11 @@ namespace parse {
         take();
         parsed.typeName += typeArgsText();
       }
-      if (check(Tok::Pow)) fail("这一版只接受一层指针");
-      if (eat(Tok::Star)) {
+      const int stars = takePointerStars();
+      if (stars > 0) {
         parsed.kind = TypeKind::Ptr;
         parsed.pointee = TypeKind::Void;
-        if (check(Tok::Star) || check(Tok::Pow)) fail("这一版只接受一层指针");
+        parsed.ptrDepth = stars;
       }
       return parsed;
     }
@@ -171,12 +184,12 @@ namespace parse {
     } else {
       parsed.kind = typeOf(firstWord);
     }
-    if (check(Tok::Pow)) fail("这一版只接受一层指针");
-    if (eat(Tok::Star)) {
+    const int stars = takePointerStars();
+    if (stars > 0) {
       if (parsed.kind == TypeKind::Void) fail("不能指向 void");
       parsed.pointee = parsed.kind;
       parsed.kind = TypeKind::Ptr;
-      if (check(Tok::Star) || check(Tok::Pow)) fail("这一版只接受一层指针");
+      parsed.ptrDepth = stars;
     }
     return parsed;
   }

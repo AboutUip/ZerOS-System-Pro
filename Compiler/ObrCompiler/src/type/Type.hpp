@@ -15,6 +15,8 @@ int intBits(TypeKind type);
 TypeKind promote(TypeKind left, TypeKind right);
 bool labelText(const std::string& text);
 bool canWiden(TypeKind from, TypeKind to);
+/* 多级指针层数：kind==Ptr 时 0 按一层兼容，非 Ptr 返回 0。 */
+int effectivePtrDepth(TypeKind kind, int depth);
 /* 赋值收窄：long→int/short、int→short（存量有符号口径）。
    ushort/uint/ulong 只允许安全加宽，窄化与符号改变一律显式转换。
    byte 不与别的数值混用。枚举不走这里。 */
@@ -33,7 +35,7 @@ std::string fixedArrayText(const std::string& elem, long long count);
     M-F：Fn 的 typeName 就是完整签名文本（`fn(long):long` / `@Fails fn(long):long`）。 */
 std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, const std::string& altName,
                      TypeKind pointee = TypeKind::None, bool volatilePointee = false, ParamMode mode = ParamMode::None,
-                     bool constPointee = false);
+                     bool constPointee = false, int ptrDepth = 0);
 
 /* ===== M-F：函数指针类型文本 =====
    规范形 `fn(参数,参数):返回`，可失败形 `@Fails fn(...)`。值是一个 64 位代码地址，

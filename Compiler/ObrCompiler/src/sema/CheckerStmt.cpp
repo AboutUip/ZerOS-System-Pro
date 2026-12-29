@@ -33,8 +33,8 @@ namespace sema {
       return;
     }
     if (stmt.kind == Stmt::Kind::Const) {
-      resolveType(stmt.type, stmt.pointee, stmt.typeName);
-      repair(stmt.type, stmt.pointee, stmt.alt, stmt.typeName, stmt.altName);
+      resolveType(stmt.type, stmt.pointee, stmt.ptrDepth, stmt.typeName);
+      repair(stmt.type, stmt.pointee, stmt.ptrDepth, stmt.alt, stmt.typeName, stmt.altName);
       if (stmt.type == TypeKind::FixedArray) fail("定长数组不支持 const 变量（没有数组字面量）");
       if (!constScalar(stmt.type)) fail("Plan 1 首批 const 只支持标量 " + stmt.name);
       Expr value = constantValue(stmt.expr);
@@ -46,7 +46,7 @@ namespace sema {
           fail(std::string("常量超出 ") + nameOf(stmt.type) + " 范围；需要截断请显式转换");
         }
       }
-      if (!fits(value, stmt.type, stmt.typeName, stmt.alt, stmt.altName, ParamMode::None, stmt.pointee, stmt.volatilePointee, stmt.constPointee)) {
+      if (!fits(value, stmt.type, stmt.typeName, stmt.alt, stmt.altName, ParamMode::None, stmt.pointee, stmt.volatilePointee, stmt.constPointee, stmt.ptrDepth)) {
         rejectForeignEnum(stmt.typeName, stmt.type, value.typeName, value.type);
         fail("常量 " + stmt.name + " 的初值类型不匹配");
       }
@@ -54,7 +54,7 @@ namespace sema {
       value = adaptConstant(std::move(value), stmt.type, stmt.typeName);
       stmt.expr = value;
       stmt.words = 0;
-      allocConst(stmt.name, stmt.type, stmt.pointee, stmt.alt, stmt.typeName, stmt.altName, std::move(value));
+      allocConst(stmt.name, stmt.type, stmt.pointee, stmt.alt, stmt.typeName, stmt.altName, std::move(value), stmt.ptrDepth);
       return;
     }
     if (stmt.kind == Stmt::Kind::ForIn) {
@@ -123,11 +123,12 @@ namespace sema {
       pop();
       tryDepth_ -= 1;
       push();
-      resolveType(stmt.type, stmt.pointee, stmt.typeName);
+      resolveType(stmt.type, stmt.pointee, stmt.ptrDepth, stmt.typeName);
       if (!(stmt.type == TypeKind::Ptr && stmt.typeName == "fail")) fail("catch 的变量必须是 fail 类型");
-      stmt.slot = alloc(stmt.name, stmt.type, stmt.pointee, 1);
+      stmt.slot = alloc(stmt.name, stmt.type, stmt.pointee, 1, stmt.ptrDepth);
       if (Slot* saved = find(stmt.name)) {
         saved->typeName = stmt.typeName;
+        saved->ptrDepth = stmt.ptrDepth;
         saved->alt = stmt.alt;
         saved->altName = stmt.altName;
       }
@@ -164,18 +165,21 @@ namespace sema {
       if (!hasValue) fail("函数必须返回值");
       checkExpr(stmt.expr);
       /* M-D：volatile↔普通指针的返回流转同样隐式拒绝。 */
-      if (volatileOnlyMismatch(stmt.expr, ret_, retName_, retPointee_, retVolatilePointee_, retConstPointee_)) {
+      if (volatileOnlyMismatch(stmt.expr, ret_, retName_, retPointee_, retVolatilePointee_, retConstPointee_, retPtrDepth_)) {
         fail("volatile 指针和普通指针不能隐式互转，要显式转换");
       }
-      if (constOnlyMismatch(stmt.expr, ret_, retName_, retPointee_, retVolatilePointee_, retConstPointee_)) {
+      if (constOnlyMismatch(stmt.expr, ret_, retName_, retPointee_, retVolatilePointee_, retConstPointee_, retPtrDepth_)) {
         fail("只读指针不能隐式转成可写指针，要显式转换");
+      }
+      if (constWidenMismatch(stmt.expr, ret_, retName_, retPointee_, retVolatilePointee_, retConstPointee_, retPtrDepth_)) {
+        fail("可写多层指针不能隐式转成只读多层指针，要显式转换");
       }
       if (fnFailsNarrowing(stmt.expr, ret_, retName_)) {
         fail("可失败 fn 不能赋给不可失败 fn（失败性不能收窄）");
       }
-      if (!fits(stmt.expr, ret_, retName_, retAlt_, retAltName_, ParamMode::None, retPointee_, retVolatilePointee_, retConstPointee_)) {
+      if (!fits(stmt.expr, ret_, retName_, retAlt_, retAltName_, ParamMode::None, retPointee_, retVolatilePointee_, retConstPointee_, retPtrDepth_)) {
         rejectForeignEnum(retName_, ret_, stmt.expr.typeName, stmt.expr.type);
-        fail(std::string("返回类型是 ") + typeText(stmt.expr.type, stmt.expr.typeName, stmt.expr.alt, stmt.expr.altName) + "，函数要求 " + typeText(ret_, retName_, retAlt_, retAltName_));
+        fail(std::string("返回类型是 ") + typeText(stmt.expr.type, stmt.expr.typeName, stmt.expr.alt, stmt.expr.altName, stmt.expr.pointee, stmt.expr.volatilePointee, ParamMode::None, stmt.expr.constPointee, stmt.expr.ptrDepth) + "，函数要求 " + typeText(ret_, retName_, retAlt_, retAltName_, retPointee_, retVolatilePointee_, ParamMode::None, retConstPointee_, retPtrDepth_));
       }
       rejectForeignEnum(retName_, ret_, stmt.expr.typeName, stmt.expr.type);
       return;
@@ -240,14 +244,15 @@ void Checker::checkStmtForIn(Stmt& stmt) {
         element.type = next->ret;
         element.typeName = next->retName;
         element.pointee = next->retPointee;
+        element.ptrDepth = next->retPtrDepth;
         element.volatilePointee = next->retVolatilePointee;
         element.constPointee = next->retConstPointee;
         element.alt = next->retAlt;
         element.altName = next->retAltName;
       }
       if (stmt.declares) {
-        resolveType(stmt.type, stmt.pointee, stmt.typeName);
-        repair(stmt.type, stmt.pointee, stmt.alt, stmt.typeName, stmt.altName);
+        resolveType(stmt.type, stmt.pointee, stmt.ptrDepth, stmt.typeName);
+        repair(stmt.type, stmt.pointee, stmt.ptrDepth, stmt.alt, stmt.typeName, stmt.altName);
         if (stmt.type == TypeKind::Void || stmt.type == TypeKind::None) fail("for-in 变量类型不对");
       } else {
         Slot* slot = find(stmt.name);
@@ -255,6 +260,7 @@ void Checker::checkStmtForIn(Stmt& stmt) {
         stmt.slot = slot->index;
         stmt.type = slot->type;
         stmt.pointee = slot->pointee;
+        stmt.ptrDepth = slot->ptrDepth;
         stmt.volatilePointee = slot->volatilePointee;
         stmt.alt = slot->alt;
         stmt.typeName = slot->typeName;
@@ -271,7 +277,8 @@ void Checker::checkStmtForIn(Stmt& stmt) {
       const bool exactKeyedType = stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map;
       const bool same = element.type == stmt.type
         && (stmt.type != TypeKind::Ptr || (element.pointee == stmt.pointee
-          && element.constPointee == stmt.constPointee))
+          && element.constPointee == stmt.constPointee
+          && effectivePtrDepth(element.type, element.ptrDepth) == effectivePtrDepth(stmt.type, stmt.ptrDepth)))
         && element.volatilePointee == stmt.volatilePointee
         && (!exactKeyedType || (element.typeName == stmt.typeName && element.alt == stmt.alt
           && element.altName == stmt.altName))
@@ -282,10 +289,12 @@ void Checker::checkStmtForIn(Stmt& stmt) {
       push();
       if (stmt.declares) {
         const int forInWords = valueWords(stmt.type, stmt.typeName);
-        stmt.slot = alloc(stmt.name, stmt.type, stmt.pointee, forInWords);
+        stmt.slot = alloc(stmt.name, stmt.type, stmt.pointee, forInWords, stmt.ptrDepth);
         if (Slot* saved = find(stmt.name)) {
           saved->typeName = stmt.typeName;
           saved->constPointee = stmt.constPointee;
+          saved->volatilePointee = stmt.volatilePointee;
+          saved->ptrDepth = stmt.ptrDepth;
           saved->alt = stmt.alt;
           saved->altName = stmt.altName;
         }
@@ -304,8 +313,8 @@ void Checker::checkStmtDecl(Stmt& stmt) {
         }
       }
       const bool hasInit = !(stmt.expr.kind == Expr::Kind::LitInt && stmt.expr.type == TypeKind::None && stmt.expr.kids.empty() && stmt.expr.integer == 0 && stmt.expr.text.empty());
-      resolveType(stmt.type, stmt.pointee, stmt.typeName);
-      repair(stmt.type, stmt.pointee, stmt.alt, stmt.typeName, stmt.altName);
+      resolveType(stmt.type, stmt.pointee, stmt.ptrDepth, stmt.typeName);
+      repair(stmt.type, stmt.pointee, stmt.ptrDepth, stmt.alt, stmt.typeName, stmt.altName);
       if (stmt.type == TypeKind::Void) fail("变量不能是 void");
       if (stmt.type == TypeKind::None) fail("没有类型 " + stmt.typeName);
       if (stmt.type == TypeKind::Struct && stmt.isStatic) fail("结构体不能是 static");
@@ -337,28 +346,32 @@ void Checker::checkStmtDecl(Stmt& stmt) {
                 : "结构体初值必须是同类型的变量、字段、下标或调用结果"));
           }
         }
-        if (volatileOnlyMismatch(stmt.expr, stmt.type, stmt.typeName, stmt.pointee, stmt.volatilePointee, stmt.constPointee)) {
+        if (volatileOnlyMismatch(stmt.expr, stmt.type, stmt.typeName, stmt.pointee, stmt.volatilePointee, stmt.constPointee, stmt.ptrDepth)) {
           /* M-D：volatile↔普通指针的初值流转同样隐式拒绝。 */
           fail("volatile 指针和普通指针不能隐式互转，要显式转换");
         }
-        if (constOnlyMismatch(stmt.expr, stmt.type, stmt.typeName, stmt.pointee, stmt.volatilePointee, stmt.constPointee)) {
+        if (constOnlyMismatch(stmt.expr, stmt.type, stmt.typeName, stmt.pointee, stmt.volatilePointee, stmt.constPointee, stmt.ptrDepth)) {
           fail("只读指针不能隐式转成可写指针，要显式转换");
+        }
+        if (constWidenMismatch(stmt.expr, stmt.type, stmt.typeName, stmt.pointee, stmt.volatilePointee, stmt.constPointee, stmt.ptrDepth)) {
+          fail("可写多层指针不能隐式转成只读多层指针，要显式转换");
         }
         if (fnFailsNarrowing(stmt.expr, stmt.type, stmt.typeName)) {
           /* M-F：失败性收窄拒绝（可失败 fn 不能赋给不可失败 fn）。 */
           fail("可失败 fn 不能赋给不可失败 fn（失败性不能收窄）");
         }
-        if (!fits(stmt.expr, stmt.type, stmt.typeName, stmt.alt, stmt.altName, ParamMode::None, stmt.pointee, stmt.volatilePointee, stmt.constPointee)) {
+        if (!fits(stmt.expr, stmt.type, stmt.typeName, stmt.alt, stmt.altName, ParamMode::None, stmt.pointee, stmt.volatilePointee, stmt.constPointee, stmt.ptrDepth)) {
           rejectForeignEnum(stmt.typeName, stmt.type, stmt.expr.typeName, stmt.expr.type);
-          fail(std::string("不能把 ") + typeText(stmt.expr.type, stmt.expr.typeName, stmt.expr.alt, stmt.expr.altName) + " 赋给 " + typeText(stmt.type, stmt.typeName, stmt.alt, stmt.altName));
+          fail(std::string("不能把 ") + typeText(stmt.expr.type, stmt.expr.typeName, stmt.expr.alt, stmt.expr.altName, stmt.expr.pointee, stmt.expr.volatilePointee, ParamMode::None, stmt.expr.constPointee, stmt.expr.ptrDepth) + " 赋给 " + typeText(stmt.type, stmt.typeName, stmt.alt, stmt.altName, stmt.pointee, stmt.volatilePointee, ParamMode::None, stmt.constPointee, stmt.ptrDepth));
         }
         rejectForeignEnum(stmt.typeName, stmt.type, stmt.expr.typeName, stmt.expr.type);
       }
-      stmt.slot = stmt.isStatic ? allocStatic(stmt.name, stmt.type, stmt.pointee) : alloc(stmt.name, stmt.type, stmt.pointee, count);
+      stmt.slot = stmt.isStatic ? allocStatic(stmt.name, stmt.type, stmt.pointee, stmt.ptrDepth) : alloc(stmt.name, stmt.type, stmt.pointee, count, stmt.ptrDepth);
       if (Slot* saved = find(stmt.name)) {
         saved->typeName = stmt.typeName;
         saved->volatilePointee = stmt.volatilePointee;
         saved->constPointee = stmt.constPointee;
+        saved->ptrDepth = stmt.ptrDepth;
         saved->alt = stmt.alt;
         saved->altName = stmt.altName;
       }

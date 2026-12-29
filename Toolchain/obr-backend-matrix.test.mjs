@@ -787,6 +787,66 @@ deRfun main(): int {
   return 0;
 }
 `,
+  multilevelPointer: `#VERSION 2
+struct Node { long v; int** pp; }
+deRfun bumpI(ref int x): void { x += 2; }
+deRfun setPP(ref int** dst, int** src): void { dst = src; }
+deRfun peek(int** p): int { return **p; }
+deRfun overloaded(long* p): long { return *p; }
+deRfun overloaded(long** p): long { return **p; }
+deRfun main(): int {
+  int x = 1;
+  int y = 2;
+  int* p = &x;
+  int* q = &y;
+  int** pp = &p;
+  int*** ppp = &pp;
+  if (**pp != 1) return 1;
+  **pp = 5;
+  bumpI(**pp);
+  if (x != 7) return 2;
+  *pp = q;
+  if (peek(pp) != 2 || **pp != 2) return 3;
+  long lx = 11L;
+  long* lp = &lx;
+  long** lpp = &lp;
+  long*** l3 = &lpp;
+  if (overloaded(lp) != 11L || overloaded(lpp) != 11L) return 4;
+  if (***ppp != 2 || **lpp != 11L || ***l3 != 11L) return 5;
+  const int* cp = &x;
+  const int** cpp = &cp;
+  if (**cpp != 7) return 6;
+  *cpp = &y;
+  if (**cpp != 2) return 7;
+  volatile int* vp = (volatile int*)&x;
+  volatile int** vpp = &vp;
+  **vpp = 9;
+  if (x != 9) return 8;
+  int** saved = (int**)0;
+  setPP(saved, pp);
+  if (saved != pp) return 9;
+  Node n;
+  n.v = 3L;
+  n.pp = pp;
+  if (**n.pp != 2) return 10;
+  return 0;
+}
+`,
+  zcp3MultilevelArith: `#VERSION 2
+deRfun main(): int {
+  int x = 2;
+  int* p = &x;
+  int** pp = &p;
+  if (pp[0][0] != 2) return 1;
+  if ((long)(pp + 1) - (long)pp != 8L) return 2;
+  if ((pp + 1) - pp != 1L) return 3;
+  int** orig = pp;
+  pp++;
+  if (pp - orig != 1L) return 4;
+  pp--;
+  return 0;
+}
+`,
   legacyZapLine: `#VERSION 2
 deRfun main(): int {
   __zap__ {
@@ -951,6 +1011,9 @@ try {
     }
   });
 
+  row("both", "multilevel_pointer", () =>
+    compileBothAndRun("both_multilevel_pointer", sources.multilevelPointer));
+
   /* ---------------------------------------------------------------------- */
   /* zcp3-only: ZCP3 accepts and runs; legacy rejects explicitly (or keeps  */
   /* its intentional bit-address semantics for the address-unit row).       */
@@ -1064,6 +1127,13 @@ try {
       "zcp3_span_value_elements",
       sources.zcp3SpanValues,
       /\.obr:\d+: main: span 的 struct\/union 元素只在 ZCP3\/ZBIN 后端支持/,
+    );
+  });
+  row("zcp3-only", "multilevel_pointer_arithmetic", () => {
+    assertZcp3Only(
+      "zcp3_multilevel_pointer_arithmetic",
+      sources.zcp3MultilevelArith,
+      /\.obr:\d+: main: 指针算术\/下标只在 ZCP3\/ZBIN 后端支持/,
     );
   });
   row("zcp3-only", "zcp3_only_flags", () => {
@@ -1226,7 +1296,7 @@ try {
   };
   assert.deepEqual(
     counts,
-    { both: 25, "zcp3-only": 15, "legacy-intentional": 7 },
+    { both: 26, "zcp3-only": 16, "legacy-intentional": 7 },
     `matrix row count changed: ${JSON.stringify(counts)}`,
   );
   assert.equal(new Set(rows.map((item) => item.name)).size, rows.length, "matrix row names are unique");

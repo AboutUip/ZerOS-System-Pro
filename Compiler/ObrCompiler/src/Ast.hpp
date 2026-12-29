@@ -18,6 +18,8 @@ struct Expr {
   bool prefix = true;
   TypeKind type = TypeKind::None;
   TypeKind pointee = TypeKind::None;
+  /** 多级指针层数；kind==Ptr 时有效（0 按 1 兼容），基点为 pointee/typeName。 */
+  int ptrDepth = 0;
   /** M-D：`volatile T*`（指向 volatile 的指针）标记位。只对 Ptr 类型有意义；
       经 `*p` 读写即 volatile 访问（发射 vld./vst. 面，Peephole 全屏蔽）。 */
   bool volatilePointee = false;
@@ -58,6 +60,7 @@ struct Stmt {
   Kind kind = Kind::Nop;
   TypeKind type = TypeKind::None;
   TypeKind pointee = TypeKind::None;
+  int ptrDepth = 0;
   /** M-D：`volatile T*` 标记位（声明的类型是指向 volatile 的指针）。 */
   bool volatilePointee = false;
   /** 方向 C：`const T*` 标记位。 */
@@ -91,6 +94,7 @@ inline std::string shortFunctionName(const std::string& name) {
 struct Param {
   TypeKind type = TypeKind::None;
   TypeKind pointee = TypeKind::None;
+  int ptrDepth = 0;
   /** M-D：`volatile T*` 标记位（参数类型是指向 volatile 的指针）。 */
   bool volatilePointee = false;
   /** 方向 C：`const T*` 标记位。 */
@@ -109,6 +113,7 @@ struct ClosureCapture {
   std::string name;
   TypeKind type = TypeKind::None;
   TypeKind pointee = TypeKind::None;
+  int ptrDepth = 0;
   bool volatilePointee = false;
   bool constPointee = false;
   TypeKind alt = TypeKind::None;
@@ -130,6 +135,7 @@ struct LambdaDef {
   std::vector<Param> params;
   TypeKind ret = TypeKind::Void;
   TypeKind retPointee = TypeKind::None;
+  int retPtrDepth = 0;
   bool retVolatilePointee = false;
   bool retConstPointee = false;
   TypeKind retAlt = TypeKind::None;
@@ -143,6 +149,7 @@ struct LambdaDef {
 struct Field {
   TypeKind type = TypeKind::None;
   TypeKind pointee = TypeKind::None;
+  int ptrDepth = 0;
   /** M-D：`volatile T*` 标记位（字段类型是指向 volatile 的指针）。 */
   bool volatilePointee = false;
   /** 方向 C：`const T*` 标记位。 */
@@ -251,6 +258,7 @@ struct EnumDecl {
 struct Function {
   TypeKind ret = TypeKind::Void;
   TypeKind retPointee = TypeKind::None;
+  int retPtrDepth = 0;
   /** M-D：`volatile T*` 标记位（返回类型是指向 volatile 的指针）。 */
   bool retVolatilePointee = false;
   /** 方向 C：返回类型是 `const T*`。 */
@@ -343,6 +351,7 @@ struct LinkName {
 struct ConstDecl {
   TypeKind type = TypeKind::None;
   TypeKind pointee = TypeKind::None;
+  int ptrDepth = 0;
   /** M-D：`volatile T*` 标记位（常量类型是指向 volatile 的指针）。 */
   bool volatilePointee = false;
   /** 方向 C：`const T*` 标记位。 */
@@ -384,6 +393,7 @@ struct TypeAliasDecl {
   int line = 0;
   TypeKind kind = TypeKind::None;
   TypeKind pointee = TypeKind::None;
+  int ptrDepth = 0;
   bool volatilePointee = false;
   bool constPointee = false;
   TypeKind alt = TypeKind::None;

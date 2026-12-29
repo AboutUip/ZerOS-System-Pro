@@ -30,7 +30,7 @@ std::string paramSymbol(const Function& function) {
   std::string text;
   for (const Param& param : function.params) {
     if (!text.empty()) text.push_back('_');
-    const std::string part = typeText(param.type, param.typeName, param.alt, param.altName, param.pointee, param.volatilePointee, param.mode, param.constPointee);
+    const std::string part = typeText(param.type, param.typeName, param.alt, param.altName, param.pointee, param.volatilePointee, param.mode, param.constPointee, param.ptrDepth);
     for (const char unit : part) {
       const unsigned char byte = static_cast<unsigned char>(unit);
       text.push_back(std::isalnum(byte) ? static_cast<char>(byte) : '_');
