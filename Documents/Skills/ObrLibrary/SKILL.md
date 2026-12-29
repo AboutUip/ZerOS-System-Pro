@@ -102,6 +102,7 @@ description: >-
 ## mem
 
 - `obr.mem.heap`：无 home 的任务窗口堆入口，`alloc` 分配位数载荷，`free` 释放并返回规范状态。
+- `memory` 指令声明头（`ZerOS-PRO/Hardware/Memory/memory.mr`，`import memory;`）：提供 `load/store*`、`move/moveBytes/spread/repeat/span/scan/scanv/compare/sum16/hertz/metric` 以及 ZCP3/ZBIN 专用显式堆 `alloc(long bytes): byte*` / `free(byte* block): long`。显式堆与 `obr.mem.heap` 的 guest 任务窗口堆语义不同：`alloc` 返回至少 16 字节对齐、清零的载荷，`bytes <= 0`/超大/堆耗尽返回 `null` 不 halt；`free(null)`/成功释放返回 0，未对齐/非法/重复释放/块头块尾损坏返回 -22；与编译器 bump 分配共用 DATA 堆高水位，只复用显式释放块，不回收字符串/集合/闭包/fail 等自动对象（无 GC）；`--legacy` 与 `-shared` 编译期明确拒绝。回归 `Toolchain/obr-pointer-memory.test.mjs`。
 
 ## proc
 

@@ -286,7 +286,8 @@ bool Generator::isLvalue(const Expr& expr) const {
   if (expr.kind == Expr::Kind::Unary && expr.op == Tok::Star) return true;
   if (expr.kind == Expr::Kind::Binary && expr.op == Tok::LBracket && !expr.kids.empty() &&
       (expr.kids[0].type == TypeKind::Array || expr.kids[0].type == TypeKind::List ||
-       expr.kids[0].type == TypeKind::Span || expr.kids[0].type == TypeKind::Map)) {
+       expr.kids[0].type == TypeKind::Span || expr.kids[0].type == TypeKind::Map ||
+       expr.kids[0].type == TypeKind::Ptr)) {
     return true;
   }
   return false;
@@ -433,6 +434,10 @@ void Generator::compileAddress(const Expr& expr) {
     return;
   }
   if (expr.kind == Expr::Kind::Binary && expr.op == Tok::LBracket) {
+    if (!expr.kids.empty() && expr.kids[0].type == TypeKind::Ptr) {
+      compilePointerAddress(expr);
+      return;
+    }
     if (!expr.kids.empty() && expr.kids[0].type == TypeKind::Span) {
       compileSpanElementAddress(expr);
       return;
@@ -534,6 +539,9 @@ void Generator::compileUpdate(const Expr& expr) {
     if (floatingType(type)) {
       emitConst(9, 0x3ff0000000000000ULL);
       emitRegOp(expr.op == Tok::PlusPlus ? op::kFadd : op::kFsub, 0, 0, 9);
+    } else if (type == TypeKind::Ptr) {
+      emitConst(9, static_cast<uint64_t>(pointerElementBytes(target)));
+      emitRegOp(expr.op == Tok::PlusPlus ? op::kAdd : op::kSub, 0, 0, 9);
     } else {
       emitConst(9, 1);
       emitRegOp(expr.op == Tok::PlusPlus ? op::kAdd : op::kSub, 0, 0, 9);
@@ -551,8 +559,8 @@ void Generator::compileUpdate(const Expr& expr) {
   } else if (target.kind == Expr::Kind::Unary ||
              (target.kind == Expr::Kind::Name && target.integer >= 0) ||
              (target.kind == Expr::Kind::Binary && target.op == Tok::LBracket && !target.kids.empty() &&
-              target.kids[0].type == TypeKind::Span)) {
-    /* ref 形参、span 元素和 *指针按点类型宽度；普通/static/集合槽仍是 64 位。 */
+              (target.kids[0].type == TypeKind::Span || target.kids[0].type == TypeKind::Ptr))) {
+    /* ref 形参、span/指针下标元素和 *指针按点类型宽度；普通/static/集合槽仍是 64 位。 */
     width = typeWidth(type);
   }
   const std::size_t addrTemp = reserveTemp();
@@ -569,6 +577,9 @@ void Generator::compileUpdate(const Expr& expr) {
   if (floatingType(type)) {
     emitConst(9, 0x3ff0000000000000ULL);
     emitRegOp(expr.op == Tok::PlusPlus ? op::kFadd : op::kFsub, 0, 0, 9);
+  } else if (type == TypeKind::Ptr) {
+    emitConst(9, static_cast<uint64_t>(pointerElementBytes(target)));
+    emitRegOp(expr.op == Tok::PlusPlus ? op::kAdd : op::kSub, 0, 0, 9);
   } else {
     emitConst(9, 1);
     emitRegOp(expr.op == Tok::PlusPlus ? op::kAdd : op::kSub, 0, 0, 9);
@@ -699,9 +710,23 @@ void Generator::compileAssignCompound(const Expr& expr, TypeKind lhsType) {
   storeTemp(oldTemp, 0);
   compileExpr(rhs);
   if (!supportedValueType(rhs.type)) failAt("compound assignment right side type is not supported");
-  loadTemp(9, oldTemp);
-  emitBinaryOp(compoundOperator(expr.op), lhsType, rhs.type, lhsType);
-  normalizeType(lhsType);
+  if (lhsType == TypeKind::Ptr) {
+    if (expr.op != Tok::PlusEq && expr.op != Tok::MinusEq) {
+      failAt("pointer compound assignment only supports += and -=");
+    }
+    normalizeType(rhs.type);
+    const int step = pointerElementBytes(lhs);
+    if (step != 1) {
+      emitConst(9, static_cast<uint64_t>(step));
+      emitRegOp(op::kMul, 0, 0, 9);
+    }
+    loadTemp(9, oldTemp);
+    emitRegOp(expr.op == Tok::PlusEq ? op::kAdd : op::kSub, 0, 9, 0);
+  } else {
+    loadTemp(9, oldTemp);
+    emitBinaryOp(compoundOperator(expr.op), lhsType, rhs.type, lhsType);
+    normalizeType(lhsType);
+  }
   const std::size_t resultTemp = reserveTemp();
   storeTemp(resultTemp, 0);
   loadTemp(0, addrTemp);
@@ -766,6 +791,14 @@ void Generator::compileArrayElementAddress(const Expr& expr) {
 void Generator::compileBinary(const Expr& expr) {
   if (expr.kids.size() < 2) failAt("binary expression has missing operands");
   if (expr.op == Tok::LBracket) {
+    if (expr.kids[0].type == TypeKind::Ptr) {
+      compilePointerAddress(expr);
+      if (aggregateType(expr.type)) return;
+      emitMov(9, 0);
+      emitLoad(0, 9, typeWidth(expr.type), 0);
+      normalizeType(expr.type);
+      return;
+    }
     if (expr.kids[0].type == TypeKind::String) {
       const std::size_t base = nextTemp_;
       const std::size_t objTemp = reserveTemp();
@@ -808,6 +841,11 @@ void Generator::compileBinary(const Expr& expr) {
   }
   const TypeKind left = expr.kids[0].type;
   const TypeKind right = expr.kids[1].type;
+  if ((left == TypeKind::Ptr || right == TypeKind::Ptr) &&
+      (expr.op == Tok::Plus || expr.op == Tok::Minus)) {
+    compilePointerArithmetic(expr);
+    return;
+  }
   if ((expr.op == Tok::Eq || expr.op == Tok::Ne) &&
       (left == TypeKind::Closure || right == TypeKind::Closure)) {
     if (left == TypeKind::Closure && right == TypeKind::Closure) {
@@ -2480,6 +2518,14 @@ void Generator::compileMemoryBuiltin(const Expr& expr, const Function& target) {
   auto requireArgs = [&](std::size_t count) {
     if (expr.kids.size() != count) failAt(name + " requires " + std::to_string(count) + " arguments");
   };
+  if (name == "memory::alloc") {
+    compileMemoryAlloc(expr);
+    return;
+  }
+  if (name == "memory::free") {
+    compileMemoryFree(expr);
+    return;
+  }
   if (name == "memory::fence") {
     requireArgs(0);
     Zcp3Instruction inst{};

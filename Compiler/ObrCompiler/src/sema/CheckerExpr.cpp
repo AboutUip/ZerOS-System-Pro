@@ -17,6 +17,67 @@
 namespace obr {
 namespace sema {
 
+  namespace {
+  /* 方向 1：一层 T* 的指针算术/下标 MVP。只支持指向标量、结构体、union 或指针的
+     普通指针（枚举取其底层整数宽度）；类/接口引用、string/集合指针、函数指针等拒绝。 */
+  bool pointerArithEligible(const Expr& expr) {
+    if (expr.type != TypeKind::Ptr) return false;
+    switch (expr.pointee) {
+      case TypeKind::Byte:
+      case TypeKind::Short:
+      case TypeKind::Int:
+      case TypeKind::Long:
+      case TypeKind::Float:
+      case TypeKind::Double:
+      case TypeKind::Boolean:
+      case TypeKind::Char:
+      case TypeKind::Ptr:
+      case TypeKind::Struct:
+      case TypeKind::Union:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  bool pointerOffsetType(TypeKind type) {
+    return integral(type) || type == TypeKind::Char;
+  }
+
+  bool samePointerArithType(const Expr& left, const Expr& right) {
+    return left.type == TypeKind::Ptr && right.type == TypeKind::Ptr
+      && left.pointee == right.pointee && left.typeName == right.typeName
+      && left.volatilePointee == right.volatilePointee;
+  }
+
+  void copyPointerResult(Expr& out, const Expr& pointer) {
+    out.type = TypeKind::Ptr;
+    out.pointee = pointer.pointee;
+    out.typeName = pointer.typeName;
+    out.volatilePointee = pointer.volatilePointee;
+    out.alt = pointer.alt;
+    out.altName = pointer.altName;
+  }
+
+  void copyPointerDerefResult(Expr& out, const Expr& pointer) {
+    out.type = pointer.pointee;
+    out.typeName = pointer.typeName;
+    out.pointee = (pointer.pointee == TypeKind::Struct || pointer.pointee == TypeKind::Union)
+      ? TypeKind::None : pointer.pointee;
+    out.volatilePointee = false;
+    out.alt = TypeKind::None;
+    out.altName.clear();
+  }
+
+  [[noreturn]] void rejectLegacyPointerArith() {
+    fail("指针算术/下标只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+  }
+
+  [[noreturn]] void rejectUnsupportedPointerArith() {
+    fail("只有一层 T*（指向标量、结构体、union 或指针）支持指针算术；类/接口/string/集合/函数指针不支持");
+  }
+  }  // namespace
+
   bool Checker::fallibleExpr(const Expr& expr) const {
     if (expr.kind == Expr::Kind::Call || expr.kind == Expr::Kind::VirtualCall) {
       /* M-B：span 的 sub 子切片（-11）越界走 Plan 2 失败值；下标（Binary [）同。
@@ -101,10 +162,16 @@ namespace sema {
       }
       if (target.kind == Expr::Kind::Binary && target.op == Tok::LBracket && !target.kids.empty()
         && target.kids[0].type != TypeKind::Array && target.kids[0].type != TypeKind::List
-        && target.kids[0].type != TypeKind::Span) {
+        && target.kids[0].type != TypeKind::Span && target.kids[0].type != TypeKind::Ptr) {
         fail("++ 和 -- 只能用于数值左值");
       }
       if (!assignableLValue(target)) fail("++ 和 -- 只能用于数值左值");
+      if (target.type == TypeKind::Ptr) {
+        if (!pointerArithEligible(target)) rejectUnsupportedPointerArith();
+        if (!zcp3_) rejectLegacyPointerArith();
+        expr.type = target.type;
+        return;
+      }
       if (!numeric(target.type)) fail("++ 和 -- 只能用于数值");
       if (findEnum(target.typeName) != nullptr) fail("整数不能隐式赋给枚举，要写枚举名或显式转换");
       expr.type = target.type;
@@ -463,6 +530,11 @@ void Checker::checkExprCall(Expr& expr) {
         fail(widenedCount > 1 ? "调用 " + expr.text + " 有多个可加宽的函数" : "没有函数 " + expr.text);
       }
       const Function& target = (*functions_)[static_cast<std::size_t>(chosen)];
+      /* 方向 2：显式堆分配只在 ZCP3/ZBIN 可执行映像（含驱动）提供；legacy/动态库明确拒绝。 */
+      if (target.name == "memory::alloc" || target.name == "memory::free") {
+        if (!zcp3_) fail("memory::alloc/free 只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+        if (shared_) fail("memory::alloc/free 不跨映像：动态库（-shared）不使用运行时显式堆");
+      }
       /* M-E：obr::atomic::* / memory::fence 的编译期校验（64 位对齐、内存序标注参数）。 */
       if (target.name.rfind("obr::atomic::", 0) == 0 || target.name == "memory::fence") checkAtomicCall(target, expr);
       if (target.callfunNone) fail("调用被 @Callfun 禁止 " + expr.text);
@@ -830,8 +902,8 @@ void Checker::checkExprAssign(Expr& expr) {
       if (expr.kids[0].kind == Expr::Kind::Member && !expr.kids[0].kids.empty() && expr.kids[0].kids[0].type == TypeKind::Span) {
         fail("span 的 .data 和 .count 只读");
       }
-      if (index && expr.kids[0].kids[0].type != TypeKind::Array && expr.kids[0].kids[0].type != TypeKind::List && expr.kids[0].kids[0].type != TypeKind::Span && expr.kids[0].kids[0].type != TypeKind::Map) {
-        fail("只有 array、list、span 和 map 能按下标赋值");
+      if (index && expr.kids[0].kids[0].type != TypeKind::Array && expr.kids[0].kids[0].type != TypeKind::List && expr.kids[0].kids[0].type != TypeKind::Span && expr.kids[0].kids[0].type != TypeKind::Map && expr.kids[0].kids[0].type != TypeKind::Ptr) {
+        fail("只有 array、list、span、map 和指针能按下标赋值");
       }
       /* M-B：span 下标写元素只支持 `=`（s[i] = v）；复合赋值不落到元素地址。 */
       if (index && expr.kids[0].kids[0].type == TypeKind::Span && expr.op != Tok::Assign) fail("span 下标赋值只支持 =");
@@ -885,6 +957,11 @@ void Checker::checkExprAssign(Expr& expr) {
         rejectForeignEnum(expr.kids[0].typeName, dest, expr.kids[1].typeName, expr.kids[1].type);
         if (dest == TypeKind::Ptr && expr.kids[1].type == TypeKind::Ptr) expr.pointee = expr.kids[1].pointee;
         expr.typeName = expr.kids[0].typeName;
+      } else if (expr.kids[0].type == TypeKind::Ptr) {
+        if (!pointerArithEligible(expr.kids[0])) rejectUnsupportedPointerArith();
+        if (expr.op != Tok::PlusEq && expr.op != Tok::MinusEq) fail("指针只支持 += 和 -= 整数");
+        if (!pointerOffsetType(expr.kids[1].type)) fail("指针只能加减整数/char");
+        if (!zcp3_) rejectLegacyPointerArith();
       } else if (findEnum(expr.kids[0].typeName) != nullptr) {
         fail("整数不能隐式赋给枚举，要写枚举名或显式转换");
       } else if (!numeric(expr.kids[0].type) || (expr.kids[0].type == TypeKind::Byte && expr.kids[1].type != TypeKind::Byte)) {
@@ -899,6 +976,15 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
     const TypeKind left = expr.kids[0].type;
     const TypeKind right = expr.kids[1].type;
     if (expr.op == Tok::LBracket) {
+      if (left == TypeKind::Ptr || left == TypeKind::Interface || left == TypeKind::Fn) {
+        if (left != TypeKind::Ptr || !pointerArithEligible(expr.kids[0])) {
+          fail("这种指针/引用不支持下标：只有一层 T*（指向标量、结构体、union 或指针）支持指针下标");
+        }
+        if (!pointerOffsetType(right)) fail("指针下标的索引必须是整数/char");
+        if (!zcp3_) rejectLegacyPointerArith();
+        copyPointerDerefResult(expr, expr.kids[0]);
+        return;
+      }
       if (left == TypeKind::String && integral(right)) {
         expr.type = TypeKind::Char;
         return;
@@ -989,6 +1075,56 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
       promote(left, right);
       expr.type = TypeKind::Int;
       return;
+    }
+    if (left == TypeKind::Ptr || right == TypeKind::Ptr) {
+      if (expr.op == Tok::Plus) {
+        if (left == TypeKind::Ptr && right == TypeKind::Ptr) {
+          fail("指针不能相加：只支持 p + n、n + p 和 p - n");
+        }
+        const Expr& pointer = left == TypeKind::Ptr ? expr.kids[0] : expr.kids[1];
+        const Expr& offset = left == TypeKind::Ptr ? expr.kids[1] : expr.kids[0];
+        if (!pointerArithEligible(pointer)) rejectUnsupportedPointerArith();
+        if (!pointerOffsetType(offset.type)) fail("指针只能加减整数/char（不能加浮点或指针）");
+        if (!zcp3_) rejectLegacyPointerArith();
+        copyPointerResult(expr, pointer);
+        return;
+      }
+      if (expr.op == Tok::Minus) {
+        if (left == TypeKind::Ptr && right == TypeKind::Ptr) {
+          if (!pointerArithEligible(expr.kids[0]) || !pointerArithEligible(expr.kids[1])) {
+            rejectUnsupportedPointerArith();
+          }
+          if (!samePointerArithType(expr.kids[0], expr.kids[1])) {
+            fail("指针相减要求两个指针指向相同的类型");
+          }
+          if (!zcp3_) rejectLegacyPointerArith();
+          expr.type = TypeKind::Long;
+          expr.pointee = TypeKind::None;
+          expr.typeName.clear();
+          expr.volatilePointee = false;
+          expr.alt = TypeKind::None;
+          expr.altName.clear();
+          return;
+        }
+        if (left == TypeKind::Ptr) {
+          if (!pointerArithEligible(expr.kids[0])) rejectUnsupportedPointerArith();
+          if (!pointerOffsetType(right)) fail("指针只能加减整数/char（不能减浮点或指针）");
+          if (!zcp3_) rejectLegacyPointerArith();
+          copyPointerResult(expr, expr.kids[0]);
+          return;
+        }
+        if (!pointerArithEligible(expr.kids[1])) rejectUnsupportedPointerArith();
+        fail("整数不能减指针（只支持 p - n 或 p - q）");
+      }
+      fail("指针只支持 +、- 和下标运算");
+    }
+    if ((expr.op == Tok::Plus || expr.op == Tok::Minus)
+      && (left == TypeKind::Fn || right == TypeKind::Fn)) {
+      fail("函数指针不支持指针算术");
+    }
+    if ((expr.op == Tok::Plus || expr.op == Tok::Minus)
+      && (left == TypeKind::Interface || right == TypeKind::Interface)) {
+      fail("接口引用不支持指针算术");
     }
     if (expr.op == Tok::Plus && (left == TypeKind::String || right == TypeKind::String || left == TypeKind::Char || right == TypeKind::Char)) {
       if (left == TypeKind::Boolean || right == TypeKind::Boolean || left == TypeKind::Undefined || right == TypeKind::Undefined || left == TypeKind::Void || right == TypeKind::Void) {

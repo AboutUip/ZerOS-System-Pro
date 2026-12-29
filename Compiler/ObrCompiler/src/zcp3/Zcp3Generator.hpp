@@ -183,6 +183,8 @@ class Generator {
   uint64_t heapPtrOffset_ = 0;
   std::size_t heapPtrSymbol_ = 0;
   std::size_t heapBaseSymbol_ = 0;
+  bool memHeapPrepared_ = false;
+  std::size_t memFreeHeadSymbol_ = 0;
   std::map<std::string, std::size_t> roLiteralSymbols_;
   std::vector<std::size_t> unitStringSymbols_;
   std::map<int, StaticSlot> staticSlots_;
@@ -254,6 +256,7 @@ class Generator {
   void ensureMemClockSymbols();
   std::size_t ensureScanvScratch();
   void ensureHeap();
+  void ensureMemoryHeap();
   void ensurePanicSymbols();
   void finalizeData();
   std::size_t requestHelper(const std::string& name);
@@ -387,6 +390,11 @@ class Generator {
   std::size_t compileAggregateSource(const Expr& expr, int bytes);
   void compileBuiltinCall(const Expr& expr, const Function& target);
   void compileMemoryBuiltin(const Expr& expr, const Function& target);
+  void compileMemoryAlloc(const Expr& expr);
+  void compileMemoryFree(const Expr& expr);
+  int pointerElementBytes(const Expr& pointer) const;
+  void compilePointerAddress(const Expr& expr);
+  void compilePointerArithmetic(const Expr& expr);
   void compileNew(const Expr& expr);
   void emitClassNew(const Expr& expr);
   void emitDispatch(const Expr& expr);
@@ -438,6 +446,8 @@ class Generator {
   std::size_t ensureImportSymbol(const Function& target);
 
   void emitHelperAlloc();
+  void emitHelperMemAlloc();
+  void emitHelperMemFree();
   void emitHelperStrEq();
   void emitHelperStrAt();
   void emitHelperCharBox();

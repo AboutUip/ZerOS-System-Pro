@@ -326,6 +326,7 @@ void Generator::finalizeData() {
 
 std::size_t Generator::requestHelper(const std::string& name) {
   if (name == "__zcp3_alloc") ensureHeap();
+  if (name == "__zcp3_mem_alloc" || name == "__zcp3_mem_free") ensureMemoryHeap();
   const auto found = helperSymbols_.find(name);
   if (found != helperSymbols_.end()) {
     helpersWanted_.insert(name);
@@ -973,6 +974,8 @@ void Generator::emitHelper(const std::string& name) {
   currentFile_.clear();
   site_ = DebugSite{};
   if (name == "__zcp3_alloc") emitHelperAlloc();
+  else if (name == "__zcp3_mem_alloc") emitHelperMemAlloc();
+  else if (name == "__zcp3_mem_free") emitHelperMemFree();
   else if (name == "__zcp3_str_eq") emitHelperStrEq();
   else if (name == "__zcp3_str_at") emitHelperStrAt();
   else if (name == "__zcp3_char_box") emitHelperCharBox();

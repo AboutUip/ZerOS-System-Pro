@@ -411,7 +411,10 @@ namespace sema {
 
   /* M-D：volatile 指针的解引用不走出参通道（out/ref 的写回是普通 store，会丢 volatile 语义）。 */
   bool Checker::volatileDeref(const Expr& expr) const {
-    return expr.kind == Expr::Kind::Unary && expr.op == Tok::Star && !expr.kids.empty() && expr.kids[0].volatilePointee;
+    if (expr.kind == Expr::Kind::Unary && expr.op == Tok::Star && !expr.kids.empty()
+      && expr.kids[0].volatilePointee) return true;
+    return expr.kind == Expr::Kind::Binary && expr.op == Tok::LBracket && !expr.kids.empty()
+      && expr.kids[0].type == TypeKind::Ptr && expr.kids[0].volatilePointee;
   }
 
   /* M-C：候选里有 out/ref 形参、对应实参却不是可赋值左值时，给专门诊断

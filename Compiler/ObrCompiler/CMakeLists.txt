@@ -74,6 +74,8 @@ set(OBR_CORE_SOURCES
   src/zcp3/Zcp3Util.cpp
   src/zcp3/Zcp3Stmt.cpp
   src/zcp3/Zcp3Expr.cpp
+  src/zcp3/Zcp3Pointer.cpp
+  src/zcp3/Zcp3Memory.cpp
   src/zcp3/Zcp3Lang.cpp
   src/zcp3/Zcp3Block.cpp
   src/zcp3/Zcp3Transcode.cpp

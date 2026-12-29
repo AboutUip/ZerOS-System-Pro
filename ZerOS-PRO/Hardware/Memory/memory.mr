@@ -73,4 +73,11 @@ deRfun scanv(long address, long count, long state, long needle): long;
    不读存储。地址未按 8 位对齐或越出存储时停机，结果寄存器保持原值。
    客程序可以写，指令名 sum16。 */
 deRfun sum16(long address, long count, long seed): long;
+/* 显式运行时堆（仅 ZCP3/ZBIN 可执行/驱动；legacy 与 -shared 明确拒绝）。
+   alloc 按字节申请，载荷至少 16 字节对齐且清零；bytes<=0、超限或堆耗尽返回 null（不 halt）。
+   free 释放此前 alloc 返回的载荷；null 是无害空操作；成功返回 0，非法/未对齐/
+   重复释放/块头或块尾损坏返回 -22。显式堆与编译器内部 bump 分配共用 DATA 堆高水位，
+   只复用显式释放的块；free 不会回收字符串/集合/闭包/fail 等自动对象（无 GC）。 */
+deRfun alloc(long bytes): byte*;
+deRfun free(byte* block): long;
 }

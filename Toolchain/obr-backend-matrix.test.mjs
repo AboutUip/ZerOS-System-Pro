@@ -455,6 +455,63 @@ deRfun main(): int {
   return 0;
 }
 `,
+  pointerArithmetic: `#VERSION 2
+@Packed struct Two { long a; long b; byte c; }
+union Bits { long whole; byte first; }
+deRfun main(): int {
+  Two t;
+  t.c = (byte)0;
+  long* lp = (long*)&t;
+  lp[0] = 5L;
+  lp[1] = 9L;
+  if (t.a != 5L) return 1;
+  if ((long)((lp + 1L) - lp) != 1L) return 2;
+  lp[1] += 4L;
+  if (t.b != 13L) return 3;
+  byte* bp = (byte*)&t;
+  if (bp[16] != (byte)0) return 4;
+  *(bp + 16L) = (byte)7;
+  if (t.c != (byte)7) return 5;
+  Two* tp = &t;
+  if ((long)(tp + 1L) - (long)tp != 17L) return 6;
+  if ((long)((tp + 1L) - tp) != 1L) return 7;
+  Bits u;
+  Bits* up = (Bits*)&u;
+  up[0].whole = 0x1122L;
+  byte* ub = (byte*)up;
+  ub[0] = (byte)0xAA;
+  if (up[0].whole != 0x11AAL) return 8;
+  if ((long)(up + 1L) - (long)up != 8L) return 9;
+  long v = 10L;
+  long* vp = &v;
+  vp += 1L;
+  vp -= 1L;
+  ++vp;
+  --vp;
+  if (*vp != 10L) return 10;
+  return 0;
+}
+`,
+  memoryAllocFree: `#VERSION 2
+import memory;
+deRfun main(): int {
+  byte* p = memory::alloc(32L);
+  if (p == null) return 1;
+  p[0] = (byte)7;
+  span[byte] s = span[byte]((long)p, 32L);
+  s[1] = (byte)9;
+  if ((long)p[0] != 7L || (long)s[1] != 9L) return 2;
+  if (memory::free(p) != 0L) return 3;
+  byte* q = memory::alloc(32L);
+  if (q != p) return 4;
+  if (q[0] != (byte)0) return 5;
+  if (memory::free(null) != 0L) return 6;
+  if (memory::alloc(0L) != null) return 7;
+  if (memory::free(q) != 0L) return 8;
+  if (memory::free(q) != -22L) return 9;
+  return 0;
+}
+`,
   legacyZapLine: `#VERSION 2
 deRfun main(): int {
   __zap__ {
@@ -680,6 +737,20 @@ try {
     const lBit = compile(bitSource, "legacy", "bit_address");
     assertLegacyHaltZero(lBit.output, "bit-address probe on legacy");
   });
+  row("zcp3-only", "pointer_arithmetic_subscript", () => {
+    assertZcp3Only(
+      "zcp3_pointer_arithmetic",
+      sources.pointerArithmetic,
+      /\.obr:\d+: main: 指针算术\/下标只在 ZCP3\/ZBIN 后端支持/,
+    );
+  });
+  row("zcp3-only", "memory_alloc_free", () => {
+    assertZcp3Only(
+      "zcp3_memory_alloc_free",
+      sources.memoryAllocFree,
+      /\.obr:\d+: main: memory::alloc\/free 只在 ZCP3\/ZBIN 后端支持/,
+    );
+  });
   row("zcp3-only", "zcp3_only_flags", () => {
     const sourcePath = writeUtf8("zcp3_only_flags.obr", simpleSource);
     const gp = compile(sourcePath, "zcp3", "zcp3_flag_guest_panic", ["--guest-panic"]);
@@ -840,7 +911,7 @@ try {
   };
   assert.deepEqual(
     counts,
-    { both: 21, "zcp3-only": 8, "legacy-intentional": 7 },
+    { both: 21, "zcp3-only": 10, "legacy-intentional": 7 },
     `matrix row count changed: ${JSON.stringify(counts)}`,
   );
   assert.equal(new Set(rows.map((item) => item.name)).size, rows.length, "matrix row names are unique");

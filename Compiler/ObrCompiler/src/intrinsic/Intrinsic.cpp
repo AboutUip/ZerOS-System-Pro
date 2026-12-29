@@ -151,6 +151,19 @@ bool libraryFunction(const Function& function) {
      -pie 走 svc 86，裸映像走 dwell 0，见 LowerAtomic.cpp。一份函数体发不出两种，
      所以 fence 不能挪进 obr.sys.atomic.obr。 */
   if (function.name == "memory::fence") return sameShape(function, {}, TypeKind::Void);
+  /* 方向 2：显式运行时堆分配/释放（ZCP3/ZBIN 可执行/驱动本地堆；legacy/shared 在 Sema 拒绝）。 */
+  if (function.name == "memory::alloc") {
+    return function.ret == TypeKind::Ptr && function.retPointee == TypeKind::Byte
+      && function.retName.empty() && function.retVolatilePointee == false
+      && function.params.size() == 1 && function.params[0].type == TypeKind::Long
+      && function.params[0].mode == ParamMode::None;
+  }
+  if (function.name == "memory::free") {
+    return function.ret == TypeKind::Long && function.params.size() == 1
+      && function.params[0].type == TypeKind::Ptr && function.params[0].pointee == TypeKind::Byte
+      && function.params[0].typeName.empty() && function.params[0].volatilePointee == false
+      && function.params[0].mode == ParamMode::None;
+  }
   /* load/store 改由 obr.sys.atomic.obr 的 volatile 解引用提供，客程序能写出同一份。
      cas/fetchAdd 仍是内建：-pie 走信箱 84/85，裸映像停机。 */
   if (function.name == "obr::atomic::cas") return atomicShape(function, 3, TypeKind::Long);
