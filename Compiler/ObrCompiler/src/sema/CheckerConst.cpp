@@ -442,7 +442,18 @@ namespace sema {
       if (slot != nullptr && slot->isConst) {
         return slot->constant;
       }
-      const auto found = moduleConsts_.find(expr.text);
+      auto found = moduleConsts_.find(expr.text);
+      if (found == moduleConsts_.end()) {
+        /* 跨模块引用：目标常量可能随头文件装载顺序排在本常量之后，按需先折它。
+           同一模块内的后向引用仍按声明序拒绝。 */
+        const auto pending = moduleConstDecls_.find(expr.text);
+        if (currentConstFromHeader_ && pending != moduleConstDecls_.end()
+            && pending->second.fromHeader && pending->second.module != currentModule_) {
+          checkConstAccess(expr.text);
+          evaluateModuleConst(expr.text);
+          found = moduleConsts_.find(expr.text);
+        }
+      }
       if (found != moduleConsts_.end()) {
         checkConstAccess(expr.text);
         return found->second;

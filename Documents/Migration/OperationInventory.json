@@ -25,7 +25,7 @@
     "legacyKernelServices": 50,
     "legacyServiceCallSites": 50,
     "bootFaultPaths": 12,
-    "activeLibrariesAndDrivers": 550,
+    "activeLibrariesAndDrivers": 560,
     "legacyUserlandCopies": 62,
     "platformDevices": 1,
     "protocolEndpoints": 20,
@@ -33,7 +33,7 @@
     "commandOptions": 1399,
     "dispositions": {
       "new-operation": 109,
-      "guest-combination": 875,
+      "guest-combination": 885,
       "explicit-cancel": 72
     },
     "buildTargets": 236,
@@ -6790,9 +6790,14 @@
         "limitRead",
         "statFill",
         "statFillNas",
+        "statFillPipe",
         "syscallByte",
         "syscallDispatch",
         "syscallExec",
+        "syscallFdNasChmod",
+        "syscallFdNasChown",
+        "syscallFdNasFstat",
+        "syscallFdPath",
         "syscallFrame",
         "syscallFrameBits",
         "syscallGetpgid",
@@ -6832,7 +6837,7 @@
       ],
       "sourceHashes": {
         "ZerOS-PRO/Kernel/Sys/syscall.mr": "95da47118bf242ba95a5284bc563792514c05797d61912735064fada3e8a1af9",
-        "ZerOS-PRO/Kernel/Sys/syscall.obr": "45269301c7209ddb36242879e88afd4e6d48b66f15c3d5c95752d2c82c9ebf44",
+        "ZerOS-PRO/Kernel/Sys/syscall.obr": "27937c885d4c00c9987ccf098bbbd6c05c4898a8b30a837c08c370d68b2f8478",
         "ZerOS-PRO/Kernel/Sys/dispatch.obr": "cb022525173b8ac1631760111a66ba8ad34a73cdc477375975c54888ebc91277"
       }
     },
@@ -7237,6 +7242,9 @@
           "close",
           "consoleLine",
           "cwd",
+          "dup",
+          "dup2",
+          "dup3",
           "egid",
           "entropyRaw",
           "entropyTake",
@@ -7250,8 +7258,11 @@
           "exec",
           "execRaw",
           "exit",
+          "fchmod",
+          "fchown",
           "forkProcess",
           "free",
+          "fstat",
           "getAffinity",
           "getContext",
           "getLimit",
@@ -7341,7 +7352,7 @@
           "wtmpRead",
           "yieldOnce"
         ],
-        "sourceSha256": "4205a19a914e4fe9ea5c2ae029e38d4a897ad0bc316f17af3e9958f60ff15e42",
+        "sourceSha256": "093baddd8a7ee81d239b681a5ad9cb8d64933296bf5a91ccaa95148e4eb1a963",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.identity"
@@ -7369,7 +7380,7 @@
           "abiTermPath",
           "abiTextOctets"
         ],
-        "sourceSha256": "9cdda8595d0a30f1874e93ef97d76cee70c6f0da9d9f538e43b40559f8259057",
+        "sourceSha256": "5d6d9adf90b63f8d5a279123a13d03477274b4fe4a2326fa6a351d647a7f54f3",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.identity"
@@ -7937,7 +7948,7 @@
           "read",
           "write"
         ],
-        "sourceSha256": "548e40dd870b2d23b8bdf5b652a00695b19f4c104b957d82790653415d093b56",
+        "sourceSha256": "00b57d4134570af1cab0a89d101cb6c457068fa15e87ad3739d00df5387be38b",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.open",
@@ -8148,6 +8159,47 @@
           "lineUnit"
         ],
         "sourceSha256": "6390686b1a59092c31db0ffc763553e68e4e172e38f6ba118ffdf572325e5cde",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.open",
+          "ZKABI2.KABIOperation.close",
+          "ZKABI2.KABIOperation.read",
+          "ZKABI2.KABIOperation.write",
+          "ZKABI2.KABIOperation.stat",
+          "ZKABI2.KABIOperation.list"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/fs/handle.mr",
+        "kind": "library-module",
+        "source": "Compiler/ObrCompiler/lib/obr/fs/handle.mr",
+        "symbols": [
+          "dup",
+          "dup2",
+          "dup3",
+          "fchmod",
+          "fchown",
+          "fstat",
+          "pipe",
+          "setCloexec"
+        ],
+        "sourceSha256": "fe01f205d9d8aadbd56a913e96b0bc29e3fa08906e320e2b650582d466767ce1",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.open",
+          "ZKABI2.KABIOperation.close",
+          "ZKABI2.KABIOperation.read",
+          "ZKABI2.KABIOperation.write",
+          "ZKABI2.KABIOperation.stat",
+          "ZKABI2.KABIOperation.list"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/fs/handle.obr",
+        "kind": "library-object",
+        "source": "Compiler/ObrCompiler/lib/obr/fs/handle.obr",
+        "symbols": [],
+        "sourceSha256": "c99a7281140f7a30d564397e1947f9983fc20b7ea9b4ee626153299c3393f2b9",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.open",
@@ -12264,6 +12316,38 @@
         ]
       },
       {
+        "id": "library.Compiler/ObrCompiler/lib/obr/text/bytes.mr",
+        "kind": "library-module",
+        "source": "Compiler/ObrCompiler/lib/obr/text/bytes.mr",
+        "symbols": [
+          "decode",
+          "encode",
+          "fromOctets",
+          "size",
+          "toOctets"
+        ],
+        "sourceSha256": "4c56684aa5c5d05f3f346faa2bf56698375a1a138f3c09105e9808dc60f62360",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.read",
+          "ZKABI2.KABIOperation.write"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/text/bytes.obr",
+        "kind": "library-object",
+        "source": "Compiler/ObrCompiler/lib/obr/text/bytes.obr",
+        "symbols": [
+          "bytesUtf8Width"
+        ],
+        "sourceSha256": "7f591bb6d59acdd8cf716e114d981aa677e8abd4cea8b48b8dd8a25aead07048",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.read",
+          "ZKABI2.KABIOperation.write"
+        ]
+      },
+      {
         "id": "library.Compiler/ObrCompiler/lib/obr/text/cut.mr",
         "kind": "library-module",
         "source": "Compiler/ObrCompiler/lib/obr/text/cut.mr",
@@ -12639,6 +12723,47 @@
         ]
       },
       {
+        "id": "library.Compiler/ObrCompiler/lib/obr/text/number.mr",
+        "kind": "library-module",
+        "source": "Compiler/ObrCompiler/lib/obr/text/number.mr",
+        "symbols": [
+          "format",
+          "formatFloat",
+          "integer",
+          "pad",
+          "parseDecimal",
+          "parseFloat",
+          "parseInteger",
+          "style"
+        ],
+        "sourceSha256": "248408623524d84d5b4533a7c4da9ee4f9f329840671a1ccc22e454aa667f27c",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.read",
+          "ZKABI2.KABIOperation.write"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/text/number.obr",
+        "kind": "library-object",
+        "source": "Compiler/ObrCompiler/lib/obr/text/number.obr",
+        "symbols": [
+          "numberBitsAbs",
+          "numberDigit",
+          "numberDigitChar",
+          "numberFloatFromBits",
+          "numberFloatRaw",
+          "numberFloatZero",
+          "numberMinLong"
+        ],
+        "sourceSha256": "f45f94557482a2fd99cf2f11e9734fe5614281c01bae51be005f5a27e0998bf3",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.read",
+          "ZKABI2.KABIOperation.write"
+        ]
+      },
+      {
         "id": "library.Compiler/ObrCompiler/lib/obr/text/swap.mr",
         "kind": "library-module",
         "source": "Compiler/ObrCompiler/lib/obr/text/swap.mr",
@@ -12832,6 +12957,58 @@
         ]
       },
       {
+        "id": "library.Compiler/ObrCompiler/lib/obr/time/calendar.mr",
+        "kind": "library-module",
+        "source": "Compiler/ObrCompiler/lib/obr/time/calendar.mr",
+        "symbols": [
+          "dayOfYear",
+          "daysFromCivil",
+          "daysInMonth",
+          "daysInYear",
+          "formatIso",
+          "formatIsoMillis",
+          "fromEpochMilliseconds",
+          "fromEpochSeconds",
+          "isLeapYear",
+          "parseIso",
+          "toEpochMilliseconds",
+          "toEpochSeconds",
+          "weekday"
+        ],
+        "sourceSha256": "06329714a12ba6db24b3cbc658e58fb5ef101019c4dd257cadba2fce2f902157",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.clock",
+          "ZKABI2.KABIOperation.sleep",
+          "ZKABI2.KABIOperation.budget"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/time/calendar.obr",
+        "kind": "library-object",
+        "source": "Compiler/ObrCompiler/lib/obr/time/calendar.obr",
+        "symbols": [
+          "calendarBuildDay",
+          "calendarCheckDate",
+          "calendarCheckDateTime",
+          "calendarCheckParts",
+          "calendarCivilFromDays",
+          "calendarDaysFromParts",
+          "calendarDigits",
+          "calendarDigitsAt",
+          "calendarFloorDiv",
+          "calendarMod7",
+          "calendarYearDay"
+        ],
+        "sourceSha256": "b2480577a3acc755864013e4e4d2b718df84b8d5fb53cebf5d3b7f4ed3a34785",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.clock",
+          "ZKABI2.KABIOperation.sleep",
+          "ZKABI2.KABIOperation.budget"
+        ]
+      },
+      {
         "id": "library.Compiler/ObrCompiler/lib/obr/time/clock.mr",
         "kind": "library-module",
         "source": "Compiler/ObrCompiler/lib/obr/time/clock.mr",
@@ -13016,6 +13193,61 @@
         "source": "Compiler/ObrCompiler/lib/obr/time/when.obr",
         "symbols": [],
         "sourceSha256": "e3ba83f6cbb924d7cd9c3c949ca15861932a5f5b5df1d116914d20cef2dc3f0c",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.clock",
+          "ZKABI2.KABIOperation.sleep",
+          "ZKABI2.KABIOperation.budget"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/time/zone.mr",
+        "kind": "library-module",
+        "source": "Compiler/ObrCompiler/lib/obr/time/zone.mr",
+        "symbols": [
+          "abbreviationAt",
+          "isDstAt",
+          "load",
+          "loadPath",
+          "lookup",
+          "offsetAt",
+          "query",
+          "version"
+        ],
+        "sourceSha256": "e7a49ea36e508b28b5838a3c7c10f2006292b72c9e19e029516ef295732934ba",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.clock",
+          "ZKABI2.KABIOperation.sleep",
+          "ZKABI2.KABIOperation.budget"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/time/zone.obr",
+        "kind": "library-object",
+        "source": "Compiler/ObrCompiler/lib/obr/time/zone.obr",
+        "symbols": [
+          "zoneAbbreviation",
+          "zoneCheckBytes",
+          "zoneCountsRange",
+          "zoneFooterString",
+          "zoneHeader",
+          "zoneMod7",
+          "zoneNameValid",
+          "zonePosixName",
+          "zonePosixNumber",
+          "zonePosixOffset",
+          "zonePosixResolve",
+          "zonePosixRule",
+          "zoneRawS32",
+          "zoneRawTime64",
+          "zoneRawU32",
+          "zoneRawU8",
+          "zoneReadFile",
+          "zoneReadVersion",
+          "zoneRuleLocalSeconds"
+        ],
+        "sourceSha256": "8f6ae3858977c1f07b5eb0f212b80fe5983df0e59fa6c93f940d3c5e14ac00ad",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.clock",

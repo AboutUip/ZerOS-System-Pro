@@ -658,6 +658,10 @@ deRfun fdNasPathText(long ofd): string {
   return table[ofd].nasPath;
 }
 
+deRfun fdNasPathOf(long table, long fd): string {
+  return fdNasPathText(fdOfd(table, fd));
+}
+
 deRfun fdOfd(long table, long fd): long {
   if (table < 0L || table >= fdTableCapacity() || fd < 0L) {
     return -1L;
@@ -1282,6 +1286,18 @@ deRfun fdIsPipe(long table, long fd): long {
   }
   array[OfdSlot] tableOfd = ofdSlots();
   return tableOfd[ofd].pipeId != 0L ? 1L : 0L;
+}
+
+deRfun fdPipeOf(long table, long fd): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L) {
+    return 0L;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  if (ofd >= (long)length(tableOfd) || tableOfd[ofd] == null) {
+    return 0L;
+  }
+  return tableOfd[ofd].pipeId;
 }
 
 /* poll 只查询管道读端状态；写端、非管道和无效 fd 都按 -22 拒绝。 */

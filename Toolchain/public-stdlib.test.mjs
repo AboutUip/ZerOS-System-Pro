@@ -37,6 +37,10 @@ const publicModules = [
   `${lib}/time/stamp`,
   `${lib}/env/cli`,
   `${lib}/term/termio`,
+  `${lib}/text/escape`,
+  `${lib}/text/width`,
+  `${lib}/text/number`,
+  `${lib}/text/bytes`,
 ];
 
 for (const base of publicModules) {
@@ -124,6 +128,54 @@ const stderr = read(`${lib}/sys/stderr.obr`);
 assert.ok(stdin.includes("obr::stream::readInto(obr::stream::StandardIn"));
 assert.ok(stderr.includes("obr::stream::StandardErr") && stderr.includes("obr::abi::writeText"));
 assert.equal(/\bwriteFrom\(2L|\bwriteText\(2L|open\([^,]+, 1L\)/.test(stderr), false, "stderr does not use bare descriptors");
+
+/* Public text layer: escape/width plus unified numeric and byte helpers stay
+   home-free, use canonical statuses and keep legacy text modules compatible. */
+const escapeMr = read(`${lib}/text/escape.mr`);
+const escapeObr = read(`${lib}/text/escape.obr`);
+assert.ok(escapeMr.includes("deRfun parse(long addr, long count, long index, long* kind, long* value, long* next): void;"), "escape owns the shared parser");
+assert.ok(escapeMr.includes("deRfun encode(long dest, long scalar): long;"), "escape owns UTF-8 scalar encoding");
+assert.ok(escapeObr.includes("deRfun obr::escape::parse(") && escapeObr.includes("deRfun obr::escape::encode("), "escape implements parser and encoder");
+const widthMr = read(`${lib}/text/width.mr`);
+const widthObr = read(`${lib}/text/width.obr`);
+assert.ok(widthMr.includes("deRfun scalar(long cp): long;") && widthMr.includes("deRfun text(string text): long;"), "width declares scalar/tab/text width helpers");
+assert.ok(widthObr.includes("deRfun obr::width::scalar(") && widthObr.includes("deRfun obr::width::text("), "width implements scalar/tab/text width helpers");
+const numberMr = read(`${lib}/text/number.mr`);
+const numberObr = read(`${lib}/text/number.obr`);
+for (const declaration of [
+  "const long AutoBase = 0L;",
+  "const long MaxWidth = 4096L;",
+  "struct IntegerStyle {",
+  "@Fails deRfun parseInteger(string text, long base): long;",
+  "@Fails deRfun parseDecimal(string text): long;",
+  "@Fails deRfun parseFloat(string text): double;",
+  "@Fails deRfun integer(long value, long base, long width, long fill, long align): string;",
+  "@Fails deRfun format(long value, obr::number::IntegerStyle style): string;",
+  "@Fails deRfun pad(string text, long width, long fill, long align): string;",
+  "@Fails deRfun formatFloat(double value, long precision): string;",
+]) {
+  assert.ok(numberMr.includes(declaration), `number declares ${declaration}`);
+}
+assert.ok(numberObr.includes("obr::status::Status::Invalid") && numberObr.includes("obr::status::Status::TooBig"),
+  "number uses canonical status values");
+assert.ok(numberObr.includes("obr::text::from(out, total)"), "number builds results through the shared text layer");
+assert.ok(read(`${lib}/text/number.manifest`).includes("impl ../text/text.obr"), "number manifest links the shared text implementation");
+const bytesMr = read(`${lib}/text/bytes.mr`);
+const bytesObr = read(`${lib}/text/bytes.obr`);
+for (const declaration of [
+  "const long MaxBytes = 262144L;",
+  "@Fails deRfun size(string text): long;",
+  "@Fails deRfun encode(string text): array[long];",
+  "@Fails deRfun decode(array[long] value): string;",
+  "@Fails deRfun toOctets(string text): array[long];",
+  "@Fails deRfun fromOctets(array[long] value): string;",
+]) {
+  assert.ok(bytesMr.includes(declaration), `bytes declares ${declaration}`);
+}
+assert.ok(bytesObr.includes("obr::status::Status::Invalid") && bytesObr.includes("obr::status::Status::TooBig"),
+  "bytes uses canonical status values");
+assert.ok(bytesObr.includes("unit < 0L || unit > 255L"), "bytes validates byte array elements");
+assert.ok(read(`${lib}/text/bytes.manifest`).includes("impl ../text/text.obr"), "bytes manifest links the shared text implementation");
 
 /* Private ABI owns all new window/service adapters. */
 const abiMr = read(`${lib}/abi/core.mr`);

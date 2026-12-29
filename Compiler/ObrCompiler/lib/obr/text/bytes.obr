@@ -1,0 +1,177 @@
+/* 公共文本字节层。字符串/数组纯运算；不访问窗口、文件或进程状态。
+   失败统一使用 obr.sys.status::Status 的规范负值。 */
+#VERSION 2
+import obr.text.bytes;
+import obr.text.text;
+import obr.sys.status;
+
+private deRfun bytesUtf8Width(long scalar): long {
+  if (scalar < 0L || scalar > 1114111L) {
+    return 0L;
+  }
+  if (scalar >= 55296L && scalar <= 57343L) {
+    return 0L;
+  }
+  if (scalar < 128L) { return 1L; }
+  if (scalar < 2048L) { return 2L; }
+  if (scalar < 65536L) { return 3L; }
+  return 4L;
+}
+
+@Fails deRfun obr::bytes::size(string text): long {
+  long count = (long)length(text);
+  long total = 0L;
+  long index = 0L;
+  while (index < count) {
+    long scalar = (long)text[index];
+    long need = bytesUtf8Width(scalar);
+    if (need == 0L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    total = total + need;
+    index = index + 1L;
+  }
+  return total;
+}
+
+@Fails deRfun obr::bytes::encode(string text): array[long] {
+  long total = obr::bytes::size(text)?;
+  if (total > obr::bytes::MaxBytes) {
+    throw fail.of(obr::status::Status::TooBig);
+  }
+  array[long] out = new array[long]((int)total);
+  long count = (long)length(text);
+  long index = 0L;
+  long at = 0L;
+  while (index < count) {
+    long scalar = (long)text[index];
+    if (scalar < 128L) {
+      out[(int)at] = scalar;
+      at = at + 1L;
+    } else if (scalar < 2048L) {
+      out[(int)at] = 192L + scalar / 64L;
+      out[(int)(at + 1L)] = 128L + scalar % 64L;
+      at = at + 2L;
+    } else if (scalar < 65536L) {
+      out[(int)at] = 224L + scalar / 4096L;
+      out[(int)(at + 1L)] = 128L + (scalar / 64L) % 64L;
+      out[(int)(at + 2L)] = 128L + scalar % 64L;
+      at = at + 3L;
+    } else {
+      out[(int)at] = 240L + scalar / 262144L;
+      out[(int)(at + 1L)] = 128L + (scalar / 4096L) % 64L;
+      out[(int)(at + 2L)] = 128L + (scalar / 64L) % 64L;
+      out[(int)(at + 3L)] = 128L + scalar % 64L;
+      at = at + 4L;
+    }
+    index = index + 1L;
+  }
+  return out;
+}
+
+@Fails deRfun obr::bytes::decode(array[long] value): string {
+  if (value == null) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long count = (long)length(value);
+  if (count > obr::bytes::MaxBytes) {
+    throw fail.of(obr::status::Status::TooBig);
+  }
+  if (count == 0L) {
+    return "";
+  }
+  array[long] scalars = new array[long]((int)count);
+  long filled = 0L;
+  long at = 0L;
+  while (at < count) {
+    long lead = value[(int)at];
+    if (lead < 0L || lead > 255L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    if (lead < 128L) {
+      scalars[(int)filled] = lead;
+      filled = filled + 1L;
+      at = at + 1L;
+    } else {
+      long need = 0L;
+      long scalar = 0L;
+      long minimum = 0L;
+      if (lead >= 194L && lead <= 223L) {
+        need = 2L;
+        scalar = lead - 192L;
+        minimum = 128L;
+      } else if (lead >= 224L && lead <= 239L) {
+        need = 3L;
+        scalar = lead - 224L;
+        minimum = 2048L;
+      } else if (lead >= 240L && lead <= 244L) {
+        need = 4L;
+        scalar = lead - 240L;
+        minimum = 65536L;
+      } else {
+        throw fail.of(obr::status::Status::Invalid);
+      }
+      if (at + need > count) {
+        throw fail.of(obr::status::Status::Invalid);
+      }
+      long extra = 1L;
+      while (extra < need) {
+        long unit = value[(int)(at + extra)];
+        if (unit < 128L || unit > 191L) {
+          throw fail.of(obr::status::Status::Invalid);
+        }
+        scalar = scalar * 64L + (unit - 128L);
+        extra = extra + 1L;
+      }
+      if (scalar < minimum || scalar > 1114111L) {
+        throw fail.of(obr::status::Status::Invalid);
+      }
+      if (scalar >= 55296L && scalar <= 57343L) {
+        throw fail.of(obr::status::Status::Invalid);
+      }
+      scalars[(int)filled] = scalar;
+      filled = filled + 1L;
+      at = at + need;
+    }
+  }
+  return obr::text::from(scalars, filled);
+}
+
+@Fails deRfun obr::bytes::toOctets(string text): array[long] {
+  long count = (long)length(text);
+  if (count > obr::bytes::MaxBytes) {
+    throw fail.of(obr::status::Status::TooBig);
+  }
+  array[long] out = new array[long]((int)count);
+  long index = 0L;
+  while (index < count) {
+    long unit = (long)text[index];
+    if (unit < 0L || unit > 255L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    out[(int)index] = unit;
+    index = index + 1L;
+  }
+  return out;
+}
+
+@Fails deRfun obr::bytes::fromOctets(array[long] value): string {
+  if (value == null) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long count = (long)length(value);
+  if (count > obr::bytes::MaxBytes) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  array[long] scalars = new array[long]((int)count);
+  long index = 0L;
+  while (index < count) {
+    long unit = value[(int)index];
+    if (unit < 0L || unit > 255L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    scalars[(int)index] = unit;
+    index = index + 1L;
+  }
+  return obr::text::from(scalars, count);
+}

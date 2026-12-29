@@ -1,0 +1,191 @@
+#VERSION 2
+import obr.fs.binary;
+import obr.fs.stream;
+import obr.sys.status;
+import obr.sys.stdout;
+import obr.proc.exit;
+import obr.text.num;
+
+const long DeniedStatus = -1L;
+const long MissingStatus = -2L;
+const long InvalidStatus = -22L;
+
+deRfun finish(long code): int {
+  obr::stdout::text("PUBLIC_STDLIB_BINARY_RESULT=" + obr::num::text(code) + "\n");
+  if (code == 0L) { obr::stdout::text("PUBLIC_STDLIB_BINARY_OK\n"); }
+  obr::stdout::flush();
+  obr::exit::once(code);
+  return (int)code;
+}
+
+@Fails deRfun expectReadStatus(string path, long wanted, long failCode): long {
+  try {
+    array[long] unused = obr::binary::read(path)?;
+    return failCode;
+  } catch (fail bad) {
+    if (bad.code != wanted) { return failCode + 1L; }
+  }
+  return 0L;
+}
+
+@Fails deRfun expectCopyWithStatus(string from, string to, long wanted, long failCode): long {
+  try {
+    obr::binary::copy(from, to)?;
+    return failCode;
+  } catch (fail bad) {
+    if (bad.code != wanted) { return failCode + 1L; }
+  }
+  return 0L;
+}
+
+@Fails deRfun expectWriteStatus(string path, array[long] value, long wanted, long failCode): long {
+  try {
+    obr::binary::write(path, value)?;
+    return failCode;
+  } catch (fail bad) {
+    if (bad.code != wanted) { return failCode + 1L; }
+  }
+  return 0L;
+}
+
+@Fails deRfun expectAppendStatus(string path, array[long] value, long wanted, long failCode): long {
+  try {
+    obr::binary::append(path, value)?;
+    return failCode;
+  } catch (fail bad) {
+    if (bad.code != wanted) { return failCode + 1L; }
+  }
+  return 0L;
+}
+
+@Fails deRfun checks(): long {
+  if (obr::binary::MaxBytes != obr::stream::MaxBytes) { return 1L; }
+  if (obr::binary::MaxBytes != 262144L) { return 2L; }
+
+  string data = "@DATA@";
+  string copy = "@COPY@";
+  string appendPath = "@APPEND@";
+  string emptyPath = "@EMPTY@";
+  string sub = "@SUBDIR@";
+
+  array[long] binary = new array[long](5);
+  binary[0] = 0L;
+  binary[1] = 1L;
+  binary[2] = 127L;
+  binary[3] = 128L;
+  binary[4] = 255L;
+  obr::binary::write(data, binary)?;
+  array[long] got = obr::binary::read(data)?;
+  if (length(got) != 5) { return 10L; }
+  if (got[0] != 0L || got[1] != 1L || got[2] != 127L || got[3] != 128L || got[4] != 255L) {
+    return 11L;
+  }
+
+  /* write truncates an existing file, including its trailing bytes. */
+  array[long] shortValue = new array[long](2);
+  shortValue[0] = 65L;
+  shortValue[1] = 66L;
+  obr::binary::write(data, shortValue)?;
+  got = obr::binary::read(data)?;
+  if (length(got) != 2 || got[0] != 65L || got[1] != 66L) { return 12L; }
+
+  /* append extends the existing file without truncation. */
+  array[long] tail = new array[long](3);
+  tail[0] = 0L;
+  tail[1] = 255L;
+  tail[2] = 67L;
+  obr::binary::append(data, tail)?;
+  got = obr::binary::read(data)?;
+  if (length(got) != 5) { return 13L; }
+  if (got[0] != 65L || got[1] != 66L || got[2] != 0L || got[3] != 255L || got[4] != 67L) {
+    return 14L;
+  }
+
+  /* append creates a missing file; a subsequent append extends it. */
+  array[long] first = new array[long](3);
+  first[0] = 1L;
+  first[1] = 2L;
+  first[2] = 3L;
+  array[long] second = new array[long](2);
+  second[0] = 4L;
+  second[1] = 5L;
+  obr::binary::append(appendPath, first)?;
+  obr::binary::append(appendPath, second)?;
+  got = obr::binary::read(appendPath)?;
+  if (length(got) != 5) { return 15L; }
+  if (got[0] != 1L || got[1] != 2L || got[2] != 3L || got[3] != 4L || got[4] != 5L) {
+    return 16L;
+  }
+
+  /* Empty write creates/truncates and empty read returns an empty array. */
+  array[long] none = new array[long](0);
+  obr::binary::write(emptyPath, none)?;
+  got = obr::binary::read(emptyPath)?;
+  if (length(got) != 0) { return 17L; }
+
+  /* copy creates a missing target and preserves arbitrary octets. */
+  obr::binary::copy(data, copy)?;
+  got = obr::binary::read(copy)?;
+  if (length(got) != 5) { return 18L; }
+  if (got[0] != 65L || got[1] != 66L || got[2] != 0L || got[3] != 255L || got[4] != 67L) {
+    return 19L;
+  }
+
+  /* copy truncates an existing target file. */
+  array[long] longer = new array[long](9);
+  int at = 0;
+  while (at < 9) {
+    longer[at] = 90L;
+    at = at + 1;
+  }
+  obr::binary::write(copy, longer)?;
+  obr::binary::copy(data, copy)?;
+  got = obr::binary::read(copy)?;
+  if (length(got) != 5 || got[4] != 67L) { return 20L; }
+
+  /* Error paths keep canonical negative statuses and leave no bad state. */
+  long code = expectReadStatus("@MISSING@", MissingStatus, 21L)?;
+  if (code != 0L) { return code; }
+  code = expectCopyWithStatus(data, data, InvalidStatus, 23L)?;
+  if (code != 0L) { return code; }
+  code = expectCopyWithStatus(sub, copy, InvalidStatus, 25L)?;
+  if (code != 0L) { return code; }
+  code = expectCopyWithStatus(data, sub, InvalidStatus, 27L)?;
+  if (code != 0L) { return code; }
+  code = expectCopyWithStatus("@MISSING@", copy, MissingStatus, 29L)?;
+  if (code != 0L) { return code; }
+
+  /* Invalid elements are rejected before any bytes reach the file. */
+  array[long] bad = new array[long](2);
+  bad[0] = 1L;
+  bad[1] = 256L;
+  code = expectWriteStatus("@BAD@", bad, InvalidStatus, 31L)?;
+  if (code != 0L) { return code; }
+  code = expectAppendStatus(appendPath, bad, InvalidStatus, 33L)?;
+  if (code != 0L) { return code; }
+
+  /* Writing under a missing parent is rejected with a canonical error. */
+  array[long] tiny = new array[long](1);
+  tiny[0] = 1L;
+  long caught = 0L;
+  try {
+    obr::binary::write("@MISSING@/child", tiny)?;
+    return 35L;
+  } catch (fail bad) {
+    if (bad.code == DeniedStatus || bad.code == MissingStatus) { caught = 1L; }
+  }
+  if (caught != 1L) { return 36L; }
+
+  return 0L;
+}
+
+deRfun main(): int {
+  long code = 0L;
+  try {
+    code = checks()?;
+  } catch (fail bad) {
+    obr::stdout::text("PUBLIC_STDLIB_BINARY_ERROR=" + obr::num::text(bad.code) + "\n");
+    code = 200L;
+  }
+  return finish(code);
+}

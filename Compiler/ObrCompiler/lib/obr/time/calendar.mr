@@ -1,0 +1,65 @@
+/* 公历日历与基本 ISO 日期时间换算。纯换算，不读取时区、TZ 环境或时钟：
+   fromEpochSeconds/fromEpochMilliseconds 把 Unix 纪元值当作 UTC 拆成 civil 字段，
+   toEpochSeconds/toEpochMilliseconds 把 civil 字段当作 UTC 合成纪元值。
+   字段范围：month 1..12，day 按当月天数，hour 0..23，minute/second 0..59，
+   millisecond 0..999；weekday 0=Sunday..6=Saturday；yearday 从 0 起（1 月 1 日为 0）。
+   失败统一使用 obr.sys.status::Status 负 errno 值；不处理闰秒。 */
+namespace obr {
+namespace calendar {
+const long SecondsPerMinute = 60L;
+const long SecondsPerHour = 3600L;
+const long SecondsPerDay = 86400L;
+const long MillisecondsPerSecond = 1000L;
+const long MillisecondsPerMinute = 60000L;
+const long MillisecondsPerHour = 3600000L;
+const long MillisecondsPerDay = 86400000L;
+/* 秒换算支持的公历年份范围（含两端）；超出范围抛 Invalid。 */
+const long MinYear = -292000000000L;
+const long MaxYear = 292000000000L;
+/* 毫秒换算支持的公历年份范围；毫秒乘 1000 后余量更小。 */
+const long MinMillisecondYear = -292000000L;
+const long MaxMillisecondYear = 292000000L;
+/* 公历日期时间。前七个字段是输入；weekday/yearday 是派生的只读语义字段。 */
+struct DateTime {
+  long year;
+  long month;
+  long day;
+  long hour;
+  long minute;
+  long second;
+  long millisecond;
+  long weekday;
+  long yearday;
+}
+/* 公历闰年规则。 */
+deRfun isLeapYear(long year): boolean;
+/* 某年某月的天数；month 不在 1..12 时返回 0。 */
+deRfun daysInMonth(long year, long month): long;
+/* 某年的天数：366 或 365。 */
+deRfun daysInYear(long year): long;
+/* 把 Unix 纪元秒当作 UTC 拆成 civil 字段；任意 long 都能拆分。 */
+deRfun fromEpochSeconds(long seconds): obr::calendar::DateTime;
+/* 把 Unix 纪元毫秒当作 UTC 拆成 civil 字段；任意 long 都能拆分。 */
+deRfun fromEpochMilliseconds(long milliseconds): obr::calendar::DateTime;
+/* 把 civil 字段当作 UTC 合成 Unix 纪元秒；校验日期时间与年份范围。 */
+@Fails deRfun toEpochSeconds(obr::calendar::DateTime value): long;
+/* 把 civil 字段当作 UTC 合成 Unix 纪元毫秒；校验日期时间与年份范围。 */
+@Fails deRfun toEpochMilliseconds(obr::calendar::DateTime value): long;
+/* 自 1970-01-01 起的天数（可为负）；校验日期与年份范围。 */
+@Fails deRfun daysFromCivil(long year, long month, long day): long;
+/* 公历星期：0=Sunday..6=Saturday；校验日期。 */
+@Fails deRfun weekday(long year, long month, long day): long;
+/* 年内序号，1 月 1 日为 0；校验日期。 */
+@Fails deRfun dayOfYear(long year, long month, long day): long;
+/* 格式化为 YYYY-MM-DDTHH:MM:SS。不附带时区后缀，不读取时区。 */
+@Fails deRfun formatIso(obr::calendar::DateTime value): string;
+/* 格式化为 YYYY-MM-DDTHH:MM:SS.mmm。毫秒固定三位，不读取时区。 */
+@Fails deRfun formatIsoMillis(obr::calendar::DateTime value): string;
+/* 解析基本 ISO civil 日期时间：
+   YYYY-MM-DD[(T|t| )HH:MM[:SS[.f{1,3}]]]；
+   无时区后缀时返回原样 civil 字段（不读取本地时区）；
+   带 Z/z 或 ±HH:MM 后缀时按该显式偏移换算为 UTC civil 字段。
+   年份只接受四位 0000..9999；畸形或越界抛 Invalid。 */
+@Fails deRfun parseIso(string text): obr::calendar::DateTime;
+}
+}

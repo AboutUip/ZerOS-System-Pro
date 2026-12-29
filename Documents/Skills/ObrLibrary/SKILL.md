@@ -83,6 +83,7 @@ description: >-
 - `obr.fs.at`：`open` 按目录描述符和路径打开一条已经存在的路径，交回描述符。它只打开。
 - `obr.fs.dir`：`names` 列出这一层的名字，`current`、`change` 读写当前目录。`make`、`remove` 建立或删掉一层目录。
 - `obr.fs.fd`：围绕文件描述符做复制、关闭、改权限和属主、打开或建立、追加写、读写字符串、读下一条目录名，并读出已打开文件的长度、方式、节点和块数等字。
+- `obr.fs.handle`：无 home 的公共描述符/句柄层，`pipe`、`dup`、`dup2`、`dup3`、`setCloexec`、`fstat`、`fchmod`、`fchown` 使用规范负 `obr.sys.status` 状态与 `@Fails`。`dup3` 保留 CLOEXEC；`setCloexec` 通过 `dup+dup3+close` 在原 OFD 上设置/清除，不新增 `fcntl` 系统调用。`fstat` 返回 `Stat` 元数据，管道报告 `TypeFifo`，NAS-backed fd 走真实 NAS 元数据，VFS 没有时间 backing 的字段保持 0。
 - `obr.fs.file`：`read`、`write` 按路径读写整段文本。`append` 接到末尾，`copy` 复制到另一个路径，`line` 从路径读出下一行。
 - `obr.fs.item`：`look`、`make`、`remove`、`rename` 按路径查看、建目录、删除或改名。`permit`、`owner`、`reach`、`mode` 改权限、改属主、询问能不能用，或读出已有权限位。
 - `obr.fs.keep`：`open` 打开路径并保留已有内容。它保持原有正文，走打开而不是创建那条系统调用 6。
@@ -216,22 +217,28 @@ description: >-
 ## text
 
 - `obr.text.base`：`text`、`read` 做 2 到 16 进制。`hex` 写两位十六进制。`b64`、`unb64` 做 Base64，解开时把八位组推进调用方的列表。
+- `obr.text.bytes`：无 home 的安全字节层，`MaxBytes = 262144`；`size`/`encode`/`decode` 做严格 UTF-8 与 `array[long]` 互转，`toOctets`/`fromOctets` 做 0..255 标量一对一转换，错误统一为规范 `Invalid`/`TooBig`。
 - `obr.text.cut`：`parts` 按调用方给出的分隔把一段正文切成 `array[string]`。分隔是空串时失败。
-- `obr.text.find`：`at` 在一段正文里找另一段从哪一个标量开始。找到则返回从 0 起的下标。
+- `obr.text.escape`：无 home 的共享反斜杠转义解析与 UTF-8 标量编码/校验入口，供 echo/printf 等命令复用。
 - `obr.text.fmt`：无状态的整数和字符串格式化。`dec`、`hex`、`bin`、`pad`、`text`、`format` 和程序一起编译，不编 `.zdll`。
+- `obr.text.find`：`at` 在一段正文里找另一段从哪一个标量开始。找到则返回从 0 起的下标。
 - `obr.text.hash`：`mix` 是 djb2。从 5381 起按 `hash * 33 + 码点` 对 4294967296 取余。
 - `obr.text.hex`：`parse` 把十六进制字符串收成非负 `long`。`text` 把非负 `long` 写成十六进制。十进制在 `obr.text.num`。
 - `obr.text.json`：`parse` 解析一份 JSON 文本，成功返回 1，树留到下一次 `parse`。语言没有 JSON 类型。接受对象、数组、字符串、整数、`true`、`false`、`null`。
 - `obr.text.lead`：`rest` 在正文以前缀开头时，交回前缀后面的标量。
 - `obr.text.line`：一行编辑。状态由调用方提供。`editFeed` 送入一个八位组并返回继续、提交、Ctrl-D、Ctrl-C、Ctrl-L 或制表符。运行时路径是 `/lib/obr.text.line.zdll`。调用方写 `#DYN`，函数体不链进程序。
 - `obr.text.num`：`parse` 把十进制字符串收成有符号 `long`。`text` 把 `long` 写成十进制字符串。
+- `obr.text.number`：无 home 的公共数值解析/格式化层，统一使用规范负状态：`parseInteger`/`parseDecimal`/`parseFloat` 解析整数与基础十进制浮点，`integer`/`format`/`pad`/`formatFloat` 做进制、宽度、填充、对齐、符号、前缀、精度和定点浮点格式化，支持最小 `long` 与 `printf` 所需整数样式。
 - `obr.text.swap`：`once` 把正文里第一处要换的标量换成另一段。`all` 换每一处不重叠的匹配。
 - `obr.text.tail`：`rest` 在正文以后缀结尾时，交回后缀前面的标量。
 - `obr.text.text`：计数字符串与 `string` 的 UTF-8 互转。`same` 按码点比较，`span` 是 UTF-8 八位组数，`encode`、`decode`、`from`、`put` 在标量和八位组之间搬。整段计数字符串最长 8192。
 - `obr.text.words`：`split` 按空白把一行拆成 `array[string]`。`quote`、`squote`、`quotes` 认成对的引号。`join` 把若干段接成一个字符串。
+- `obr.text.width`：Unicode 14 终端显示宽度数据与辅助入口，`scalar` 返回 0/1/2 列宽，`tab` 推进到下一个八列制表位，`text` 返回整段显示宽度；纯函数、无 home。
 
 ## time
 
+- `obr.time.calendar`：无 home 的纯公历/ISO 日期时间换算层，提供 `DateTime`、闰年/月天数、秒/毫秒与 civil 字段互换、星期/年内序号、`formatIso`/`formatIsoMillis`/`parseIso`（支持显式 `Z`/`±HH:MM` 偏移）；不读取本地时区。
+- `obr.time.zone`：无 home 的 IANA TZif 时区库，`load`/`loadPath` 读取 TZif v1/v2/v3 数据，`query`/`offsetAt`/`isDstAt`/`abbreviationAt`/`lookup`/`version` 按 epoch 秒查询偏移、DST 与缩写，支持 POSIX TZ footer；不处理闰秒与 TZif v4。
 - `obr.time.stamp`：无 home 的统一时间接口，`realtime` 返回秒+纳秒 `Instant`，`monotonic` 返回毫秒，`sleep`/`sleepMilliseconds` 睡眠并使用规范负 errno 状态。
 - `obr.time.beat`：`ticks`、`system`、`children`、`childsystem` 各读 times 缓冲里的一个 64 位字。它只读这一次的计数。
 - `obr.time.clock`：`now` 读调度时钟的毫秒。`scale` 读多少个 `now` 单位合成一秒。
@@ -253,6 +260,10 @@ node Toolchain/stream-bytes-stdlib.test.mjs
 node Toolchain/termio-native.test.mjs
 node Toolchain/blocking-io-contract.test.mjs
 node Toolchain/process-enumeration-native.test.mjs
+node Toolchain/text-public-stdlib.test.mjs
+node Toolchain/fs-handle-stdlib.test.mjs
+node Toolchain/time-calendar-zone.test.mjs
+node Toolchain/public-stdlib-guest.test.mjs
 ```
 
-`obr.fs.binary` 的独立真实客程序探针尚未完成，不得把上述 `binary-file-native` 通过写成真实客机覆盖。尝试扩展该探针时遇到 `obr::stream::MaxBytes` 跨模块常量求值错误；直接给 `binary.mr` 加 `import obr.fs.stream;` 后仍复现，根因尚未定位，临时的二进制客程序探针已撤回。
+`obr.fs.binary`、`obr.fs.attr`、`obr.fs.directory`、`obr.fs.watch`、`obr.term.termio` 的真实客机探针已由 `Toolchain/public-stdlib-guest.test.mjs` 覆盖；跨模块头文件常量求值问题已由编译器两阶段登记/按需求值修复，并由 `Toolchain/library-const-eval.test.mjs` 回归。`binary.mr` 已显式 `import obr.fs.stream;`，独立导入 `obr.fs.binary` 可编译。保留的旧 headless 主机包若早于 ZNP2 statx/xattr，探针只在临时副本补透传，不修改 `dev/` 既有交付物。

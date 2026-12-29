@@ -1,0 +1,704 @@
+/* 公共文本数值层。无状态纯字符串运算；不访问窗口、文件或进程状态。
+   失败统一使用 obr.sys.status::Status 的规范负值。 */
+#VERSION 2
+import obr.text.number;
+import obr.text.text;
+import obr.sys.status;
+
+/* 浮点比较在旧后端不可用，这里用 union 重解释 IEEE 754 binary64 位模式，
+   判断符号、NaN、无穷和十进制规格化边界，不访问裸内存或窗口。 */
+union ObrNumberFloatBits {
+  double value;
+  long bits;
+}
+
+private const long NumberExpUnit = 4503599627370496L;
+
+private deRfun numberMinLong(): long {
+  return 0L - 9223372036854775807L - 1L;
+}
+
+private deRfun numberFloatRaw(double value): long {
+  ObrNumberFloatBits box;
+  box.value = value;
+  return box.bits;
+}
+
+private deRfun numberBitsAbs(long raw): long {
+  if (raw < 0L) {
+    return raw - numberMinLong();
+  }
+  return raw;
+}
+
+private deRfun numberFloatFromBits(long raw): double {
+  ObrNumberFloatBits box;
+  box.bits = raw;
+  return box.value;
+}
+
+private deRfun numberDigit(long ch): long {
+  if (ch >= 48L && ch <= 57L) { return ch - 48L; }
+  if (ch >= 97L && ch <= 122L) { return ch - 87L; }
+  if (ch >= 65L && ch <= 90L) { return ch - 55L; }
+  return -1L;
+}
+
+private deRfun numberDigitChar(long digit, long upper): long {
+  if (digit < 10L) { return 48L + digit; }
+  if (upper == 1L) { return 65L + digit - 10L; }
+  return 97L + digit - 10L;
+}
+
+private deRfun numberFloatZero(long neg, long precision): string {
+  long total = 1L;
+  if (neg != 0L) { total = total + 1L; }
+  if (precision > 0L) { total = total + 1L + precision; }
+  array[long] out = new array[long]((int)total);
+  long at = 0L;
+  if (neg != 0L) {
+    out[(int)at] = 45L;
+    at = at + 1L;
+  }
+  out[(int)at] = 48L;
+  at = at + 1L;
+  if (precision > 0L) {
+    out[(int)at] = 46L;
+    at = at + 1L;
+    long index = 0L;
+    while (index < precision) {
+      out[(int)at] = 48L;
+      at = at + 1L;
+      index = index + 1L;
+    }
+  }
+  return obr::text::from(out, total);
+}
+
+deRfun obr::number::style(long base): obr::number::IntegerStyle {
+  obr::number::IntegerStyle out;
+  out.base = base;
+  out.width = 0L;
+  out.fill = 32L;
+  out.align = obr::number::AlignRight;
+  out.upper = 0L;
+  out.sign = obr::number::SignNone;
+  out.prefix = 0L;
+  out.precision = -1L;
+  out.magnitude = 0L;
+  return out;
+}
+
+@Fails deRfun obr::number::parseInteger(string text, long base): long {
+  if (base != 0L && (base < 2L || base > 36L)) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long count = (long)length(text);
+  if (count < 1L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long index = 0L;
+  long neg = 0L;
+  if (text[0] == '+') {
+    index = 1L;
+  } else if (text[0] == '-') {
+    neg = 1L;
+    index = 1L;
+  }
+  if (index >= count) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long radix = base;
+  if (base == 0L) {
+    if (index + 1L < count && text[index] == '0'
+        && (text[index + 1L] == 'x' || text[index + 1L] == 'X')) {
+      radix = 16L;
+      index = index + 2L;
+    } else if (text[index] == '0' && index + 1L < count) {
+      radix = 8L;
+    } else {
+      radix = 10L;
+    }
+    if (index >= count) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+  } else if (base == 16L) {
+    if (index + 1L < count && text[index] == '0'
+        && (text[index + 1L] == 'x' || text[index + 1L] == 'X')) {
+      index = index + 2L;
+      if (index >= count) {
+        throw fail.of(obr::status::Status::Invalid);
+      }
+    }
+  }
+  long floor = numberMinLong();
+  long limit = floor / radix;
+  long tail = 0L - (floor % radix);
+  long acc = 0L;
+  long saw = 0L;
+  while (index < count) {
+    long digit = numberDigit((long)text[index]);
+    if (digit < 0L || digit >= radix) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    if (acc < limit) {
+      throw fail.of(obr::status::Status::TooBig);
+    }
+    if (acc == limit && digit > tail) {
+      throw fail.of(obr::status::Status::TooBig);
+    }
+    acc = acc * radix - digit;
+    saw = 1L;
+    index = index + 1L;
+  }
+  if (saw == 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (neg == 0L) {
+    if (acc == floor) {
+      throw fail.of(obr::status::Status::TooBig);
+    }
+    return 0L - acc;
+  }
+  return acc;
+}
+
+@Fails deRfun obr::number::parseDecimal(string text): long {
+  long value = obr::number::parseInteger(text, 10L)?;
+  return value;
+}
+
+@Fails deRfun obr::number::parseFloat(string text): double {
+  long count = (long)length(text);
+  if (count < 1L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long index = 0L;
+  long neg = 0L;
+  if (text[0] == '+') {
+    index = 1L;
+  } else if (text[0] == '-') {
+    neg = 1L;
+    index = 1L;
+  }
+  if (index >= count) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  double mantissa = 0.0D;
+  long sig = 0L;
+  long fracDigits = 0L;
+  long intDropped = 0L;
+  long saw = 0L;
+  while (index < count) {
+    long code = (long)text[index];
+    if (code < 48L || code > 57L) {
+      break;
+    }
+    long digit = code - 48L;
+    saw = 1L;
+    if (sig > 0L || digit != 0L) {
+      if (sig < 18L) {
+        mantissa = mantissa * 10.0D + (double)digit;
+        sig = sig + 1L;
+      } else {
+        intDropped = intDropped + 1L;
+      }
+    }
+    index = index + 1L;
+  }
+  if (index < count && text[index] == '.') {
+    index = index + 1L;
+    while (index < count) {
+      long code = (long)text[index];
+      if (code < 48L || code > 57L) {
+        break;
+      }
+      long digit = code - 48L;
+      saw = 1L;
+      if (sig < 18L) {
+        mantissa = mantissa * 10.0D + (double)digit;
+        if (sig > 0L || digit != 0L) {
+          sig = sig + 1L;
+        }
+        fracDigits = fracDigits + 1L;
+      }
+      index = index + 1L;
+    }
+  }
+  if (saw == 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long exp = 0L;
+  if (index < count && (text[index] == 'e' || text[index] == 'E')) {
+    index = index + 1L;
+    long expNeg = 0L;
+    if (index < count && text[index] == '+') {
+      index = index + 1L;
+    } else if (index < count && text[index] == '-') {
+      expNeg = 1L;
+      index = index + 1L;
+    }
+    if (index >= count) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    long sawExp = 0L;
+    while (index < count) {
+      long code = (long)text[index];
+      if (code < 48L || code > 57L) {
+        break;
+      }
+      long digit = code - 48L;
+      sawExp = 1L;
+      if (exp < 100000L) {
+        exp = exp * 10L + digit;
+      }
+      index = index + 1L;
+    }
+    if (sawExp == 0L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    if (expNeg == 1L) {
+      exp = 0L - exp;
+    }
+  }
+  if (index != count) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  double value = mantissa;
+  if (value != 0.0D) {
+    long net = exp + intDropped - fracDigits;
+    if (net > 308L) {
+      throw fail.of(obr::status::Status::TooBig);
+    }
+    if (net > 0L) {
+      double scale = 1.0D;
+      long step = 0L;
+      while (step < net) {
+        scale = scale * 10.0D;
+        step = step + 1L;
+      }
+      /* 先比较位模式再相乘，避免溢出成无穷大触发后端浮点异常。 */
+      double max = numberFloatFromBits(9218868437227405311L);
+      double limit = max / scale;
+      long limitBits = numberBitsAbs(numberFloatRaw(limit));
+      long mantissaBits = numberBitsAbs(numberFloatRaw(mantissa));
+      if (mantissaBits > limitBits) {
+        throw fail.of(obr::status::Status::TooBig);
+      }
+      value = mantissa * scale;
+    } else if (net < 0L) {
+      long down = 0L - net;
+      if (down > 400L) {
+        value = 0.0D;
+      } else {
+        long chunk = down;
+        if (chunk > 300L) { chunk = 300L; }
+        double scale = 1.0D;
+        long step = 0L;
+        while (step < chunk) {
+          scale = scale * 10.0D;
+          step = step + 1L;
+        }
+        value = mantissa / scale;
+        long left = down - chunk;
+        while (left > 0L) {
+          long piece = left;
+          if (piece > 300L) { piece = 300L; }
+          double next = 1.0D;
+          long at = 0L;
+          while (at < piece) {
+            next = next * 10.0D;
+            at = at + 1L;
+          }
+          value = value / next;
+          left = left - piece;
+        }
+      }
+    }
+    long raw = numberFloatRaw(value);
+    long absBits = numberBitsAbs(raw);
+    long expBits = absBits / NumberExpUnit;
+    if (expBits == 2047L) {
+      throw fail.of(obr::status::Status::TooBig);
+    }
+  }
+  if (neg == 1L) {
+    if (value == 0.0D) {
+      return numberFloatFromBits(numberMinLong());
+    }
+    value = -value;
+  }
+  return value;
+}
+
+@Fails deRfun obr::number::format(long value, obr::number::IntegerStyle style): string {
+  long base = style.base;
+  if (base < 2L || base > 36L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long width = style.width;
+  if (width < 0L || width > obr::number::MaxWidth) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long fill = style.fill;
+  if (fill < 0L || fill > 255L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long align = style.align;
+  if (align != obr::number::AlignRight && align != obr::number::AlignLeft) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long upper = style.upper;
+  if (upper != 0L && upper != 1L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long signMode = style.sign;
+  if (signMode != obr::number::SignNone && signMode != obr::number::SignPlus
+      && signMode != obr::number::SignSpace) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long prefixMode = style.prefix;
+  if (prefixMode != 0L && prefixMode != 1L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long precision = style.precision;
+  if (precision < -1L || precision > obr::number::MaxWidth) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long magnitude = style.magnitude;
+  if (magnitude != 0L && magnitude != 1L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+
+  array[long] buf = new array[long](128);
+  long count = 0L;
+  long rest = value;
+  long neg = 0L;
+  if (magnitude == 0L && value < 0L) {
+    neg = 1L;
+  }
+  while (rest != 0L) {
+    long digit = rest % base;
+    if (digit < 0L) {
+      digit = 0L - digit;
+    }
+    buf[(int)count] = numberDigitChar(digit, upper);
+    count = count + 1L;
+    rest = rest / base;
+  }
+  long digitCount = count;
+  if (count == 0L) {
+    if (precision == 0L) {
+      digitCount = 0L;
+    } else {
+      buf[0] = 48L;
+      count = 1L;
+      digitCount = 1L;
+    }
+  }
+  long leadingZeros = 0L;
+  if (precision > digitCount) {
+    leadingZeros = precision - digitCount;
+  }
+  long octalPrefix = 0L;
+  if (prefixMode == 1L && base == 8L && value != 0L && leadingZeros == 0L) {
+    octalPrefix = 1L;
+  }
+  long hexPrefix = 0L;
+  if (prefixMode == 1L && base == 16L && value != 0L) {
+    hexPrefix = 2L;
+  }
+  long signChar = 0L;
+  long signCount = 0L;
+  if (magnitude == 0L) {
+    if (neg == 1L) {
+      signChar = 45L;
+      signCount = 1L;
+    } else if (signMode == obr::number::SignPlus) {
+      signChar = 43L;
+      signCount = 1L;
+    } else if (signMode == obr::number::SignSpace) {
+      signChar = 32L;
+      signCount = 1L;
+    }
+  }
+  long core = signCount + octalPrefix + hexPrefix + leadingZeros + digitCount;
+  long pad = 0L;
+  if (width > core) {
+    pad = width - core;
+  }
+  long total = core + pad;
+  if (total == 0L) {
+    return "";
+  }
+  array[long] out = new array[long]((int)total);
+  long at = 0L;
+  long zeroPadAfterMark = 0L;
+  if (align == obr::number::AlignRight && fill == 48L && precision < 0L) {
+    zeroPadAfterMark = 1L;
+  }
+  if (align == obr::number::AlignRight && zeroPadAfterMark == 0L) {
+    while (at < pad) {
+      out[(int)at] = fill;
+      at = at + 1L;
+    }
+  }
+  if (signCount != 0L) {
+    out[(int)at] = signChar;
+    at = at + 1L;
+  }
+  if (hexPrefix != 0L) {
+    out[(int)at] = 48L;
+    at = at + 1L;
+    out[(int)at] = upper == 1L ? 88L : 120L;
+    at = at + 1L;
+  }
+  long octalZero = octalPrefix;
+  while (octalZero > 0L) {
+    out[(int)at] = 48L;
+    at = at + 1L;
+    octalZero = octalZero - 1L;
+  }
+  if (zeroPadAfterMark == 1L) {
+    long index = 0L;
+    while (index < pad) {
+      out[(int)at] = fill;
+      at = at + 1L;
+      index = index + 1L;
+    }
+  }
+  long lead = leadingZeros;
+  while (lead > 0L) {
+    out[(int)at] = 48L;
+    at = at + 1L;
+    lead = lead - 1L;
+  }
+  long cursor = count - 1L;
+  while (cursor >= 0L && digitCount > 0L) {
+    out[(int)at] = buf[(int)cursor];
+    at = at + 1L;
+    cursor = cursor - 1L;
+  }
+  while (at < total) {
+    out[(int)at] = fill;
+    at = at + 1L;
+  }
+  return obr::text::from(out, total);
+}
+
+@Fails deRfun obr::number::integer(long value, long base, long width, long fill, long align): string {
+  obr::number::IntegerStyle style = obr::number::style(base);
+  style.width = width;
+  style.fill = fill;
+  style.align = align;
+  string out = obr::number::format(value, style)?;
+  return out;
+}
+
+@Fails deRfun obr::number::pad(string text, long width, long fill, long align): string {
+  if (width < 0L || width > obr::number::MaxWidth) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (fill < 0L || fill > 255L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (align != obr::number::AlignRight && align != obr::number::AlignLeft) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long count = (long)length(text);
+  if (count >= width) {
+    return text;
+  }
+  long padCount = width - count;
+  array[long] out = new array[long]((int)width);
+  long at = 0L;
+  if (align == obr::number::AlignRight) {
+    while (at < padCount) {
+      out[(int)at] = fill;
+      at = at + 1L;
+    }
+  }
+  long index = 0L;
+  while (index < count) {
+    out[(int)at] = (long)text[index];
+    at = at + 1L;
+    index = index + 1L;
+  }
+  while (at < width) {
+    out[(int)at] = fill;
+    at = at + 1L;
+  }
+  return obr::text::from(out, width);
+}
+
+@Fails deRfun obr::number::formatFloat(double value, long precision): string {
+  if (precision < 0L || precision > obr::number::MaxPrecision) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long raw = numberFloatRaw(value);
+  long absBits = numberBitsAbs(raw);
+  long neg = 0L;
+  if (raw < 0L) {
+    neg = 1L;
+  }
+  if (absBits == 0L) {
+    return numberFloatZero(neg, precision);
+  }
+  long expBits = absBits / NumberExpUnit;
+  long frame = absBits % NumberExpUnit;
+  if (expBits == 2047L) {
+    if (frame != 0L) {
+      return "nan";
+    }
+    if (neg != 0L) {
+      return "-inf";
+    }
+    return "inf";
+  }
+  double magnitude = value;
+  if (neg != 0L) {
+    magnitude = 0.0D - value;
+  }
+  double m = magnitude;
+  long exp = 0L;
+  long bitsOne = numberFloatRaw(1.0D);
+  long bitsTen = numberFloatRaw(10.0D);
+  long bitsM = numberFloatRaw(m);
+  while (bitsM >= bitsTen) {
+    m = m / 10.0D;
+    exp = exp + 1L;
+    bitsM = numberFloatRaw(m);
+  }
+  while (bitsM < bitsOne) {
+    m = m * 10.0D;
+    exp = exp - 1L;
+    bitsM = numberFloatRaw(m);
+  }
+  long required = 0L;
+  if (exp >= 0L) {
+    required = exp + 1L + precision;
+  } else {
+    long leading = 0L - exp - 1L;
+    required = precision - leading;
+  }
+  if (required < 0L) {
+    return numberFloatZero(neg, precision);
+  }
+  if (required == 0L) {
+    long first = (long)m;
+    if (first < 5L) {
+      return numberFloatZero(neg, precision);
+    }
+    if (precision == 0L) {
+      if (neg != 0L) { return "-1"; }
+      return "1";
+    }
+    long total = 2L + precision;
+    if (neg != 0L) { total = total + 1L; }
+    array[long] out = new array[long]((int)total);
+    long at = 0L;
+    if (neg != 0L) {
+      out[(int)at] = 45L;
+      at = at + 1L;
+    }
+    out[(int)at] = 48L;
+    at = at + 1L;
+    out[(int)at] = 46L;
+    at = at + 1L;
+    long index = 0L;
+    while (index < precision) {
+      if (index + 1L == precision) {
+        out[(int)at] = 49L;
+      } else {
+        out[(int)at] = 48L;
+      }
+      at = at + 1L;
+      index = index + 1L;
+    }
+    return obr::text::from(out, total);
+  }
+
+  long need = required + 1L;
+  array[long] digits = new array[long]((int)(required + 2L));
+  long index = 0L;
+  while (index < need) {
+    long digit = (long)m;
+    if (digit < 0L) { digit = 0L; }
+    if (digit > 9L) { digit = 9L; }
+    digits[(int)index] = digit;
+    m = (m - (double)digit) * 10.0D;
+    index = index + 1L;
+  }
+  long count = required;
+  if (digits[(int)required] >= 5L) {
+    long cursor = required - 1L;
+    while (cursor >= 0L && digits[(int)cursor] == 9L) {
+      digits[(int)cursor] = 0L;
+      cursor = cursor - 1L;
+    }
+    if (cursor >= 0L) {
+      digits[(int)cursor] = digits[(int)cursor] + 1L;
+    } else {
+      digits[0] = 1L;
+      digits[(int)required] = 0L;
+      count = required + 1L;
+      exp = exp + 1L;
+    }
+  }
+  long total = 0L;
+  if (neg != 0L) { total = total + 1L; }
+  if (exp >= 0L) {
+    total = total + exp + 1L;
+  } else {
+    total = total + 1L;
+  }
+  if (precision > 0L) {
+    total = total + 1L + precision;
+  }
+  array[long] out = new array[long]((int)total);
+  long at = 0L;
+  if (neg != 0L) {
+    out[(int)at] = 45L;
+    at = at + 1L;
+  }
+  if (exp >= 0L) {
+    long intCount = exp + 1L;
+    long i = 0L;
+    while (i < intCount) {
+      out[(int)at] = 48L + digits[(int)i];
+      at = at + 1L;
+      i = i + 1L;
+    }
+    if (precision > 0L) {
+      out[(int)at] = 46L;
+      at = at + 1L;
+      long j = 0L;
+      while (j < precision) {
+        out[(int)at] = 48L + digits[(int)(intCount + j)];
+        at = at + 1L;
+        j = j + 1L;
+      }
+    }
+  } else {
+    out[(int)at] = 48L;
+    at = at + 1L;
+    if (precision > 0L) {
+      out[(int)at] = 46L;
+      at = at + 1L;
+      long leading = 0L - exp - 1L;
+      long z = 0L;
+      while (z < leading) {
+        out[(int)at] = 48L;
+        at = at + 1L;
+        z = z + 1L;
+      }
+      long j = 0L;
+      while (j < count) {
+        out[(int)at] = 48L + digits[(int)j];
+        at = at + 1L;
+        j = j + 1L;
+      }
+    }
+  }
+  return obr::text::from(out, total);
+}

@@ -70,7 +70,8 @@ namespace sema {
     instantiateAll();
     /* M-A 管道调序：布局先于常量折叠。sizeof/offsetof/alignof 与枚举值常量表达式都要
        用布局结果；布局本身只依赖类型名（字段类型解析），不读常量，无循环依赖。
-       常量引用常量仍按 loadConstants 的声明序前后可见（头文件常量先于源文件常量）。 */
+       常量按 loadConstants 的声明序求值（头文件常量先于源文件常量）；头文件常量
+       引用另一头文件尚未轮到的常量时按需先折，同模块与源文件常量仍保持声明序。 */
     layoutStructs(unit.structs);
     layoutUnions(unit.unions);
     layoutInterfaces(unit.interfaces);
@@ -179,25 +180,49 @@ namespace sema {
   }
 
   void Checker::loadConstants(const std::vector<ConstDecl>& decls) {
+    /* 先登记全部声明（名字、模块归属与可见性），再按声明顺序折值。这样跨模块
+       头文件即使因装载顺序靠后、常量尚未求值，也能按限定名找到并按需先折；
+       同一模块内仍按声明序先后可见（后向引用不开放）。 */
+    std::vector<std::string> order;
+    order.reserve(decls.size());
     for (const ConstDecl& original : decls) {
-      ConstDecl decl = original;
-      rejectReservedName(decl.name);
-      currentModule_ = decl.module;
-      resolveType(decl.type, decl.pointee, decl.typeName);
-      repair(decl.type, decl.pointee, decl.alt, decl.typeName, decl.altName);
-      if (!constScalar(decl.type)) fail("const 只支持标量或 string " + decl.name);
-      Expr value = constantValue(decl.expr);
-      if (!fits(value, decl.type, decl.typeName, decl.alt, decl.altName)) {
-        rejectForeignEnum(decl.typeName, decl.type, value.typeName, value.type);
-        fail("常量 " + decl.name + " 的初值类型不匹配");
-      }
-      rejectForeignEnum(decl.typeName, decl.type, value.typeName, value.type);
-      value = adaptConstant(std::move(value), decl.type, decl.typeName);
-      moduleConsts_[decl.name] = std::move(value);
-      constModules_[decl.name] = decl.module;
-      if (decl.isPrivate) privateConsts_.insert(decl.name);
+      moduleConstDecls_[original.name] = original;
+      moduleConstState_[original.name] = 0;
+      constModules_[original.name] = original.module;
+      if (original.isPrivate) privateConsts_.insert(original.name);
+      order.push_back(original.name);
     }
+    for (const std::string& name : order) evaluateModuleConst(name);
     currentModule_.clear();
+  }
+
+  void Checker::evaluateModuleConst(const std::string& name) {
+    const auto pending = moduleConstDecls_.find(name);
+    if (pending == moduleConstDecls_.end()) fail("没有常量 " + name);
+    int& state = moduleConstState_[name];
+    if (state == 2) return;
+    if (state == 1) fail("常量循环引用 " + name);
+    state = 1;
+    const std::string savedModule = currentModule_;
+    const bool savedFromHeader = currentConstFromHeader_;
+    ConstDecl& decl = pending->second;
+    currentModule_ = decl.module;
+    currentConstFromHeader_ = decl.fromHeader;
+    rejectReservedName(decl.name);
+    resolveType(decl.type, decl.pointee, decl.typeName);
+    repair(decl.type, decl.pointee, decl.alt, decl.typeName, decl.altName);
+    if (!constScalar(decl.type)) fail("const 只支持标量或 string " + decl.name);
+    Expr value = constantValue(decl.expr);
+    if (!fits(value, decl.type, decl.typeName, decl.alt, decl.altName)) {
+      rejectForeignEnum(decl.typeName, decl.type, value.typeName, value.type);
+      fail("常量 " + decl.name + " 的初值类型不匹配");
+    }
+    rejectForeignEnum(decl.typeName, decl.type, value.typeName, value.type);
+    value = adaptConstant(std::move(value), decl.type, decl.typeName);
+    moduleConsts_[decl.name] = std::move(value);
+    state = 2;
+    currentModule_ = savedModule;
+    currentConstFromHeader_ = savedFromHeader;
   }
 
   void Checker::resolveSignatures() {

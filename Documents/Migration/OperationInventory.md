@@ -14,7 +14,7 @@
 | legacy kernel services | 50 |
 | legacy unimplemented service call sites | 50 |
 | boot/fault paths | 12 |
-| active library/driver files | 550 |
+| active library/driver files | 560 |
 | legacy userland copies | 62 |
 | platform devices | 1 |
 | protocol endpoints | 20 |
@@ -23,7 +23,7 @@
 | build targets | 236 |
 | build source files | 373 |
 
-处置分布：new-operation=109，guest-combination=875，explicit-cancel=72；missingCapabilities=0。
+处置分布：new-operation=109，guest-combination=885，explicit-cancel=72；missingCapabilities=0。
 
 ## 已撤销旧协议（explicit-cancel + productSignoff）
 
@@ -232,7 +232,7 @@
 
 ## 库、设备、命令选项与消费者
 
-- 活动库/驱动文件：550 个（含 `Compiler/ObrCompiler/lib/obr` 与 `Driver` 的 `.mr/.obr`，全部 guest-combination）。
+- 活动库/驱动文件：560 个（含 `Compiler/ObrCompiler/lib/obr` 与 `Driver` 的 `.mr/.obr`，全部 guest-combination）。
 - legacy userland 副本：62 个，全部不在构建目标源集合中。
 - 平台设备：1 个（来自 `MachineSpec.json`）；协议端点：20 个。
 - 命令：198 个（全部绑定 `ztrace-corpus.json`），选项字面量：1399 个，逐项列于 JSON。

@@ -1,0 +1,121 @@
+/* 公共描述符/句柄层；只调用私有 ABI，所有失败统一为规范负状态。 */
+import obr.fs.handle;
+import obr.abi.core;
+import obr.sys.status;
+
+@Fails deRfun obr::handle::pipe(): obr::handle::Pipe {
+  long readFd = 0L;
+  long writeFd = 0L;
+  long status = obr::abi::pipePair(&readFd, &writeFd);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  if (readFd < 0L || writeFd < 0L) {
+    throw fail.of(obr::status::Status::Io);
+  }
+  obr::handle::Pipe ends;
+  ends.readFd = readFd;
+  ends.writeFd = writeFd;
+  return ends;
+}
+
+@Fails deRfun obr::handle::dup(long fd): long {
+  long result = obr::abi::dup(fd);
+  if (result < 0L) {
+    throw fail.of((obr::status::Status)result);
+  }
+  return result;
+}
+
+@Fails deRfun obr::handle::dup2(long fd, long target): long {
+  long result = obr::abi::dup2(fd, target);
+  if (result < 0L) {
+    throw fail.of((obr::status::Status)result);
+  }
+  if (result != target) {
+    throw fail.of(obr::status::Status::Io);
+  }
+  return result;
+}
+
+@Fails deRfun obr::handle::dup3(long fd, long target, long flags): long {
+  long result = obr::abi::dup3(fd, target, flags);
+  if (result < 0L) {
+    throw fail.of((obr::status::Status)result);
+  }
+  if (result != target) {
+    throw fail.of(obr::status::Status::Io);
+  }
+  return result;
+}
+
+@Fails deRfun obr::handle::setCloexec(long fd, boolean enabled): void {
+  long duplicate = obr::abi::dup(fd);
+  if (duplicate < 0L) {
+    throw fail.of((obr::status::Status)duplicate);
+  }
+  long flags = enabled ? obr::handle::Cloexec : 0L;
+  long result = obr::abi::dup3(duplicate, fd, flags);
+  if (result < 0L) {
+    obr::abi::close(duplicate);
+    throw fail.of((obr::status::Status)result);
+  }
+  if (result != fd) {
+    obr::abi::close(duplicate);
+    throw fail.of(obr::status::Status::Io);
+  }
+  long closed = obr::abi::close(duplicate);
+  if (closed < 0L) {
+    throw fail.of((obr::status::Status)closed);
+  }
+}
+
+@Fails deRfun obr::handle::fstat(long fd): obr::handle::Stat {
+  long dev = 0L;
+  long ino = 0L;
+  long mode = 0L;
+  long nlink = 0L;
+  long uid = 0L;
+  long gid = 0L;
+  long rdev = 0L;
+  long size = 0L;
+  long blockSize = 0L;
+  long blocks = 0L;
+  long status = obr::abi::fstat(fd, &dev, &ino, &mode, &nlink, &uid, &gid,
+    &rdev, &size, &blockSize, &blocks);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  obr::handle::Stat out;
+  out.dev = dev;
+  out.ino = ino;
+  out.mode = mode;
+  out.nlink = nlink;
+  out.uid = uid;
+  out.gid = gid;
+  out.rdev = rdev;
+  out.size = size;
+  out.blockSize = blockSize;
+  out.blocks = blocks;
+  return out;
+}
+
+@Fails deRfun obr::handle::fchmod(long fd, long mode): void {
+  if (mode < 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long status = obr::abi::fchmod(fd, mode);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::handle::fchown(long fd, long uid, long gid): void {
+  if (uid < 0L || gid < 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long status = obr::abi::fchown(fd, uid, gid);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}

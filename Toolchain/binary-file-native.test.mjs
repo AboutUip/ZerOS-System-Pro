@@ -33,10 +33,10 @@ const fixtureBody = (text) => withoutImports(text).replace(/^#VERSION 2\s*/u, ""
 
 try {
   fs.writeFileSync(path.join(work, "fixture.mr"), [
-    read(path.join(lib, "sys/status.mr")),
-    read(path.join(lib, "fs/stream.mr")),
-    read(path.join(lib, "fs/info.mr")),
-    read(path.join(lib, "fs/binary.mr")),
+    withoutImports(read(path.join(lib, "sys/status.mr"))),
+    withoutImports(read(path.join(lib, "fs/stream.mr"))),
+    withoutImports(read(path.join(lib, "fs/info.mr"))),
+    withoutImports(read(path.join(lib, "fs/binary.mr"))),
   ].join("\n"), "utf8");
   const input = path.join(work, "binary-file-native.obr");
   const output = path.join(work, "binary-file-native");

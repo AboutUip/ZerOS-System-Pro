@@ -2099,3 +2099,75 @@ deRfun obr::abi::writeTextDirect(long fd, string text): long {
   }
   return sent;
 }
+
+/* ---------- 公共文件描述符/句柄层原语 ---------- */
+
+deRfun obr::abi::dup(long fd): long {
+  long result = abiSyscall(14L, fd, 0L, 0L, 0L, 0L, 0L);
+  if (result >= 0L) {
+    return result;
+  }
+  return obr::status::fromKernel(result);
+}
+
+deRfun obr::abi::dup2(long fd, long target): long {
+  long result = abiSyscall(15L, fd, target, 0L, 0L, 0L, 0L);
+  if (result >= 0L) {
+    return result;
+  }
+  return obr::status::fromKernel(result);
+}
+
+deRfun obr::abi::dup3(long fd, long target, long flags): long {
+  long result = abiSyscall(16L, fd, target, flags, 0L, 0L, 0L);
+  if (result >= 0L) {
+    return result;
+  }
+  return obr::status::fromKernel(result);
+}
+
+deRfun obr::abi::fstat(long fd, long* dev, long* ino, long* mode, long* nlink,
+                       long* uid, long* gid, long* rdev, long* size,
+                       long* blockSize, long* blocks): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(23L, fd, bits / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *dev = memory::load64(bits);
+  *ino = memory::load64(bits + 64L);
+  *mode = memory::load32(bits + 128L) & 4294967295L;
+  *nlink = memory::load32(bits + 160L) & 4294967295L;
+  *uid = memory::load32(bits + 192L) & 4294967295L;
+  *gid = memory::load32(bits + 224L) & 4294967295L;
+  *rdev = memory::load64(bits + 256L);
+  *size = memory::load64(bits + 320L);
+  *blockSize = memory::load32(bits + 384L) & 4294967295L;
+  *blocks = memory::load64(bits + 448L);
+  return 0L;
+}
+
+deRfun obr::abi::fchmod(long fd, long mode): long {
+  long status = abiSyscall(71L, fd, mode, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::fchown(long fd, long uid, long gid): long {
+  long status = abiSyscall(73L, fd, uid, gid, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}

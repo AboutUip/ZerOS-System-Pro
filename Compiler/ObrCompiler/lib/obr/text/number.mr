@@ -1,0 +1,64 @@
+/* 公共文本数值层：整数解析/格式化（2..36 进制、符号、前缀、宽度、对齐、
+   精度、溢出）和基础十进制浮点解析/格式化。
+   纯字符串运算，不接触 home、窗口、描述符或内核；新入口失败统一抛出
+   obr.sys.status::Status 的规范负值。旧 obr.text.num/hex/base/fmt 保持原样。 */
+namespace obr {
+namespace number {
+/* 整数解析的进制：2..36；AutoBase 按 0x/前导 0/十进制自动判断。 */
+const long AutoBase = 0L;
+/* 宽度、最少位数和浮点小数位的公共上限。 */
+const long MaxWidth = 4096L;
+const long MaxPrecision = 1000L;
+/* 对齐、符号模式。 */
+const long AlignRight = 0L;
+const long AlignLeft = 1L;
+const long SignNone = 0L;
+const long SignPlus = 1L;
+const long SignSpace = 2L;
+/* 整数格式化的完整样式，覆盖 printf 整数转换所需的能力。 */
+struct IntegerStyle {
+  long base;
+  long width;
+  long fill;
+  long align;
+  long upper;
+  long sign;
+  long prefix;
+  long precision;
+  long magnitude;
+}
+/* 默认样式：指定进制，width 0、fill 32、右对齐、小写、无符号/前缀，
+   precision -1（未指定最少位数）、magnitude 0（按有符号 long）。 */
+deRfun style(long base): obr::number::IntegerStyle;
+/* 解析整数。base=AutoBase 时：0x/0X 为十六进制，前导 0 后还有数字为八进制，
+   否则十进制。base 2..36 时只认该进制数位；16 进制另外接受 0x/0X 前缀。
+   开头允许一个 + 或 -；不认前后空白、下划线、小数点和其它字符。
+   空串、只有符号、非法数位、非法进制抛 Invalid；超出有符号 64 位抛 TooBig。 */
+@Fails deRfun parseInteger(string text, long base): long;
+/* 十进制便捷入口：parseInteger(text, 10L)。 */
+@Fails deRfun parseDecimal(string text): long;
+/* 解析十进制浮点数：可选 +/-, 整数/小数位（小数点两边至少一边有数字），
+   可选 e/E 指数（指数必须有数字）。不接受 inf/nan。
+   格式不合法抛 Invalid；非零结果超出 double 有限范围抛 TooBig。 */
+@Fails deRfun parseFloat(string text): double;
+/* 按进制、最小宽度、填充码点和左右对齐格式化有符号 long。
+   base 2..36；width 0..MaxWidth；fill 0..255；align AlignRight/AlignLeft。
+   负数的减号算在宽度里；fill 为 '0' 时补零位于减号之后。最小 long 也能写出。
+   进制、宽度、填充或对齐不合法抛 Invalid。 */
+@Fails deRfun integer(long value, long base, long width, long fill, long align): string;
+/* 按完整样式格式化整数。base 2..36；width 0..MaxWidth；fill 0..255；
+   align 为 AlignRight/AlignLeft；upper 0/1；sign 为 SignNone/SignPlus/SignSpace；
+   prefix 0/1 为八进制非零加前导 0、十六进制非零加 0x/0X；
+   precision -1 为不指定，0..MaxWidth 为最少数位（0 且值为 0 时无数字）；
+   magnitude 0 为有符号 long，1 按负数的绝对数值格式化（printf %u/%o/%x）。
+   参数不合法抛 Invalid。 */
+@Fails deRfun format(long value, obr::number::IntegerStyle style): string;
+/* 把字符串补到 width 个码点；已够宽原样返回，不截断。
+   width 0..MaxWidth，fill 0..255，align AlignRight/AlignLeft；不合法抛 Invalid。 */
+@Fails deRfun pad(string text, long width, long fill, long align): string;
+/* 固定小数位格式化 double，precision 0..MaxPrecision。
+   有限值按十进制四舍五入；NaN 写成 "nan"，正负无穷写成 "inf"/"-inf"；
+   负零保留负号。precision 不合法抛 Invalid。 */
+@Fails deRfun formatFloat(double value, long precision): string;
+}
+}

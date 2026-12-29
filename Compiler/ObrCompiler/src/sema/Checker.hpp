@@ -94,11 +94,17 @@ class Checker {
   bool retVolatilePointee_ = false;
   std::vector<std::map<std::string, Slot>> scopes_;
   std::map<std::string, Expr> moduleConsts_;
+  /** 已登记但尚未折值的常量声明：按需解析跨模块引用，不依赖头文件装载顺序。 */
+  std::map<std::string, ConstDecl> moduleConstDecls_;
+  /** 常量求值状态：0/缺省 = 未求值，1 = 求值中（循环检测），2 = 已求值。 */
+  std::map<std::string, int> moduleConstState_;
   /** M-J：模块常量与私有常量的模块归属（顶层 private 只在本模块可见）。 */
   std::map<std::string, std::string> constModules_;
   std::set<std::string> privateConsts_;
   /** M-J：当前检查的函数所属模块（布局/常量装载阶段为空 = 不做模块可见性检查）。 */
   std::string currentModule_;
+  /** 当前正在折的常量是否来自头文件（限定跨模块按需折值只在头文件常量之间开放）。 */
+  bool currentConstFromHeader_ = false;
   int switchDepth_ = 0;
   int version_ = 1;
   int words_ = 0;
@@ -181,6 +187,9 @@ class Checker {
   Expr adaptConstant(Expr value, TypeKind type, const std::string& typeName);
 
   void loadConstants(const std::vector<ConstDecl>& decls);
+
+  /** 折一个模块常量；跨模块初值引用尚未求值的声明时按需进入（DFS，成环拒绝）。 */
+  void evaluateModuleConst(const std::string& name);
 
   void resolveSignatures();
 

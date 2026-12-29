@@ -392,6 +392,8 @@ deRfun syscallUmask(long mode): long {
   return old;
 }
 
+/* ADR-007 128 B stat 布局。VFS NodeEnt 没有真实时间元数据（静态表与动态节点
+   都不记录时刻），因此 access/modify/change 保持 0，不拿当前时钟伪造。 */
 deRfun statFill(long node, long address): long {
   long base = address * 8L;
   memory::store64(1L, base);
@@ -440,11 +442,46 @@ deRfun statFillNas(long address, long pathCounted): long {
   memory::store32(4096L, base + 48L * 8L);
   memory::store32(0L, base + 52L * 8L);
   memory::store64((size + 511L) / 512L, base + 56L * 8L);
+  /* NAS statx 只给出真实 mtime；按 ADR-007 拆成 mtime sec/nsec，
+     atime/ctime 没有真实 backing，保持 0。 */
+  long stamp = obr::nas::statStamp();
+  long sec = stamp / 1000L;
+  long nsec = (stamp % 1000L) * 1000000L;
+  if (nsec < 0L) {
+    nsec = nsec + 1000000000L;
+    sec = sec - 1L;
+  }
   memory::store64(0L, base + 64L * 8L);
   memory::store64(0L, base + 72L * 8L);
-  memory::store64(obr::nas::statStamp(), base + 80L * 8L);
-  memory::store64(obr::nas::statStamp(), base + 88L * 8L);
-  memory::store64(obr::nas::statStamp(), base + 96L * 8L);
+  memory::store64(sec, base + 80L * 8L);
+  memory::store64(nsec, base + 88L * 8L);
+  memory::store64(0L, base + 96L * 8L);
+  memory::store64(0L, base + 104L * 8L);
+  memory::store64(0L, base + 112L * 8L);
+  memory::store64(0L, base + 120L * 8L);
+  return 0L;
+}
+
+/* 管道没有 VFS 节点；按 ADR-007 给出 S_IFIFO|0600、size/blocks 为 0，
+   属主是当前进程，dev/inode 可区分伪文件系统管道对象。 */
+deRfun statFillPipe(long pipeId, long address, long pid): long {
+  long base = address * 8L;
+  memory::store64(1L, base);
+  memory::store64(pipeId, base + 8L * 8L);
+  memory::store32(4480L, base + 16L * 8L);
+  memory::store32(1L, base + 20L * 8L);
+  memory::store32(procEuid(pid), base + 24L * 8L);
+  memory::store32(procEgid(pid), base + 28L * 8L);
+  memory::store64(0L, base + 32L * 8L);
+  memory::store64(0L, base + 40L * 8L);
+  memory::store32(4096L, base + 48L * 8L);
+  memory::store32(0L, base + 52L * 8L);
+  memory::store64(0L, base + 56L * 8L);
+  memory::store64(0L, base + 64L * 8L);
+  memory::store64(0L, base + 72L * 8L);
+  memory::store64(0L, base + 80L * 8L);
+  memory::store64(0L, base + 88L * 8L);
+  memory::store64(0L, base + 96L * 8L);
   memory::store64(0L, base + 104L * 8L);
   memory::store64(0L, base + 112L * 8L);
   memory::store64(0L, base + 120L * 8L);
@@ -882,6 +919,127 @@ deRfun syscallStageAbsPath(long pid, long userAddr, long dest): long {
   memory::storeOctet(0L, dest + 64L + total * 8L);
   memory::store64(total, dest);
   return total;
+}
+
+/* 把 NAS 打开的 OFD 保存的客根绝对路径放进计数字符串暂存区。 */
+deRfun syscallFdPath(long table, long fd, long dest): long {
+  string path = fdNasPathOf(table, fd);
+  long len = (long)length(path);
+  if (len < 1L || len > VfsPathMax) {
+    return -22L;
+  }
+  long index = 0L;
+  while (index < len) {
+    memory::storeOctet(((long)path[index]) & 255L, dest + 64L + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, dest + 64L + len * 8L);
+  memory::store64(len, dest);
+  return len;
+}
+
+deRfun syscallFdNasFstat(long table, long fd, long address): long {
+  long staged = syscallFdPath(table, fd, SyscallNasPathBits);
+  if (staged < 1L) {
+    return staged == 0L ? -5L : staged;
+  }
+  return statFillNas(address, SyscallNasPathBits);
+}
+
+/* NAS-backed fd 的 fchmod/fchown：权限策略与路径级 chmod/chown 一致，
+   元数据写回真实 NAS 对象；若同路径的 VFS 影子节点存在，再同步影子。 */
+deRfun syscallFdNasChmod(long table, long fd, long mode, long pid): long {
+  long staged = syscallFdPath(table, fd, SyscallNasPathBits);
+  if (staged < 1L) {
+    return staged == 0L ? -5L : staged;
+  }
+  long kind = 0L; long size = 0L; long currentMode = 0L; long fuid = 0L; long fgid = 0L;
+  long dev = 0L; long ino = 0L; long nlink = 1L; long ctxLen = 0L;
+  long st = obr::nas::statxAt(SyscallNasPathBits, &kind, &size, &currentMode,
+    &fuid, &fgid, &dev, &ino, &nlink, 0L, 0L, &ctxLen);
+  if (st != 0L) {
+    return st == 2L ? -2L : -5L;
+  }
+  long caps = procCapsEffective(pid);
+  long anchor = fdNode(table, fd);
+  string nasPath = fdNasPathOf(table, fd);
+  long anchorMatches = 0L;
+  if (anchor > 0L && vfsPathOf(anchor) == nasPath) {
+    anchorMatches = 1L;
+  }
+  if (anchorMatches == 1L && vfsSystem(anchor) == 1L) {
+    long vfsResult = vfsChmod(anchor, mode, procEuid(pid), caps);
+    if (vfsResult != 0L) {
+      return vfsResult;
+    }
+  }
+  if (nasPathUnderEtc(SyscallNasPathBits) == 1L && ((caps / (1L << 35L)) % 2L) != 1L) {
+    return -13L;
+  }
+  if (nasPermitPath(SyscallNasPathBits, pid, caps, 0L) != 0L) {
+    return -13L;
+  }
+  if (procEuid(pid) != 0L && procEuid(pid) != fuid && ((caps / (1L << 3L)) % 2L) != 1L) {
+    return -1L;
+  }
+  long mst = obr::nas::metaAt(SyscallNasPathBits, mode & 4095L, fuid, fgid);
+  if (mst != 0L) {
+    return -5L;
+  }
+  fsEventCounted(SyscallNasPathBits, FsEventAttrib);
+  if (anchorMatches == 1L) {
+    vfsSetMode(anchor, mode & 4095L);
+  }
+  return 0L;
+}
+
+deRfun syscallFdNasChown(long table, long fd, long uid, long gid, long pid): long {
+  if (uid < 0L || gid < 0L) {
+    return -22L;
+  }
+  long staged = syscallFdPath(table, fd, SyscallNasPathBits);
+  if (staged < 1L) {
+    return staged == 0L ? -5L : staged;
+  }
+  long kind = 0L; long size = 0L; long currentMode = 0L; long fuid = 0L; long fgid = 0L;
+  long dev = 0L; long ino = 0L; long nlink = 1L; long ctxLen = 0L;
+  long st = obr::nas::statxAt(SyscallNasPathBits, &kind, &size, &currentMode,
+    &fuid, &fgid, &dev, &ino, &nlink, 0L, 0L, &ctxLen);
+  if (st != 0L) {
+    return st == 2L ? -2L : -5L;
+  }
+  long caps = procCapsEffective(pid);
+  long anchor = fdNode(table, fd);
+  string nasPath = fdNasPathOf(table, fd);
+  long anchorMatches = 0L;
+  if (anchor > 0L && vfsPathOf(anchor) == nasPath) {
+    anchorMatches = 1L;
+  }
+  if (anchorMatches == 1L && vfsSystem(anchor) == 1L) {
+    long vfsResult = vfsChown(anchor, uid, gid, procEuid(pid), caps);
+    if (vfsResult != 0L) {
+      return vfsResult;
+    }
+  }
+  if (nasPathUnderEtc(SyscallNasPathBits) == 1L && ((caps / (1L << 35L)) % 2L) != 1L) {
+    return -13L;
+  }
+  if (nasPermitPath(SyscallNasPathBits, pid, caps, 0L) != 0L) {
+    return -13L;
+  }
+  if (procEuid(pid) != 0L && ((caps / 1L) % 2L) != 1L) {
+    return -1L;
+  }
+  long mst = obr::nas::metaAt(SyscallNasPathBits, currentMode & (4095L ^ 3072L), uid, gid);
+  if (mst != 0L) {
+    return -5L;
+  }
+  fsEventCounted(SyscallNasPathBits, FsEventAttrib);
+  if (anchorMatches == 1L) {
+    vfsSetOwners(anchor, uid, gid);
+    vfsSetMode(anchor, vfsMode(anchor) & (4095L ^ 3072L));
+  }
+  return 0L;
 }
 
 deRfun syscallProgramToken(long pathBits, long pathLen): long {
@@ -1602,12 +1760,21 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return fdGetdents(fdTable, a0, a1, a2);
   }
   if (nr == SyscallNo::Fstat) {
+    long pid = procCurrentPid();
+    long nas = fdNasOf(fdTable, a0);
+    long pipeId = fdPipeOf(fdTable, a0);
     long node = fdNode(fdTable, a0);
-    if (node < 0L) {
+    if (nas <= 0L && pipeId == 0L && node < 0L) {
       return -9L;
     }
-    if (procUserAccessOk(procCurrentPid(), a1, 128L) == 0L) {
+    if (procUserAccessOk(pid, a1, 128L) == 0L) {
       return -14L;
+    }
+    if (nas > 0L) {
+      return syscallFdNasFstat(fdTable, a0, a1);
+    }
+    if (pipeId != 0L) {
+      return statFillPipe(pipeId, a1, pid);
     }
     return statFill(node, a1);
   }
@@ -1620,6 +1787,12 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   }
   if (nr == SyscallNo::Fchmod) {
     long pid = procCurrentPid();
+    if (fdNasOf(fdTable, a0) > 0L) {
+      long node = fdNode(fdTable, a0);
+      long result = syscallFdNasChmod(fdTable, a0, a1, pid);
+      auditAppend(pid, 13L, node >= 0L ? node : 0L, a1, result);
+      return result;
+    }
     long node = fdNode(fdTable, a0);
     if (node < 0L) {
       return -9L;
@@ -1630,6 +1803,12 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   }
   if (nr == SyscallNo::Fchown) {
     long pid = procCurrentPid();
+    if (fdNasOf(fdTable, a0) > 0L) {
+      long node = fdNode(fdTable, a0);
+      long result = syscallFdNasChown(fdTable, a0, a1, a2, pid);
+      auditAppend(pid, 14L, node >= 0L ? node : 0L, a1, result);
+      return result;
+    }
     long node = fdNode(fdTable, a0);
     if (node < 0L) {
       return -9L;
@@ -1749,10 +1928,10 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return fdDup2(fdTable, a0, a1);
   }
   if (nr == SyscallNo::Dup3) {
-    if (a2 != 0L && a2 != 1L) {
+    if (a2 != 0L && a2 != FdCloexec) {
       return -22L;
     }
-    return fdDup2(fdTable, a0, a1);
+    return fdDup3(fdTable, a0, a1, a2);
   }
   if (nr == SyscallNo::Pipe) {
     if (procUserAccessOk(procCurrentPid(), a0, 16L) == 0L) {

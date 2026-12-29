@@ -1,0 +1,279 @@
+#VERSION 2
+import obr.fs.attr;
+import obr.fs.directory;
+import obr.fs.info;
+import obr.fs.ops;
+import obr.fs.stream;
+import obr.fs.watch;
+import obr.term.termio;
+import obr.sys.status;
+import obr.sys.stdout;
+import obr.proc.exit;
+import obr.text.num;
+
+deRfun finish(long code): int {
+  obr::stdout::text("PUBLIC_STDLIB_CORE_RESULT=" + obr::num::text(code) + "\n");
+  if (code == 0L) { obr::stdout::text("PUBLIC_STDLIB_CORE_OK\n"); }
+  obr::stdout::flush();
+  obr::exit::once(code);
+  return (int)code;
+}
+
+@Fails deRfun createText(string path, string body): void {
+  long fd = obr::stream::open(path, obr::stream::OpenWrite);
+  if (fd < 0L) {
+    throw fail.of((obr::status::Status)fd);
+  }
+  long wrote = obr::stream::writeText(fd, body);
+  long closed = obr::stream::close(fd);
+  if (wrote < 0L) {
+    throw fail.of((obr::status::Status)wrote);
+  }
+  if (closed != 0L) {
+    throw fail.of((obr::status::Status)closed);
+  }
+  if (wrote != (long)length(body)) {
+    throw fail.of((obr::status::Status)obr::status::Status::Io);
+  }
+}
+
+@Fails deRfun contains(list[string] values, string wanted): boolean {
+  int at = 0;
+  while (at < length(values)) {
+    if (values[at] == wanted) { return true; }
+    at = at + 1;
+  }
+  return false;
+}
+
+@Fails deRfun watchChecks(): long {
+  string path = "@WATCH_FILE@";
+  long seq = obr::watch::sequence()?;
+  if (seq < 0L) { return 10L; }
+  createText(path, "watch\n")?;
+  long found = obr::watch::poll(seq, path)?;
+  if (found <= seq) { return 11L; }
+  long any = obr::watch::pollAny(seq)?;
+  if (any <= seq) { return 12L; }
+  long caught = 0L;
+  try {
+    long unused = obr::watch::poll(-1L, path)?;
+    if (unused == found) { return 13L; }
+  } catch (fail bad) {
+    if (bad.code == (long)obr::status::Status::Invalid) { caught = 1L; }
+  }
+  if (caught != 1L) { return 14L; }
+  caught = 0L;
+  try {
+    long unused = obr::watch::pollAny(-1L)?;
+    if (unused == found) { return 15L; }
+  } catch (fail bad) {
+    if (bad.code == (long)obr::status::Status::Invalid) { caught = 1L; }
+  }
+  if (caught != 1L) { return 16L; }
+  return 0L;
+}
+
+@Fails deRfun directoryChecks(): long {
+  string dir = "@CORE_DIR@";
+  string inner = dir + "/inner";
+  obr::ops::makeDirectory(inner)?;
+  createText(dir + "/alpha.txt", "hello")?;
+  createText(dir + "/beta.txt", "xy")?;
+
+  list[obr::directory::Entry] entries = obr::directory::list(dir)?;
+  list[string] names = obr::directory::names(dir)?;
+  if (length(names) != length(entries)) { return 20L; }
+  long sawInner = 0L;
+  long sawAlpha = 0L;
+  long sawBeta = 0L;
+  int at = 0;
+  while (at < length(entries)) {
+    obr::directory::Entry entry = entries[at];
+    if (entry.name == "inner") {
+      sawInner = sawInner + 1L;
+      if (entry.kind != obr::info::Kind::Directory) { return 21L; }
+    } else if (entry.name == "alpha.txt") {
+      sawAlpha = sawAlpha + 1L;
+      if (entry.kind != obr::info::Kind::File) { return 22L; }
+      if (entry.size != 5L) { return 23L; }
+      if (entry.mode <= 0L || entry.access < 0L || entry.modify < 0L || entry.change < 0L) {
+        return 24L;
+      }
+    } else if (entry.name == "beta.txt") {
+      sawBeta = sawBeta + 1L;
+      if (entry.kind != obr::info::Kind::File) { return 25L; }
+      if (entry.size != 2L) { return 26L; }
+    }
+    at = at + 1;
+  }
+  if (sawInner != 1L || sawAlpha != 1L || sawBeta != 1L) { return 27L; }
+  boolean hasInner = contains(names, "inner")?;
+  boolean hasAlpha = contains(names, "alpha.txt")?;
+  boolean hasBeta = contains(names, "beta.txt")?;
+  if (!hasInner || !hasAlpha || !hasBeta) {
+    return 28L;
+  }
+
+  long caught = 0L;
+  try {
+    list[string] unused = obr::directory::names(dir + "/alpha.txt")?;
+    boolean unexpected = contains(unused, "alpha.txt")?;
+    if (unexpected) { return 29L; }
+  } catch (fail bad) {
+    if (bad.code == (long)obr::status::Status::NotDirectory) { caught = 1L; }
+  }
+  if (caught != 1L) { return 30L; }
+  return 0L;
+}
+
+@Fails deRfun attrChecks(): long {
+  string file = "@ATTR_FILE@";
+  createText(file, "attr\n")?;
+
+  array[long] value = new array[long](5);
+  value[0] = 0L;
+  value[1] = 1L;
+  value[2] = 127L;
+  value[3] = 128L;
+  value[4] = 255L;
+  obr::attr::setBytes(file, "user.probe", value, obr::attr::SetDefault)?;
+  array[long] got = obr::attr::getBytes(file, "user.probe")?;
+  if (length(got) != 5) { return 40L; }
+  if (got[0] != 0L || got[1] != 1L || got[2] != 127L || got[3] != 128L || got[4] != 255L) {
+    return 41L;
+  }
+  list[string] names = obr::attr::names(file)?;
+  boolean hasProbe = contains(names, "user.probe")?;
+  if (!hasProbe) { return 42L; }
+
+  array[long] empty = new array[long](0);
+  obr::attr::setBytes(file, "user.empty", empty, obr::attr::SetDefault)?;
+  array[long] emptyGot = obr::attr::getBytes(file, "user.empty")?;
+  if (length(emptyGot) != 0) { return 43L; }
+
+  long caught = 0L;
+  try {
+    obr::attr::setBytes(file, "user.probe", value, obr::attr::Create)?;
+    return 44L;
+  } catch (fail bad) {
+    if (bad.code == (long)obr::status::Status::Exists) { caught = 1L; }
+  }
+  if (caught != 1L) { return 45L; }
+
+  caught = 0L;
+  try {
+    obr::attr::setBytes(file, "user.absent", value, obr::attr::Replace)?;
+    return 46L;
+  } catch (fail bad) {
+    if (bad.code == (long)obr::status::Status::NoData) { caught = 1L; }
+  }
+  if (caught != 1L) { return 47L; }
+
+  caught = 0L;
+  try {
+    array[long] unused = obr::attr::getBytes(file, "user.absent")?;
+    if (length(unused) == 0) { return 48L; }
+  } catch (fail bad) {
+    if (bad.code == (long)obr::status::Status::NoData) { caught = 1L; }
+  }
+  if (caught != 1L) { return 49L; }
+
+  array[long] bad = new array[long](1);
+  bad[0] = 256L;
+  caught = 0L;
+  try {
+    obr::attr::setBytes(file, "user.bad", bad, obr::attr::SetDefault)?;
+    return 50L;
+  } catch (fail badCode) {
+    if (badCode.code == (long)obr::status::Status::Invalid) { caught = 1L; }
+  }
+  if (caught != 1L) { return 51L; }
+
+  caught = 0L;
+  try {
+    obr::attr::setBytes(file, "user.probe", value, 3L)?;
+    return 52L;
+  } catch (fail badCode) {
+    if (badCode.code == (long)obr::status::Status::Invalid) { caught = 1L; }
+  }
+  if (caught != 1L) { return 53L; }
+
+  array[long] replacement = new array[long](2);
+  replacement[0] = 65L;
+  replacement[1] = 0L;
+  obr::attr::setBytes(file, "user.probe", replacement, obr::attr::Replace)?;
+  array[long] replaced = obr::attr::getBytes(file, "user.probe")?;
+  if (length(replaced) != 2 || replaced[0] != 65L || replaced[1] != 0L) { return 54L; }
+
+  obr::attr::removeXattr(file, "user.probe")?;
+  caught = 0L;
+  try {
+    array[long] unused = obr::attr::getBytes(file, "user.probe")?;
+    if (length(unused) == 0) { return 55L; }
+  } catch (fail badCode) {
+    if (badCode.code == (long)obr::status::Status::NoData) { caught = 1L; }
+  }
+  if (caught != 1L) { return 56L; }
+
+  string original = obr::attr::getContext(file)?;
+  if (length(original) < 1) { return 57L; }
+  string label = "system_u:object_r:temp_t:s0";
+  obr::attr::setContext(file, label)?;
+  string updated = obr::attr::getContext(file)?;
+  if (updated != label) { return 58L; }
+  obr::attr::setContext(file, original)?;
+
+  return 0L;
+}
+
+@Fails deRfun termioChecks(): long {
+  if (!obr::termio::isTerminal(obr::stream::StandardOut)?) { return 60L; }
+  string path = obr::termio::pathOf(obr::stream::StandardOut)?;
+  if (path != "/dev/console") { return 61L; }
+  string control = obr::termio::path()?;
+  if (control != "/dev/console") { return 62L; }
+  long mode = obr::termio::mode(obr::stream::StandardOut)?;
+  if (mode < 0L || mode > 7L) { return 63L; }
+  obr::termio::Size size = obr::termio::size(obr::stream::StandardOut)?;
+  if (size.rows < 1L || size.cols < 1L) { return 64L; }
+
+  string file = "@ATTR_FILE@";
+  long fd = obr::stream::open(file, obr::stream::OpenReadWrite);
+  if (fd < 3L) { return 65L; }
+  if (obr::termio::isTerminal(fd)?) { return 66L; }
+  long caught = 0L;
+  try {
+    string unused = obr::termio::pathOf(fd)?;
+    if (unused == "/dev/console") { return 67L; }
+  } catch (fail bad) {
+    if (bad.code == (long)obr::status::Status::NotTerminal) { caught = 1L; }
+  }
+  if (caught != 1L) { return 68L; }
+  if (obr::stream::close(fd) != 0L) { return 69L; }
+  if (obr::termio::isTerminal(999L)?) { return 70L; }
+  return 0L;
+}
+
+@Fails deRfun checks(): long {
+  long code = watchChecks()?;
+  if (code != 0L) { return code; }
+  code = directoryChecks()?;
+  if (code != 0L) { return code; }
+  code = attrChecks()?;
+  if (code != 0L) { return code; }
+  code = termioChecks()?;
+  if (code != 0L) { return code; }
+  return 0L;
+}
+
+deRfun main(): int {
+  long code = 0L;
+  try {
+    code = checks()?;
+  } catch (fail bad) {
+    obr::stdout::text("PUBLIC_STDLIB_CORE_ERROR=" + obr::num::text(bad.code) + "\n");
+    code = 200L;
+  }
+  return finish(code);
+}

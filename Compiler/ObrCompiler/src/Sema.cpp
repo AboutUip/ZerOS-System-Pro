@@ -207,6 +207,7 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
     for (const ConstDecl& original : header.consts) {
       ConstDecl decl = original;
       decl.module = header.name;
+      decl.fromHeader = true;
       addConstant(decl);
     }
   }

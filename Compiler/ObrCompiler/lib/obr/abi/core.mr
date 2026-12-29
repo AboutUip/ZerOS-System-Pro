@@ -147,5 +147,16 @@ deRfun syscallRaw(long nr, long a0, long a1, long a2, long a3, long a4, long a5)
 deRfun lockCreate(long* reader, long* writer): long;
 deRfun lockAcquire(long reader): long;
 deRfun lockRelease(long writer): long;
+
+/* fd 级公共句柄适配：dup/dup2/dup3/fstat/fchmod/fchown。
+   成功返回非负描述符或 0，失败返回 obr.sys.status 规范负状态。 */
+deRfun dup(long fd): long;
+deRfun dup2(long fd, long target): long;
+deRfun dup3(long fd, long target, long flags): long;
+deRfun fstat(long fd, long* dev, long* ino, long* mode, long* nlink,
+             long* uid, long* gid, long* rdev, long* size,
+             long* blockSize, long* blocks): long;
+deRfun fchmod(long fd, long mode): long;
+deRfun fchown(long fd, long uid, long gid): long;
 }
 }

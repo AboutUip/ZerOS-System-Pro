@@ -179,11 +179,13 @@ alwaysApply: true
 - `obr.abi.out` 源码库（私有输出桥）
 - `obr.env.cli` 源码库
 - `obr.fs.attr` 源码库
+- `obr.fs.binary` 源码库
 - `obr.fs.directory` 源码库
 - `obr.fs.info` 源码库
 - `obr.fs.ops` 源码库
 - `obr.fs.stream` 源码库
 - `obr.fs.watch` 源码库
+- `obr.fs.handle` 源码库
 - `obr.mem.heap` 源码库
 - `obr.proc.process` 源码库
 - `obr.sys.stderr` 源码库
@@ -193,3 +195,10 @@ alwaysApply: true
 - `obr.sys.stdout` 源码库
 - `obr.term.termio` 源码库
 - `obr.time.stamp` 源码库
+- `obr.time.calendar` 源码库
+- `obr.time.zone` 源码库
+- `obr.text.escape` 源码库
+- `obr.text.width` 源码库
+- `obr.text.bytes` 源码库
+- `obr.text.number` 源码库
+- `obr.gpu` 源码库

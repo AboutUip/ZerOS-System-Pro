@@ -1,0 +1,23 @@
+/* 公共文本字节层：字符串与 UTF-8/原始八位组数组之间的安全转换。
+   所有字节数组元素必须是 0..255，不接触裸地址、窗口或描述符；
+   失败是 @Fails，统一使用 obr.sys.status::Status 的规范负值。 */
+namespace obr {
+namespace bytes {
+/* 单次安全字节数组调用和字符串转换的长度上限。 */
+const long MaxBytes = 262144L;
+/* 字符串按 UTF-8 编码后的八位组数；非法 Unicode 标量抛 Invalid。 */
+@Fails deRfun size(string text): long;
+/* 字符串按 UTF-8 编码为元素 0..255 的数组；
+   非法标量抛 Invalid，编码后超过 MaxBytes 抛 TooBig。 */
+@Fails deRfun encode(string text): array[long];
+/* 严格 UTF-8 解码字节数组为字符串；null、越界元素或畸形/截断 UTF-8 抛 Invalid，
+   输入长度超过 MaxBytes 抛 TooBig。 */
+@Fails deRfun decode(array[long] value): string;
+/* 字符串标量 0..255 一对一收成字节数组（不要求 UTF-8）；
+   标量越过 0..255 抛 Invalid，长度超过 MaxBytes 抛 TooBig。 */
+@Fails deRfun toOctets(string text): array[long];
+/* 字节数组 0..255 一对一收成字符串标量（不要求 UTF-8）；
+   null、越界元素或长度超过 MaxBytes 抛 Invalid。 */
+@Fails deRfun fromOctets(array[long] value): string;
+}
+}

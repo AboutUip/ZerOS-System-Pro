@@ -1,0 +1,60 @@
+/* 公共文件描述符/句柄层：管道、描述符复制（含 dup3 CLOEXEC）、描述符元数据和
+   描述符权限/属主操作。调用方只给描述符和值；窗口、系统调用号与旧服务状态转换只在私有 ABI。
+   失败统一抛出 obr.sys.status::Status 规范负值（@Fails）。
+   当前系统调用表没有 fcntl/F_SETFD 入口；新建描述符的执行时关闭标志通过 dup3
+   的 flags 设置，已有描述符的开关通过 dup+dup3+close 在同一 OFD 上原地完成。 */
+namespace obr {
+namespace handle {
+/* 管道两端。readFd 只读，writeFd 只写；0 也是合法描述符。 */
+struct Pipe {
+  long readFd;
+  long writeFd;
+}
+/* fstat 返回的元数据。mode 是内核写下的完整 16 位类型+权限字；
+   blockSize 和 blocks 原样取内核值，不按文件长度重算。
+   管道描述符的 mode 类型位为 TypeFifo，size/blocks 为 0。
+   内核 128 B stat 缓冲按 ADR-007 带 sec/nsec 时间字段；这里只导出稳定元数据子集，
+   不把没有真实 backing 的时间伪造成 0 以外的值。 */
+struct Stat {
+  long dev;
+  long ino;
+  long mode;
+  long nlink;
+  long uid;
+  long gid;
+  long rdev;
+  long size;
+  long blockSize;
+  long blocks;
+}
+/* mode 字的类型掩码、常见类型位和权限位掩码。 */
+const long TypeMask = 61440L;
+const long TypeFile = 32768L;
+const long TypeDirectory = 16384L;
+const long TypeDevice = 8192L;
+const long TypeFifo = 4096L;
+const long TypePipe = 4096L;
+const long PermissionMask = 4095L;
+/* dup3 的执行时关闭标志位；当前只定义这一位。 */
+const long Cloexec = 1L;
+const long FdCloexec = 1L;
+/* 建立一对互通的管道描述符。失败抛出规范负状态（如 Full/NoSpace/NoMemory）。 */
+@Fails deRfun pipe(): obr::handle::Pipe;
+/* 复制描述符到新的槽。返回新描述符；失败抛出规范负状态（无效句柄为 BadHandle）。 */
+@Fails deRfun dup(long fd): long;
+/* 把 fd 复制到 target 号码；target 已占用时替换。返回 target；
+   fd 与 target 相同且有效时也成功。失败抛出规范负状态。 */
+@Fails deRfun dup2(long fd, long target): long;
+/* 把 fd 复制到 target 号码；flags 只接受 0 或 Cloexec。返回 target；
+   Cloexec 生效于 execve 提交时的执行时关闭扫描，fd 与 target 相同失败。 */
+@Fails deRfun dup3(long fd, long target, long flags): long;
+/* 开关已有 fd 的执行时关闭标志；不改 fd 号码、OFD 和偏移。 */
+@Fails deRfun setCloexec(long fd, boolean enabled): void;
+/* 读取描述符背后的元数据。无效句柄抛 BadHandle；管道返回 FIFO 类型和 size=0。 */
+@Fails deRfun fstat(long fd): obr::handle::Stat;
+/* 改描述符背后文件的权限位；mode 为负抛 Invalid，高位由内核掩到 4095。 */
+@Fails deRfun fchmod(long fd, long mode): void;
+/* 改描述符背后文件的属主和属组；uid 或 gid 为负抛 Invalid。 */
+@Fails deRfun fchown(long fd, long uid, long gid): void;
+}
+}

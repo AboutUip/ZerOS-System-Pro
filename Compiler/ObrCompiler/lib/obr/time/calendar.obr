@@ -1,0 +1,399 @@
+/* 公历日历和基本 ISO 日期时间换算；不读时区、TZ 或时钟。 */
+import obr.time.calendar;
+import obr.sys.status;
+
+private const long CalendarFormatMinYear = -1000000000000L;
+private const long CalendarFormatMaxYear = 1000000000000L;
+
+private deRfun calendarFloorDiv(long value, long divisor): long {
+  long quotient = value / divisor;
+  long remainder = value % divisor;
+  if (remainder < 0L) {
+    quotient = quotient - 1L;
+  }
+  return quotient;
+}
+
+private deRfun calendarMod7(long value): long {
+  long result = value % 7L;
+  if (result < 0L) {
+    result = result + 7L;
+  }
+  return result;
+}
+
+deRfun obr::calendar::isLeapYear(long year): boolean {
+  if (year % 400L == 0L) {
+    return true;
+  }
+  if (year % 100L == 0L) {
+    return false;
+  }
+  return year % 4L == 0L;
+}
+
+deRfun obr::calendar::daysInMonth(long year, long month): long {
+  if (month < 1L || month > 12L) {
+    return 0L;
+  }
+  if (month == 2L) {
+    if (obr::calendar::isLeapYear(year)) {
+      return 29L;
+    }
+    return 28L;
+  }
+  if (month == 4L || month == 6L || month == 9L || month == 11L) {
+    return 30L;
+  }
+  return 31L;
+}
+
+deRfun obr::calendar::daysInYear(long year): long {
+  if (obr::calendar::isLeapYear(year)) {
+    return 366L;
+  }
+  return 365L;
+}
+
+/* 1970-01-01 为第 0 天；year 必须落在调用方允许范围内。 */
+private deRfun calendarDaysFromParts(long year, long month, long day): long {
+  long shiftedYear = year;
+  if (month <= 2L) {
+    shiftedYear = shiftedYear - 1L;
+  }
+  long era = calendarFloorDiv(shiftedYear, 400L);
+  long yearOfEra = shiftedYear - era * 400L;
+  long marchMonth = month + 9L;
+  if (month > 2L) {
+    marchMonth = month - 3L;
+  }
+  long dayOfYear = (153L * marchMonth + 2L) / 5L + day - 1L;
+  long dayOfEra = yearOfEra * 365L + yearOfEra / 4L - yearOfEra / 100L + dayOfYear;
+  return era * 146097L + dayOfEra - 719468L;
+}
+
+private deRfun calendarCivilFromDays(long days, long* year, long* month, long* day): void {
+  long shifted = days + 719468L;
+  long era = calendarFloorDiv(shifted, 146097L);
+  long dayOfEra = shifted - era * 146097L;
+  long yearOfEra = (dayOfEra - dayOfEra / 1460L + dayOfEra / 36524L - dayOfEra / 146096L) / 365L;
+  long civilYear = yearOfEra + era * 400L;
+  long dayOfYear = dayOfEra - (365L * yearOfEra + yearOfEra / 4L - yearOfEra / 100L);
+  long marchMonth = (5L * dayOfYear + 2L) / 153L;
+  long civilDay = dayOfYear - (153L * marchMonth + 2L) / 5L + 1L;
+  long civilMonth = marchMonth + 3L;
+  if (marchMonth >= 10L) {
+    civilMonth = marchMonth - 9L;
+  }
+  if (civilMonth <= 2L) {
+    civilYear = civilYear + 1L;
+  }
+  *year = civilYear;
+  *month = civilMonth;
+  *day = civilDay;
+}
+
+private deRfun calendarYearDay(long year, long month, long day): long {
+  long total = day - 1L;
+  long cursor = 1L;
+  while (cursor < month) {
+    total = total + obr::calendar::daysInMonth(year, cursor);
+    cursor = cursor + 1L;
+  }
+  return total;
+}
+
+private deRfun calendarBuildDay(long days, long hour, long minute, long second,
+    long millisecond): obr::calendar::DateTime {
+  long year = 0L;
+  long month = 0L;
+  long day = 0L;
+  calendarCivilFromDays(days, &year, &month, &day);
+  obr::calendar::DateTime out;
+  out.year = year;
+  out.month = month;
+  out.day = day;
+  out.hour = hour;
+  out.minute = minute;
+  out.second = second;
+  out.millisecond = millisecond;
+  out.weekday = calendarMod7(days + 4L);
+  out.yearday = calendarYearDay(year, month, day);
+  return out;
+}
+
+@Fails deRfun calendarCheckParts(long year, long month, long day, long hour,
+    long minute, long second, long millisecond, long minYear, long maxYear): void {
+  if (year < minYear || year > maxYear) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (month < 1L || month > 12L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long limit = obr::calendar::daysInMonth(year, month);
+  if (day < 1L || day > limit) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (hour < 0L || hour > 23L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (minute < 0L || minute > 59L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (second < 0L || second > 59L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (millisecond < 0L || millisecond > 999L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+}
+
+private @Fails deRfun calendarCheckDate(long year, long month, long day): void {
+  calendarCheckParts(year, month, day, 0L, 0L, 0L, 0L,
+    obr::calendar::MinYear, obr::calendar::MaxYear)?;
+}
+
+private @Fails deRfun calendarCheckDateTime(obr::calendar::DateTime value,
+    long minYear, long maxYear): void {
+  calendarCheckParts(value.year, value.month, value.day, value.hour,
+    value.minute, value.second, value.millisecond, minYear, maxYear)?;
+}
+
+deRfun obr::calendar::fromEpochSeconds(long seconds): obr::calendar::DateTime {
+  long days = seconds / obr::calendar::SecondsPerDay;
+  long timeOfDay = seconds % obr::calendar::SecondsPerDay;
+  if (timeOfDay < 0L) {
+    days = days - 1L;
+    timeOfDay = timeOfDay + obr::calendar::SecondsPerDay;
+  }
+  long hour = timeOfDay / obr::calendar::SecondsPerHour;
+  long minute = (timeOfDay % obr::calendar::SecondsPerHour) / obr::calendar::SecondsPerMinute;
+  long second = timeOfDay % obr::calendar::SecondsPerMinute;
+  return calendarBuildDay(days, hour, minute, second, 0L);
+}
+
+deRfun obr::calendar::fromEpochMilliseconds(long milliseconds): obr::calendar::DateTime {
+  long days = milliseconds / obr::calendar::MillisecondsPerDay;
+  long timeOfDay = milliseconds % obr::calendar::MillisecondsPerDay;
+  if (timeOfDay < 0L) {
+    days = days - 1L;
+    timeOfDay = timeOfDay + obr::calendar::MillisecondsPerDay;
+  }
+  long hour = timeOfDay / obr::calendar::MillisecondsPerHour;
+  long minute = (timeOfDay % obr::calendar::MillisecondsPerHour) / obr::calendar::MillisecondsPerMinute;
+  long second = (timeOfDay % obr::calendar::MillisecondsPerMinute) / obr::calendar::MillisecondsPerSecond;
+  long millisecond = timeOfDay % obr::calendar::MillisecondsPerSecond;
+  return calendarBuildDay(days, hour, minute, second, millisecond);
+}
+
+@Fails deRfun obr::calendar::toEpochSeconds(obr::calendar::DateTime value): long {
+  calendarCheckDateTime(value, obr::calendar::MinYear, obr::calendar::MaxYear)?;
+  long days = calendarDaysFromParts(value.year, value.month, value.day);
+  long seconds = days * obr::calendar::SecondsPerDay
+    + value.hour * obr::calendar::SecondsPerHour
+    + value.minute * obr::calendar::SecondsPerMinute
+    + value.second;
+  return seconds;
+}
+
+@Fails deRfun obr::calendar::toEpochMilliseconds(obr::calendar::DateTime value): long {
+  calendarCheckDateTime(value, obr::calendar::MinMillisecondYear, obr::calendar::MaxMillisecondYear)?;
+  long days = calendarDaysFromParts(value.year, value.month, value.day);
+  long timeOfDay = value.hour * obr::calendar::MillisecondsPerHour
+    + value.minute * obr::calendar::MillisecondsPerMinute
+    + value.second * obr::calendar::MillisecondsPerSecond
+    + value.millisecond;
+  return days * obr::calendar::MillisecondsPerDay + timeOfDay;
+}
+
+@Fails deRfun obr::calendar::daysFromCivil(long year, long month, long day): long {
+  calendarCheckDate(year, month, day)?;
+  return calendarDaysFromParts(year, month, day);
+}
+
+@Fails deRfun obr::calendar::weekday(long year, long month, long day): long {
+  calendarCheckDate(year, month, day)?;
+  long days = calendarDaysFromParts(year, month, day);
+  return calendarMod7(days + 4L);
+}
+
+@Fails deRfun obr::calendar::dayOfYear(long year, long month, long day): long {
+  calendarCheckDate(year, month, day)?;
+  return calendarYearDay(year, month, day);
+}
+
+private deRfun calendarDigits(long value, long width): string {
+  string out = "";
+  long rest = value;
+  if (rest == 0L) {
+    out = "0";
+  }
+  while (rest > 0L) {
+    long digit = rest % 10L;
+    out = (char)(48L + digit) + out;
+    rest = rest / 10L;
+  }
+  while ((long)length(out) < width) {
+    out = "0" + out;
+  }
+  return out;
+}
+
+@Fails deRfun obr::calendar::formatIso(obr::calendar::DateTime value): string {
+  calendarCheckDateTime(value, CalendarFormatMinYear, CalendarFormatMaxYear)?;
+  string yearPart = "";
+  long yearValue = value.year;
+  if (yearValue < 0L) {
+    yearValue = 0L - yearValue;
+    yearPart = "-";
+  }
+  yearPart = yearPart + calendarDigits(yearValue, 4L);
+  string out = yearPart
+    + "-" + calendarDigits(value.month, 2L)
+    + "-" + calendarDigits(value.day, 2L)
+    + "T" + calendarDigits(value.hour, 2L)
+    + ":" + calendarDigits(value.minute, 2L)
+    + ":" + calendarDigits(value.second, 2L);
+  return out;
+}
+
+@Fails deRfun obr::calendar::formatIsoMillis(obr::calendar::DateTime value): string {
+  string head = obr::calendar::formatIso(value)?;
+  return head + "." + calendarDigits(value.millisecond, 3L);
+}
+
+private @Fails deRfun calendarDigitsAt(string text, long count, long at, long width): long {
+  if (at < 0L || width < 1L || at + width > count) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long value = 0L;
+  long index = 0L;
+  while (index < width) {
+    long unit = (long)text[(int)(at + index)];
+    if (unit < 48L || unit > 57L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    value = value * 10L + (unit - 48L);
+    index = index + 1L;
+  }
+  return value;
+}
+
+@Fails deRfun obr::calendar::parseIso(string text): obr::calendar::DateTime {
+  long count = (long)length(text);
+  if (count < 10L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long year = calendarDigitsAt(text, count, 0L, 4L)?;
+  if ((long)text[4] != 45L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long month = calendarDigitsAt(text, count, 5L, 2L)?;
+  if ((long)text[7] != 45L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long day = calendarDigitsAt(text, count, 8L, 2L)?;
+  long hour = 0L;
+  long minute = 0L;
+  long second = 0L;
+  long millisecond = 0L;
+  long cursor = 10L;
+  long explicitOffset = 0L;
+  long offsetSeconds = 0L;
+  if (cursor < count) {
+    long separator = (long)text[(int)cursor];
+    if (separator != 84L && separator != 116L && separator != 32L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    cursor = cursor + 1L;
+    hour = calendarDigitsAt(text, count, cursor, 2L)?;
+    cursor = cursor + 2L;
+    if (cursor >= count || (long)text[(int)cursor] != 58L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    cursor = cursor + 1L;
+    minute = calendarDigitsAt(text, count, cursor, 2L)?;
+    cursor = cursor + 2L;
+    if (cursor < count && (long)text[(int)cursor] == 58L) {
+      cursor = cursor + 1L;
+      second = calendarDigitsAt(text, count, cursor, 2L)?;
+      cursor = cursor + 2L;
+      if (cursor < count && (long)text[(int)cursor] == 46L) {
+        cursor = cursor + 1L;
+        long digits = 0L;
+        long fraction = 0L;
+        while (cursor < count) {
+          long unit = (long)text[(int)cursor];
+          if (unit < 48L || unit > 57L) {
+            break;
+          }
+          if (digits >= 3L) {
+            throw fail.of(obr::status::Status::Invalid);
+          }
+          fraction = fraction * 10L + (unit - 48L);
+          digits = digits + 1L;
+          cursor = cursor + 1L;
+        }
+        if (digits < 1L) {
+          throw fail.of(obr::status::Status::Invalid);
+        }
+        while (digits < 3L) {
+          fraction = fraction * 10L;
+          digits = digits + 1L;
+        }
+        millisecond = fraction;
+      }
+    }
+    if (cursor < count) {
+      long zoneMark = (long)text[(int)cursor];
+      if (zoneMark == 90L || zoneMark == 122L) {
+        if (cursor + 1L != count) {
+          throw fail.of(obr::status::Status::Invalid);
+        }
+        explicitOffset = 1L;
+        offsetSeconds = 0L;
+        cursor = count;
+      } else if (zoneMark == 43L || zoneMark == 45L) {
+        long sign = 1L;
+        if (zoneMark == 45L) {
+          sign = -1L;
+        }
+        if (cursor + 6L != count) {
+          throw fail.of(obr::status::Status::Invalid);
+        }
+        long offsetHour = calendarDigitsAt(text, count, cursor + 1L, 2L)?;
+        if ((long)text[(int)(cursor + 3L)] != 58L) {
+          throw fail.of(obr::status::Status::Invalid);
+        }
+        long offsetMinute = calendarDigitsAt(text, count, cursor + 4L, 2L)?;
+        if (offsetHour > 23L || offsetMinute > 59L) {
+          throw fail.of(obr::status::Status::Invalid);
+        }
+        explicitOffset = 1L;
+        offsetSeconds = sign * (offsetHour * obr::calendar::SecondsPerHour
+          + offsetMinute * obr::calendar::SecondsPerMinute);
+        cursor = count;
+      } else {
+        throw fail.of(obr::status::Status::Invalid);
+      }
+    }
+  }
+  calendarCheckParts(year, month, day, hour, minute, second, millisecond, 0L, 9999L)?;
+  long days = calendarDaysFromParts(year, month, day);
+  obr::calendar::DateTime local;
+  local.year = year;
+  local.month = month;
+  local.day = day;
+  local.hour = hour;
+  local.minute = minute;
+  local.second = second;
+  local.millisecond = millisecond;
+  local.weekday = calendarMod7(days + 4L);
+  local.yearday = calendarYearDay(year, month, day);
+  if (explicitOffset == 0L) {
+    return local;
+  }
+  long milliseconds = obr::calendar::toEpochMilliseconds(local)?;
+  long utcMilliseconds = milliseconds - offsetSeconds * obr::calendar::MillisecondsPerSecond;
+  return obr::calendar::fromEpochMilliseconds(utcMilliseconds);
+}

@@ -1,0 +1,5 @@
+# 路径相对本文件。公开无 home 数值文本格式化/解析。
+module obr.text.number
+impl number.obr
+impl ../text/text.obr
+impl ../sys/status.obr

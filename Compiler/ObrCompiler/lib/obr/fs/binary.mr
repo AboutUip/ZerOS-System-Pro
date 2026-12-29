@@ -1,5 +1,6 @@
 /* 路径级安全二进制文件接口。元素固定为 0…255 的 array[long]，
    单次最多处理 obr.fs.stream::MaxBytes 个八位组；失败使用规范负 errno。 */
+import obr.fs.stream;
 namespace obr {
 namespace binary {
 const long MaxBytes = obr::stream::MaxBytes;

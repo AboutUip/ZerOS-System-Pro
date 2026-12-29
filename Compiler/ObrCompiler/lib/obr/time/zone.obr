@@ -1,0 +1,740 @@
+/* IANA TZif 读取与查询。文件访问走 obr.fs.stream，错误统一收成规范负 errno。 */
+import obr.time.zone;
+import obr.time.calendar;
+import obr.fs.stream;
+import obr.sys.status;
+
+private @Fails deRfun zoneCheckBytes(array[long] data): long {
+  if (data == null) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long count = (long)length(data);
+  long at = 0L;
+  while (at < count) {
+    long unit = data[(int)at];
+    if (unit < 0L || unit > 255L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    at = at + 1L;
+  }
+  return count;
+}
+
+private deRfun zoneRawU8(array[long] data, long at): long {
+  return (long)data[(int)at] & 255L;
+}
+
+private deRfun zoneRawU32(array[long] data, long at): long {
+  long b0 = zoneRawU8(data, at);
+  long b1 = zoneRawU8(data, at + 1L);
+  long b2 = zoneRawU8(data, at + 2L);
+  long b3 = zoneRawU8(data, at + 3L);
+  return b0 * 16777216L + b1 * 65536L + b2 * 256L + b3;
+}
+
+private deRfun zoneRawS32(array[long] data, long at): long {
+  long value = zoneRawU32(data, at);
+  if (value >= 2147483648L) {
+    value = value - 4294967296L;
+  }
+  return value;
+}
+
+private deRfun zoneRawTime64(array[long] data, long at): long {
+  long high = zoneRawS32(data, at);
+  long low = zoneRawU32(data, at + 4L);
+  return high * 4294967296L + low;
+}
+
+private @Fails deRfun zoneCountsRange(long gmt, long std, long leap, long times,
+    long types, long chars): void {
+  if (types < 1L || types > 256L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (chars < 1L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if ((gmt != 0L && gmt != types) || (std != 0L && std != types)) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+}
+
+private @Fails deRfun zoneHeader(array[long] data, long count, long header,
+    long* gmt, long* std, long* leap, long* times, long* types, long* chars): void {
+  if (header < 0L || header + 44L > count) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long t0 = zoneRawU8(data, header);
+  long z1 = zoneRawU8(data, header + 1L);
+  long i2 = zoneRawU8(data, header + 2L);
+  long f3 = zoneRawU8(data, header + 3L);
+  if (t0 != 84L || z1 != 90L || i2 != 105L || f3 != 102L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long gmtCount = zoneRawU32(data, header + 20L);
+  long stdCount = zoneRawU32(data, header + 24L);
+  long leapCount = zoneRawU32(data, header + 28L);
+  long timeCount = zoneRawU32(data, header + 32L);
+  long typeCount = zoneRawU32(data, header + 36L);
+  long charCount = zoneRawU32(data, header + 40L);
+  zoneCountsRange(gmtCount, stdCount, leapCount, timeCount, typeCount, charCount)?;
+  *gmt = gmtCount;
+  *std = stdCount;
+  *leap = leapCount;
+  *times = timeCount;
+  *types = typeCount;
+  *chars = charCount;
+}
+
+private @Fails deRfun zoneReadVersion(array[long] data, long count): long {
+  if (count < 44L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long t0 = zoneRawU8(data, 0L);
+  long z1 = zoneRawU8(data, 1L);
+  long i2 = zoneRawU8(data, 2L);
+  long f3 = zoneRawU8(data, 3L);
+  if (t0 != 84L || z1 != 90L || i2 != 105L || f3 != 102L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long mark = zoneRawU8(data, 4L);
+  if (mark == 0L) {
+    return 1L;
+  }
+  if (mark == 50L) {
+    return 2L;
+  }
+  if (mark == 51L) {
+    return 3L;
+  }
+  if (mark == 52L) {
+    throw fail.of(obr::status::Status::NotImplemented);
+  }
+  throw fail.of(obr::status::Status::Invalid);
+}
+
+@Fails deRfun obr::zone::version(array[long] data): long {
+  long count = zoneCheckBytes(data)?;
+  return zoneReadVersion(data, count)?;
+}
+
+private deRfun zoneNameValid(string name): boolean {
+  int count = length(name);
+  if (count < 1 || count > 255) {
+    return false;
+  }
+  int index = 0;
+  int segmentStart = 0;
+  while (index <= count) {
+    if (index == count || name[index] == '/') {
+      int segmentLength = index - segmentStart;
+      if (segmentLength < 1) {
+        return false;
+      }
+      if (segmentLength == 1 && name[segmentStart] == '.') {
+        return false;
+      }
+      if (segmentLength == 2 && name[segmentStart] == '.'
+          && name[segmentStart + 1] == '.') {
+        return false;
+      }
+      segmentStart = index + 1;
+    } else {
+      long unit = (long)name[index];
+      if (!((unit >= 48L && unit <= 57L)
+          || (unit >= 65L && unit <= 90L)
+          || (unit >= 97L && unit <= 122L)
+          || unit == 43L || unit == 45L || unit == 46L || unit == 95L)) {
+        return false;
+      }
+    }
+    index = index + 1;
+  }
+  return true;
+}
+
+private @Fails deRfun zoneReadFile(string path): array[long] {
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
+    throw fail.of((obr::status::Status)fd);
+  }
+  array[long] buffer = new array[long]((int)obr::zone::MaxBytes);
+  long total = 0L;
+  try {
+    while (true) {
+      long ask = 8192L;
+      if (total >= obr::zone::MaxBytes) {
+        ask = 1L;
+      }
+      array[long] chunk = obr::stream::readBytes(fd, total, ask)?;
+      long got = (long)length(chunk);
+      if (got < 0L || got > ask) {
+        throw fail.of(obr::status::Status::Io);
+      }
+      if (got == 0L) {
+        break;
+      }
+      if (total + got > obr::zone::MaxBytes) {
+        throw fail.of(obr::status::Status::TooBig);
+      }
+      long at = 0L;
+      while (at < got) {
+        long unit = chunk[(int)at];
+        if (unit < 0L || unit > 255L) {
+          throw fail.of(obr::status::Status::Invalid);
+        }
+        buffer[(int)(total + at)] = unit;
+        at = at + 1L;
+      }
+      total = total + got;
+    }
+  } catch (fail bad) {
+    long ignored = obr::stream::close(fd);
+    throw bad;
+  }
+  long closed = obr::stream::close(fd);
+  if (closed != 0L) {
+    throw fail.of((obr::status::Status)closed);
+  }
+  array[long] out = new array[long]((int)total);
+  long at = 0L;
+  while (at < total) {
+    out[(int)at] = buffer[(int)at];
+    at = at + 1L;
+  }
+  return out;
+}
+
+@Fails deRfun obr::zone::loadPath(string path): array[long] {
+  array[long] bytes = zoneReadFile(path)?;
+  return bytes;
+}
+
+@Fails deRfun obr::zone::load(string name): array[long] {
+  if (!zoneNameValid(name)) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  array[long] bytes = zoneReadFile("/usr/share/zoneinfo/" + name)?;
+  return bytes;
+}
+
+private @Fails deRfun zoneAbbreviation(array[long] data, long count, long base,
+    long chars, long start): string {
+  if (start < 0L || start >= chars) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  string out = "";
+  long at = start;
+  while (at < chars) {
+    long unit = zoneRawU8(data, base + at);
+    if (unit == 0L) {
+      if ((long)length(out) < 1L) {
+        throw fail.of(obr::status::Status::Invalid);
+      }
+      return out;
+    }
+    if (unit < 32L || unit > 126L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    out = out + (char)unit;
+    at = at + 1L;
+  }
+  throw fail.of(obr::status::Status::Invalid);
+}
+
+private @Fails deRfun zoneFooterString(array[long] data, long count, long start,
+    long end): string {
+  if (end <= start) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  string out = "";
+  long at = start;
+  while (at < end) {
+    long unit = zoneRawU8(data, at);
+    if (unit < 32L || unit > 126L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    out = out + (char)unit;
+    at = at + 1L;
+  }
+  return out;
+}
+
+private deRfun zoneMod7(long value): long {
+  long result = value % 7L;
+  if (result < 0L) {
+    result = result + 7L;
+  }
+  return result;
+}
+
+private @Fails deRfun zonePosixNumber(string spec, long count, long* cursor,
+    long maxDigits, long limit, long* value): void {
+  long at = *cursor;
+  long digits = 0L;
+  long result = 0L;
+  while (at < count && digits < maxDigits) {
+    long unit = (long)spec[(int)at];
+    if (unit < 48L || unit > 57L) {
+      break;
+    }
+    result = result * 10L + (unit - 48L);
+    if (result > limit) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    digits = digits + 1L;
+    at = at + 1L;
+  }
+  if (digits < 1L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  *cursor = at;
+  *value = result;
+}
+
+private @Fails deRfun zonePosixName(string spec, long count, long* cursor,
+    string* name): void {
+  long at = *cursor;
+  if (at >= count) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long first = (long)spec[(int)at];
+  string out = "";
+  if (first == 60L) {
+    at = at + 1L;
+    long start = at;
+    while (at < count) {
+      long unit = (long)spec[(int)at];
+      if (unit == 62L) {
+        break;
+      }
+      if (unit < 32L || unit > 126L || unit == 60L) {
+        throw fail.of(obr::status::Status::Invalid);
+      }
+      at = at + 1L;
+    }
+    if (at >= count || at == start) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    out = spec.sub((int)start, (int)(at - start));
+    at = at + 1L;
+  } else {
+    long start = at;
+    while (at < count) {
+      long unit = (long)spec[(int)at];
+      if (!((unit >= 65L && unit <= 90L) || (unit >= 97L && unit <= 122L))) {
+        break;
+      }
+      at = at + 1L;
+    }
+    long lengthBefore = at - start;
+    if (lengthBefore < 3L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    out = spec.sub((int)start, (int)lengthBefore);
+  }
+  *cursor = at;
+  *name = out;
+}
+
+private @Fails deRfun zonePosixOffset(string spec, long count, long* cursor,
+    long* seconds): void {
+  long at = *cursor;
+  if (at >= count) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long sign = 1L;
+  long mark = (long)spec[(int)at];
+  if (mark == 43L) {
+    at = at + 1L;
+  } else if (mark == 45L) {
+    sign = -1L;
+    at = at + 1L;
+  }
+  long hours = 0L;
+  zonePosixNumber(spec, count, &at, 3L, 167L, &hours)?;
+  long minutes = 0L;
+  long secondsPart = 0L;
+  if (at < count && (long)spec[(int)at] == 58L) {
+    at = at + 1L;
+    zonePosixNumber(spec, count, &at, 2L, 59L, &minutes)?;
+    if (at < count && (long)spec[(int)at] == 58L) {
+      at = at + 1L;
+      zonePosixNumber(spec, count, &at, 2L, 59L, &secondsPart)?;
+    }
+  }
+  *cursor = at;
+  *seconds = sign * (hours * 3600L + minutes * 60L + secondsPart);
+}
+
+private @Fails deRfun zonePosixRule(string spec, long count, long* cursor,
+    long* kind, long* month, long* week, long* day, long* timeSeconds,
+    long* timeMode): void {
+  long at = *cursor;
+  if (at >= count) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long mark = (long)spec[(int)at];
+  long ruleKind = 0L;
+  long ruleMonth = 0L;
+  long ruleWeek = 0L;
+  long ruleDay = 0L;
+  if (mark == 77L) {
+    ruleKind = 0L;
+    at = at + 1L;
+    zonePosixNumber(spec, count, &at, 2L, 12L, &ruleMonth)?;
+    if (ruleMonth < 1L || at >= count || (long)spec[(int)at] != 46L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    at = at + 1L;
+    zonePosixNumber(spec, count, &at, 1L, 5L, &ruleWeek)?;
+    if (ruleWeek < 1L || at >= count || (long)spec[(int)at] != 46L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    at = at + 1L;
+    zonePosixNumber(spec, count, &at, 1L, 6L, &ruleDay)?;
+  } else if (mark == 74L) {
+    ruleKind = 1L;
+    at = at + 1L;
+    zonePosixNumber(spec, count, &at, 3L, 365L, &ruleDay)?;
+    if (ruleDay < 1L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+  } else {
+    ruleKind = 2L;
+    zonePosixNumber(spec, count, &at, 3L, 365L, &ruleDay)?;
+  }
+  long seconds = 7200L;
+  long mode = 0L;
+  if (at < count && (long)spec[(int)at] == 47L) {
+    at = at + 1L;
+    if (at >= count) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    long sign = 1L;
+    long signMark = (long)spec[(int)at];
+    if (signMark == 43L) {
+      at = at + 1L;
+    } else if (signMark == 45L) {
+      sign = -1L;
+      at = at + 1L;
+    }
+    long hours = 0L;
+    long minutes = 0L;
+    long secs = 0L;
+    zonePosixNumber(spec, count, &at, 3L, 167L, &hours)?;
+    if (at < count && (long)spec[(int)at] == 58L) {
+      at = at + 1L;
+      zonePosixNumber(spec, count, &at, 2L, 59L, &minutes)?;
+      if (at < count && (long)spec[(int)at] == 58L) {
+        at = at + 1L;
+        zonePosixNumber(spec, count, &at, 2L, 59L, &secs)?;
+      }
+    }
+    seconds = sign * (hours * 3600L + minutes * 60L + secs);
+    if (at < count) {
+      long suffix = (long)spec[(int)at];
+      if (suffix == 119L) {
+        mode = 0L;
+        at = at + 1L;
+      } else if (suffix == 115L) {
+        mode = 1L;
+        at = at + 1L;
+      } else if (suffix == 117L || suffix == 103L || suffix == 122L) {
+        mode = 2L;
+        at = at + 1L;
+      }
+    }
+  }
+  *cursor = at;
+  *kind = ruleKind;
+  *month = ruleMonth;
+  *week = ruleWeek;
+  *day = ruleDay;
+  *timeSeconds = seconds;
+  *timeMode = mode;
+}
+
+private @Fails deRfun zoneRuleLocalSeconds(long year, long kind, long month,
+    long week, long day, long timeSeconds): long {
+  long days = 0L;
+  if (kind == 0L) {
+    long firstWeekday = obr::calendar::weekday(year, month, 1L)?;
+    long dayOfMonth = 1L + zoneMod7(day - firstWeekday) + (week - 1L) * 7L;
+    long length = obr::calendar::daysInMonth(year, month);
+    if (dayOfMonth > length) {
+      dayOfMonth = dayOfMonth - 7L;
+    }
+    days = obr::calendar::daysFromCivil(year, month, dayOfMonth)?;
+  } else if (kind == 1L) {
+    long dayOfYear = day - 1L;
+    if (obr::calendar::isLeapYear(year) && day >= 60L) {
+      dayOfYear = dayOfYear + 1L;
+    }
+    long januaryFirst = obr::calendar::daysFromCivil(year, 1L, 1L)?;
+    days = januaryFirst + dayOfYear;
+  } else {
+    long januaryFirst = obr::calendar::daysFromCivil(year, 1L, 1L)?;
+    days = januaryFirst + day;
+  }
+  return days * obr::calendar::SecondsPerDay + timeSeconds;
+}
+
+private @Fails deRfun zonePosixResolve(string spec, long epochSeconds): obr::zone::ZoneTime {
+  long count = (long)length(spec);
+  if (count < 3L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long cursor = 0L;
+  string stdName = "";
+  zonePosixName(spec, count, &cursor, &stdName)?;
+  long stdPosixSeconds = 0L;
+  zonePosixOffset(spec, count, &cursor, &stdPosixSeconds)?;
+  long stdOffset = 0L - stdPosixSeconds;
+  obr::zone::ZoneTime standard;
+  standard.offset = stdOffset;
+  standard.isDst = 0L;
+  standard.abbreviation = stdName;
+  if (cursor >= count) {
+    return standard;
+  }
+  string dstName = "";
+  zonePosixName(spec, count, &cursor, &dstName)?;
+  long dstPosixSeconds = stdPosixSeconds - 3600L;
+  if (cursor < count && (long)spec[(int)cursor] != 44L) {
+    zonePosixOffset(spec, count, &cursor, &dstPosixSeconds)?;
+  }
+  long dstOffset = 0L - dstPosixSeconds;
+  if (cursor >= count || (long)spec[(int)cursor] != 44L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  cursor = cursor + 1L;
+  long startKind = 0L;
+  long startMonth = 0L;
+  long startWeek = 0L;
+  long startDay = 0L;
+  long startTime = 0L;
+  long startMode = 0L;
+  zonePosixRule(spec, count, &cursor, &startKind, &startMonth, &startWeek,
+    &startDay, &startTime, &startMode)?;
+  if (cursor >= count || (long)spec[(int)cursor] != 44L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  cursor = cursor + 1L;
+  long endKind = 0L;
+  long endMonth = 0L;
+  long endWeek = 0L;
+  long endDay = 0L;
+  long endTime = 0L;
+  long endMode = 0L;
+  zonePosixRule(spec, count, &cursor, &endKind, &endMonth, &endWeek,
+    &endDay, &endTime, &endMode)?;
+  if (cursor != count) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (epochSeconds > 9223372036854000000L || epochSeconds < -9223372036854000000L) {
+    throw fail.of(obr::status::Status::Range);
+  }
+  long localProbeSeconds = epochSeconds + stdOffset;
+  obr::calendar::DateTime probe = obr::calendar::fromEpochSeconds(localProbeSeconds);
+  long year = probe.year;
+  if (year < obr::calendar::MinYear || year > obr::calendar::MaxYear) {
+    throw fail.of(obr::status::Status::Range);
+  }
+  long startLocal = zoneRuleLocalSeconds(year, startKind, startMonth, startWeek,
+    startDay, startTime)?;
+  long endLocal = zoneRuleLocalSeconds(year, endKind, endMonth, endWeek,
+    endDay, endTime)?;
+  long startOffset = stdOffset;
+  if (startMode == 2L) {
+    startOffset = 0L;
+  }
+  long endOffset = dstOffset;
+  if (endMode == 2L) {
+    endOffset = 0L;
+  } else if (endMode == 1L) {
+    endOffset = stdOffset;
+  }
+  long startUtc = startLocal - startOffset;
+  long endUtc = endLocal - endOffset;
+  long active = 0L;
+  if (startUtc < endUtc) {
+    if (epochSeconds >= startUtc && epochSeconds < endUtc) {
+      active = 1L;
+    }
+  } else {
+    if (epochSeconds >= startUtc || epochSeconds < endUtc) {
+      active = 1L;
+    }
+  }
+  if (active == 0L) {
+    return standard;
+  }
+  obr::zone::ZoneTime daylight;
+  daylight.offset = dstOffset;
+  daylight.isDst = 1L;
+  daylight.abbreviation = dstName;
+  return daylight;
+}
+
+@Fails deRfun obr::zone::query(array[long] data, long epochSeconds): obr::zone::ZoneTime {
+  long count = zoneCheckBytes(data)?;
+  long formatVersion = zoneReadVersion(data, count)?;
+  long header = 0L;
+  long gmtCount = 0L;
+  long stdCount = 0L;
+  long leapCount = 0L;
+  long timeCount = 0L;
+  long typeCount = 0L;
+  long charCount = 0L;
+  zoneHeader(data, count, 0L, &gmtCount, &stdCount, &leapCount, &timeCount,
+    &typeCount, &charCount)?;
+  long timeWidth = 4L;
+  long leapWidth = 8L;
+  if (formatVersion == 2L || formatVersion == 3L) {
+    long firstSize = 44L + timeCount * 4L + timeCount + typeCount * 6L + charCount
+      + leapCount * 8L + stdCount + gmtCount;
+    if (firstSize + 44L > count) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    long secondMark = (long)zoneRawU8(data, firstSize + 4L);
+    if ((formatVersion == 2L && secondMark != 50L)
+        || (formatVersion == 3L && secondMark != 51L)) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    zoneHeader(data, count, firstSize, &gmtCount, &stdCount, &leapCount,
+      &timeCount, &typeCount, &charCount)?;
+    header = firstSize;
+    timeWidth = 8L;
+    leapWidth = 12L;
+  }
+  long block = header + 44L;
+  long transitionTimes = block;
+  long transitionTypes = transitionTimes + timeCount * timeWidth;
+  long typeTable = transitionTypes + timeCount;
+  long abbreviations = typeTable + typeCount * 6L;
+  long afterAbbreviations = abbreviations + charCount;
+  long blockEnd = afterAbbreviations + leapCount * leapWidth + stdCount + gmtCount;
+  if (blockEnd > count) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long footerStart = -1L;
+  long footerEnd = -1L;
+  if (formatVersion == 2L || formatVersion == 3L) {
+    if (blockEnd < count) {
+      long footerLead = zoneRawU8(data, blockEnd);
+      if (footerLead != 10L) {
+        throw fail.of(obr::status::Status::Invalid);
+      }
+      footerStart = blockEnd + 1L;
+      long scan = footerStart;
+      long found = 0L;
+      while (scan < count) {
+        long scanUnit = zoneRawU8(data, scan);
+        if (scanUnit == 10L) {
+          footerEnd = scan;
+          found = 1L;
+          break;
+        }
+        scan = scan + 1L;
+      }
+      if (found == 0L || footerEnd <= footerStart) {
+        throw fail.of(obr::status::Status::Invalid);
+      }
+    }
+  } else {
+    if (blockEnd != count) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+  }
+  long selected = 0L;
+  long useFooter = 0L;
+  if (timeCount == 0L) {
+    if (footerStart >= 0L) {
+      useFooter = 1L;
+    }
+  } else {
+    long lastAt = transitionTimes + (timeCount - 1L) * timeWidth;
+    long lastTime = 0L;
+    if (timeWidth == 8L) {
+      lastTime = zoneRawTime64(data, lastAt);
+    } else {
+      lastTime = zoneRawS32(data, lastAt);
+    }
+    if (epochSeconds > lastTime) {
+      if (footerStart >= 0L) {
+        useFooter = 1L;
+      } else {
+        selected = zoneRawU8(data, transitionTypes + timeCount - 1L);
+      }
+    } else {
+      long low = 0L;
+      long high = timeCount;
+      while (low < high) {
+        long middle = low + (high - low) / 2L;
+        long at = transitionTimes + middle * timeWidth;
+        long when = 0L;
+        if (timeWidth == 8L) {
+          when = zoneRawTime64(data, at);
+        } else {
+          when = zoneRawS32(data, at);
+        }
+        if (when <= epochSeconds) {
+          low = middle + 1L;
+        } else {
+          high = middle;
+        }
+      }
+      if (low == 0L) {
+        selected = 0L;
+      } else {
+        selected = zoneRawU8(data, transitionTypes + low - 1L);
+      }
+    }
+  }
+  if (useFooter == 1L) {
+    string spec = zoneFooterString(data, count, footerStart, footerEnd)?;
+    return zonePosixResolve(spec, epochSeconds)?;
+  }
+  if (selected < 0L || selected >= typeCount) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long entry = typeTable + selected * 6L;
+  long offset = zoneRawS32(data, entry);
+  long dst = zoneRawU8(data, entry + 4L);
+  if (dst != 0L && dst != 1L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long abbreviationIndex = zoneRawU8(data, entry + 5L);
+  string abbreviation = zoneAbbreviation(data, count, abbreviations, charCount,
+    abbreviationIndex)?;
+  obr::zone::ZoneTime out;
+  out.offset = offset;
+  out.isDst = dst;
+  out.abbreviation = abbreviation;
+  return out;
+}
+
+@Fails deRfun obr::zone::offsetAt(array[long] data, long epochSeconds): long {
+  obr::zone::ZoneTime found = obr::zone::query(data, epochSeconds)?;
+  return found.offset;
+}
+
+@Fails deRfun obr::zone::isDstAt(array[long] data, long epochSeconds): boolean {
+  obr::zone::ZoneTime found = obr::zone::query(data, epochSeconds)?;
+  if (found.isDst != 0L) {
+    return true;
+  }
+  return false;
+}
+
+@Fails deRfun obr::zone::abbreviationAt(array[long] data, long epochSeconds): string {
+  obr::zone::ZoneTime found = obr::zone::query(data, epochSeconds)?;
+  return found.abbreviation;
+}
+
+@Fails deRfun obr::zone::lookup(string name, long epochSeconds): obr::zone::ZoneTime {
+  array[long] data = obr::zone::load(name)?;
+  obr::zone::ZoneTime found = obr::zone::query(data, epochSeconds)?;
+  return found;
+}

@@ -265,6 +265,8 @@ struct ConstDecl {
   /** M-J：顶层可见性（缺省 public）与所属模块。 */
   bool isPrivate = false;
   std::string module;
+  /** 来自 .mr 头文件（头文件常量之间可按需解析跨模块引用，源文件常量仍按序）。 */
+  bool fromHeader = false;
   Expr expr;
   int line = 0;
 };

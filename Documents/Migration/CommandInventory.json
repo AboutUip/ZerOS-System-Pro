@@ -2743,10 +2743,10 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 1254143,
+        "sourceBytes": 1260858,
         "usesIoOctets": false,
         "directIo4096": false,
-        "semantic4096Literals": 53,
+        "semantic4096Literals": 54,
         "optionCount": 0,
         "sourceCount": 88
       },

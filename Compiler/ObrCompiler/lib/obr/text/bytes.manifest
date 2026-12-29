@@ -1,0 +1,5 @@
+# 路径相对本文件。公开无 home 文本与 UTF-8/八位组安全转换。
+module obr.text.bytes
+impl bytes.obr
+impl ../text/text.obr
+impl ../sys/status.obr

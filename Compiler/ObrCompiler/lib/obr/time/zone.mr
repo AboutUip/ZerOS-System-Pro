@@ -1,0 +1,39 @@
+/* IANA TZif 时区数据读取、解析与 UTC 偏移查询。不读取 TZ 环境，不改变进程时区。
+   支持 TZif v1/v2/v3；v2/v3 优先使用 64 位第二段和 POSIX TZ footer。
+   返回的 offset 是当地相对 UTC 的秒数（local = utc + offset），isDst 0/1。
+   边界：
+   - TZif v4 抛 NotImplemented；忽略 leap-second 记录（不处理闰秒；right/ 闰秒区不支持）。
+   - 文件读取上限 MaxBytes（65536 八位组），超过抛 TooBig。
+   - load 只接受相对 /usr/share/zoneinfo 的安全 ASCII 区域名；拒绝空段、.、..。
+   - 没有转移记录时用 footer；有记录时，转移时刻及以前查表，严格晚于最后一条
+     转移且存在合法 footer 时按 POSIX TZ 规则计算；footer 缺失时沿用最后类型。
+   - 第一条转移以前使用类型 0；不提供本地 civil 时间反查 UTC（夏令时重叠/缺口）。
+   - footer 支持名称（字母或 <...>）、可选分钟秒偏移、M/J/n 规则和 -167..167 小时
+     扩展时刻及 w/s/u/g/z 后缀；带 DST 名称却缺少规则的 footer 抛 Invalid。 */
+namespace obr {
+namespace zone {
+const long MaxBytes = 65536L;
+/* 一次查询的结果。offset 单位秒，isDst 是 0/1，abbreviation 是时区缩写。 */
+struct ZoneTime {
+  long offset;
+  long isDst;
+  string abbreviation;
+}
+/* 读取 /usr/share/zoneinfo/<name> 的原始 TZif 字节（元素 0..255）。 */
+@Fails deRfun load(string name): array[long];
+/* 读取显式路径的原始 TZif 字节（元素 0..255）；路径由调用方给出。 */
+@Fails deRfun loadPath(string path): array[long];
+/* 按 epoch 秒查询偏移、DST 标记和缩写；失败抛规范负 errno 状态。 */
+@Fails deRfun query(array[long] data, long epochSeconds): obr::zone::ZoneTime;
+/* 按 epoch 秒查询当地相对 UTC 的偏移秒数。 */
+@Fails deRfun offsetAt(array[long] data, long epochSeconds): long;
+/* 按 epoch 秒查询是否处于夏令时。 */
+@Fails deRfun isDstAt(array[long] data, long epochSeconds): boolean;
+/* 按 epoch 秒查询时区缩写。 */
+@Fails deRfun abbreviationAt(array[long] data, long epochSeconds): string;
+/* 读取区域名并查询一次；适合只查一个时刻的调用方。 */
+@Fails deRfun lookup(string name, long epochSeconds): obr::zone::ZoneTime;
+/* 校验数据并返回 TZif 主版本号：1、2 或 3。 */
+@Fails deRfun version(array[long] data): long;
+}
+}

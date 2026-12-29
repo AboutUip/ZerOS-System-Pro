@@ -1,0 +1,7 @@
+# 路径相对本文件。公开无 home 文件描述符/句柄层。
+module obr.fs.handle
+impl handle.obr
+impl ../abi/core.obr
+impl ../proc/proc.obr
+impl ../text/text.obr
+impl ../sys/status.obr
