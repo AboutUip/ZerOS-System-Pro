@@ -100,6 +100,7 @@ namespace parse {
     if (next >= size) return ParamMode::None;
     /* M-F：`out fn(...)` / `ref @Fails fn(...)` 的修饰词后面直接是函数指针类型。 */
     bool modifier = tokens_[static_cast<std::size_t>(next)].kind == Tok::Fn
+      || tokens_[static_cast<std::size_t>(next)].kind == Tok::Closure
       || tokens_[static_cast<std::size_t>(next)].kind == Tok::At;
     if (!modifier && tokens_[static_cast<std::size_t>(next)].kind == Tok::Ident) {
       const std::string after = tokens_[static_cast<std::size_t>(next)].text;
@@ -209,8 +210,8 @@ namespace parse {
     if (type.kind == TypeKind::Map) return "map[" + type.typeName + "," + type.altName + "]";
     /* M-B：span[元素] 的描述与集合同一形状（typeName 是元素描述）。 */
     if (type.kind == TypeKind::Span) return "span[" + type.typeName + "]";
-    /* M-F：函数指针的 typeName 就是完整签名文本。 */
-    if (type.kind == TypeKind::Fn) return type.typeName;
+    /* M-F：函数指针的 typeName 就是完整签名文本；方向 A：闭包同形。 */
+    if (type.kind == TypeKind::Fn || type.kind == TypeKind::Closure) return type.typeName;
     if (type.kind == TypeKind::Ptr) {
       std::string text;
       if (!type.typeName.empty() && type.pointee == TypeKind::Void) text = type.typeName + "*";
@@ -232,7 +233,8 @@ namespace parse {
       if (tokens_[static_cast<std::size_t>(index)].text != "Fails") return false;
       index += 1;
     }
-    if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Fn) {
+    if (index < size && (tokens_[static_cast<std::size_t>(index)].kind == Tok::Fn ||
+                         tokens_[static_cast<std::size_t>(index)].kind == Tok::Closure)) {
       index += 1;
       if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::LParen) return false;
       int depth = 0;
@@ -355,7 +357,7 @@ namespace parse {
   }
 
   bool Parser::looksLikeDecl() const {
-    if (!check(Tok::Ident) && !check(Tok::Fn) && !check(Tok::At)) return false;
+    if (!check(Tok::Ident) && !check(Tok::Fn) && !check(Tok::Closure) && !check(Tok::At)) return false;
     if (genericDeclAhead()) return true;
     int index = at_;
     if (!scanTypeAt(index)) return false;

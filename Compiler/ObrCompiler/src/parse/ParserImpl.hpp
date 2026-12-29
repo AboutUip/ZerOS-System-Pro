@@ -114,6 +114,9 @@ class Parser {
      进来时当前记号是 fn，或 @Fails 的 @；值 = 裸 64 位代码地址，不带闭包上下文。 */
   ParsedType parseFn();
 
+  /* 方向 A：lambda 表达式 `lambda(参数): 返回 { ... }`，可带前缀 @Fails。 */
+  Expr parseLambda(bool fails);
+
   ParsedType parseType();
 
   TypeKind typeOf(const std::string& name);

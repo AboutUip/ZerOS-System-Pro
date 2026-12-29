@@ -382,6 +382,9 @@ class Generator {
   void compileFailOf(const Expr& expr);
   void resolveFnDesc(const std::string& desc, TypeKind& type, std::string& typeName) const;
   void compileIndirectCall(const Expr& expr);
+  void compileClosureCall(const Expr& expr);
+  void compileLambda(const Expr& expr);
+  std::size_t compileAggregateSource(const Expr& expr, int bytes);
   void compileBuiltinCall(const Expr& expr, const Function& target);
   void compileMemoryBuiltin(const Expr& expr, const Function& target);
   void compileNew(const Expr& expr);

@@ -276,8 +276,9 @@ namespace sema {
       return static_cast<long long>(structWords(typeName)) * 64;
     }
     if (kind == TypeKind::Union) return unionBits(typeName);
-    /* M-B：span 是两字值（元素位地址 + 元素个数），槽跨度 2×64。 */
-    if (kind == TypeKind::Span) return 128;
+    /* M-B：span 是两字值（元素位地址 + 元素个数），槽跨度 2×64。
+       方向 A：closure 是两字值（代码入口 + 环境指针），同 128。 */
+    if (kind == TypeKind::Span || kind == TypeKind::Closure) return 128;
     if (kind == TypeKind::Ptr && !typeName.empty() && pointee != TypeKind::Void) {
       const ClassDecl* decl = findClass(typeName);
       if (decl != nullptr) return static_cast<long long>(decl->headerWords + decl->fields.size()) * 64;
@@ -356,7 +357,7 @@ namespace sema {
     if (kind == TypeKind::Int || kind == TypeKind::Char) return 32;
     if (kind == TypeKind::Long || kind == TypeKind::Float || kind == TypeKind::Double) return 64;
     /* M-B：span 两字各 64 位，值宽度 64。 */
-    if (kind == TypeKind::Span) return 64;
+    if (kind == TypeKind::Span || kind == TypeKind::Closure) return 64;
     if (kind == TypeKind::None) fail("alignof 缺少类型");
     return 64;
   }

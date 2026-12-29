@@ -95,7 +95,33 @@ struct Options {
   bool stackSet = false;
   std::string entrySymbol = "main";
   uint64_t stackBytes = 65536;
+  std::string moduleName;
+  obr::ModuleVersion moduleVersion;
+  int moduleAbi = obr::kCurrentModuleAbi;
 };
+
+std::string moduleNameFromOutput(const std::string& output) {
+  std::string name = output;
+  const std::size_t slash = name.find_last_of("/\\");
+  if (slash != std::string::npos) name = name.substr(slash + 1);
+  const std::size_t dot = name.find_last_of('.');
+  if (dot != std::string::npos && dot > 0) name.resize(dot);
+  std::string clean;
+  for (const char ch : name) {
+    const unsigned char byte = static_cast<unsigned char>(ch);
+    if ((byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') ||
+        (byte >= 'a' && byte <= 'z') || byte == '_' || byte == '.') {
+      clean.push_back(ch);
+    } else {
+      clean.push_back('_');
+    }
+  }
+  while (!clean.empty() && (clean.front() == '.' || (clean.front() >= '0' && clean.front() <= '9'))) {
+    clean.insert(clean.begin(), '_');
+  }
+  if (clean.empty()) clean = "module";
+  return clean;
+}
 
 Options parseOptions(int argc, char** argv) {
   Options options;
@@ -159,6 +185,29 @@ Options parseOptions(int argc, char** argv) {
       options.includes.push_back(argv[++index]);
       continue;
     }
+    if (arg == "-module-name" && index + 1 < argc) {
+      options.moduleName = argv[++index];
+      continue;
+    }
+    if (arg == "-module-version" && index + 1 < argc) {
+      const std::string text = argv[++index];
+      if (!obr::parseModuleVersion(text, options.moduleVersion)) obr::fail("-module-version 不合法 " + text);
+      continue;
+    }
+    if (arg == "-module-abi" && index + 1 < argc) {
+      const std::string text = argv[++index];
+      if (text.empty()) obr::fail("-module-abi 缺少数值");
+      long long value = 0;
+      for (const char ch : text) {
+        if (ch < '0' || ch > '9') obr::fail("-module-abi 不是非负十进制整数");
+        value = value * 10 + (ch - '0');
+        if (value > obr::kCurrentModuleAbi) {
+          obr::fail("-module-abi 超出当前支持的模块 ABI 0.." + std::to_string(obr::kCurrentModuleAbi));
+        }
+      }
+      options.moduleAbi = static_cast<int>(value);
+      continue;
+    }
     if (arg == "-o" && index + 1 < argc) {
       options.output = argv[++index];
       continue;
@@ -219,9 +268,14 @@ int main(int argc, char** argv) {
       obr::fail("-driver is supported only by the ZBIN/ZCP3 backend (remove --legacy)");
     }
     if (zbin) {
-      return obr::linkZbinCli(inputs, output, shared, driver, debug, writeZap, pie, flat, slot,
-                              objectMode, dynamicAll, dynamicModules, options.entrySet,
-                              options.entrySymbol, options.stackBytes);
+      const int result = obr::linkZbinCli(inputs, output, shared, driver, debug, writeZap, pie, flat, slot,
+                                          objectMode, dynamicAll, dynamicModules, options.entrySet,
+                                          options.entrySymbol, options.stackBytes);
+      if (shared) {
+        const std::string moduleName = options.moduleName.empty() ? moduleNameFromOutput(output) : options.moduleName;
+        obr::writeModuleMetadataSidecar(output, moduleName, options.moduleVersion, options.moduleAbi);
+      }
+      return result;
     }
     if (shared && slot != 0) obr::fail("动态库必须 -slot 0");
     if (pie && shared) obr::fail("动态库不要再写 -pie");
@@ -343,6 +397,10 @@ int main(int argc, char** argv) {
       zap << obr::publicZap(generated.text);
     }
     obr::writeProgramBinary(binaryPath, generated.text, unit, debug ? &generated.sites : nullptr);
+    if (shared) {
+      const std::string moduleName = options.moduleName.empty() ? moduleNameFromOutput(binaryPath) : options.moduleName;
+      obr::writeModuleMetadataSidecar(binaryPath, moduleName, options.moduleVersion, options.moduleAbi);
+    }
     return 0;
   } catch (const obr::Error& error) {
     std::cerr << "obrld: " << error.what() << "\n";

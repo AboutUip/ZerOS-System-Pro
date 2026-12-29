@@ -17,6 +17,7 @@ set(OBR_CORE_SOURCES
   src/parse/ParserStmt.cpp
   src/parse/ParserExpr.cpp
   src/module/Resolve.cpp
+  src/module/Version.cpp
   src/Sema.cpp
   src/sema/CheckerCore.cpp
   src/sema/CheckerConst.cpp
@@ -27,6 +28,7 @@ set(OBR_CORE_SOURCES
   src/sema/CheckerExpr.cpp
   src/sema/CheckerAtomic.cpp
   src/sema/CheckerFn.cpp
+  src/sema/CheckerClosure.cpp
   src/type/Type.cpp
   src/intrinsic/Intrinsic.cpp
   src/codegen/Generate.cpp

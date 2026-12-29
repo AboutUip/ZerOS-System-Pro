@@ -57,13 +57,16 @@ namespace parse {
   Parser::ParsedType Parser::parseFn() {
     bool fails = false;
     if (eat(Tok::At)) {
-      if (!check(Tok::Ident) || peek().text != "Fails") fail("类型位的 @ 只接受 @Fails fn(...)");
+      if (!check(Tok::Ident) || peek().text != "Fails") fail("类型位的 @ 只接受 @Fails fn(...) 或 @Fails closure(...)");
       take();
       fails = true;
     }
-    expect(Tok::Fn, "缺少 fn");
-    expect(Tok::LParen, "fn 类型缺少 (");
-    std::string text = fails ? "@Fails fn(" : "fn(";
+    const bool closure = check(Tok::Closure);
+    if (!closure) expect(Tok::Fn, "缺少 fn 或 closure");
+    else take();
+    const std::string keyword = closure ? "closure" : "fn";
+    expect(Tok::LParen, keyword + " 类型缺少 (");
+    std::string text = (fails ? "@Fails " : "") + keyword + "(";
     if (!check(Tok::RParen)) {
       do {
         if (text.back() != '(') text += ",";
@@ -71,17 +74,17 @@ namespace parse {
         if (mode == ParamMode::Out) text += "out ";
         else if (mode == ParamMode::Ref) text += "ref ";
         const ParsedType param = parseType();
-        if (param.kind == TypeKind::Void) fail("fn 类型的参数不能是 void");
+        if (param.kind == TypeKind::Void) fail(keyword + " 类型的参数不能是 void");
         text += describe(param);
       } while (eat(Tok::Comma));
     }
-    expect(Tok::RParen, "fn 类型缺少 )");
-    expect(Tok::Colon, "fn 类型缺少返回类型，要写 fn(...): 返回");
+    expect(Tok::RParen, keyword + " 类型缺少 )");
+    expect(Tok::Colon, keyword + " 类型缺少返回类型，要写 " + keyword + "(...): 返回");
     const ParsedType ret = parseType();
     text += "):";
     text += describe(ret);
     ParsedType parsed;
-    parsed.kind = TypeKind::Fn;
+    parsed.kind = closure ? TypeKind::Closure : TypeKind::Fn;
     parsed.typeName = text;
     return parsed;
   }
@@ -98,7 +101,7 @@ namespace parse {
     }
     /* M-F：fn(参数): 返回 是函数指针类型；@Fails fn(...) 是可失败形。
        类型位的 `@` 只出现在失败性标注；声明前的 @Fails 由 parseTop/parseClass 收。 */
-    if (check(Tok::Fn) || check(Tok::At)) return parseFn();
+    if (check(Tok::Fn) || check(Tok::Closure) || check(Tok::At)) return parseFn();
     if (check(Tok::Ident) && collectionWord(peek().text)) {
       const int next = at_ + 1;
       if (next < static_cast<int>(tokens_.size()) && tokens_[static_cast<std::size_t>(next)].kind == Tok::LBracket) return parseCollection();

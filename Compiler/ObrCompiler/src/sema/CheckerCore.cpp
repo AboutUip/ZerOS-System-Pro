@@ -98,10 +98,18 @@ namespace sema {
       /* M-J：private 是模块内符号，不导出（.zdll 导出表只放 public）。 */
       if (fn.exported && fn.isPrivate) fail("private 函数不能 export " + fn.name);
     }
-    for (std::size_t index = 0; index < unit.functions.size(); index += 1) {
-      if (!unit.functions[index].opcode.empty()) continue;
-      self_ = static_cast<int>(index);
-      checkFunction(unit.functions[index]);
+    std::size_t checked = 0;
+    for (;;) {
+      if (checked < functions_->size()) {
+        if ((*functions_)[checked].opcode.empty()) {
+          self_ = static_cast<int>(checked);
+          checkFunction((*functions_)[checked]);
+        }
+        checked += 1;
+        continue;
+      }
+      if (pendingClosures_.empty()) break;
+      appendPendingClosures();
     }
     checkMain();
     unit.staticCount = staticNext_;
@@ -265,7 +273,8 @@ namespace sema {
     collectLabels(function.body);
     /* 结构体返回值：隐藏目的槽（调用方把目的地址作为第一字参数传进来）。
        M-B：span 是两字值类型，按同一结构体返回通道（retSlot 隐藏目的槽）。 */
-    if (function.ret == TypeKind::Struct || function.ret == TypeKind::Union || function.ret == TypeKind::Span) {
+    if (function.ret == TypeKind::Struct || function.ret == TypeKind::Union ||
+        function.ret == TypeKind::Span || function.ret == TypeKind::Closure) {
       function.retSlot = words_;
       words_ += 1;
     }
@@ -282,6 +291,20 @@ namespace sema {
         saved->volatilePointee = param.volatilePointee;
         saved->alt = param.alt;
         saved->altName = param.altName;
+      }
+    }
+    if (function.isClosure) {
+      function.envSlot = function.params.empty() ? -1 : function.params[0].slot;
+      for (ClosureCapture& capture : function.captures) {
+        const int count = valueWords(capture.type, capture.typeName);
+        capture.words = count;
+        capture.slot = alloc(capture.name, capture.type, capture.pointee, count);
+        if (Slot* saved = find(capture.name)) {
+          saved->typeName = capture.typeName;
+          saved->volatilePointee = capture.volatilePointee;
+          saved->alt = capture.alt;
+          saved->altName = capture.altName;
+        }
       }
     }
     /* 构造链（Plan 2 M1 定案）：派生构造漏写链式调用时，按明确规则自动调用基类无参构造；

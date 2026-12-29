@@ -148,7 +148,46 @@ struct Options {
   uint64_t heapBytes = 1048576u;
   bool heapBytesSet = false;
   bool bitMemory = false;
+  std::string moduleName;
+  obr::ModuleVersion moduleVersion;
+  int moduleAbi = obr::kCurrentModuleAbi;
 };
+
+std::string defaultModuleName(const std::string& output) {
+  std::string name = output;
+  const std::size_t slash = name.find_last_of("/\\");
+  if (slash != std::string::npos) name = name.substr(slash + 1);
+  const std::size_t dot = name.find_last_of('.');
+  if (dot != std::string::npos && dot > 0) name.resize(dot);
+  std::string clean;
+  for (const char ch : name) {
+    const unsigned char byte = static_cast<unsigned char>(ch);
+    if ((byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') ||
+        (byte >= 'a' && byte <= 'z') || byte == '_' || byte == '.') {
+      clean.push_back(ch);
+    } else {
+      clean.push_back('_');
+    }
+  }
+  while (!clean.empty() && (clean.front() == '.' || (clean.front() >= '0' && clean.front() <= '9'))) {
+    clean.insert(clean.begin(), '_');
+  }
+  if (clean.empty()) clean = "module";
+  return clean;
+}
+
+int parseModuleAbiText(const std::string& text) {
+  if (text.empty()) obr::fail("-module-abi 缺少数值");
+  long long value = 0;
+  for (const char ch : text) {
+    if (ch < '0' || ch > '9') obr::fail("-module-abi 不是非负十进制整数");
+    value = value * 10 + (ch - '0');
+    if (value > obr::kCurrentModuleAbi) {
+      obr::fail("-module-abi 超出当前支持的模块 ABI 0.." + std::to_string(obr::kCurrentModuleAbi));
+    }
+  }
+  return static_cast<int>(value);
+}
 
 Options parseOptions(int argc, char** argv) {
   Options options;
@@ -218,6 +257,21 @@ Options parseOptions(int argc, char** argv) {
     }
     if (arg == "-I" && index + 1 < argc) {
       options.includes.push_back(argv[++index]);
+      continue;
+    }
+    if (arg == "-module-name" && index + 1 < argc) {
+      options.moduleName = argv[++index];
+      continue;
+    }
+    if (arg == "-module-version" && index + 1 < argc) {
+      const std::string text = argv[++index];
+      if (!obr::parseModuleVersion(text, options.moduleVersion)) {
+        obr::fail("-module-version 不合法 " + text);
+      }
+      continue;
+    }
+    if (arg == "-module-abi" && index + 1 < argc) {
+      options.moduleAbi = parseModuleAbiText(argv[++index]);
       continue;
     }
     if (arg == "-public-header" && index + 1 < argc) {
@@ -357,6 +411,8 @@ int main(int argc, char** argv) {
             if (std::filesystem::equivalent(header, bare, error) && !error) covered = true;
           } catch (const std::filesystem::filesystem_error&) {
             /* 非 UTF-8 本机编码目录只影响启发式自动补头；不因此中止编译。 */
+          } catch (const obr::Error&) {
+            /* 多版本候选交给 loadHeaderFiles 按约束求解；这里只是自动补头启发式。 */
           }
         }
         if (covered) continue;
@@ -378,14 +434,20 @@ int main(int argc, char** argv) {
           }
           if (found) break;
         }
-        if (found) source.imports.push_back(base);
+        if (found) {
+          source.imports.push_back(base);
+          source.importConstraints.push_back(std::string());
+        }
       }
       for (const std::string& name : publicHeaders) {
         bool already = false;
         for (const std::string& imported : sources[0].imports) {
           if (imported == name) already = true;
         }
-        if (!already) sources[0].imports.push_back(name);
+        if (!already) {
+          sources[0].imports.push_back(name);
+          sources[0].importConstraints.push_back(std::string());
+        }
       }
     }
     if (compileOnly) {
@@ -452,8 +514,13 @@ int main(int argc, char** argv) {
     obr::check(unit);
     if (zbin) {
       if (options.guestPanic && compileOnly) obr::fail("--guest-panic 只能用于完整 ZBIN 可执行/动态库编译");
-      return obr::writeZcp3CompiledUnit(unit, output, compileOnly, shared, debug, options.guestPanic, driver,
-                                        options.heapBytes, options.bitMemory);
+      const int result = obr::writeZcp3CompiledUnit(unit, output, compileOnly, shared, debug, options.guestPanic, driver,
+                                                    options.heapBytes, options.bitMemory);
+      if (shared) {
+        const std::string moduleName = options.moduleName.empty() ? defaultModuleName(output) : options.moduleName;
+        obr::writeModuleMetadataSidecar(output, moduleName, options.moduleVersion, options.moduleAbi);
+      }
+      return result;
     }
     if (options.guestPanic) obr::fail("--guest-panic 只配 ZBIN/ZCP3 使用");
     if (compileOnly) {
@@ -476,6 +543,10 @@ int main(int argc, char** argv) {
     }
     if (namedZap || writeZap) writeFile(zapPath, obr::publicZap(generated.text));
     obr::writeProgramBinary(binaryPath, generated.text, unit, debug ? &generated.sites : nullptr);
+    if (shared) {
+      const std::string moduleName = options.moduleName.empty() ? defaultModuleName(binaryPath) : options.moduleName;
+      obr::writeModuleMetadataSidecar(binaryPath, moduleName, options.moduleVersion, options.moduleAbi);
+    }
     return 0;
   } catch (const obr::Error& error) {
     std::cerr << error.what() << "\n";

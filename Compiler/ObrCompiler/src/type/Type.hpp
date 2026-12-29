@@ -30,6 +30,10 @@ std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, c
 /** 文本是不是函数指针类型（`fn(` 或 `@Fails fn(` 开头）。 */
 bool fnTypeText(const std::string& text);
 
+/** 方向 A：文本是不是闭包类型（`closure(` 或 `@Fails closure(` 开头）。
+    旧 fn 仍是单字裸代码地址；closure 是两字（代码入口 + 环境指针）。 */
+bool closureTypeText(const std::string& text);
+
 /** 可失败函数指针类型（`@Fails fn(...)`）。 */
 bool fnTypeFails(const std::string& text);
 

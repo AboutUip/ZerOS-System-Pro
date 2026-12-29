@@ -283,6 +283,7 @@ void Checker::checkStmtDecl(Stmt& stmt) {
       if (stmt.type == TypeKind::Struct && stmt.isStatic) fail("结构体不能是 static");
       if (stmt.type == TypeKind::Union && stmt.isStatic) fail("union 不能是 static");
       if (stmt.type == TypeKind::Span && stmt.isStatic) fail("span 不能是 static");
+      if (stmt.type == TypeKind::Closure && stmt.isStatic) fail("闭包不能是 static");
       const int count = valueWords(stmt.type, stmt.typeName);
       stmt.words = count;
       if (hasInit) {

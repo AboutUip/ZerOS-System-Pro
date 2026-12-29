@@ -2,6 +2,7 @@
 
 #include "../Diagnostic.hpp"
 #include "../Utf8.hpp"
+#include "../type/Type.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -584,7 +585,8 @@ bool Generator::isOutRefSlot(int slot) const {
 }
 
 bool Generator::aggregateType(TypeKind type) const {
-  return type == TypeKind::Struct || type == TypeKind::Union || type == TypeKind::Span;
+  return type == TypeKind::Struct || type == TypeKind::Union || type == TypeKind::Span ||
+         type == TypeKind::Closure;
 }
 
 bool Generator::supportedValueType(TypeKind type) const {
@@ -618,6 +620,7 @@ bool Generator::floatingType(TypeKind type) const {
 }
 
 int Generator::elementBytes(TypeKind type, const std::string& typeName) const {
+  if (type == TypeKind::Closure) return 16;
   if (type == TypeKind::Struct) {
     const int bits = packedBits(typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -632,6 +635,10 @@ int Generator::elementBytes(TypeKind type, const std::string& typeName) const {
 }
 
 int Generator::arrayStride(const std::string& typeName, bool& aggregate) const {
+  if (closureTypeText(typeName)) {
+    aggregate = true;
+    return 16;
+  }
   for (const StructDecl& decl : unit_.structs) {
     if (decl.name != typeName) continue;
     aggregate = true;
@@ -683,11 +690,12 @@ int Generator::unionBits(const std::string& name) const {
 int Generator::valueWords(TypeKind type, const std::string& typeName) const {
   if (type == TypeKind::Struct) return structWords(typeName);
   if (type == TypeKind::Union) return unionWords(typeName);
-  if (type == TypeKind::Span) return 2;
+  if (type == TypeKind::Span || type == TypeKind::Closure) return 2;
   return 1;
 }
 
 int Generator::aggregateTypeBytes(TypeKind type, const std::string& typeName) const {
+  if (type == TypeKind::Closure) return 16;
   if (type == TypeKind::Struct) {
     const int bits = packedBits(typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -717,6 +725,7 @@ bool Generator::supportedType(TypeKind type) const {
 }
 
 int Generator::aggregateBytes(const Expr& expr) const {
+  if (expr.type == TypeKind::Closure) return 16;
   if (expr.type == TypeKind::Struct) {
     const int bits = packedBits(expr.typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -732,6 +741,7 @@ int Generator::aggregateBytes(const Expr& expr) const {
 }
 
 int Generator::aggregateBytes(const Stmt& stmt) const {
+  if (stmt.type == TypeKind::Closure) return 16;
   if (stmt.type == TypeKind::Struct) {
     const int bits = packedBits(stmt.typeName);
     if (bits > 0) return (bits + 7) / 8;
@@ -790,6 +800,7 @@ uint8_t Generator::typeWidth(TypeKind type) const {
     case TypeKind::Map:
     case TypeKind::Interface:
     case TypeKind::Fn:
+    case TypeKind::Closure:
       return 8;
     default:
       failAt("type has no scalar width");

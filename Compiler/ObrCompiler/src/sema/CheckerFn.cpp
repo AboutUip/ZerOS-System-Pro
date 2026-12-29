@@ -15,7 +15,7 @@ namespace sema {
    所以名字类（typeName 非空且能查到）优先按名字写，保证两处文本一致。 */
 std::string Checker::fnDescText(TypeKind kind, TypeKind pointee, const std::string& typeName,
                                 const std::string& altName, bool volatilePointee) const {
-  if (kind == TypeKind::Fn) return typeName;
+  if (kind == TypeKind::Fn || kind == TypeKind::Closure) return typeName;
   if (kind == TypeKind::Span) return "span[" + typeName + "]";
   if (kind == TypeKind::Array) return "array[" + typeName + "]";
   if (kind == TypeKind::List) return "list[" + typeName + "]";
@@ -40,8 +40,9 @@ std::string Checker::fnDescText(TypeKind kind, TypeKind pointee, const std::stri
   return nameOf(kind);
 }
 
-std::string Checker::fnSignatureOf(const Function& function) const {
-  std::string text = function.fails ? "@Fails fn(" : "fn(";
+std::string Checker::fnSignatureOf(const Function& function, bool closure) const {
+  std::string text = function.fails ? (closure ? "@Fails closure(" : "@Fails fn(")
+                                    : (closure ? "closure(" : "fn(");
   for (std::size_t index = 0; index < function.params.size(); index += 1) {
     if (index > 0) text += ",";
     const Param& param = function.params[index];
@@ -60,7 +61,16 @@ std::string Checker::fnSignatureOf(const Function& function) const {
 void Checker::validateFnTypeText(const std::string& text) const {
   std::vector<std::string> params;
   std::string ret;
-  if (!fnTypeParts(text, params, ret)) fail("函数指针签名不完整 " + text);
+  if (!fnTypeParts(text, params, ret)) {
+    if (closureTypeText(text)) fail("闭包签名不完整 " + text);
+    fail("函数指针签名不完整 " + text);
+  }
+  const bool mentionsClosure = text.find("closure(") != std::string::npos;
+  if (mentionsClosure) {
+    if (version_ < 2) fail("闭包需要 #VERSION 2");
+    if (!zcp3_) fail("closure 闭包只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+    if (shared_ || pie_) fail("闭包不能跨映像传递：动态库/PIE 不使用 closure");
+  }
   if (zcp3_) return;
   auto rejectAggregate = [&](const std::string& desc) {
     std::string rest;
@@ -130,7 +140,11 @@ void Checker::checkExprFnCall(Expr& expr, bool prepared) {
     for (std::size_t index = 1; index < expr.kids.size(); index += 1) checkExpr(expr.kids[index]);
   }
   const Expr& callee = expr.kids[0];
-  if (callee.type != TypeKind::Fn) fail("间接调用只能用于 fn 值");
+  if (callee.type == TypeKind::Closure) {
+    checkExprClosureCall(expr, true);
+    return;
+  }
+  if (callee.type != TypeKind::Fn) fail("间接调用只能用于 fn 或 closure 值");
   std::vector<std::string> params;
   std::string ret;
   if (!fnTypeParts(callee.typeName, params, ret)) fail("函数指针签名不完整 " + callee.typeName);
@@ -175,7 +189,7 @@ bool Checker::tryFnValueCall(Expr& expr, const std::string& memberName) {
   if (expr.integer == -4) {
     if (expr.kids.empty()) return false;
     const Field* field = findMemberField(expr.kids[0], memberName);
-    if (field == nullptr || field->type != TypeKind::Fn) return false;
+    if (field == nullptr || (field->type != TypeKind::Fn && field->type != TypeKind::Closure)) return false;
     checkFieldAccess(*field);
     Expr callee;
     callee.kind = Expr::Kind::Member;
@@ -202,7 +216,7 @@ bool Checker::tryFnValueCall(Expr& expr, const std::string& memberName) {
   }
   if (expr.integer != 0) return false;
   Slot* slot = find(expr.text);
-  if (slot == nullptr || slot->type != TypeKind::Fn) return false;
+  if (slot == nullptr || (slot->type != TypeKind::Fn && slot->type != TypeKind::Closure)) return false;
   Expr callee;
   callee.kind = Expr::Kind::Name;
   callee.text = expr.text;
@@ -217,7 +231,9 @@ bool Checker::tryFnValueCall(Expr& expr, const std::string& memberName) {
   return true;
 }
 
-bool Checker::fnFailsNarrowing(const Expr& expr, TypeKind kind, const std::string& typeName) const {  if (kind != TypeKind::Fn || expr.type != TypeKind::Fn) return false;
+bool Checker::fnFailsNarrowing(const Expr& expr, TypeKind kind, const std::string& typeName) const {
+  if (kind != TypeKind::Fn && kind != TypeKind::Closure) return false;
+  if (expr.type != kind) return false;
   return fnSameSignature(typeName, expr.typeName) && !fnTypeFails(typeName) && fnTypeFails(expr.typeName);
 }
 
@@ -253,12 +269,51 @@ const Field* Checker::findMemberField(const Expr& object, const std::string& nam
 /* 跨映像：函数指针值在一个映像内部一致（链接映像=指令编号、原生=位地址）。
    导入/导出函数、动态库与 PIE 的签名面都拒绝，避免把一边的地址带到另一边。 */
 void Checker::validateFnTypes() {
+  const auto descClosure = [](const std::string& text) {
+    return text.find("closure(") != std::string::npos;
+  };
+  const auto usesClosure = [&](const auto& self, TypeKind type, TypeKind pointee,
+                               const std::string& typeName, const std::string& altName) -> bool {
+    (void)pointee;
+    if (type == TypeKind::Closure) return true;
+    if (type == TypeKind::Fn) return descClosure(typeName);
+    if (typeName.find("closure(") != std::string::npos || descClosure(altName)) return true;
+    if (type == TypeKind::Struct) {
+      const StructDecl* decl = findStruct(typeName);
+      if (decl == nullptr) return false;
+      for (const Field& field : decl->fields) {
+        if (self(self, field.type, field.pointee, field.typeName, field.altName)) return true;
+      }
+    }
+    if (type == TypeKind::Union) {
+      const UnionDecl* decl = findUnion(typeName);
+      if (decl == nullptr) return false;
+      for (const Field& field : decl->fields) {
+        if (self(self, field.type, field.pointee, field.typeName, field.altName)) return true;
+      }
+    }
+    return false;
+  };
   for (const Function& function : *functions_) {
-    bool usesFn = function.ret == TypeKind::Fn;
+    bool fnUses = function.ret == TypeKind::Fn;
+    bool usesFn = fnUses;
+    bool usesClosureType = usesClosure(usesClosure, function.ret, function.retPointee, function.retName,
+                                       function.retAltName);
     for (const Param& param : function.params) {
       if (param.type == TypeKind::Fn) usesFn = true;
+      if (usesClosure(usesClosure, param.type, param.pointee, param.typeName, param.altName)) {
+        usesClosureType = true;
+      }
     }
-    if (!usesFn) continue;
+    if (!usesFn && !usesClosureType) continue;
+    const bool usesClosure = usesClosureType;
+    if (usesClosure) {
+      if (function.imported) fail("闭包不能跨映像传递 " + function.name);
+      if (function.exported) fail("闭包不能跨映像传递：导出函数不能用 closure 参数或返回 " + function.name);
+      if (!function.opcode.empty()) fail("指令函数不能用闭包 " + function.name);
+      if (shared_ || pie_) fail("闭包不能跨映像传递：动态库/PIE 不使用 closure " + function.name);
+      continue;
+    }
     if (function.imported) fail("函数指针不能跨映像传递 " + function.name);
     if (function.exported) fail("函数指针不能跨映像传递：导出函数不能用 fn 参数或返回 " + function.name);
     if (!function.opcode.empty()) fail("指令函数不能用函数指针 " + function.name);

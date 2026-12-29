@@ -384,7 +384,7 @@ class Checker {
   int valueWords(TypeKind kind, const std::string& typeName) const {
     if (kind == TypeKind::Struct) return structWords(typeName);
     if (kind == TypeKind::Union) return unionWords(typeName);
-    return kind == TypeKind::Span ? 2 : 1;
+    return (kind == TypeKind::Span || kind == TypeKind::Closure) ? 2 : 1;
   }
 
   // 类名、结构体名、枚举名都先写成名字。类名解析成指针，结构体解析成值，枚举解析成底层整数并保留枚举名。
@@ -448,13 +448,15 @@ class Checker {
                          const std::string& altName, bool volatilePointee) const;
 
   /* 函数的 fn 签名文本（`@Fails fn(...)` 或 `fn(...)`）。&函数名 的静态类型。 */
-  std::string fnSignatureOf(const Function& function) const;
+  std::string fnSignatureOf(const Function& function, bool closure = false) const;
 
   /* 签名文本的合法性：拆得开、参数/返回是单字类型（结构体/span 用指针传）。 */
   void validateFnTypeText(const std::string& text) const;
 
   /* `&函数名`：被调函数必须在可见集里、唯一、不是导入/指令函数；标 addressed 防内联。 */
   void checkExprFnAddress(Expr& expr);
+  /* 闭包/绑定方法在 checkExprUnary 里先于普通 & 处理。 */
+  bool tryBoundMethodClosure(Expr& expr);
 
   /* 间接调用 `fptr(实参)`：按签名文本检查实参，结果类型取返回描述。
      prepared = 被调值与实参已在 checkExprCall 里检查过（名字/成员路径）。 */
@@ -472,6 +474,23 @@ class Checker {
 
   /* 跨映像：导入/导出函数的 fn 签名，以及动态库/PIE 的 fn 类型，编译拒绝。 */
   void validateFnTypes();
+
+  /* ===== 方向 A：闭包 / lambda / 绑定方法 =====
+     类型 closure(...):... 是两字值（代码入口 + 环境指针）；需要 #VERSION 2 且只在
+     ZCP3/ZBIN 后端支持（--legacy 明确拒绝）。lambda 捕获按值复制到堆上环境；
+     &obj.method 捕获对象引用。 */
+  struct PendingClosure {
+    std::shared_ptr<LambdaDef> def;
+    Function function;
+  };
+  std::vector<PendingClosure> pendingClosures_;
+  int nextClosureId_ = 0;
+
+  void checkExprClosureCall(Expr& expr, bool prepared);
+  void checkExprLambda(Expr& expr);
+  void finishClosureExpr(Expr& expr, std::shared_ptr<LambdaDef> def);
+  void appendPendingClosures();
+  std::string closureHelperLabel(int id) const;
 
   /* 成员值调用：obj.cb(...) 的 cb 是 fn 字段时收成间接调用；找不到字段返回 nullptr。 */
   const Field* findMemberField(const Expr& object, const std::string& name) const;

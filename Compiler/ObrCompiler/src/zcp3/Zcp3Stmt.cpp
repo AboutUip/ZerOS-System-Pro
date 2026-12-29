@@ -267,6 +267,21 @@ void Generator::emitFunction(Function& function, std::size_t symbolIndex) {
       receiveWord(param.slot, true, param.type);
     }
   }
+  if (function.isClosure && !function.captures.empty()) {
+    const int envSlot = function.params.empty() ? -1 : function.params[0].slot;
+    if (envSlot < 0) failAt("closure environment parameter has no slot");
+    loadSlot(10, envSlot);
+    int offset = 0;
+    for (const ClosureCapture& capture : function.captures) {
+      if (capture.slot < 0) failAt("closure capture has no slot");
+      const int words = capture.words > 0 ? capture.words : valueWords(capture.type, capture.typeName);
+      for (int word = 0; word < words; word += 1) {
+        emitLoad(11, 10, 8, offset + word * 8);
+        emitStore(63, 11, 8, static_cast<int64_t>(frameOffset(capture.slot + word)));
+      }
+      offset += words * 8;
+    }
+  }
   for (const int slot : deferSlots) {
     emitConst(0, 0);
     storeSlot(slot, 0);
@@ -460,7 +475,7 @@ void Generator::compileDecl(const Stmt& stmt) {
     if (hasInitializer(stmt)) {
       const std::size_t base = nextTemp_;
       const std::size_t srcTemp = reserveTemp();
-      compileExpr(stmt.expr);
+      compileAggregateSource(stmt.expr, bytes);
       storeTemp(srcTemp, 0);
       emitMov(0, 63);
       const uint64_t offset = frameOffset(stmt.slot);
@@ -954,12 +969,12 @@ void Generator::compileReturn(const Stmt& stmt) {
     if (!hasValue) failAt("aggregate function must return a value");
     const std::size_t base = nextTemp_;
     const std::size_t srcTemp = reserveTemp();
-    compileExpr(stmt.expr);
+    const int bytes = aggregateTypeBytes(currentFn_->ret, currentFn_->retName);
+    compileAggregateSource(stmt.expr, bytes);
     storeTemp(srcTemp, 0);
     if (currentFn_->retSlot < 0) failAt("aggregate return has no destination slot");
     loadSlot(9, currentFn_->retSlot);
     loadTemp(10, srcTemp);
-    const int bytes = aggregateTypeBytes(currentFn_->ret, currentFn_->retName);
     emitCopyBytes(9, 10, static_cast<uint64_t>(bytes));
     if (anyDefers) emitAllCleanups();
     if (currentFails_ || currentAddressed_) emitConst(1, 0);

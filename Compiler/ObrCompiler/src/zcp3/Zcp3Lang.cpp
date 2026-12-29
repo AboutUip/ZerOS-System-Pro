@@ -199,7 +199,7 @@ void Generator::emitClassNew(const Expr& expr) {
       if (aggregateType(param.type)) {
         const int paramWords = valueWords(param.type, param.typeName);
         const std::size_t srcTemp = reserveTemp();
-        compileExpr(argument);
+        compileAggregateSource(argument, paramWords * 8);
         storeTemp(srcTemp, 0);
         for (int word = 0; word < paramWords; word += 1) {
           const std::size_t slot = reserveTemp();
@@ -286,7 +286,7 @@ void Generator::emitVirtualCall(const Expr& expr) {
     } else if (aggregateType(param.type)) {
       const int words = valueWords(param.type, param.typeName);
       const std::size_t srcTemp = reserveTemp();
-      compileExpr(argument);
+      compileAggregateSource(argument, words * 8);
       storeTemp(srcTemp, 0);
       for (int word = 0; word < words; word += 1) {
         const std::size_t slot = reserveTemp();
@@ -400,7 +400,7 @@ void Generator::emitDispatchCall(const Expr& expr, const std::string& ifaceName,
     } else if (aggregateType(param.type)) {
       const int words = valueWords(param.type, param.typeName);
       const std::size_t srcTemp = reserveTemp();
-      compileExpr(argument);
+      compileAggregateSource(argument, words * 8);
       storeTemp(srcTemp, 0);
       for (int word = 0; word < words; word += 1) {
         const std::size_t slot = reserveTemp();
@@ -640,7 +640,7 @@ void Generator::emitMapPutValue(const Expr& valueExpr, const Expr& keyExpr, cons
     const int bytes = aggregateTypeBytes(valueType, valueTypeName);
     if (bytes <= 0) failAt("map aggregate value has no size");
     const std::size_t srcTemp = reserveTemp();
-    compileExpr(valueExpr);
+    compileAggregateSource(valueExpr, bytes);
     storeTemp(srcTemp, 0);
     emitConst(1, static_cast<uint64_t>(bytes));
     helperCallSymbol("__zcp3_alloc");

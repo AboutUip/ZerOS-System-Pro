@@ -1,0 +1,188 @@
+#VERSION 2
+
+struct Pair {
+  long a;
+  long b;
+}
+
+struct Holder {
+  long seed;
+  closure(long):long cb;
+}
+
+deRfun makeAdder(long base): closure(long):long {
+  return lambda(long x): long {
+    return base + x;
+  };
+}
+
+deRfun applyClosure(closure(long):long f, long x): long {
+  return f(x);
+}
+
+@Fails deRfun checked(long x): long {
+  if (x < 0L) throw fail.of(7L);
+  return x * 2L;
+}
+
+class Counter {
+  long n;
+  deRfun Counter(long start): void {
+    this.n = start;
+  }
+  deRfun add(long by): long {
+    n = n + by;
+    return n;
+  }
+  deRfun binder(): closure():long {
+    return lambda(): long {
+      n = n + 1L;
+      return n;
+    };
+  }
+}
+
+interface Scale {
+  deRfun scaled(long factor): long;
+}
+
+class Rect implements Scale {
+  long w;
+  deRfun Rect(long w): void { this.w = w; }
+  deRfun scaled(long factor): long { return w * factor; }
+}
+
+deRfun makeId[T](T value): closure(T):T {
+  return lambda(T x): T {
+    return value;
+  };
+}
+
+deRfun makeNullClosure(): closure(long):long {
+  return null;
+}
+
+deRfun main(): int {
+  closure(long, long):long add = lambda(long a, long b): long { return a + b; };
+  if (add(2L, 3L) != 5L) return 1;
+  if (add == null) return 2;
+
+  long n = 10L;
+  closure(long):long cap = lambda(long x): long { return x + n; };
+  n = 20L;
+  if (cap(5L) != 15L) return 3;
+  if (applyClosure(cap, 7L) != 17L) return 4;
+
+  closure(long):long made = makeAdder(4L);
+  if (made(5L) != 9L) return 5;
+  if (makeAdder(10L)(1L) != 11L) return 6;
+
+  long c = 1L;
+  closure():long inc = lambda(): long { c = c + 1L; return c; };
+  if (inc() != 2L) return 7;
+  if (inc() != 2L) return 8;
+  if (c != 1L) return 9;
+
+  closure(long):long copied = cap;
+  if (copied(2L) != 12L) return 10;
+  if (applyClosure(lambda(long x): long { return x + 1L; }, 4L) != 5L) return 38;
+
+  Pair p;
+  p.a = 4L;
+  p.b = 6L;
+  closure():long pairSum = lambda(): long { return p.a + p.b; };
+  p.a = 40L;
+  if (pairSum() != 10L) return 11;
+  closure(Pair):long pairArg = lambda(Pair q): long { return q.a + q.b; };
+  if (pairArg(p) != 46L) return 39;
+  closure(long):Pair pairMake = lambda(long x): Pair {
+    Pair r;
+    r.a = x;
+    r.b = x + 1L;
+    return r;
+  };
+  if (pairMake(4L).a != 4L || pairMake(4L).b != 5L) return 40;
+
+  Holder h;
+  h.seed = 100L;
+  h.cb = lambda(long x): long { return x + 1L; };
+  if (h.cb(9L) != 10L) return 12;
+
+  array[closure(long):long] arr = new array[closure(long):long](2);
+  arr[0] = lambda(long x): long { return x * 2L; };
+  arr[1] = lambda(long x): long { return x * 3L; };
+  if (arr[0](4L) != 8L || arr[1](4L) != 12L) return 13;
+  long closureSum = 0L;
+  for (closure(long):long each in arr) closureSum += each(1L);
+  if (closureSum != 5L) return 30;
+
+  list[closure(long):long] lst = new list[closure(long):long]();
+  lst.push(lambda(long x): long { return x + 100L; });
+  if (lst[0](7L) != 107L) return 14;
+  closure(long):long popped = lst.pop();
+  if (popped(8L) != 108L) return 15;
+
+  closure(long):long nested = lambda(long x): long {
+    closure(long):long inner = lambda(long y): long { return x + y + n; };
+    return inner(2L);
+  };
+  if (nested(3L) != 25L) return 16;
+
+  Counter counter = new Counter(5L);
+  closure(long):long bound = &counter.add;
+  if (bound(3L) != 8L) return 17;
+  if (bound(4L) != 12L) return 18;
+  if (counter.n != 12L) return 19;
+
+  closure():long objBinder = counter.binder();
+  if (objBinder() != 13L || counter.n != 13L) return 31;
+  if (objBinder() != 14L || counter.n != 14L) return 32;
+
+  Scale scale = new Rect(3L);
+  closure(long):long boundScale = &scale.scaled;
+  if (boundScale(4L) != 12L) return 20;
+
+  closure(long):long idLong = makeId[long](77L);
+  if (idLong(0L) != 77L) return 21;
+
+  closure(long):long safe = lambda(long x): long { return x + 1L; };
+  @Fails closure(long):long widened = safe;
+  try {
+    if ((widened(4L)?) != 5L) return 22;
+  } catch (fail e) {
+    return 23;
+  }
+
+  @Fails closure(long):long risky = @Fails lambda(long x): long {
+    if (x < 0L) throw fail.of(9L);
+    return x * 3L;
+  };
+  try {
+    if ((risky(2L)?) != 6L) return 24;
+    risky(-1L)?;
+    return 25;
+  } catch (fail e) {
+    if (e.code != 9L) return 26;
+  }
+
+  closure(long):long empty = null;
+  if (!(empty == null)) return 27;
+  try {
+    empty(1L);
+    return 28;
+  } catch (fail e) {
+    if (e.code != 4L) return 29;
+  }
+  closure(long):long unset;
+  if (!(unset == null)) return 33;
+  try {
+    unset(2L);
+    return 34;
+  } catch (fail e) {
+    if (e.code != 4L) return 35;
+  }
+  closure(long):long none = makeNullClosure();
+  if (none != null) return 36;
+  if (null != none) return 37;
+  return 0;
+}

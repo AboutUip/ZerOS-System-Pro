@@ -152,8 +152,8 @@ expect_fail("registry 仍拒绝"
 expect_fail("url 仍拒绝"
   "url"
   COMMAND "${OBRC}" --legacy "${fix}/zdll/use-url.obr" -o "${WORK}/zdll-url")
-expect_fail("version 仍拒绝"
-  "version"
+expect_ok("version 1 作为 1.0.0 受支持"
+  NO_ZDLL
   COMMAND "${OBRC}" --legacy "${fix}/zdll/use-version.obr" -o "${WORK}/zdll-version")
 
 message(STATUS "p15c-module-smoke ok")

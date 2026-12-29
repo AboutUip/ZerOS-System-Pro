@@ -3,6 +3,8 @@
 #include "../Diagnostic.hpp"
 #include "../Parser.hpp"
 
+#include <algorithm>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -68,6 +70,20 @@ std::string trimLine(const std::string& text) {
   return text.substr(begin, end - begin);
 }
 
+std::vector<std::string> splitSpaces(const std::string& text) {
+  std::vector<std::string> parts;
+  std::size_t index = 0;
+  while (index < text.size()) {
+    while (index < text.size() && (text[index] == ' ' || text[index] == '\t')) index += 1;
+    if (index >= text.size()) break;
+    std::size_t end = index;
+    while (end < text.size() && text[end] != ' ' && text[end] != '\t') end += 1;
+    parts.push_back(text.substr(index, end - index));
+    index = end;
+  }
+  return parts;
+}
+
 bool identChar(char unit, bool first) {
   if (unit == '_') return true;
   if (unit >= 'A' && unit <= 'Z') return true;
@@ -114,15 +130,6 @@ bool officialGroupDirectory(const std::string& directory) {
   return fileNameOf(parentDirectory(obrDir)) == "lib";
 }
 
-/**
- * 清单路径都相对清单文件所在目录。这里只看字符串，不访问磁盘。
- * 空串、空段和单独的 `.` 是「清单路径不合法」。
- * 以 `/`、`\` 开头，或盘符后紧跟斜线，是「清单路径不能是绝对路径」。
- * `zdll` 不接受 `..`。官方库组目录里的 `impl` 可以有一层 `..`，
- * 例如 `../text/num.obr`，再向上仍是「清单路径不能包含 ..」。
- * `impl` 还要再要求 `.obr` 并检查文件在不在。
- * `zdll` 停在这一步：不打开、不要求存在、不链入。通过后原样留下那一串相对路径。
- */
 void rejectManifestRelative(const std::string& path, bool allowOfficialSibling) {
   if (path.empty()) fail("清单路径不合法");
   if (path[0] == '/' || path[0] == '\\') fail("清单路径不能是绝对路径 " + path);
@@ -168,8 +175,6 @@ void rejectImplPath(const std::string& path, const std::string& manifestDirector
   }
 }
 
-/* 这些库的函数体在头文件旁边的同名 .obr。完整链接时自动并进，调用方不必再写上命令行。
-   atomic 仍是内建，不在这里。 */
 bool linkSiblingObr(const std::string& module) {
   return module == "obr.sys.math" || module == "obr.sys.os" || module == "obr.sys.smp" || module == "obr.draw.font" || module == "obr.draw.ui" || module == "obr.gpu";
 }
@@ -196,6 +201,8 @@ HeaderFile headerFrom(const std::string& name, const std::string& path) {
   header.path = path;
   header.text = text;
   header.imports = std::move(parsed.imports);
+  header.importConstraints = std::move(parsed.importConstraints);
+  header.importConstraints.resize(header.imports.size());
   header.decls = std::move(parsed.functions);
   header.structs = std::move(parsed.structs);
   header.unions = std::move(parsed.unions);
@@ -213,14 +220,8 @@ std::string stemOf(const std::string& path, const char* extension) {
   return name;
 }
 
-/** 最近一次 `expandManifestSources` 正常返回后留下的 `模块名 → 相对路径`。失败或尚未展开时为空。 */
 std::vector<std::pair<std::string, std::string>> retainedZdllPaths;
 
-/**
- * 按这次装载到的头文件顺序发布路径。
- * 标准输出一行 `zdll 模块名 相对路径`，路径就是清单里的那一串，方便完整编译后读回。
- * 不写进程序二进制，也不打开那个文件。
- */
 void publishRetainedZdll(const std::vector<HeaderFile>& headers,
                          const std::map<std::string, std::string>& found) {
   retainedZdllPaths.clear();
@@ -247,7 +248,6 @@ std::vector<std::string> builtinLibraries(const char* argv0) {
   return directories;
 }
 
-/* `import obr.a.*;` 的前缀。星号只能贴在末尾，中间出现星号直接拒绝。 */
 bool starImport(const std::string& name) {
   const std::size_t star = name.find('*');
   if (star == std::string::npos) return false;
@@ -257,8 +257,6 @@ bool starImport(const std::string& name) {
   return true;
 }
 
-/* 命令行路径在 Windows 上是系统 ANSI。窄字符串直接交给 filesystem 会按 UTF-8 解码，
-   中文目录会抛 filesystem_error 把进程打掉。先换成宽路径再列目录。 */
 std::filesystem::path nativeDirectory(const std::string& directory) {
   if (directory.empty() || directory == ".") return std::filesystem::path(".");
 #ifdef _WIN32
@@ -288,10 +286,6 @@ std::filesystem::path childDirectory(const std::string& directory, const std::st
   return folder;
 }
 
-/**
- * `obr/a/` 目录里的 `*.mr` 是直接子模块，名字是前缀加文件主名。
- * 子目录不进去。同一模块在两个目录各有一份不同文件时，和点名 import 一样拒绝。
- */
 std::vector<std::string> directChildModules(const std::string& prefix, const std::vector<std::string>& directories) {
   validateModuleName(prefix);
   std::map<std::string, std::string> found;
@@ -338,16 +332,21 @@ std::vector<std::string> directChildModules(const std::string& prefix, const std
   return names;
 }
 
-/**
- * 把末尾星号换成这一层的直接子模块。已经点名 import 过的，或星号里重复的，不再加第二次。
- * 连续两次写出的同一个点名 import 仍各留一次。源码库的函数体仍走清单；这里不链动态库的 .obr。
- */
-void expandStarImports(std::vector<std::string>& imports, const std::vector<std::string>& directories) {
+void syncConstraintSlots(const std::vector<std::string>& imports, std::vector<std::string>& constraints) {
+  constraints.resize(imports.size());
+}
+
+void expandStarImports(std::vector<std::string>& imports, std::vector<std::string>& constraints,
+                       const std::vector<std::string>& directories) {
+  syncConstraintSlots(imports, constraints);
   std::vector<std::string> expanded;
+  std::vector<std::string> expandedConstraints;
   std::set<std::string> included;
   std::set<std::string> explicitSeen;
   expanded.reserve(imports.size());
-  for (const std::string& name : imports) {
+  for (std::size_t index = 0; index < imports.size(); index += 1) {
+    const std::string& name = imports[index];
+    const std::string constraint = index < constraints.size() ? constraints[index] : std::string();
     if (!starImport(name)) {
       if (included.count(name) != 0 && explicitSeen.count(name) == 0) {
         explicitSeen.insert(name);
@@ -356,6 +355,7 @@ void expandStarImports(std::vector<std::string>& imports, const std::vector<std:
       explicitSeen.insert(name);
       included.insert(name);
       expanded.push_back(name);
+      expandedConstraints.push_back(constraint);
       continue;
     }
     const std::string prefix = name.substr(0, name.size() - 2);
@@ -363,9 +363,11 @@ void expandStarImports(std::vector<std::string>& imports, const std::vector<std:
     for (const std::string& child : children) {
       if (!included.insert(child).second) continue;
       expanded.push_back(child);
+      expandedConstraints.push_back(std::string());
     }
   }
   imports.swap(expanded);
+  constraints.swap(expandedConstraints);
 }
 
 }  // namespace
@@ -380,10 +382,13 @@ std::vector<std::string> moduleSearchDirectories(const std::vector<std::string>&
   return directories;
 }
 
-std::string resolveModuleHeader(const std::string& module, const std::vector<std::string>& directories) {
+namespace {
+
+std::vector<std::string> collectCandidateHeaders(const std::string& module,
+                                                 const std::vector<std::string>& directories) {
   validateModuleName(module);
   const std::vector<std::string> relatives = headerRelatives(module);
-  std::string found;
+  std::vector<std::string> found;
   for (const std::string& directory : directories) {
     std::vector<std::string> hits;
     for (const std::string& relative : relatives) {
@@ -391,14 +396,104 @@ std::string resolveModuleHeader(const std::string& module, const std::vector<std
       if (!fileExists(candidate)) continue;
       hits.push_back(candidate);
     }
-    /* 同一目录里平铺文件和目录文件同时存在，即使指向同一内容也拒绝。 */
     if (hits.size() > 1) fail("模块名对应了两个头文件 " + module);
     if (hits.empty()) continue;
-    if (!found.empty() && !sameFile(found, hits[0])) fail("模块名对应了两个头文件 " + module);
-    if (found.empty()) found = hits[0];
+    bool seen = false;
+    for (const std::string& earlier : found) {
+      if (sameFile(earlier, hits[0])) seen = true;
+    }
+    if (!seen) found.push_back(hits[0]);
   }
   if (found.empty()) fail("找不到 " + module + ".mr");
   return found;
+}
+
+}  // namespace
+
+std::string resolveModuleHeader(const std::string& module, const std::vector<std::string>& directories) {
+  const std::vector<std::string> candidates = collectCandidateHeaders(module, directories);
+  if (candidates.size() > 1) fail("模块名对应了两个头文件 " + module);
+  return candidates[0];
+}
+
+bool readModuleSidecar(const std::string& path, ModuleSidecarMeta& out, std::string& error) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    error = "打不开 " + path;
+    return false;
+  }
+  std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+  ModuleSidecarMeta meta;
+  bool sawHeader = false;
+  bool sawModule = false;
+  bool sawVersion = false;
+  bool sawAbi = false;
+  std::size_t cursor = 0;
+  while (cursor <= text.size()) {
+    const std::size_t end = text.find('\n', cursor);
+    const std::string raw = text.substr(cursor, (end == std::string::npos ? text.size() : end) - cursor);
+    cursor = end == std::string::npos ? text.size() + 1 : end + 1;
+    const std::string line = trimLine(raw);
+    if (line.empty() || line[0] == '#') continue;
+    if (!sawHeader) {
+      if (line != "obr-module-meta 1") {
+        error = "元数据头不对 " + path;
+        return false;
+      }
+      sawHeader = true;
+      continue;
+    }
+    const std::vector<std::string> tokens = splitSpaces(line);
+    if (tokens.size() != 2) {
+      error = "元数据字段不合法 " + path;
+      return false;
+    }
+    if (tokens[0] == "module") {
+      if (sawModule) { error = "元数据模块重复 " + path; return false; }
+      sawModule = true;
+      meta.module = tokens[1];
+    } else if (tokens[0] == "version") {
+      if (sawVersion) { error = "元数据版本重复 " + path; return false; }
+      sawVersion = true;
+      if (!parseModuleVersion(tokens[1], meta.version)) {
+        error = "元数据版本不合法 " + tokens[1];
+        return false;
+      }
+    } else if (tokens[0] == "abi") {
+      if (sawAbi) { error = "元数据 abi 重复 " + path; return false; }
+      sawAbi = true;
+      long long value = 0;
+      for (const char ch : tokens[1]) {
+        if (ch < '0' || ch > '9') { error = "元数据 abi 不合法 " + tokens[1]; return false; }
+        value = value * 10 + (ch - '0');
+        if (value > 1000000) { error = "元数据 abi 超出范围 " + tokens[1]; return false; }
+      }
+      meta.abi = static_cast<int>(value);
+    } else {
+      error = "元数据不认识的字段 " + tokens[0];
+      return false;
+    }
+  }
+  if (!sawHeader || !sawModule || !sawVersion || !sawAbi) {
+    error = "元数据不完整 " + path;
+    return false;
+  }
+  out = std::move(meta);
+  return true;
+}
+
+void writeModuleMetadataSidecar(const std::string& binaryPath, const std::string& module,
+                                const ModuleVersion& version, int abi) {
+  validateModuleName(module);
+  if (abi < 0) fail("模块 ABI 必须是非负整数");
+  const std::string path = binaryPath + ".obrmeta";
+  std::ofstream output(path, std::ios::binary);
+  if (!output) fail("写不出 " + path);
+  output << "obr-module-meta 1\n";
+  output << "module " << module << "\n";
+  output << "version " << moduleVersionText(version) << "\n";
+  output << "abi " << abi << "\n";
+  if (!output) fail("写不出 " + path);
 }
 
 ModuleManifest readModuleManifest(const std::string& module, const std::string& headerPath) {
@@ -410,6 +505,8 @@ ModuleManifest readModuleManifest(const std::string& module, const std::string& 
   std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
   bool sawModule = false;
   bool sawZdll = false;
+  bool sawVersion = false;
+  bool sawAbi = false;
   ModuleManifest manifest;
   std::size_t cursor = 0;
   while (cursor <= text.size()) {
@@ -439,20 +536,88 @@ ModuleManifest readModuleManifest(const std::string& module, const std::string& 
       continue;
     }
     if (key == "zdll") {
-      /* 本地动态库路径。任何 Obr 程序的清单都能写，不限于内核。
-         至多一行。只核相对路径：空、`..`、绝对路径、写两次。
-         通过后原样留下 `rest`。不打开文件，不要求文件存在，不链进这次编译，
-         不下载，不求解版本，不热重载。 */
       if (sawZdll) fail("清单里的 zdll 重复 " + rest);
       rejectManifestRelative(rest, false);
       sawZdll = true;
       manifest.zdll = rest;
       continue;
     }
-    /* version、registry、url 仍不认识。不把它们当成已经支持。 */
+    if (key == "version") {
+      if (sawVersion) fail("清单里的 version 重复 " + rest);
+      sawVersion = true;
+      if (!parseModuleVersion(rest, manifest.version)) fail("清单里的 version 不合法 " + rest);
+      manifest.versionSet = true;
+      continue;
+    }
+    if (key == "abi") {
+      if (sawAbi) fail("清单里的 abi 重复 " + rest);
+      sawAbi = true;
+      if (rest.empty()) fail("清单里的 abi 不合法");
+      long long value = 0;
+      for (const char ch : rest) {
+        if (ch < '0' || ch > '9') fail("清单里的 abi 不合法 " + rest);
+        value = value * 10 + (ch - '0');
+        if (value > 1000000) fail("清单里的 abi 不合法 " + rest);
+      }
+      manifest.abi = static_cast<int>(value);
+      manifest.abiSet = true;
+      continue;
+    }
+    if (key == "depends" || key == "requires") {
+      const std::vector<std::string> tokens = splitSpaces(rest);
+      if (tokens.size() != 2 && tokens.size() != 4) {
+        fail("清单里的依赖要写成 " + key + " 模块 约束 [abi N]");
+      }
+      validateModuleName(tokens[0]);
+      ModuleDependency dep;
+      dep.module = tokens[0];
+      if (!parseVersionConstraint(tokens[1], dep.constraint)) {
+        fail("清单里的版本约束不合法 " + tokens[1]);
+      }
+      if (tokens.size() == 4) {
+        if (tokens[2] != "abi") fail("清单里的依赖只接受可选的 abi N: " + rest);
+        long long value = 0;
+        for (const char ch : tokens[3]) {
+          if (ch < '0' || ch > '9') fail("清单里的依赖 abi 不合法 " + tokens[3]);
+          value = value * 10 + (ch - '0');
+          if (value > 1000000) fail("清单里的依赖 abi 不合法 " + tokens[3]);
+        }
+        dep.hasAbi = true;
+        dep.requiredAbi = static_cast<int>(value);
+      }
+      manifest.depends.push_back(std::move(dep));
+      continue;
+    }
     fail("清单里有不认识的字段 " + key);
   }
   if (!sawModule) fail("清单缺少模块名 " + path);
+  if (manifest.abi > kCurrentModuleAbi) {
+    fail("模块 " + module + " 的 ABI 版本 " + std::to_string(manifest.abi) + " 不受支持（当前支持 0.." +
+         std::to_string(kCurrentModuleAbi) + "）");
+  }
+  /* 方向 B：动态库元数据检查。旧清单没有 zdll 或旁边没有 .obrmeta 时不要求文件存在。 */
+  if (!manifest.zdll.empty()) {
+    const std::string sidecar = joinPath(parentDirectory(path), manifest.zdll) + ".obrmeta";
+    if (fileExists(sidecar)) {
+      ModuleSidecarMeta meta;
+      std::string reason;
+      if (!readModuleSidecar(sidecar, meta, reason)) fail("动态库元数据不合法 " + manifest.zdll + ": " + reason);
+      if (meta.module != module) {
+        fail("动态库元数据的模块名不一致：清单 " + module + "，侧车 " + meta.module);
+      }
+      if (meta.abi > kCurrentModuleAbi) {
+        fail("动态库 " + manifest.zdll + " 的 ABI 版本 " + std::to_string(meta.abi) + " 不受支持");
+      }
+      if (manifest.abiSet && meta.abi != manifest.abi) {
+        fail("动态库 ABI 不兼容：模块 " + module + " 清单 abi " + std::to_string(manifest.abi) +
+             "，侧车 abi " + std::to_string(meta.abi));
+      }
+      if (manifest.versionSet && compareModuleVersions(meta.version, manifest.version) != 0) {
+        fail("动态库版本不兼容：模块 " + module + " 清单版本 " + moduleVersionText(manifest.version) +
+             "，侧车版本 " + moduleVersionText(meta.version));
+      }
+    }
+  }
   return manifest;
 }
 
@@ -504,48 +669,336 @@ void collectModuleOrder(const std::vector<SourceFile>& sources,
   }
 }
 
-std::vector<HeaderFile> loadHeaderFiles(const std::vector<std::string>& directories,
-                                        std::vector<SourceFile>& sources) {
-  for (SourceFile& source : sources) expandStarImports(source.imports, directories);
-  std::map<std::string, HeaderFile> loaded;
+namespace {
+
+struct ConstraintEntry {
+  int id = 0;
+  VersionConstraint constraint;
+  std::string origin;
+  int requiredAbi = -1;
+};
+
+struct SelectedModule {
+  std::string module;
+  std::string path;
+  ModuleVersion version;
+  ModuleManifest manifest;
+  bool manifestRead = false;
+  HeaderFile header;
+  std::vector<int> contributionIds;
+};
+
+struct HeaderResolver {
+  const std::vector<std::string>& directories;
+  bool fullCompile = false;
+  std::map<std::string, ModuleManifest> manifestCache;
+  std::map<std::string, HeaderFile> headerCache;
+
+  const ModuleManifest& manifestFor(const std::string& module, const std::string& path) {
+    const std::string key = module + "\n" + path;
+    const auto found = manifestCache.find(key);
+    if (found != manifestCache.end()) return found->second;
+    ModuleManifest manifest = readModuleManifest(module, path);
+    return manifestCache.emplace(key, std::move(manifest)).first->second;
+  }
+
+  HeaderFile loadHeader(const std::string& module, const std::string& path) {
+    const std::string key = module + "\n" + path;
+    const auto found = headerCache.find(key);
+    if (found != headerCache.end()) return found->second;
+    HeaderFile header = headerFrom(module, path);
+    expandStarImports(header.imports, header.importConstraints, directories);
+    headerCache.emplace(key, header);
+    return header;
+  }
+
+  static std::string constraintSummary(const std::vector<ConstraintEntry>& entries) {
+    std::string text;
+    for (const ConstraintEntry& entry : entries) {
+      if (!text.empty()) text += ", ";
+      if (!entry.origin.empty()) text += entry.origin + ": ";
+      text += describeVersionConstraint(entry.constraint);
+    }
+    return text.empty() ? "*" : text;
+  }
+
+  SelectedModule selectModule(const std::string& module, const std::vector<ConstraintEntry>& constraints) {
+    const std::vector<std::string> candidates = collectCandidateHeaders(module, directories);
+    bool allAny = true;
+    for (const ConstraintEntry& entry : constraints) {
+      if (!entry.constraint.any) allAny = false;
+    }
+    const bool readManifests = fullCompile || !allAny || candidates.size() > 1;
+    SelectedModule selected;
+    selected.module = module;
+    if (!readManifests && candidates.size() == 1) {
+      selected.path = candidates[0];
+      return selected;
+    }
+    struct Info {
+      std::string path;
+      ModuleManifest manifest;
+    };
+    std::vector<Info> infos;
+    infos.reserve(candidates.size());
+    bool anyVersioned = false;
+    for (const std::string& path : candidates) {
+      Info info;
+      info.path = path;
+      info.manifest = manifestFor(module, path);
+      if (info.manifest.versionSet || info.manifest.abiSet || !info.manifest.depends.empty()) anyVersioned = true;
+      infos.push_back(std::move(info));
+    }
+    if (candidates.size() > 1 && !anyVersioned && allAny) {
+      fail("模块名对应了两个头文件 " + module);
+    }
+    std::vector<Info*> matching;
+    for (Info& info : infos) {
+      bool ok = true;
+      for (const ConstraintEntry& entry : constraints) {
+        if (!versionSatisfies(entry.constraint, info.manifest.version)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) matching.push_back(&info);
+    }
+    if (matching.empty()) {
+      std::string available;
+      for (const Info& info : infos) {
+        if (!available.empty()) available += ", ";
+        available += moduleVersionText(info.manifest.version);
+      }
+      fail("模块 " + module + " 的版本冲突：需要 " + constraintSummary(constraints) + "，候选 " + available);
+    }
+    Info* best = matching[0];
+    for (Info* item : matching) {
+      if (compareModuleVersions(item->manifest.version, best->manifest.version) > 0) best = item;
+    }
+    int tieCount = 0;
+    for (Info* item : matching) {
+      if (compareModuleVersions(item->manifest.version, best->manifest.version) == 0) tieCount += 1;
+    }
+    if (tieCount > 1) {
+      if (best->manifest.version.major == 0 && best->manifest.version.minor == 0 &&
+          best->manifest.version.patch == 0 && !anyVersioned) {
+        fail("模块名对应了两个头文件 " + module);
+      }
+      fail("模块版本歧义 " + module + " " + moduleVersionText(best->manifest.version) + " 对应多个头文件");
+    }
+    for (const ConstraintEntry& entry : constraints) {
+      if (entry.requiredAbi < 0) continue;
+      if (entry.requiredAbi != best->manifest.abi) {
+        fail("模块依赖的 ABI 不兼容：" + entry.origin + " 需要 " + module + " 的 ABI " +
+             std::to_string(entry.requiredAbi) + "，实际 " + std::to_string(best->manifest.abi));
+      }
+    }
+    selected.path = best->path;
+    selected.version = best->manifest.version;
+    selected.manifest = best->manifest;
+    selected.manifestRead = true;
+    return selected;
+  }
+};
+
+std::vector<HeaderFile> resolveHeaders(const std::vector<std::string>& directories,
+                                       std::vector<SourceFile>& sources,
+                                       bool fullCompile) {
+  for (SourceFile& source : sources) {
+    syncConstraintSlots(source.imports, source.importConstraints);
+    expandStarImports(source.imports, source.importConstraints, directories);
+  }
+  HeaderResolver resolver{directories, fullCompile};
+  std::map<std::string, std::vector<ConstraintEntry>> constraints;
+  std::map<std::string, SelectedModule> selected;
+  std::set<std::string> baseModules;
+  std::deque<std::string> queue;
+  std::set<std::string> inQueue;
+  int nextConstraintId = 1;
+  auto enqueue = [&](const std::string& name) {
+    if (selected.count(name) == 0 && constraints.find(name) == constraints.end()) return;
+    if (inQueue.insert(name).second) queue.push_back(name);
+  };
+  auto addConstraint = [&](const std::string& target, const std::string& text, const std::string& origin,
+                           int requiredAbi, std::vector<int>* ids) {
+    ConstraintEntry entry;
+    entry.id = nextConstraintId++;
+    entry.origin = origin;
+    entry.requiredAbi = requiredAbi;
+    const std::string effective = text.empty() ? "*" : text;
+    if (!parseVersionConstraint(effective, entry.constraint)) {
+      fail("模块版本约束不合法 " + effective);
+    }
+    if (ids != nullptr) ids->push_back(entry.id);
+    constraints[target].push_back(entry);
+    enqueue(target);
+  };
+  for (const SourceFile& source : sources) {
+    for (std::size_t index = 0; index < source.imports.size(); index += 1) {
+      const std::string& imported = source.imports[index];
+      const std::string constraint = index < source.importConstraints.size() ? source.importConstraints[index] : "";
+      baseModules.insert(imported);
+      addConstraint(imported, constraint, "源文件 " + source.path, -1, nullptr);
+    }
+  }
+  auto removeContributions = [&](SelectedModule& item) {
+    for (const int id : item.contributionIds) {
+      for (auto it = constraints.begin(); it != constraints.end(); ++it) {
+        auto& list = it->second;
+        list.erase(std::remove_if(list.begin(), list.end(),
+                                  [&](const ConstraintEntry& entry) { return entry.id == id; }),
+                   list.end());
+      }
+    }
+    item.contributionIds.clear();
+  };
+  auto reachableModules = [&]() {
+    std::set<std::string> reachable;
+    std::deque<std::string> work;
+    for (const std::string& name : baseModules) {
+      if (reachable.insert(name).second) work.push_back(name);
+    }
+    while (!work.empty()) {
+      const std::string name = work.front();
+      work.pop_front();
+      const auto found = selected.find(name);
+      if (found == selected.end()) continue;
+      const SelectedModule& item = found->second;
+      for (const std::string& inner : item.header.imports) {
+        if (reachable.insert(inner).second) work.push_back(inner);
+      }
+      if (fullCompile) {
+        for (const ModuleDependency& dep : item.manifest.depends) {
+          if (reachable.insert(dep.module).second) work.push_back(dep.module);
+        }
+      }
+    }
+    return reachable;
+  };
+  std::size_t iterations = 0;
+  for (;;) {
+    while (!queue.empty()) {
+      if (++iterations > 200000) fail("模块版本求解不收敛");
+      const std::string module = queue.front();
+      queue.pop_front();
+      inQueue.erase(module);
+      const auto constraintIt = constraints.find(module);
+      if (constraintIt == constraints.end() || constraintIt->second.empty()) continue;
+      SelectedModule next = resolver.selectModule(module, constraintIt->second);
+      const auto existing = selected.find(module);
+      if (existing != selected.end() && existing->second.path == next.path &&
+          compareModuleVersions(existing->second.version, next.version) == 0 &&
+          existing->second.manifestRead == next.manifestRead) {
+        continue;
+      }
+      if (existing != selected.end()) removeContributions(existing->second);
+      next.header = resolver.loadHeader(module, next.path);
+      next.header.name = module;
+      selected[module] = std::move(next);
+      SelectedModule& stored = selected[module];
+      for (std::size_t index = 0; index < stored.header.imports.size(); index += 1) {
+        const std::string constraint = index < stored.header.importConstraints.size()
+                                           ? stored.header.importConstraints[index]
+                                           : std::string();
+        addConstraint(stored.header.imports[index], constraint, "头文件 " + module, -1,
+                      &stored.contributionIds);
+      }
+      if (fullCompile) {
+        for (const ModuleDependency& dep : stored.manifest.depends) {
+          addConstraint(dep.module, dep.constraint.text, "清单 " + module,
+                        dep.hasAbi ? dep.requiredAbi : -1, &stored.contributionIds);
+        }
+      }
+      for (const auto& item : selected) enqueue(item.first);
+    }
+    const std::set<std::string> reachable = reachableModules();
+    bool pruned = false;
+    for (auto it = selected.begin(); it != selected.end();) {
+      if (reachable.count(it->first) == 0) {
+        removeContributions(it->second);
+        it = selected.erase(it);
+        pruned = true;
+      } else {
+        ++it;
+      }
+    }
+    if (!pruned) break;
+    for (const auto& item : selected) enqueue(item.first);
+  }
+  if (fullCompile) {
+    std::map<std::string, int> state;
+    std::vector<std::string> stack;
+    const auto visit = [&](const auto& self, const std::string& name) -> void {
+      if (state[name] == 2) return;
+      if (state[name] == 1) {
+        std::string chain;
+        bool started = false;
+        for (const std::string& item : stack) {
+          if (item == name) started = true;
+          if (started) chain += item + " -> ";
+        }
+        chain += name;
+        fail("模块依赖成环 " + chain);
+      }
+      state[name] = 1;
+      stack.push_back(name);
+      const auto found = selected.find(name);
+      if (found != selected.end()) {
+        for (const ModuleDependency& dep : found->second.manifest.depends) {
+          if (selected.count(dep.module) != 0) self(self, dep.module);
+        }
+      }
+      stack.pop_back();
+      state[name] = 2;
+    };
+    for (const auto& item : selected) visit(visit, item.first);
+  }
   const auto importsOf = [&](const std::string& name) {
-    const auto found = loaded.find(name);
-    if (found != loaded.end()) return found->second.imports;
-    HeaderFile header = headerFrom(name, resolveModuleHeader(name, directories));
-    expandStarImports(header.imports, directories);
-    const std::vector<std::string> imports = header.imports;
-    loaded.emplace(name, std::move(header));
-    return imports;
+    const auto found = selected.find(name);
+    if (found == selected.end()) return std::vector<std::string>();
+    std::vector<std::string> list = found->second.header.imports;
+    if (fullCompile) {
+      for (const ModuleDependency& dep : found->second.manifest.depends) list.push_back(dep.module);
+    }
+    return list;
   };
   std::vector<std::string> order;
   collectModuleOrder(sources, importsOf, order);
   std::vector<HeaderFile> headers;
-  headers.reserve(order.size());
   std::vector<std::string> seenPaths;
   for (const std::string& name : order) {
-    HeaderFile header = std::move(loaded.find(name)->second);
+    const auto found = selected.find(name);
+    if (found == selected.end()) continue;
     bool seen = false;
     for (const std::string& earlier : seenPaths) {
-      if (sameFile(earlier, header.path)) seen = true;
+      if (sameFile(earlier, found->second.header.path)) seen = true;
     }
     if (seen) continue;
-    seenPaths.push_back(header.path);
-    headers.push_back(std::move(header));
+    seenPaths.push_back(found->second.header.path);
+    HeaderFile copy = found->second.header;
+    copy.name = name;
+    headers.push_back(std::move(copy));
   }
   return headers;
+}
+
+}  // namespace
+
+std::vector<HeaderFile> loadHeaderFiles(const std::vector<std::string>& directories,
+                                        std::vector<SourceFile>& sources) {
+  return resolveHeaders(directories, sources, false);
 }
 
 void expandManifestSources(std::vector<SourceFile>& sources, std::vector<HeaderFile>& headers,
                            const std::vector<std::string>& includes, const char* argv0,
                            const std::function<SourceFile(const std::string& path)>& parseFile) {
-  /* 这次还没成功结束。失败路径不能继续报告上一次编译留下的路径。 */
   retainedZdllPaths.clear();
   std::map<std::string, std::string> foundZdll;
   std::vector<std::string> paths;
   for (const SourceFile& source : sources) paths.push_back(source.path);
   for (;;) {
     const std::vector<std::string> directories = moduleSearchDirectories(paths, includes, argv0);
-    headers = loadHeaderFiles(directories, sources);
+    headers = resolveHeaders(directories, sources, true);
     bool grew = false;
     for (const HeaderFile& header : headers) {
       const ModuleManifest manifest = readModuleManifest(header.name, header.path);
@@ -589,7 +1042,6 @@ void assignModuleNames(std::vector<SourceFile>& sources, const std::vector<Heade
       if (!sameFile(parentDirectory(header.path), directory)) continue;
       if (stemOf(header.path, ".mr") != stem) continue;
       if (!matched.empty() && matched != header.name) {
-        /* 分组模块会同时以 text 和 obr.text.text 装到同一份 text.mr。这不是两份头文件。 */
         if (!sameFile(matchedPath, header.path)) fail("模块名对应了两个头文件 " + stem);
         if (header.name.find('.') != std::string::npos && matched.find('.') == std::string::npos) {
           matched = header.name;

@@ -46,6 +46,26 @@ namespace sema {
     if (text.empty() || map.empty()) return text;
     const auto direct = map.find(text);
     if (direct != map.end()) return direct->second.text;
+    if (fnTypeText(text) || closureTypeText(text)) {
+      std::vector<std::string> params;
+      std::string ret;
+      if (fnTypeParts(text, params, ret)) {
+        const bool fails = fnTypeFails(text);
+        const bool closure = closureTypeText(text);
+        std::string out = fails ? "@Fails " : "";
+        out += closure ? "closure(" : "fn(";
+        for (std::size_t index = 0; index < params.size(); index += 1) {
+          if (index > 0) out += ",";
+          std::string desc = params[index];
+          std::string mode;
+          if (desc.rfind("out ", 0) == 0) { mode = "out "; desc = desc.substr(4); }
+          else if (desc.rfind("ref ", 0) == 0) { mode = "ref "; desc = desc.substr(4); }
+          out += mode + substText(desc, map);
+        }
+        out += "):" + substText(ret, map);
+        return out;
+      }
+    }
     for (const std::string& word : {std::string("array["), std::string("list["), std::string("set["), std::string("span[")}) {
       if (text.rfind(word, 0) == 0 && text.back() == ']') {
         return word + substText(text.substr(word.size(), text.size() - word.size() - 1), map) + "]";
@@ -114,7 +134,7 @@ namespace sema {
     /* 内置标量的常规解析形态是 typeName 为空；留着会让签名比较对不上手写的 int v。 */
     if (findEnum(text) == nullptr && findClass(text) == nullptr && findStruct(text) == nullptr
       && findUnion(text) == nullptr && arg.kind != TypeKind::Ptr && arg.kind != TypeKind::Struct
-      && arg.kind != TypeKind::Union) {
+      && arg.kind != TypeKind::Union && arg.kind != TypeKind::Fn && arg.kind != TypeKind::Closure) {
       arg.typeName.clear();
     }
     return arg;
@@ -149,6 +169,21 @@ namespace sema {
     else substDesc(expr.type, expr.pointee, expr.alt, expr.typeName, expr.altName, map);
     if ((expr.kind == Expr::Kind::New || expr.kind == Expr::Kind::Call) && !builtin) {
       if (!expr.text.empty()) expr.text = substText(expr.text, map);
+    }
+    if (expr.kind == Expr::Kind::Lambda && expr.lambda != nullptr) {
+      auto copy = std::make_shared<LambdaDef>(*expr.lambda);
+      copy->signature.clear();
+      copy->functionIndex = -1;
+      for (Param& param : copy->params) {
+        substDesc(param.type, param.pointee, param.alt, param.typeName, param.altName, map);
+      }
+      substDesc(copy->ret, copy->retPointee, copy->retAlt, copy->retName, copy->retAltName, map);
+      for (ClosureCapture& capture : copy->captures) {
+        substDesc(capture.type, capture.pointee, capture.alt, capture.typeName, capture.altName, map);
+      }
+      for (Expr& captureExpr : copy->captureExprs) substExpr(captureExpr, map);
+      for (Stmt& stmt : copy->body) substStmt(stmt, map);
+      expr.lambda = std::move(copy);
     }
     for (Expr& kid : expr.kids) substExpr(kid, map);
   }
@@ -443,6 +478,16 @@ namespace sema {
             texts.push_back(expr->typeName);
             texts.push_back(expr->altName);
             if (expr->kind == Expr::Kind::New || expr->kind == Expr::Kind::Call) texts.push_back(expr->text);
+            if (expr->kind == Expr::Kind::Lambda && expr->lambda != nullptr) {
+              texts.push_back(expr->lambda->retName);
+              texts.push_back(expr->lambda->retAltName);
+              for (const Param& param : expr->lambda->params) {
+                texts.push_back(param.typeName);
+                texts.push_back(param.altName);
+              }
+              for (const Stmt& inner : expr->lambda->body) stack.push_back(&inner);
+              for (const Expr& capture : expr->lambda->captureExprs) exprs.push_back(&capture);
+            }
             for (const Expr& kid : expr->kids) exprs.push_back(&kid);
           }
         }

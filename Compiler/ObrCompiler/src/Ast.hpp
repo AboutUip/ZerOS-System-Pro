@@ -3,13 +3,16 @@
 #include "token/Token.hpp"
 #include "type/TypeKind.hpp"
 
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace obr {
 
+struct LambdaDef;
+
 struct Expr {
-  enum class Kind { LitInt, LitFloat, LitBool, LitChar, LitString, LitStringStatic, LitNull, LitUndefined, Name, Unary, Binary, Assign, Update, Ternary, Call, Cast, New, Member, Dispatch, StructLiteral, StructConst, ClassConst, Await, VirtualCall, FnAddr };
+  enum class Kind { LitInt, LitFloat, LitBool, LitChar, LitString, LitStringStatic, LitNull, LitUndefined, Name, Unary, Binary, Assign, Update, Ternary, Call, Cast, New, Member, Dispatch, StructLiteral, StructConst, ClassConst, Await, VirtualCall, FnAddr, Lambda };
   Kind kind = Kind::LitInt;
   Tok op = Tok::End;
   bool prefix = true;
@@ -36,6 +39,8 @@ struct Expr {
   bool ctorChain = false;
   long long integer = 0;
   double number = 0;
+  /** 方向 A：lambda/绑定方法表达式的定义（函数体、签名、捕获）。 */
+  std::shared_ptr<LambdaDef> lambda;
   std::vector<Expr> kids;
 };
 
@@ -84,6 +89,40 @@ struct Param {
   std::string typeName;
   std::string altName;
   int slot = -1;
+};
+
+/** 方向 A：闭包函数捕获的一个按值变量（在合成函数里占帧槽）。 */
+struct ClosureCapture {
+  std::string name;
+  TypeKind type = TypeKind::None;
+  TypeKind pointee = TypeKind::None;
+  bool volatilePointee = false;
+  TypeKind alt = TypeKind::None;
+  std::string typeName;
+  std::string altName;
+  int slot = -1;
+  int words = 1;
+};
+
+/** 方向 A：lambda / 绑定方法表达式定义；Sema 合成 Function 进 unit.functions，
+    创建点代码生成按 captureExprs 建堆环境。 */
+struct LambdaDef {
+  std::string signature;
+  bool fails = false;
+  bool boundMethod = false;
+  int line = 0;
+  int functionIndex = -1;
+  std::string owner;
+  std::vector<Param> params;
+  TypeKind ret = TypeKind::Void;
+  TypeKind retPointee = TypeKind::None;
+  bool retVolatilePointee = false;
+  TypeKind retAlt = TypeKind::None;
+  std::string retName;
+  std::string retAltName;
+  std::vector<Stmt> body;
+  std::vector<ClosureCapture> captures;
+  std::vector<Expr> captureExprs;
 };
 
 struct Field {
@@ -232,6 +271,10 @@ struct Function {
   int line = 0;
   /** M-F：函数地址被取过（`&函数名`）。取过地址的函数不能被内联掉，必须留一份带标签的函数体。 */
   bool addressed = false;
+  /** 方向 A：lambda/绑定方法合成的闭包函数。params[0] 是隐藏环境指针；captures 按值从环境读入帧槽。 */
+  bool isClosure = false;
+  int envSlot = -1;
+  std::vector<ClosureCapture> captures;
 };
 
 struct InterfaceDecl {
@@ -298,6 +341,8 @@ struct SourceFile {
   /** `obrc -c`：把本文件当作分离编译单元，头文件里的声明可作为外部符号。 */
   bool separate = false;
   std::vector<std::string> imports;
+  /** 方向 B：与 imports 平行的版本约束（空串 = 旧的无约束 import）。 */
+  std::vector<std::string> importConstraints;
   std::vector<std::string> links;
   std::vector<Function> functions;
   std::vector<ClassDecl> classes;
@@ -320,6 +365,8 @@ struct HeaderFile {
   std::string text;
   /** M-J：头文件可以 import 其它头（声明复用；加载时按传递闭包展开）。 */
   std::vector<std::string> imports;
+  /** 方向 B：与 imports 平行的版本约束（空串 = 无约束）。 */
+  std::vector<std::string> importConstraints;
   std::vector<Function> decls;
   std::vector<StructDecl> structs;
   std::vector<UnionDecl> unions;

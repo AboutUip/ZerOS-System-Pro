@@ -38,6 +38,9 @@ Tok keyword(const std::string& text) {
   if (text == "throw") return Tok::Throw;
   /* M-F：`fn(参数): 返回` 是函数指针类型（值 = 裸 64 位代码地址）。 */
   if (text == "fn") return Tok::Fn;
+  /* 方向 A：`closure(参数): 返回` 两字闭包类型；`@Fails lambda(...)` 表达式。 */
+  if (text == "closure") return Tok::Closure;
+  if (text == "lambda") return Tok::Lambda;
   /* M-H：defer / assert / panic 进关键字表（资源清理与不可恢复停机的显式入口）。 */
   if (text == "defer") return Tok::Defer;
   if (text == "assert") return Tok::Assert;

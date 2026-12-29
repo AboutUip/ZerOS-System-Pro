@@ -54,6 +54,10 @@ namespace sema {
     if (expr.kind == Expr::Kind::StructConst || expr.kind == Expr::Kind::ClassConst) return;
     /* M-F：`&函数名` 的类型在 checkExprUnary 里已经定好（FnAddr）。 */
     if (expr.kind == Expr::Kind::FnAddr) return;
+    if (expr.kind == Expr::Kind::Lambda) {
+      checkExprLambda(expr);
+      return;
+    }
     if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitFloat || expr.kind == Expr::Kind::LitBool || expr.kind == Expr::Kind::LitChar || expr.kind == Expr::Kind::LitString || expr.kind == Expr::Kind::LitNull || expr.kind == Expr::Kind::LitUndefined) return;
     if (expr.kind == Expr::Kind::Name) {
       checkExprName(expr);
@@ -120,6 +124,7 @@ namespace sema {
       if (expr.kids[1].type == TypeKind::Union || expr.kids[2].type == TypeKind::Union) fail("三元表达式不能选 union 值");
       /* M-B：span 是两字值，三元同结构体不选。 */
       if (expr.kids[1].type == TypeKind::Span || expr.kids[2].type == TypeKind::Span) fail("三元表达式不能选 span 值");
+      if (expr.kids[1].type == TypeKind::Closure || expr.kids[2].type == TypeKind::Closure) fail("三元表达式不能选闭包值");
       if (expr.kids[1].type != expr.kids[2].type) fail("三元表达式的两个分支类型必须相同");
       expr.type = expr.kids[1].type;
       /* 两个分支都带着同一个类型名时，结果仍是这个类型。枚举因此还是枚举，不会变成裸整数。 */
@@ -771,10 +776,10 @@ void Checker::checkExprCast(Expr& expr) {
     }
 
 void Checker::checkExprUnary(Expr& expr) {
-      /* M-F：`&函数名` 取函数地址（对「& 只能取变量地址」开函数名例外）。
-         变量优先：同名的可寻址变量仍走变量取址。绑定方法带上下文，明确拒绝。 */
+      /* 方向 A：`&对象.方法` 生成绑定方法闭包（捕获对象引用）；只支持 ZCP3/ZBIN。 */
       if (expr.op == Tok::BitAnd && expr.kids.size() == 1 && expr.kids[0].kind == Expr::Kind::Member) {
-        fail("& 不能取绑定方法的地址：函数指针是裸代码地址，不带闭包上下文");
+        if (tryBoundMethodClosure(expr)) return;
+        fail("& 不能取绑定方法的地址：函数指针是裸代码地址，绑定方法要写 closure 或检查对象类型");
       }
       if (expr.op == Tok::BitAnd && expr.kids.size() == 1 && expr.kids[0].kind == Expr::Kind::Name
         && find(expr.kids[0].text) == nullptr && moduleConsts_.find(expr.kids[0].text) == moduleConsts_.end()) {
@@ -802,6 +807,7 @@ void Checker::checkExprUnary(Expr& expr) {
       }
       if (expr.op == Tok::Not) {
         if (expr.kids[0].type == TypeKind::Void) fail("! 不能用于 void");
+        if (expr.kids[0].type == TypeKind::Closure) fail("闭包只能用 == null / != null 判空，不能用 !");
         expr.type = TypeKind::Boolean;
         return;
       }
@@ -936,6 +942,13 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
       if (expr.kids[0].type == TypeKind::Union || expr.kids[1].type == TypeKind::Union) fail("union 不能比较（按成员比较）");
       /* M-B：span 是两字值，同结构体不比较（按 .data/.count 比较）。 */
       if (expr.kids[0].type == TypeKind::Span || expr.kids[1].type == TypeKind::Span) fail("span 不能比较（按 .data/.count 比较）");
+      if (left == TypeKind::Closure || right == TypeKind::Closure) {
+        if (left == TypeKind::Closure && right == TypeKind::Closure) fail("闭包之间不能比较，只能用 == null / != null");
+        const bool nullSide = left == TypeKind::Closure ? rightNull : leftNull;
+        if (!nullSide) fail("闭包只能和 null 比较");
+        expr.type = TypeKind::Boolean;
+        return;
+      }
       if ((collection(left) && (rightNull || sameCollection(expr.kids[1], left, expr.kids[0].typeName, expr.kids[0].altName))) || (collection(right) && leftNull)) {
         expr.type = TypeKind::Boolean;
         return;

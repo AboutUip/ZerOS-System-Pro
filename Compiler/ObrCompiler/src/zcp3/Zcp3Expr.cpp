@@ -41,6 +41,7 @@ const char* exprKindName(Expr::Kind kind) {
     case Expr::Kind::Await: return "await expression";
     case Expr::Kind::VirtualCall: return "virtual call";
     case Expr::Kind::FnAddr: return "function address";
+    case Expr::Kind::Lambda: return "lambda expression";
   }
   return "expression";
 }
@@ -379,6 +380,9 @@ void Generator::compileExpr(const Expr& expr) {
       emitSymbolAddress(0, functionSymbol(index));
       return;
     }
+    case Expr::Kind::Lambda:
+      compileLambda(expr);
+      return;
     default:
       failAt(std::string(exprKindName(expr.kind)) + " expressions are not supported by the ZCP3 subset");
   }
@@ -595,15 +599,17 @@ void Generator::compileAssign(const Expr& expr) {
   const TypeKind lhsType = expr.type != TypeKind::None ? expr.type : lhs.type;
   if (aggregateType(lhsType)) {
     if (expr.op != Tok::Assign) failAt("compound assignment to aggregates is not supported");
-    if (!aggregateType(expr.kids[1].type)) failAt("aggregate assignment requires an aggregate value");
+    if (!aggregateType(expr.kids[1].type) && !(lhsType == TypeKind::Closure && expr.kids[1].kind == Expr::Kind::LitNull)) {
+      failAt("aggregate assignment requires an aggregate value");
+    }
     const std::size_t base = nextTemp_;
     const std::size_t srcTemp = reserveTemp();
-    compileExpr(expr.kids[1]);
+    const int bytes = aggregateTypeBytes(lhsType, lhs.typeName);
+    compileAggregateSource(expr.kids[1], bytes);
     storeTemp(srcTemp, 0);
     compileAddress(lhs);
     emitMov(10, 0);
     loadTemp(11, srcTemp);
-    const int bytes = aggregateTypeBytes(lhsType, lhs.typeName);
     emitCopyBytes(10, 11, static_cast<uint64_t>(bytes));
     emitMov(0, 10);
     nextTemp_ = base;
@@ -803,6 +809,18 @@ void Generator::compileBinary(const Expr& expr) {
   const TypeKind left = expr.kids[0].type;
   const TypeKind right = expr.kids[1].type;
   if ((expr.op == Tok::Eq || expr.op == Tok::Ne) &&
+      (left == TypeKind::Closure || right == TypeKind::Closure)) {
+    if (left == TypeKind::Closure && right == TypeKind::Closure) {
+      failAt("closure values only compare with null");
+    }
+    const Expr& closureExpr = left == TypeKind::Closure ? expr.kids[0] : expr.kids[1];
+    compileExpr(closureExpr);
+    emitLoad(0, 0, 8, 0);
+    emitRegOp(op::kEq, 0, 0, kZeroReg);
+    if (expr.op == Tok::Ne) emitInvertTruth();
+    return;
+  }
+  if ((expr.op == Tok::Eq || expr.op == Tok::Ne) &&
       (left == TypeKind::String || right == TypeKind::String)) {
     const std::size_t base = nextTemp_;
     const std::size_t leftTemp = reserveTemp();
@@ -921,7 +939,8 @@ void Generator::emitBranchCondition(const Expr& expr, int label, bool jumpIfFals
       (expr.op == Tok::Eq || expr.op == Tok::Ne || expr.op == Tok::Lt ||
        expr.op == Tok::Le || expr.op == Tok::Gt || expr.op == Tok::Ge) &&
       !floatingType(expr.kids[0].type) && !floatingType(expr.kids[1].type) &&
-      expr.kids[0].type != TypeKind::String && expr.kids[1].type != TypeKind::String) {
+      expr.kids[0].type != TypeKind::String && expr.kids[1].type != TypeKind::String &&
+      expr.kids[0].type != TypeKind::Closure && expr.kids[1].type != TypeKind::Closure) {
     const Expr& leftExpr = expr.kids[0];
     const Expr& rightExpr = expr.kids[1];
     const TypeKind left = leftExpr.type;
@@ -1145,6 +1164,7 @@ void Generator::compileNew(const Expr& expr) {
           if (elemStride <= 0) elemStride = 8;
         }
       }
+      if (closureTypeText(expr.typeName)) elemStride = 16;
     }
     const std::size_t base = nextTemp_;
     const std::size_t ptrTemp = reserveTemp();
@@ -1227,7 +1247,7 @@ void Generator::compileCall(const Expr& expr) {
       const TypeKind elem = expr.kids[0].pointee;
       const std::string elemName = expr.kids[0].typeName;
       if (aggregateType(elem)) {
-        compileExpr(expr.kids[1]);
+        compileAggregateSource(expr.kids[1], aggregateTypeBytes(elem, elemName));
         storeTemp(valTemp, 0);
       } else {
         compileExpr(expr.kids[1]);
@@ -1450,7 +1470,7 @@ void Generator::compileCall(const Expr& expr) {
     if (aggregateType(param.type)) {
       const int words = valueWords(param.type, param.typeName);
       const std::size_t srcTemp = reserveTemp();
-      compileExpr(argument);
+      compileAggregateSource(argument, words * 8);
       storeTemp(srcTemp, 0);
       for (int word = 0; word < words; word += 1) {
         const std::size_t slot = reserveTemp();
@@ -1528,7 +1548,7 @@ bool Generator::inlineEligibility(int index) {
   const Function& fn = unit_.functions[static_cast<std::size_t>(index)];
   bool ok = true;
   if (fn.imported || !fn.opcode.empty() || fn.body.empty() || fn.asyncFun || fn.fails ||
-      fn.destruct || fn.deferFrame || fn.dtorFrame || !fn.owner.empty() ||
+      fn.destruct || fn.deferFrame || fn.dtorFrame || !fn.owner.empty() || fn.isClosure ||
       fn.name == "main" || aggregateType(fn.ret) || !supportedType(fn.ret, fn.retName) ||
       fn.words > 24) {
     ok = false;
@@ -1731,6 +1751,9 @@ void Generator::resolveFnDesc(const std::string& desc, TypeKind& type, std::stri
   else if (fnTypeText(text)) {
     type = TypeKind::Fn;
     typeName = text;
+  } else if (closureTypeText(text)) {
+    type = TypeKind::Closure;
+    typeName = text;
   } else if (text.rfind("span[", 0) == 0 && text.back() == ']') {
     type = TypeKind::Span;
     typeName = text.substr(5, text.size() - 6);
@@ -1784,6 +1807,10 @@ void Generator::resolveFnDesc(const std::string& desc, TypeKind& type, std::stri
 void Generator::compileIndirectCall(const Expr& expr) {
   if (expr.kids.empty()) failAt("indirect call is missing its callee");
   const Expr& callee = expr.kids[0];
+  if (callee.type == TypeKind::Closure) {
+    compileClosureCall(expr);
+    return;
+  }
   if (callee.type != TypeKind::Fn) failAt("indirect call target is not a function pointer");
   std::vector<std::string> params;
   std::string retDesc;
@@ -1840,7 +1867,7 @@ void Generator::compileIndirectCall(const Expr& expr) {
     if (aggregateType(want)) {
       const int words = valueWords(want, wantName);
       const std::size_t srcTemp = reserveTemp();
-      compileExpr(argument);
+      compileAggregateSource(argument, words * 8);
       storeTemp(srcTemp, 0);
       for (int word = 0; word < words; word += 1) {
         const std::size_t slot = reserveTemp();
@@ -1870,6 +1897,196 @@ void Generator::compileIndirectCall(const Expr& expr) {
     storeTemp(destTemp, 0);
     callWords.push_back(destTemp);
   }
+  callWords.insert(callWords.end(), argSlots.begin(), argSlots.end());
+  loadTemp(12, targetTemp);
+  emitInvokeWithWords(callWords, 12);
+  if (callFails) emitFailCheckFromR1(true);
+  nextTemp_ = base;
+  if (retType == TypeKind::Void) {
+    emitConst(0, 0);
+  } else if (returnsAggregate) {
+    emitMov(0, 63);
+    const uint64_t offset = tempOffset(firstRetTemp);
+    if (offset != 0) {
+      emitConst(9, offset);
+      emitRegOp(op::kAdd, 0, 0, 9);
+    }
+  } else {
+    normalizeType(retType);
+  }
+}
+
+std::size_t Generator::compileAggregateSource(const Expr& expr, int bytes) {
+  if (expr.kind == Expr::Kind::LitNull && bytes > 0) {
+    const int words = (bytes + 7) / 8;
+    const std::size_t block = reserveTempBlock(static_cast<std::size_t>(words));
+    emitMov(10, 63);
+    const uint64_t offset = tempOffset(block);
+    if (offset != 0) {
+      emitConst(9, offset);
+      emitRegOp(op::kAdd, 10, 10, 9);
+    }
+    emitZeroBytes(10, static_cast<uint64_t>(bytes));
+    emitMov(0, 10);
+    return block;
+  }
+  compileExpr(expr);
+  return 0;
+}
+
+void Generator::compileLambda(const Expr& expr) {
+  if (expr.lambda == nullptr) failAt("lambda expression has no definition");
+  const LambdaDef& def = *expr.lambda;
+  if (def.functionIndex < 0 || static_cast<std::size_t>(def.functionIndex) >= unit_.functions.size()) {
+    failAt("lambda function index is out of range");
+  }
+  int totalWords = 0;
+  for (const ClosureCapture& capture : def.captures) {
+    const int words = capture.words > 0 ? capture.words : valueWords(capture.type, capture.typeName);
+    totalWords += words;
+  }
+  const std::size_t envTemp = reserveTemp();
+  emitConst(0, 0);
+  storeTemp(envTemp, 0);
+  if (totalWords > 0) {
+    emitConst(1, static_cast<uint64_t>(totalWords) * 8u);
+    helperCallSymbol("__zcp3_alloc");
+    storeTemp(envTemp, 0);
+    int offset = 0;
+    for (std::size_t index = 0; index < def.captures.size(); index += 1) {
+      const ClosureCapture& capture = def.captures[index];
+      if (index >= def.captureExprs.size()) failAt("lambda capture expression is missing");
+      const Expr& valueExpr = def.captureExprs[index];
+      const int words = capture.words > 0 ? capture.words : valueWords(capture.type, capture.typeName);
+      if (words > 1 || aggregateType(capture.type)) {
+        const std::size_t srcTemp = reserveTemp();
+        compileAggregateSource(valueExpr, words * 8);
+        storeTemp(srcTemp, 0);
+        loadTemp(9, envTemp);
+        if (offset != 0) {
+          emitConst(10, static_cast<uint64_t>(offset));
+          emitRegOp(op::kAdd, 9, 9, 10);
+        }
+        loadTemp(11, srcTemp);
+        emitCopyBytes(9, 11, static_cast<uint64_t>(words) * 8u);
+      } else {
+        compileExpr(valueExpr);
+        const std::size_t valueTemp = reserveTemp();
+        storeTemp(valueTemp, 0);
+        loadTemp(9, envTemp);
+        loadTemp(10, valueTemp);
+        emitStore(9, 10, 8, offset);
+      }
+      offset += words * 8;
+    }
+  }
+  const std::size_t resultBlock = reserveTempBlock(2);
+  emitSymbolAddress(10, functionSymbol(def.functionIndex));
+  storeTemp(resultBlock, 10);
+  loadTemp(11, envTemp);
+  storeTemp(resultBlock + 1, 11);
+  emitMov(0, 63);
+  const uint64_t resultOffset = tempOffset(resultBlock);
+  if (resultOffset != 0) {
+    emitConst(9, resultOffset);
+    emitRegOp(op::kAdd, 0, 0, 9);
+  }
+}
+
+void Generator::compileClosureCall(const Expr& expr) {
+  if (expr.kids.empty()) failAt("closure call is missing its callee");
+  const Expr& callee = expr.kids[0];
+  if (callee.type != TypeKind::Closure) failAt("closure call target is not a closure");
+  std::vector<std::string> params;
+  std::string retDesc;
+  if (!fnTypeParts(callee.typeName, params, retDesc)) {
+    failAt("closure signature is malformed: " + callee.typeName);
+  }
+  if (params.size() + 1 != expr.kids.size()) {
+    failAt("closure call argument count mismatch");
+  }
+  TypeKind retType = TypeKind::None;
+  std::string retTypeName;
+  resolveFnDesc(retDesc, retType, retTypeName);
+  if (!supportedType(retType, retTypeName)) {
+    failAt("closure call has an unsupported return type");
+  }
+  if (retType != expr.type || (aggregateType(retType) && retTypeName != expr.typeName)) {
+    failAt("closure return type does not match the checked call");
+  }
+  const bool returnsAggregate = aggregateType(retType);
+  const int retWords = returnsAggregate ? valueWords(retType, retTypeName) : 0;
+  const bool callFails = fnTypeFails(callee.typeName);
+  const std::size_t base = nextTemp_;
+  std::size_t firstRetTemp = 0;
+  if (retWords > 0) firstRetTemp = reserveTempBlock(static_cast<std::size_t>(retWords));
+  const std::size_t targetTemp = reserveTemp();
+  const std::size_t envTemp = reserveTemp();
+  compileExpr(callee);
+  emitLoad(10, 0, 8, 0);
+  emitLoad(11, 0, 8, 8);
+  storeTemp(targetTemp, 10);
+  storeTemp(envTemp, 11);
+  loadTemp(9, targetTemp);
+  const int nonNull = newLabel();
+  emitBranchIfNonZero(9, nonNull);
+  emitConst(1, 4);
+  emitConst(2, 0);
+  helperCallSymbol("__zcp3_fail_make");
+  emitFailureRoute(true);
+  bindLabel(nonNull);
+  std::vector<std::size_t> argSlots;
+  for (std::size_t index = 0; index < params.size(); index += 1) {
+    const Expr& argument = expr.kids[index + 1];
+    std::string desc;
+    const ParamMode mode = fnParamMode(params[index], desc);
+    TypeKind want = TypeKind::None;
+    std::string wantName;
+    resolveFnDesc(desc, want, wantName);
+    if (!supportedType(want, wantName)) {
+      failAt("closure call has an unsupported parameter type");
+    }
+    if (mode != ParamMode::None) {
+      compileAddress(argument);
+      const std::size_t slot = reserveTemp();
+      storeTemp(slot, 0);
+      argSlots.push_back(slot);
+      continue;
+    }
+    if (aggregateType(want)) {
+      const int words = valueWords(want, wantName);
+      const std::size_t srcTemp = reserveTemp();
+      compileAggregateSource(argument, words * 8);
+      storeTemp(srcTemp, 0);
+      for (int word = 0; word < words; word += 1) {
+        const std::size_t slot = reserveTemp();
+        loadTemp(9, srcTemp);
+        emitLoad(10, 9, 8, static_cast<int64_t>(word) * 8);
+        storeTemp(slot, 10);
+        argSlots.push_back(slot);
+      }
+      continue;
+    }
+    compileExpr(argument);
+    emitConvertValue(argument.type, want);
+    const std::size_t slot = reserveTemp();
+    storeTemp(slot, 0);
+    argSlots.push_back(slot);
+  }
+  std::vector<std::size_t> callWords;
+  callWords.reserve(argSlots.size() + 2);
+  if (returnsAggregate) {
+    const std::size_t destTemp = reserveTemp();
+    emitMov(0, 63);
+    const uint64_t offset = tempOffset(firstRetTemp);
+    if (offset != 0) {
+      emitConst(9, offset);
+      emitRegOp(op::kAdd, 0, 0, 9);
+    }
+    storeTemp(destTemp, 0);
+    callWords.push_back(destTemp);
+  }
+  callWords.push_back(envTemp);
   callWords.insert(callWords.end(), argSlots.begin(), argSlots.end());
   loadTemp(12, targetTemp);
   emitInvokeWithWords(callWords, 12);

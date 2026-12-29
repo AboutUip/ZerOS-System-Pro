@@ -13,7 +13,9 @@ enum class Tok {
   Class, Interface, Implements, Struct, Enum, New, Async, Await, At, Dot,
   Try, Catch, Throw, Fn, Union,
   /* M-H：defer / assert / panic 进关键字表（同 fn/union 先例，用户不得同名）。 */
-  Defer, Assert, Panic
+  Defer, Assert, Panic,
+  /* 方向 A：闭包类型 closure(...) 与 lambda 表达式关键字。 */
+  Closure, Lambda
 };
 
 }  // namespace obr

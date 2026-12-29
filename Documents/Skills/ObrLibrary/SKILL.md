@@ -180,13 +180,16 @@ description: >-
 - `obr.stat.type`：`of` 读 stat 缓冲里字节偏移 16 的种类字。
 - `obr.stat.unit`：`of` 读 stat 缓冲里字节偏移 48 的 32 位字。
 
+## sync
+
+- `obr.sync.lock`：无 home 的阻塞互斥锁，`open`、`acquire`、`release`、`close` 以内核管道等待队列阻塞等待，不忙等。
+
 ## sys
 
 - `obr.sys.status`：公共状态/错误码库，定义规范负 errno 值、`fromKernel`、`fromLegacy` 与面向用户的 `reason` 文本；`CrossDevice = -18`（`EXDEV`）用于跨 VFS/NAS、跨卷或跨后端 rename 的明确拒绝，禁止退化为复制后删除；`NoData = -61` 表示扩展属性等数据项不存在。
 - `obr.sys.stdin`：无 home 的标准输入，`readInto` 直接读入调用方缓冲。
 - `obr.sys.stdout`：无 home 的标准输出，复用缓冲输出桥，提供 `out`/`byte`/`text`/`fill`/`flush`。
 - `obr.sys.stderr`：无 home 的无缓冲标准错误，提供 `write`/`line`/`flush`。
-- `obr.sync.lock`：无 home 的阻塞互斥锁，`open`、`acquire`、`release`、`close` 以内核管道等待队列阻塞等待，不忙等。
 - `obr.sys.atomic`：`load`、`store` 的函数体在旁边的 `.obr`，是客程序也能写的 volatile 解引用。`cas`、`fetchAdd`、`fence` 按有没有 `-pie` 在编译期选择。内存序是 `Acquire`、`Release`、`SeqCst`。
 - `obr.sys.entropy`：`take` 向熵源要一段八位组并收成字符串。`taken`、`flagged`、`marked` 把系统调用交回的个数原样返回。`block` 到 `fifth` 在交回够长时读出缓冲里对应的一个 64 位字。
 - `obr.sys.flow`：`print`、`println`、`printBytes`、`flush`、`read`、`write`、`writeAll`、`writeText`、`lineOpen`、`lineClose`、`readLine` 与 `obr.sys.io` 对应，调用方不传 home。函数体在库里取 home，再交给 `obr.sys.io`。源码库。不要和 `obr.sys.print` 写同一个流。

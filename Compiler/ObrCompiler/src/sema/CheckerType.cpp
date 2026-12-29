@@ -76,6 +76,13 @@ namespace sema {
       if (shared_ || pie_) fail("函数指针不能跨映像传递：动态库/PIE 不使用 fn");
       return;
     }
+    if (kind == TypeKind::Closure) {
+      if (version_ < 2) fail("closure 闭包需要 #VERSION 2");
+      if (!zcp3_) fail("closure 闭包只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+      validateFnTypeText(typeName);
+      if (shared_ || pie_) fail("闭包不能跨映像传递：动态库/PIE 不使用 closure");
+      return;
+    }
     if (typeName.empty()) {
       if (kind == TypeKind::None) fail("缺少类型");
       return;
@@ -143,8 +150,9 @@ namespace sema {
     if (name.rfind("set[", 0) == 0) return TypeKind::Set;
     if (name.rfind("map[", 0) == 0) return TypeKind::Map;
     if (name.rfind("span[", 0) == 0) return TypeKind::Span;
-    /* M-F：函数指针签名文本（`fn(` / `@Fails fn(`）。 */
+    /* M-F：函数指针签名文本（`fn(` / `@Fails fn(`）。方向 A：`closure(...)`。 */
     if (fnTypeText(name)) return TypeKind::Fn;
+    if (closureTypeText(name)) return TypeKind::Closure;
     if (!name.empty() && name.back() == '*') return TypeKind::Ptr;
     if (const EnumDecl* decl = findEnum(name)) return decl->underlying;
     if (findStruct(name) != nullptr) return TypeKind::Struct;
@@ -179,6 +187,12 @@ namespace sema {
   void Checker::validateDesc(const std::string& desc) {
     /* M-B：槽密度区不用 span——集合元素不能是 span（元素槽是一字，span 是两字值）。 */
     if (desc.rfind("span[", 0) == 0) fail("集合元素不能是 span");
+    if (closureTypeText(desc)) {
+      if (version_ < 2) fail("闭包需要 #VERSION 2");
+      if (!zcp3_) fail("closure 闭包只在 ZCP3/ZBIN 后端支持（--legacy 不支持）");
+      if (shared_ || pie_) fail("闭包不能跨映像传递：动态库/PIE 不使用 closure");
+      return;
+    }
     /* M-G：union 是裸重解释的值，集合元素没有装箱通道。显式 -zbin 后端已实现
        array/list 的内联 union 元素搬运（值块拷贝、下标地址、for-in），set/map 键
        仍由各自的键类型检查拒绝。旧默认后端保持原拒绝语义。 */
@@ -209,7 +223,8 @@ namespace sema {
     }
     pointee = kindOfName(desc);
     if (pointee == TypeKind::String || pointee == TypeKind::Struct || pointee == TypeKind::Union
-      || pointee == TypeKind::Interface || pointee == TypeKind::Void || collection(pointee) || pointee == TypeKind::Span) {
+      || pointee == TypeKind::Interface || pointee == TypeKind::Void || collection(pointee)
+      || pointee == TypeKind::Span || pointee == TypeKind::Closure) {
       fail("span 的元素类型只接受标量和指针");
     }
   }
@@ -221,6 +236,9 @@ namespace sema {
     }
     if (!collection(kind)) return;
     validateDesc(typeName);
+    if (closureTypeText(typeName) && (kind == TypeKind::Set || kind == TypeKind::Map)) {
+      fail("集合的键不能是闭包");
+    }
     pointee = kindOfName(typeName);
     if (kind == TypeKind::Map) {
       validateDesc(altName);
@@ -229,9 +247,9 @@ namespace sema {
   }
 
   void Checker::fillDesc(Expr& expr, const std::string& desc) {
-    /* M-F：函数指针签名文本（typeName 就是规范签名）。 */
-    if (fnTypeText(desc)) {
-      expr.type = TypeKind::Fn;
+    /* M-F：函数指针签名文本（typeName 就是规范签名）。方向 A：闭包同形。 */
+    if (fnTypeText(desc) || closureTypeText(desc)) {
+      expr.type = fnTypeText(desc) ? TypeKind::Fn : TypeKind::Closure;
       expr.typeName = desc;
       expr.pointee = TypeKind::None;
       expr.volatilePointee = false;
@@ -333,6 +351,11 @@ namespace sema {
     if (kind == TypeKind::Fn) {
       if (expr.kind == Expr::Kind::LitNull) return true;
       if (expr.type != TypeKind::Fn) return false;
+      return fnFailsCompatible(typeName, expr.typeName);
+    }
+    if (kind == TypeKind::Closure) {
+      if (expr.kind == Expr::Kind::LitNull) return true;
+      if (expr.type != TypeKind::Closure) return false;
       return fnFailsCompatible(typeName, expr.typeName);
     }
     if (kind == TypeKind::Ptr) {
@@ -467,8 +490,9 @@ namespace sema {
           if (nested == nullptr) fail("没有结构体 " + field.typeName);
           self(self, *nested);
           field.words = nested->words;
-        } else if (field.type == TypeKind::Span) {
-          /* M-B：span 字段是两字（元素位地址 + 元素个数）。 */
+        } else if (field.type == TypeKind::Span || field.type == TypeKind::Closure) {
+          /* M-B：span 字段是两字（元素位地址 + 元素个数）。
+             方向 A：closure 字段是两字（代码入口 + 环境指针），值语义同 span。 */
           field.words = 2;
         } else if (field.type == TypeKind::Union) {
           /* M-G：union 是裸重解释的值；结构体不内嵌 union（要组合请用指针）。 */
@@ -547,6 +571,8 @@ namespace sema {
         if (field.type == TypeKind::Union) fail("类字段不能内嵌 union " + field.name);
         /* M-B：span 是两字值，类字段是一字槽（同结构体不内嵌）。 */
         if (field.type == TypeKind::Span) fail("类字段不能内嵌 span " + field.name);
+        /* 方向 A：闭包是两字值，类字段是一字槽；放到结构体字段或普通变量。 */
+        if (field.type == TypeKind::Closure) fail("类字段不能内嵌闭包 closure " + field.name);
         if (field.type == TypeKind::Void || field.type == TypeKind::None) fail("字段类型不对 " + field.name);
       }
     }

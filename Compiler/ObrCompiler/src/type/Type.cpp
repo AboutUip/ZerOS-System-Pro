@@ -77,6 +77,7 @@ const char* nameOf(TypeKind type) {
   if (type == TypeKind::Map) return "map";
   if (type == TypeKind::Span) return "span";
   if (type == TypeKind::Fn) return "函数指针";
+  if (type == TypeKind::Closure) return "闭包";
   if (type == TypeKind::Undefined) return "undefined";
   if (type == TypeKind::Void) return "void";
   return "未知";
@@ -96,8 +97,8 @@ std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, c
   else if (kind == TypeKind::Map) text = "map[" + typeName + "," + altName + "]";
   /* M-B：span[T] 的 typeName 是元素描述（与集合同一形状）。 */
   else if (kind == TypeKind::Span) text = "span[" + typeName + "]";
-  /* M-F：函数指针的 typeName 就是完整签名文本。 */
-  else if (kind == TypeKind::Fn) text = typeName;
+  /* M-F：函数指针的 typeName 就是完整签名文本。方向 A：闭包同样规范签名文本。 */
+  else if (kind == TypeKind::Fn || kind == TypeKind::Closure) text = typeName;
   else if (kind == TypeKind::Ptr) {
     /* M-C：pointee 进指针文本——`long*` 和 `string*` 不再是同一个「指针」符号；
        类引用（pointee 空）仍写类名（类名本身是指针），结构体指针/枚举指针补 `*`。
@@ -123,8 +124,12 @@ bool fnTypeText(const std::string& text) {
   return text.rfind("fn(", 0) == 0 || text.rfind("@Fails fn(", 0) == 0;
 }
 
+bool closureTypeText(const std::string& text) {
+  return text.rfind("closure(", 0) == 0 || text.rfind("@Fails closure(", 0) == 0;
+}
+
 bool fnTypeFails(const std::string& text) {
-  return text.rfind("@Fails fn(", 0) == 0;
+  return text.rfind("@Fails fn(", 0) == 0 || text.rfind("@Fails closure(", 0) == 0;
 }
 
 ParamMode fnParamMode(const std::string& desc, std::string& rest) {

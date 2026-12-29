@@ -1,6 +1,7 @@
 #include "ParserImpl.hpp"
 
 #include "../Diagnostic.hpp"
+#include "../module/Version.hpp"
 #include "../type/Type.hpp"
 
 #include <initializer_list>
@@ -19,17 +20,31 @@ namespace parse {
       if (check(Tok::Star)) fail("不能写成 import *;");
       if (!check(Tok::Ident)) fail("import 缺少模块名");
       std::string name = take().text;
+      bool star = false;
       while (eat(Tok::Dot)) {
         if (eat(Tok::Star)) {
           if (check(Tok::Dot) || check(Tok::Ident) || check(Tok::Star)) fail("星号不能出现在模块名中间");
           name += ".*";
+          star = true;
           break;
         }
         if (!check(Tok::Ident)) fail("import 模块名不完整");
         name += ".";
         name += take().text;
       }
+      /* 方向 B：最小版本入口 `import 模块 @ "约束";`；旧 import 不变。 */
+      std::string constraint;
+      if (eat(Tok::At)) {
+        if (star) fail("星号导入不能带版本约束 " + name);
+        if (!check(Tok::StringLit)) fail("import 版本约束要写成字符串，例如 @ \">=1.0.0\"");
+        constraint = take().text;
+        VersionConstraint parsedConstraint;
+        if (!parseVersionConstraint(constraint, parsedConstraint)) {
+          fail("import 版本约束不合法 " + constraint);
+        }
+      }
       file.imports.push_back(std::move(name));
+      file.importConstraints.push_back(std::move(constraint));
       expect(Tok::Semi, "import 缺少 ;");
       return;
     }

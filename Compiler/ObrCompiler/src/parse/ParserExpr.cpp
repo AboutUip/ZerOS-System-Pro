@@ -173,7 +173,63 @@ namespace parse {
     return expr;
   }
 
+  Expr Parser::parseLambda(bool fails) {
+    const int line = peek().line;
+    expect(Tok::Lambda, "缺少 lambda");
+    auto def = std::make_shared<LambdaDef>();
+    def->line = line;
+    def->fails = fails;
+    expect(Tok::LParen, "lambda 缺少 (");
+    if (!check(Tok::RParen)) {
+      do {
+        Param param;
+        param.mode = takeParamModifier();
+        const ParsedType parsed = parseType();
+        param.type = parsed.kind;
+        param.pointee = parsed.pointee;
+        param.volatilePointee = parsed.volatilePointee;
+        param.alt = parsed.alt;
+        param.typeName = parsed.typeName;
+        param.altName = parsed.altName;
+        if (param.type == TypeKind::Void) fail("lambda 的参数不能是 void");
+        if (!check(Tok::Ident)) fail("lambda 参数缺少名字");
+        param.name = take().text;
+        def->params.push_back(std::move(param));
+      } while (eat(Tok::Comma));
+    }
+    expect(Tok::RParen, "lambda 缺少 )");
+    expect(Tok::Colon, "lambda 缺少返回类型");
+    const ParsedType ret = parseType();
+    def->ret = ret.kind;
+    def->retPointee = ret.pointee;
+    def->retVolatilePointee = ret.volatilePointee;
+    def->retAlt = ret.alt;
+    def->retName = ret.typeName;
+    def->retAltName = ret.altName;
+    expect(Tok::LBrace, "lambda 缺少 {");
+    while (!check(Tok::RBrace) && !check(Tok::End)) def->body.push_back(parseStmt());
+    expect(Tok::RBrace, "lambda 缺少 }");
+    Expr expr;
+    expr.kind = Expr::Kind::Lambda;
+    expr.lambda = std::move(def);
+    return expr;
+  }
+
   Expr Parser::parsePrimary() {
+    if (check(Tok::At)) {
+      /* 方向 A：@Fails lambda(...): ret { ... }（表达式位的前缀注解只接受这个形态）。 */
+      const int next = at_ + 1;
+      if (next < static_cast<int>(tokens_.size()) && tokens_[static_cast<std::size_t>(next)].kind == Tok::Ident &&
+          tokens_[static_cast<std::size_t>(next)].text == "Fails" &&
+          next + 1 < static_cast<int>(tokens_.size()) &&
+          tokens_[static_cast<std::size_t>(next + 1)].kind == Tok::Lambda) {
+        take();
+        take();
+        return parseLambda(true);
+      }
+      fail("表达式位的 @ 只接受 @Fails lambda(...)");
+    }
+    if (check(Tok::Lambda)) return parseLambda(false);
     if (check(Tok::Int)) {
       Expr expr;
       expr.kind = Expr::Kind::LitInt;
