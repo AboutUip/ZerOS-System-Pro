@@ -339,6 +339,124 @@ private deRfun dnsAsk(long home, NetConfig cfg, long dst, string name, long time
   return -4L;
 }
 
+/* 同 dnsAsk，但把“有合法应答却没有 A 记录”和超时/坏报文分开。 */
+private deRfun dnsAskEx(long home, NetConfig cfg, long dst, string name, long timeoutMs, long* ip): long {
+  if (dst <= 0L || dst >= 4294967295L) {
+    return -4L;
+  }
+  long budget = timeoutMs;
+  if (budget < 0L) {
+    budget = 0L;
+  }
+  long deadline = dnsNow(home) + budget;
+  long buffer = home + dns::QueryAt;
+  long size = dns::encode(buffer, name, dns::QueryId);
+  if (size < 0L) {
+    return size;
+  }
+  long sent = net::udpSendTimeout(home, cfg, dst, dns::ClientPort, dns::Port, buffer, size, budget);
+  if (sent != net::StatusOk) {
+    return -4L;
+  }
+  long left = deadline - dnsNow(home);
+  if (left < 0L) {
+    left = 0L;
+  }
+  long got = net::udpRecv(home, cfg, dns::ClientPort, left);
+  if (got < 0L) {
+    return -4L;
+  }
+  long read = dns::read(home + DnsReplyAt, got, dns::QueryId, name, ip);
+  if (read == 0L) {
+    return 1L;
+  }
+  if (read == 1L) {
+    return -3L;
+  }
+  return -4L;
+}
+
+deRfun dns::resolveServer(long home, NetConfig cfg, long server, string name, long timeoutMs, long* ip): long {
+  if (home < 0L || home % 8L != 0L || cfg.ok == 0L || timeoutMs < 0L) {
+    return -7L;
+  }
+  if (server <= 0L || server >= 4294967295L) {
+    return -7L;
+  }
+  if (dns::encode(home + dns::QueryAt, name, dns::QueryId) < 0L) {
+    return -7L;
+  }
+  return dnsAskEx(home, cfg, server, name, timeoutMs, ip);
+}
+
+deRfun dns::resolveEx(long home, NetConfig cfg, long server, string name, long timeoutMs, long* ip): long {
+  if (home < 0L || home % 8L != 0L || cfg.ok == 0L || timeoutMs < 0L) {
+    return -7L;
+  }
+  if (dns::encode(home + dns::QueryAt, name, dns::QueryId) < 0L) {
+    return -7L;
+  }
+  long deadline = dnsNow(home) + timeoutMs;
+  long sawNoA = 0L;
+  long stage = 0L;
+  while (stage < 3L) {
+    long dst = 0L;
+    if (stage == 0L) {
+      if (server <= 0L || server >= 4294967295L) {
+        stage = stage + 1L;
+        continue;
+      }
+      dst = server;
+    } else if (stage == 1L) {
+      dst = cfg.gateway;
+    } else {
+      dst = dns::Public;
+    }
+    if (dst <= 0L || dst >= 4294967295L) {
+      stage = stage + 1L;
+      continue;
+    }
+    if (stage == 2L) {
+      long cache = home + net::NeighborCache;
+      long hop = 0L;
+      if (memory::load64(cache) == 1L && memory::load64(cache + 64L) == cfg.gateway) {
+        hop = memory::load64(cache + 128L);
+      }
+      if (hop > 0L) {
+        memory::store64(1L, cache);
+        memory::store64(dns::Public, cache + 64L);
+        memory::store64(hop, cache + 128L);
+        memory::store64(net::NeighborFromFrame, cache + 192L);
+      }
+    }
+    long left = deadline - dnsNow(home);
+    if (left < 0L) {
+      left = 0L;
+    }
+    long budget = left;
+    if (stage < 2L) {
+      budget = (left + 1L) / 2L;
+    }
+    long got = dnsAskEx(home, cfg, dst, name, budget, ip);
+    if (got > 0L) {
+      return 1L;
+    }
+    if (got == -7L) {
+      return -7L;
+    }
+    if (got == -3L) {
+      sawNoA = 1L;
+    } else if (got != -4L) {
+      return got;
+    }
+    stage = stage + 1L;
+  }
+  if (sawNoA == 1L) {
+    return -3L;
+  }
+  return -4L;
+}
+
 deRfun dns::resolve(long home, NetConfig cfg, string name, long timeoutMs, long* ip): long {
   if (home < 0L || home % 8L != 0L || cfg.ok == 0L || timeoutMs < 0L) {
     return -7L;

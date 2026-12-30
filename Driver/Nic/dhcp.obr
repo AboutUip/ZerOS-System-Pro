@@ -499,6 +499,65 @@ deRfun dhcpDns(long frame, long end, long* dns): long {
   return 0L;
 }
 
+/* 与 dhcpDns 同一条遍历，但没有选项 6 不算失败，*dns 写 0。 */
+deRfun dhcpDnsOptional(long frame, long end, long* dns): long {
+  long cursor = 282L;
+  long ended = 0L;
+  long value = 0L;
+  while (cursor < end) {
+    long code = dhcpU8(frame + cursor * 8L);
+    if (code == 255L) {
+      ended = 1L;
+      cursor = end;
+    } else if (code == 0L) {
+      cursor = cursor + 1L;
+    } else {
+      if (cursor + 1L >= end) {
+        return -7L;
+      }
+      long optLen = dhcpU8(frame + (cursor + 1L) * 8L);
+      if (cursor + 2L + optLen > end) {
+        return -7L;
+      }
+      if (code == 6L) {
+        if (optLen < 4L || optLen % 4L != 0L) {
+          return -7L;
+        }
+        if (value == 0L) {
+          value = dhcpGet32(frame, cursor + 2L);
+        }
+      }
+      cursor = cursor + 2L + optLen;
+    }
+  }
+  if (ended == 0L) {
+    return -7L;
+  }
+  *dns = value;
+  return 0L;
+}
+
+deRfun dhcp::lease(long home, long mac, long timeoutMs, long* ip, long* mask, long* gateway, long* dns): long {
+  long heldIp = 0L;
+  long heldMask = 0L;
+  long heldGateway = 0L;
+  long status = dhcp::request(home, mac, timeoutMs, &heldIp, &heldMask, &heldGateway);
+  if (status != 0L) {
+    return status;
+  }
+  long found = 0L;
+  long frame = home + 163840L;
+  status = dhcpDnsOptional(frame, 34L + dhcpGet16(frame, 38L), &found);
+  if (status != 0L) {
+    return status;
+  }
+  *ip = heldIp;
+  *mask = heldMask;
+  *gateway = heldGateway;
+  *dns = found;
+  return 0L;
+}
+
 deRfun dhcp::nameServer(long home, long mac, long timeoutMs, long* ip, long* mask, long* gateway, long* dns): long {
   /* (1) 发现、提供、请求、确认与 request 相同。失败时调用方的四个出参还没写。 */
   long heldIp = 0L;

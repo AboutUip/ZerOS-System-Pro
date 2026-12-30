@@ -10,6 +10,8 @@
 | `niclib.obr` | `/lib/nic.zdll` | 用户程序导入 `nic` 时装入；只填窗口并发系统调用 |
 | `nic.mr` | 编译器头 | `nic::probe`、`send`、`recv`、`selfCheck`、`info`、`configure` |
 | `net.mr` / `net.obr` | 静态链进 `ip`/`arp`/`ping` 和 `/app/netecho` | 初版 Ethernet II、ARP、IPv4、ICMP echo、单数据报 UDP；不新增内核服务 |
+| `netlib.mr` / `netlib.obr` + 内部源 | `/lib/netlib.zdll` | 高层网络库：配置/状态、radio station→DHCP→DNS、解析、逐包 ping、TCP、UDP、HTTP/HTTPS；详见 [NETLIB.md](./NETLIB.md) |
+| `niclocal.obr` | 只链进 `netlib.zdll` | 去掉 `export` 的 NIC 用户侧副本，避免 `netlib` 暴露底层 `nic::*` 符号 |
 
 ## 系统调用
 
@@ -36,12 +38,10 @@
 ```text
 wire=radio
 mac=02:00:00:00:00:01
-ip=10.0.0.2
-prefix=24
-gateway=10.0.0.1
+ip=dhcp
 ```
 
-`wire=radio` 是产品默认值；`wire=virtual`/`virtual:SEGMENT`、`wire=loopback` 和 `wire=udp:HOST:PORT` 只用于显式覆盖、测试或外部 uplink。`arp`/`ping` 在真正收发前调用 `net::ready`，服务未启动或线不匹配时直接报 `nic not ready <状态>`，不会切到其它线。`net::load` 的缺省配置（文件缺失时）也是 radio。
+默认配置表示 radio station 取 MAC 后走 DHCP 自动配置地址/网关/DNS，由高层库 `netlib`（`#DYN import netlib;`）执行，链路参数或 DHCP 失败会明确返回错误并写入 `snapshot` 的阶段，不会静默回退到 `10.0.0.2`/`10.0.0.1` 或别的线。显式静态配置仍写 `ip=10.0.0.2` + `prefix=24` + `gateway=10.0.0.1`（可选 `dns=IPv4` 或 `dns=dhcp`）；`wire=virtual`/`virtual:SEGMENT`、`wire=loopback` 和 `wire=udp:HOST:PORT` 只用于显式覆盖、测试或外部 uplink。`arp`/`ping`/`netecho` 仍用 `net::load` 静态字段，在真正收发前调用 `net::ready`，服务未启动或线不匹配时直接报 `nic not ready <状态>`，不会切到其它线；`ip=dhcp` 时这些旧命令需要显式静态配置或改用 `netlib`。`net::load` 的缺省配置（文件缺失时）仍是 radio 静态模板。
 
 `net::arpResolve` 在命令进程窗口内保留一条邻居缓存（有效字、IPv4、MAC），只在本进程生命周期内有效；ARP 请求重试 3 次，单次 1000ms。`ping` 先解析 ARP，再发 4 个 ICMP echo，seq 和 identifier 必须匹配，IPv4 头校验和、总长度、分片标志和 ICMP 校验和都要通过。
 
@@ -112,6 +112,12 @@ node "$ZEROS_DEV_ROOT/Debug/nic/frame-check.mjs"
 
 它覆盖 ARP request/reply、ICMP echo request/reply、UDP request/reply、截断 ARP、错误目标 IP、坏 IPv4 校验和和分片标志，并对 peer 的 `accept()` 做逐字节比对。
 
+## 高层网络库 netlib
+
+调用者只写 `#DYN import netlib;`，在程序里使用 `netlib::start/startFile`、`netlib::snapshot`、`netlib::resolve`、`netlib::ping*`、`netlib::tcp*`、`netlib::udp*`、`netlib::http*`/`https*`；类型 `NetState`、`PingOptions`、`PingReply`、`PingStats`、`HttpResult` 直接声明，不需要限定名。`netlib` 在内部打包 NIC 用户侧（`niclocal.obr` 非导出副本）、Ethernet/ARP/IPv4/ICMP/UDP、DHCP、DNS、TCP、TLS、HTTP/HTTPS，导出的 39 个符号全部以 `netlib_` 开头且零动态导入；调用者不需要 `/lib/nic.zdll`，也不需要接触原始帧、NIC 队列/邮箱、wireText 或 home 偏移。完整 API、错误码、默认 radio 自动链路、ping 逐包字段与 Phase 3 `ping -c -i -W -w -s -t -p -O` 对应关系见 [NETLIB.md](./NETLIB.md)。
+
+`/lib/nic.zdll` 仍由 `niclib.obr` 构建并保持兼容；`netlib` 不包含 `wifi.obr`/`sse.obr`/`mcp.obr`，也不暴露 `nic::*`/`net::*` 符号。
+
 ## 热驱动 `.zo`
 
 `Driver/Nic/niczo.obr` 编成一个 `/drivers/nic-v1.zo`。`.zo` 是**标准的 `-flat` Obr PIE**：栈、静态区、堆都在 512KiB 任务窗口内。装入走内核服务 46（`spawnFlat`），不再直接用 `spawn`：
@@ -129,9 +135,17 @@ node "$ZEROS_DEV_ROOT/Debug/nic/frame-check.mjs"
 
 ## 编译
 
-`node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs` 会把 `niccore.obr` 链接进 `/kernel/start`，并把 `niclib.obr` 编成 `/lib/nic.zdll`。用户程序写 `import nic;`，并写 `#DYN`，由操作系统在进入 `main` 之前装入 `/lib/nic.zdll`。
+`node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs` 会把 `niccore.obr` 链接进 `/kernel/start`，把 `niclib.obr` 编成 `/lib/nic.zdll`，并把 `netlib.obr` 与内部源（`net.obr`、`niclocal.obr`、`dhcp.obr`、`dns.obr`、`tcp.obr`、`http.obr`、`httpreq.obr`、`tls.obr`、`https.obr`、`proc.obr`）编成 `/lib/netlib.zdll`（带 `.obrmeta`）。`Toolchain/Build/Plan.mjs` 的 `lib/netlib` 目标、`Toolchain/Build/Interactive.mjs` 的动态库集合与 `build-guest.mjs --serial` 路径保持一致。用户程序写 `#DYN import nic;` 时装入 `/lib/nic.zdll`，写 `#DYN import netlib;` 时只依赖 `/lib/netlib.zdll`，由操作系统在进入 `main` 之前装入。
 
-`ip`/`arp`/`ping` 和 `/app/netecho` 由默认全量构建和 `Toolchain/Build/Plan.mjs` 自动追加 `net.obr`、`niclib.obr` 和 `obr.sys.print.obr`，不需要手工改命令源。默认构建只保留 `/lib/nic.zdll` 和 `/drivers/nic-v1.zo`，不再生成 `nicflat.zdll` 或 `nic-v2.zo`。
+`ip`/`arp`/`ping` 和 `/app/netecho` 由默认全量构建和 `Toolchain/Build/Plan.mjs` 自动追加 `net.obr`、`niclib.obr` 和 `obr.sys.print.obr`，不需要手工改命令源。默认构建保留 `/lib/nic.zdll`、`/lib/netlib.zdll` 和 `/drivers/nic-v1.zo`，不再生成 `nicflat.zdll` 或 `nic-v2.zo`。
+
+netlib 回归：
+
+```text
+node Toolchain/netlib-dyn.test.mjs
+node Toolchain/netlib-e2e.test.mjs
+node Toolchain/netlib-rust.test.mjs
+```
 
 Rust 侧：
 

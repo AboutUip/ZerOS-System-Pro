@@ -21,11 +21,11 @@
 
 初版网络命令，静态链接 `Driver/Nic/net.obr`、`niclib.obr` 和 `obr.sys.print.obr`，不依赖新的 `.zdll`。
 
-- `ip`：读取 `/etc/network.conf`，打印 `ip <地址>/<前缀> gateway <网关> mac <MAC> wire <线>`；只读，不探测 NIC。
+- `ip`：读取 `/etc/network.conf`，打印 `ip <地址>/<前缀> gateway <网关> mac <MAC> wire <线>`；`ip=dhcp` 时地址段打印 `ip dhcp`（其余字段仍来自配置）。只读，不探测 NIC。
 - `arp <IP>`：发 ARP request；在线打印 `<IP> -> <MAC>` 并退出 0，3 次重试后超时打印 `arp: no reply 4` 并退出 4，参数不合法退出 2。
 - `ping <IP>`：ARP 解析后发 4 个 ICMP echo；在线打印 `4/4 packets received` 并退出 0，无 reply 退出 4，参数不合法退出 2。
 
-`arp`/`ping` 收发前调用 `net::ready`；Rust 服务未启动或线不匹配时打印 `nic not ready <状态>` 并失败，不回退其它线。默认线是 `wire=radio`（宿主当前已关联的 WiFi；需要 wlanapi + Npcap/权限），失败时同样显式报状态；`wire=virtual`/`virtual:SEGMENT`、`wire=loopback`、`wire=udp:HOST:PORT` 只能由配置显式选择。`ip` 会按配置打印 `wire radio`、`wire virtual`、`wire loopback` 或 `wire udp <地址>:<端口>`。
+`arp`/`ping` 收发前调用 `net::ready`；Rust 服务未启动或线不匹配时打印 `nic not ready <状态>` 并失败，不回退其它线。默认 `/etc/network.conf` 是 `wire=radio` + `ip=dhcp`，由高层库 `netlib` 完成 radio station→DHCP→DNS 自动配置；这些旧命令只做静态读取，`ip=dhcp` 时无法自行获取地址（`arp`/`ping` 需要显式静态配置或改用 `#DYN import netlib;`）。`wire=virtual`/`virtual:SEGMENT`、`wire=loopback`、`wire=udp:HOST:PORT` 只能由配置显式选择。`ip` 会按配置打印 `wire radio`、`wire virtual`、`wire loopback` 或 `wire udp <地址>:<端口>`。
 
 ## pwd
 

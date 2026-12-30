@@ -12,7 +12,7 @@
 | `Bootstrap/NicRuntime.ts` | 宿主桥。ZNC2 `/nic2` 会话，支持默认/显式队列、批帧、事件等待与链路丢失映射，不解析网络层协议 |
 | `Provider/ReferenceNicProvider.ts` | 扩展口插头。`Exchange` 读能力/选 TX 队列与模式，`Offer` 发单帧或批帧，`Carry` 按队列收单帧/批帧 |
 | `Test/NicSelfCheck.ts` | 引导时的本地自检。不访问 Rust |
-| `../../../Driver/Nic/` | Obr 侧：进内核的 `niccore` 和给用户程序导入的 `nic.zdll` |
+| `../../../Driver/Nic/` | Obr 侧：进内核的 `niccore`、底层兼容 `nic.zdll` 和高层网络库 `netlib.zdll`（见 `Driver/Nic/NETLIB.md`） |
 
 ## 单独启动 Rust
 
@@ -84,4 +84,4 @@ Rust 不解析以太网帧，也不实现 IP、TCP、UDP、ARP、DNS 或 HTTP。
 - `ping IP`：ARP 解析后发 4 个 ICMP echo，在线打印 `4/4 packets received`，无 reply 退出 4；
 - `/app/netecho`：向网关 `:7` 发 `netecho`，等 peer 的 `udp-echo` 回显，打印 `netecho ok 7`；无回显退出 4。
 
-默认 `wire=radio`（`/etc/network.conf` 由 `provision.mjs` 只在缺失时写入）；`wire=virtual`/`virtual:NAME`/`loopback`/`udp:HOST:PORT` 均为显式覆盖。`arp`/`ping`/`netecho` 在收发前用 `net::ready` 核对 `nic` 能力字，服务未启动或线不匹配时显式失败，不静默回退。UDP 是单数据报、无 socket 表、无分片。`udpSend` 写出非零校验和；收到的非零校验和核对失败时，`udpRecv` 不当作投递。固定帧和虚拟端口冒烟在本地工作区 `<local-dev-root>/Debug/nic/`（`ZEROS_DEV_ROOT`，不交付）。测试不依赖宿主 WiFi：自动测试和自检必须显式选 `--wire virtual`/`loopback` 或使用测试 radio 后端。
+默认 `/etc/network.conf`（`provision.mjs` 只在缺失时写入）是 `wire=radio` + `mac=02:00:00:00:00:01` + `ip=dhcp`：高层库 `/lib/netlib.zdll`（`#DYN import netlib;`）负责 radio station（`radio:link`，类型 4 取 MAC）→ DHCP（选项 1/3/6）→ 填充 IP/前缀/网关/DNS，失败直接返回错误并在 `snapshot.stage` 标出阶段，不静默回退到写死地址或其它线；显式静态 `ip=/prefix=/gateway=` 或 `wire=virtual`/`virtual:NAME`/`loopback`/`udp:HOST:PORT` 仍可用，`dns=dhcp` 或 `dns=IPv4` 可覆盖 DNS。`arp`/`ping`/`netecho` 是静态链 `net.obr` 的旧命令，只读配置里的静态地址并在收发前用 `net::ready` 核对 `nic` 能力字，服务未启动、线不匹配或配置为 `ip=dhcp` 时显式失败，不静默回退。高层 API（配置/状态、解析、逐包 ping、TCP、UDP、HTTP/HTTPS、流式读取与 Phase 3 ping 选项对应）见 `Driver/Nic/NETLIB.md`。UDP 是单数据报、无 socket 表；底层 `net.udpSend` 负责分片重组，`netlib` 载荷上限 65507。固定帧和虚拟端口冒烟在本地工作区 `<local-dev-root>/Debug/nic/`（`ZEROS_DEV_ROOT`，不交付）。测试不依赖宿主 WiFi：自动测试和自检必须显式选 `--wire virtual`/`loopback` 或使用测试 radio 后端；`Toolchain/netlib-dyn.test.mjs`、`netlib-e2e.test.mjs`、`netlib-rust.test.mjs` 覆盖依赖闭包、虚拟链路全协议和真实 Rust ZNC2 虚拟交换机。

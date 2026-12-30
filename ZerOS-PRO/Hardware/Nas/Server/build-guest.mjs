@@ -5,7 +5,7 @@
  * 入口是 -slot 2 的原生映像。会装到核心 4 至 7 的程序是 -pie -slot 0。
  * Resource/Bin 里带 main 的每个 .obr 编成 /bin/同名文件，并链上 arg.obr 与 lib/obr/proc/proc.obr。
  * obr.sys.print、obr.sys.oct、obr.fs.path、obr.text.line 分别编成 /lib 下的同名 .zdll，不链进这些程序。
- * Driver/Nic/niclib 编成 /lib/nic.zdll；Driver/Time/time 编成 /lib/time.zdll；
+ * Driver/Nic/niclib 编成 /lib/nic.zdll；Driver/Nic/netlib 编成 /lib/netlib.zdll；Driver/Time/time 编成 /lib/time.zdll；
  * Driver/Nic/niccore 链接进内核。离线时区数据库由 provision.mjs 安装。
  * Resource/App 的每个子目录是一个程序：带 main 的那份是入口，目录树里其余 .obr 都链进去。
  * 正式 `/drivers` 只安装产品驱动；`Driver/Test` 夹具不进入正式客根（旧遗留产物会在构建时清理）。
@@ -1056,6 +1056,23 @@ compile(
   [path.resolve(nicDriver, "niclib.obr")],
   path.resolve(root, "lib/nic"),
   ["-shared", "-slot", "0", "-I", nicDriver, "-I", memory, "-I", board],
+);
+compile(
+  [
+    path.resolve(nicDriver, "netlib.obr"),
+    path.resolve(nicDriver, "net.obr"),
+    path.resolve(nicDriver, "niclocal.obr"),
+    path.resolve(nicDriver, "dhcp.obr"),
+    path.resolve(nicDriver, "dns.obr"),
+    path.resolve(nicDriver, "tcp.obr"),
+    path.resolve(nicDriver, "http.obr"),
+    path.resolve(nicDriver, "httpreq.obr"),
+    path.resolve(nicDriver, "tls.obr"),
+    path.resolve(nicDriver, "https.obr"),
+    proc,
+  ],
+  path.resolve(root, "lib/netlib"),
+  ["-shared", "-slot", "0", "-I", nicDriver, "-I", memory, "-I", board, "-I", lib],
 );
 removeObsoleteNicArtifacts();
 compile(

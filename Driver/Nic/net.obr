@@ -355,6 +355,8 @@ deRfun net::load(long home, string path): NetConfig {
   cfg.wireText = "";
   cfg.host = 0L;
   cfg.port = 0L;
+  cfg.dhcp = 0L;
+  cfg.dns = 0L;
   if (home == 0L) {
     cfg.ok = 0L;
     return cfg;
@@ -410,9 +412,27 @@ deRfun net::load(long home, string path): NetConfig {
         if (parseMac(base, valStart, valEnd, &mac) == 0L) cfg.ok = 0L;
         else cfg.mac = mac;
       } else if (spanText(base, keyStart, eq, "ip")) {
-        long ip = 0L;
-        if (parseIp(base, valStart, valEnd, &ip) == 0L) cfg.ok = 0L;
-        else cfg.ip = ip;
+        if (spanText(base, valStart, valEnd, "dhcp")) {
+          cfg.dhcp = 1L;
+          cfg.ip = 0L;
+          cfg.prefix = 0L;
+          cfg.gateway = 0L;
+        } else {
+          long ip = 0L;
+          if (parseIp(base, valStart, valEnd, &ip) == 0L) cfg.ok = 0L;
+          else {
+            cfg.ip = ip;
+            cfg.dhcp = 0L;
+          }
+        }
+      } else if (spanText(base, keyStart, eq, "dns")) {
+        if (spanText(base, valStart, valEnd, "dhcp")) {
+          cfg.dns = 0L;
+        } else {
+          long ip = 0L;
+          if (parseIp(base, valStart, valEnd, &ip) == 0L) cfg.ok = 0L;
+          else cfg.dns = ip;
+        }
       } else if (spanText(base, keyStart, eq, "gateway")) {
         long ip = 0L;
         if (parseIp(base, valStart, valEnd, &ip) == 0L) cfg.ok = 0L;

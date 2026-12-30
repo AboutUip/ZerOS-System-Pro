@@ -11,6 +11,11 @@ struct NetConfig {
   long host;
   long port;
   string wireText;
+  /* ip=dhcp 时是 1；ip、prefix、gateway 此时为 0，由上层 DHCP 填写。
+     dns 是配置里显式的 IPv4；0 表示自动（优先 DHCP 选项 6，再回退到
+     resolve 里已有的网关/公共解析器顺序）。 */
+  long dhcp;
+  long dns;
 }
 
 namespace net {
@@ -24,7 +29,8 @@ const long StatusUnsupported = 5L;
 const long StatusBad = 7L;
 
 /* 读取 /etc/network.conf 并选择线。缺省文件不存在时用内置 10.0.0.2/24 和 radio。
-   ok=0 表示配置格式/值不合法。 */
+   ok=0 表示配置格式/值不合法。支持 ip=dhcp（置 dhcp=1 并清空静态地址）、
+   dns=dhcp（自动）与 dns=IPv4（显式域名服务器）。 */
 deRfun load(long home, string path): NetConfig;
 
 /* 当前配置。MAC 是低 48 位有效。 */

@@ -291,7 +291,7 @@ export function seedRelease() {
   }
 }
 
-/** 静态网络配置（默认 wire=radio；显式 virtual/loopback/udp 由配置覆盖）。缺文件才从资源目录放一份，已有内容不覆盖。 */
+/** 默认网络配置（wire=radio + ip=dhcp：radio station 取 MAC 后 DHCP 配置地址/网关/DNS；显式 virtual/loopback/udp/静态地址由配置覆盖）。缺文件才从资源目录放一份，已有内容不覆盖。 */
 export function seedNetwork() {
   if (!fs.existsSync(resourceNetwork)) {
     throw new Error(`没有网络配置资源 ${resourceNetwork}`);

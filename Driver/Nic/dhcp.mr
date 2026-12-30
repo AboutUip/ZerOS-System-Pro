@@ -27,6 +27,12 @@ deRfun request(long home, long mac, long timeoutMs, long* ip, long* mask, long* 
    这四个数只来自 nic::recv 交来的那一帧，不是向路由器租到的地址。 */
 deRfun nameServer(long home, long mac, long timeoutMs, long* ip, long* mask, long* gateway, long* dns): long;
 
+/* 与 request 相同的四步交换，再读取确认帧选项 6 的第一个 IPv4。
+   与 nameServer 的差别：确认帧没有选项 6 时仍然成功，*dns 写成 0；
+   选项 6 长度不是 4 的正倍数或选项区畸形仍返回 -7，四个出参都不写。
+   超时、坏帧和网卡错误与 request 相同。 */
+deRfun lease(long home, long mac, long timeoutMs, long* ip, long* mask, long* gateway, long* dns): long;
+
 /* 从一帧以太网里读 DHCPOFFER（kind 为 2）或 DHCPACK（kind 为 5）。
    结构、目的、校验和、事务号或选项不合法时返回 -7，四个出参都不写。
    成功返回 0，并写出 yiaddr、掩码、网关和服务器标识。 */

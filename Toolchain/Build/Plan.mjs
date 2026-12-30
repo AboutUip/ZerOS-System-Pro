@@ -556,6 +556,19 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     ["lib/obr.proc.exit", [path.join(p.lib, "obr", "proc", "exit.obr")], sharedIncludeDirs],
     ["lib/obr.sys.io", [path.join(p.lib, "obr", "sys", "io.obr"), path.join(p.lib, "obr", "sys", "print.obr"), proc, path.join(p.lib, "obr", "sys", "oct.obr"), text], sharedIncludeDirs],
     ["lib/nic", [path.join(p.nic, "niclib.obr")], [p.nic, p.memory, p.board]],
+    ["lib/netlib", [
+      path.join(p.nic, "netlib.obr"),
+      path.join(p.nic, "net.obr"),
+      path.join(p.nic, "niclocal.obr"),
+      path.join(p.nic, "dhcp.obr"),
+      path.join(p.nic, "dns.obr"),
+      path.join(p.nic, "tcp.obr"),
+      path.join(p.nic, "http.obr"),
+      path.join(p.nic, "httpreq.obr"),
+      path.join(p.nic, "tls.obr"),
+      path.join(p.nic, "https.obr"),
+      proc,
+    ], [p.nic, p.memory, p.board, p.lib]],
     ["lib/time", [path.join(p.time, "time.obr"), proc], [p.time, p.memory, p.board, p.lib]],
   ];
   for (const [id, sources, dirs] of sharedLibs) {

@@ -158,7 +158,12 @@ deRfun main(array[string] args): int {
     obr::print::text(home, "ip: invalid network.conf\n");
     return stop(home, 1L);
   }
-  string line = "ip " + ipText(cfg.ip) + "/" + obr::num::text(cfg.prefix);
+  string line = "ip ";
+  if (cfg.dhcp == 1L) {
+    line = line + "dhcp";
+  } else {
+    line = line + ipText(cfg.ip) + "/" + obr::num::text(cfg.prefix);
+  }
   line = line + " gateway " + ipText(cfg.gateway);
   line = line + " mac " + macText(cfg.mac);
   line = line + " wire ";
