@@ -1,44 +1,9 @@
-/* mv。形式是
-   mv [-h|--help] [-i] [-f] [-n] [-v] [-T] [-t dir] source target
-   mv [-h|--help] [-i] [-f] [-n] [-v] [-T] [-t dir] source... directory
-   下标 0 是程序名。一项一个参数，不把短旗标粘成 -abc，不认 --name=value。
-   所以 -if 不是 -i 再 -f，那一项是不认识的旗标。要写成 -i -f。
-   值是下一项。单独一项 -- 之后都是操作数。单独一个 - 是名为减号的路径。
-   第一个不是旗标的词也结束旗标。
-   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
-   不认识的旗标写 mv: invalid option，然后 obr::exit::once(1)。
-   -f 不询问，-i 在目标已经存在时询问，-n 在目标已经存在时跳过这一项，不算失败。
-   三者后写的盖住先写的。两个都没写时也不询问。
-   -v 成功搬完一项后，向标准输出写 mv: '源' -> '目标'。
-   -T 不把已有目录当成容器。目标已是目录时写 cannot overwrite directory。
-   -T 且源多于一个，写 mv: too many arguments。
-   -t 的下一项是目标目录，后面的每一项都是源。-t 与 -T 同时出现写 conflicting options。
-   少于两个操作数，或用了 -t 却没有源，写 mv: missing operand。
-   多于一个源且没有 -T 时，目标必须已经是目录，否则一个都不移动。
-
-   每次移动仍是先复制，成功后再删除源。obr.fs.name.move 能改普通文件的名字，
-   但失败时的诊断和「源还留着」按这条复制路径保留，这里不把它换成一次改名。
-   没有时间可以比较：obr.stat.mtime 读到的是记下的 0，不是测到的修改时刻，所以没有 -u。
-   也不保留时间戳。服务 15 只有超级用户能改属主，这里不 chown。
-   复制之后仍按源的低 9 位 chmod。chmod 失败写 cannot preserve，不删除源。
-   没有符号链接，也不建字符设备。种类不是普通文件或目录时写 cannot move。
-   obr.fs.file.copy 只复制文本，不能当作任意字节的备份，所以没有 -b 和 -S。
-
-   目标已是目录时，新路径是目标加上源的最后一段。否则目标自己就是新路径。
-   末尾斜杠表示必须是目录。两边先拼上当前目录，再去掉 .、.. 和重复斜杠。
-   收成同一条路径写 same file。源是目录且目标落在源里面，写 cannot move a directory into itself。
-   根、最后一段是 . 或 .. 的源，写 cannot move。
-   源是目录时：目标不存在就 mkdir；目标已是空目录就沿用；里面还有名字写 Directory not empty。
-   然后按层复制。超过 32 层写 too deep。路径收成同一条时写 directory loop。
-   整棵复制成功后，再从叶子把源删掉。复制中途失败则不删源。
-
-   -i 的询问写到描述符 2：mv: overwrite 路径? 再加一个空格。
-   从描述符 0 读到换行或 512 个八位组，只认第一个是 y 或 Y。
-   别的回答跳过这一项，不算失败。读失败写 mv: read error，立刻退出。
-   诊断在描述符 2。成功退出 0，失败退出 1。 */
+/* 同一文件系统使用 rename，跨设备时复制成功后再删除源。 */
 #VERSION 2
 #DYN
-import obr.env.args;
+import obr.env.cli;
+import obr.fs.ops;
+import obr.sys.status;
 import obr.proc.exit;
 import obr.proc.proc;
 import obr.sys.atomic;
@@ -58,23 +23,9 @@ deRfun putOctet(long value, long addr): void {
   obr::oct::put(addr, 0L, value);
 }
 
-deRfun take(array[string] args, long index): string {
-  try {
-    return obr::args::at(args, index);
-  } catch (fail missing) {
-    return "";
-  }
-}
-
-deRfun isOpt(string item): long {
-  int count = length(item);
-  if (count < 2) {
-    return 0L;
-  }
-  if (item[0] != '-') {
-    return 0L;
-  }
-  return 1L;
+deRfun pathText(long addr, long size): string {
+  long ok = 0L;
+  return obr::text::decode(addr, size, &ok);
 }
 
 deRfun encodePath(long addr, string text): long {
@@ -82,7 +33,7 @@ deRfun encodePath(long addr, string text): long {
 }
 
 deRfun noteMove(long home, long src, long srcLen, long dest, long destLen): void {
-  obr::print::text(home, "mv: '");
+  obr::print::text(home, "renamed '");
   if (srcLen > 0L) {
     obr::print::out(home, src, srcLen);
   }
@@ -419,11 +370,11 @@ deRfun properInside(long parent, long parentLen, long child, long childLen): lon
 }
 
 deRfun ask(long home, long addr, long count, long offsetAt): long {
-  writeErr(home, "mv: overwrite ");
+  writeErr(home, "mv: overwrite '");
   if (count > 0L) {
     writeSpan(home, addr, count);
   }
-  writeErr(home, "? ");
+  writeErr(home, "'? ");
   long cursor = loadWord(offsetAt);
   long got = 0L;
   long have = 0L;
@@ -962,11 +913,12 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
   plant(home, src, srcLen);
   long status = obr::proc::stat(home);
   if (status != 0L) {
-    blame(home, src, srcLen, ": No such file or directory\n");
+    writeErr(home, "mv: cannot stat '" + pathText(src, srcLen) + "': " + obr::status::reason(status) + "\n");
     return 1L;
   }
   long kind = obr::proc::slot(home, 128L);
   long mode = obr::proc::slot(home, 256L);
+  long modified = obr::proc::slot(home, 576L);
   if (u8(src + (srcLen - 1L) * 8L) == 47L && isDir(kind) == 0L) {
     blame(home, src, srcLen, ": not a directory\n");
     return 1L;
@@ -984,20 +936,31 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
       targetDir = 1L;
     }
   }
-  if (forceFile == 1L && targetDir == 1L) {
-    blame(home, target, targetLen, ": cannot overwrite directory\n");
+  if (targetSlash == 1L && targetDir == 0L) {
+    blame(home, target, targetLen, ": Not a directory\n");
     return 1L;
   }
   if (forceFile == 1L) {
     targetDir = 0L;
   }
-  if (targetSlash == 1L && targetDir == 0L) {
-    if (targetStatus == 0L) {
-      blame(home, target, targetLen, ": not a directory\n");
-    } else {
-      blame(home, target, targetLen, ": No such file or directory\n");
+  long scratch = loadWord(work + 576L);
+  long fold = loadWord(work + 640L);
+  long anc = loadWord(work + 384L);
+  long srcAbs = resolve(loadWord(work + 448L), loadWord(work + 512L), src, srcLen, scratch, anc);
+  /* Git Bash 的双操作数 mv dir ./dir 视为成功；-t 和多源仍按目录展开。 */
+  if (isDir(kind) == 1L && targetDir == 1L && loadWord(work + 832L) == 1L && srcAbs > 0L) {
+    long targetAbs = resolve(loadWord(work + 448L), loadWord(work + 512L), target, targetLen, scratch, fold);
+    long srcAt = 0L;
+    long srcLeaf = 0L;
+    long targetAt = 0L;
+    long targetLeaf = 0L;
+    baseOf(src, srcLen, &srcAt, &srcLeaf);
+    baseOf(target, targetLen, &targetAt, &targetLeaf);
+    if (targetAbs == srcAbs && sameSpan(anc, srcAbs, fold, targetAbs) == 1L
+        && sameSpan(srcAt, srcLeaf, targetAt, targetLeaf) == 1L) {
+      if (verbose == 1L) { noteMove(home, src, srcLen, target, targetLen); }
+      return 0L;
     }
-    return 1L;
   }
   long held = loadWord(work + 704L);
   long dest = held;
@@ -1018,21 +981,17 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
   } else {
     obr::oct::copy(target, held, targetLen);
   }
-  long scratch = loadWord(work + 576L);
-  long fold = loadWord(work + 640L);
-  long anc = loadWord(work + 384L);
-  long srcAbs = resolve(loadWord(work + 448L), loadWord(work + 512L), src, srcLen, scratch, anc);
   long dstAbs = resolve(loadWord(work + 448L), loadWord(work + 512L), dest, destLen, scratch, fold);
   if (srcAbs < 0L || dstAbs < 0L) {
     writeErr(home, "mv: path too long\n");
     return 1L;
   }
   if (sameSpan(anc, srcAbs, fold, dstAbs) == 1L) {
-    blame(home, src, srcLen, ": same file\n");
-    return 1L;
+    if (verbose == 1L) { noteMove(home, src, srcLen, dest, destLen); }
+    return 0L;
   }
   if (isDir(kind) == 1L && properInside(anc, srcAbs, fold, dstAbs) == 1L) {
-    blame(home, src, srcLen, ": cannot move a directory into itself\n");
+    writeErr(home, "mv: cannot move '" + pathText(src, srcLen) + "' to a subdirectory of itself, '" + pathText(dest, destLen) + "'\n");
     return 1L;
   }
   plant(home, dest, destLen);
@@ -1052,6 +1011,10 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
   if (destExists == 1L && loadWord(work + 64L) == 2L) {
     return 2L;
   }
+  if (destExists == 1L && loadWord(work + 768L) == 1L && isDir(kind) == 0L
+      && destDir == 0L && obr::proc::slot(home, 576L) >= modified) {
+    return 2L;
+  }
   if (destExists == 1L && loadWord(work + 64L) == 1L) {
     long answer = ask(home, dest, destLen, work);
     if (answer < 0L) {
@@ -1061,11 +1024,29 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
       return 2L;
     }
   }
-  if (isDir(kind) == 1L) {
-    if (destExists == 1L && destDir == 0L) {
-      blame(home, dest, destLen, ": not a directory\n");
+  string fromPath = pathText(src, srcLen);
+  string toPath = pathText(dest, destLen);
+  if (destExists == 1L && isDir(kind) != destDir) {
+    if (destDir == 1L) {
+      writeErr(home, "mv: cannot overwrite directory '" + toPath + "' with non-directory\n");
+    } else {
+      writeErr(home, "mv: cannot overwrite non-directory '" + toPath + "' with directory '" + fromPath + "'\n");
+    }
+    return 1L;
+  }
+  try {
+    obr::ops::rename(fromPath, toPath);
+    if (verbose == 1L) {
+      noteMove(home, src, srcLen, dest, destLen);
+    }
+    return 0L;
+  } catch (fail bad) {
+    if (bad.code != (long)obr::status::Status::CrossDevice) {
+      writeErr(home, "mv: cannot move '" + fromPath + "' to '" + toPath + "': " + obr::status::reason(bad.code) + "\n");
       return 1L;
     }
+  }
+  if (isDir(kind) == 1L) {
     if (destExists == 1L) {
       long empty = isEmpty(home, dest, destLen, loadWord(work + 128L));
       if (empty < 0L) {
@@ -1122,72 +1103,70 @@ deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long how = 0L;
   long verbose = 0L;
-  long forceFile = 0L;
-  long haveT = 0L;
-  string targetOpt = "";
-  int count = length(args);
+  long haveTarget = 0L;
+  long exactTarget = 0L;
+  long update = 0L;
+  string targetName = "";
   int index = 1;
-  int ended = 0;
-  while (index < count && ended == 0) {
-    string item = take(args, (long)index);
-    if (obr::text::same(item, "--") == 1L) {
-      index = index + 1;
-      ended = 1;
-    } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
-      obr::print::text(home, "usage: mv [-h] [--help] [-i] [-f] [-n] [-v] [-T] [-t dir] source target\n");
-      obr::print::text(home, "usage: mv [-h] [--help] [-i] [-f] [-n] [-v] [-T] [-t dir] source... directory\n");
-      return finish(home, 0L);
-    } else if (obr::text::same(item, "-f") == 1L) {
-      how = 0L;
-      index = index + 1;
-    } else if (obr::text::same(item, "-i") == 1L) {
-      how = 1L;
-      index = index + 1;
-    } else if (obr::text::same(item, "-n") == 1L) {
-      how = 2L;
-      index = index + 1;
-    } else if (obr::text::same(item, "-v") == 1L) {
-      verbose = 1L;
-      index = index + 1;
-    } else if (obr::text::same(item, "-T") == 1L) {
-      forceFile = 1L;
-      index = index + 1;
-    } else if (obr::text::same(item, "-t") == 1L) {
-      index = index + 1;
-      if (index >= count) {
-        return fail(home, "mv: option requires an argument\n");
+  int pos = 0;
+  list[string] ops = new list[string]();
+  while (index < length(args)) {
+    obr::cli::Option option = obr::cli::nextOption(args, index, pos, "t");
+    string item = option.name;
+    if (item == "") {
+      ops.push(option.value);
+    } else if (item == "--") {
+      continue;
+    } else if (item == "-t" || item == "--target-directory") {
+      if (haveTarget == 1L) {
+        return fail(home, "mv: multiple target directories specified\n");
       }
-      targetOpt = take(args, (long)index);
-      haveT = 1L;
-      index = index + 1;
-    } else if (isOpt(item) == 1L) {
-      return fail(home, "mv: invalid option\n");
+      if (!obr::cli::takeValue(args, index, option)) {
+        return fail(home, obr::cli::missingValue("mv", item));
+      }
+      targetName = option.value;
+      haveTarget = 1L;
+    } else if (option.attached) {
+      return fail(home, obr::cli::unexpectedValue("mv", item));
+    } else if (item == "--help") {
+      obr::print::text(home, "Usage: mv [OPTION]... SOURCE... DEST\n  or:  mv [OPTION]... -t DIRECTORY SOURCE...\n  -f, --force              overwrite without prompting\n  -i, --interactive        prompt before overwriting\n  -n, --no-clobber         skip existing files\n  -t, --target-directory=DIR  move into DIR\n  -T, --no-target-directory   treat DEST as the destination itself\n  -u, --update             move only newer files\n  -v, --verbose            show renamed paths\n      --help, --version    display help or version and exit\n");
+      return finish(home, 0L);
+    } else if (item == "--version") {
+      obr::print::text(home, "mv (GNU coreutils) 8.32\n");
+      return finish(home, 0L);
+    } else if (item == "-f" || item == "--force") {
+      how = 0L;
+    } else if (item == "-i" || item == "--interactive") {
+      how = 1L;
+    } else if (item == "-n" || item == "--no-clobber") {
+      how = 2L;
+    } else if (item == "-v" || item == "--verbose") {
+      verbose = 1L;
+    } else if (item == "-u" || item == "--update") {
+      update = 1L;
+    } else if (item == "-T" || item == "--no-target-directory") {
+      exactTarget = 1L;
     } else {
-      ended = 1;
+      return fail(home, obr::cli::badOption("mv", item));
     }
   }
-  if (haveT == 1L && forceFile == 1L) {
-    return fail(home, "mv: conflicting options\n");
+  int files = length(ops);
+  int sources = files;
+  if (haveTarget == 1L && exactTarget == 1L) {
+    return fail(home, "mv: cannot combine --target-directory (-t) and --no-target-directory (-T)\n");
   }
-  array[string] ops = new array[string](0);
-  try {
-    ops = obr::args::rest(args, (long)index);
-  } catch (fail missing) {
-    return finish(home, 1L);
+  if (files == 0) {
+    return fail(home, obr::cli::optionError("mv", "missing file operand"));
   }
-  int nops = length(ops);
-  int sources = nops;
-  if (haveT == 0L) {
-    sources = nops - 1;
-  }
-  if (haveT == 0L && nops < 2) {
-    return fail(home, "mv: missing operand\n");
-  }
-  if (haveT == 1L && nops < 1) {
-    return fail(home, "mv: missing operand\n");
-  }
-  if (forceFile == 1L && sources > 1) {
-    return fail(home, "mv: too many arguments\n");
+  if (haveTarget == 0L) {
+    if (files == 1) {
+      return fail(home, obr::cli::optionError("mv", "missing destination file operand after '" + ops[0] + "'"));
+    }
+    if (exactTarget == 1L && files > 2) {
+      return fail(home, obr::cli::optionError("mv", "extra operand '" + ops[2] + "'"));
+    }
+    sources = files - 1;
+    targetName = ops[sources];
   }
   long names = obr::proc::alloc(home, 512L * 8L);
   long srcSlots = obr::proc::alloc(home, 32L * 65536L);
@@ -1210,32 +1189,18 @@ deRfun main(array[string] args): int {
   if (srcBuf == 0L || dstBuf == 0L) {
     return fail(home, "mv: out of memory\n");
   }
-  string targetText = targetOpt;
-  if (haveT == 0L) {
-    targetText = ops[nops - 1];
-  }
-  long targetLen = encodePath(dstBuf, targetText);
+  long targetLen = encodePath(dstBuf, targetName);
   if (targetLen < 0L) {
     return fail(home, "mv: path too long\n");
   }
-  long needDir = 0L;
-  if (haveT == 1L) {
-    needDir = 1L;
-  }
-  if (haveT == 0L && forceFile == 0L && nops > 2) {
-    needDir = 1L;
-  }
-  if (needDir == 1L) {
+  if (haveTarget == 1L || sources > 1) {
     plant(home, dstBuf, targetLen);
     long targetStatus = obr::proc::stat(home);
-    if (targetStatus != 0L) {
-      blame(home, dstBuf, targetLen, ": No such file or directory\n");
-      return finish(home, 1L);
+    if (targetStatus != 0L && haveTarget == 1L) {
+      return fail(home, "mv: failed to access '" + targetName + "': " + obr::status::reason(targetStatus) + "\n");
     }
-    long targetKind = obr::proc::slot(home, 128L);
-    if (isDir(targetKind) == 0L) {
-      blame(home, dstBuf, targetLen, ": not a directory\n");
-      return finish(home, 1L);
+    if (targetStatus != 0L || isDir(obr::proc::slot(home, 128L)) == 0L) {
+      return fail(home, "mv: target '" + targetName + "' is not a directory\n");
     }
   }
   long cwdLen = readCwd(home, cwd);
@@ -1251,6 +1216,8 @@ deRfun main(array[string] args): int {
   storeWord(scratch, work + 576L);
   storeWord(fold, work + 640L);
   storeWord(held, work + 704L);
+  storeWord(update, work + 768L);
+  storeWord((haveTarget == 0L && sources == 1) ? 1L : 0L, work + 832L);
   long failed = 0L;
   int cursor = 0;
   while (cursor < sources) {
@@ -1259,7 +1226,7 @@ deRfun main(array[string] args): int {
     if (srcLen < 0L) {
       writeErr(home, "mv: path too long\n");
     } else {
-      outcome = moveOne(home, work, srcBuf, srcLen, dstBuf, targetLen, forceFile, verbose);
+      outcome = moveOne(home, work, srcBuf, srcLen, dstBuf, targetLen, exactTarget, verbose);
     }
     if (outcome < 0L) {
       return finish(home, 1L);

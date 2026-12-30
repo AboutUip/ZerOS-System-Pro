@@ -1,16 +1,54 @@
-/* dirname：输出每个路径去掉最后一段后的目录部分，对齐 GNU coreutils。
+/* dirname：输出每个路径去掉最后一段后的目录部分，对齐 GNU coreutils 8.32。
    形式：dirname [-z|--zero] [--help] [--version] [--] NAME...
-   -z/--zero 以 NUL 结束每条结果，默认换行。
-   选项可出现在操作数前后（GNU getopt 置换）；-- 结束选项，单独 - 是路径。
-   规则：去掉末尾斜杠；全斜杠得到 /；无斜杠得到 .；删掉最后一段后再去掉其前斜杠，
-   删空得到 /；不解析 . 和 ..。每个操作数一行/NUL。
-   不认识的短/长选项、缺操作数写标准错误并退出 1，文案按 GNU。 */
+
+   选项（GNU getopt_long 语义）：
+   - 短选项 -z 可重复、可与其他短选项粘连；长选项 --zero、--help、--version 可写唯一前缀。
+   - 无参长选项写等号（--zero=X、--help=X、--version=X、--z=X 等）报
+     「option doesn't take an argument -- 前缀」；未知长选项写整段原名（含 =value）；
+     空长选项名（--=...）是「ambiguous option -- 」。
+   - 未知短选项逐字符报「unknown option -- 字符」。
+   - 默认做选项置换：操作数后的选项仍被解析，操作数保持原相对次序；单独的 - 是操作数。
+   - POSIXLY_CORRECT 存在（空值也算）时，首个非选项起后面每一项（包括像选项的）都是操作数。
+   - 单独 -- 结束选项；-- 之后的 -z、--help、--bad 等都按路径处理。
+   - 选项和操作数按原顺序扫描；--help/--version 即时写标准输出并退出 0，之前的错误已先退出 1。
+
+   诊断与程序名（按 Git Bash 的 GNU 8.32 实测）：
+   - getopt 诊断前缀是 argv[0] 最后一个 '/' 之后的部分（可为空串，如 "a/b/"）；
+   - error() 的「missing operand」前缀、Try 行和 usage 行的程序名是完整 argv[0]；
+   - --version 第一行固定写 dirname (GNU coreutils) 8.32，不随 argv[0] 改写。
+   - 缺操作数：<prog>: missing operand 与 Try '<prog> --help' 两行，退出 1。
+   - 选项错：<短名>: <gnulib getopt 文案> 与 Try '<prog> --help' 两行，退出 1。
+
+   路径规则（gnulib mdir_name / dir_len，POSIX 语义，不访问文件系统）：
+   - 先取最后一个组件起点（跳过开头连续斜杠，最后一个组件是最后一段去掉尾部斜杠后的段）；
+     再删掉该组件前多余的斜杠；删空得到 "."。
+   - 全斜杠："/" 得 "/"、"//" 得 "//"、三个及以上得 "/"（"//" 是保留的根，其他多个折成一个）。
+   - 前导斜杠在仍保留内容时按原样留下："/a/b"→"/a"、"//a/b"→"//a"、"///a/b"→"///a"。
+   - 无斜杠得 "."；尾斜杠先被忽略；末尾组件是 "." 或 ".." 时仍按普通最后一段删除
+     （"a/."→"a"、"a/.."→"a"），不解析也不折叠路径中的 . 和 ..。
+   - 反斜杠是普通字符（不是分隔符），与 Linux GNU dirname 相同；不处理盘符前缀。
+   - 输出就是输入路径的字节前缀；每个操作数一项，默认换行，-z 用 NUL；不检查名字是否存在。
+
+   已知差异（相对参考构建，均不改变上列已对齐行为）：
+   - Git Bash 的 8.32 用 gnulib getopt，Linux glibc 的选项诊断文案/前缀不同；这里按 gnulib
+     文案和「getopt 前缀取 basename」实现，测试在 Linux 对选项错只核对错误存在。
+   - Git Bash 构建把 '\\' 当分隔符并处理盘符；这里按 Linux/POSIX 把 '\\' 当普通字符。
+   - stdout 写失败时只写 "<prog>: write error"，没有 GNU 的 ": <strerror>"；无法发送的
+     管道（EPIPE）在 GNU 默认被 SIGPIPE 终止（141），ZerOS 侧按写失败退出 1。
+   - 入口的 argv 只接受合法 UTF-8 且总字节数不超过协议上限，非 UTF-8 或超长参数到不了本程序；
+     GNU 在 C locale 下按原始字节处理。
+   - gnulib getopt 在短选项簇尾部带一个连字符时会报「ambiguous option -- 」；这里不
+     复刻该参考构建特有怪癖，按短选项簇逐字符处理（'-' 不是选项字符，报 unknown option）。
+   本文件公开的选项字面量："-z" "--zero" "--help" "--version"。 */
 #VERSION 2
 #DYN
+import obr.env.env;
 import obr.proc.exit;
 import obr.proc.proc;
 import obr.sys.print;
 import obr.text.text;
+
+/* ---------- 1. 输出、诊断与退出 ---------- */
 
 deRfun writeErr(long home, string text): void {
   int count = length(text);
@@ -52,85 +90,129 @@ deRfun sayText(long home, string text): long {
   return 0L;
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+/* GNU close_stdout 在退出前发现 stdout 还有写不掉的字节会报 write error 并退出 1。
+   print::flush 的返回值是我们能看到的唯一失败信号；拿不到 errno 文本。 */
+deRfun stop(long home, long code, string programName): int {
+  long flush = obr::print::flush(home);
+  if (flush != 0L) {
+    writeErr(home, programName + ": write error\n");
+    code = 1L;
+  }
   obr::exit::once(code);
-  return (int)code;
+  if (code != 0L) {
+    return 1;
+  }
+  return 0;
 }
 
-deRfun optionError(long home, string text): int {
-  writeErr(home, "dirname: " + text + "\nTry 'dirname --help' for more information.\n");
-  return stop(home, 1L);
+/* 选项诊断：getopt 用 argv[0] 的短名，Try 行用完整 argv[0]（见文件头实测）。 */
+deRfun optionError(long home, string optionName, string programName, string text): int {
+  writeErr(home, optionName + ": " + text + "\nTry '" + programName + " --help' for more information.\n");
+  return stop(home, 1L, programName);
 }
 
-deRfun helpText(): string {
-  return "Usage: dirname [OPTION] NAME...\nOutput each NAME with its last non-slash component and trailing slashes\nremoved; if NAME contains no /'s, output '.' (meaning the current directory).\n\n  -z, --zero     end each output line with NUL, not newline\n      --help     display this help and exit\n      --version  output version information and exit\n\nExamples:\n  dirname /usr/bin/          -> \"/usr\"\n  dirname dir1/str dir2/str  -> \"dir1\" followed by \"dir2\"\n  dirname stdio.h            -> \".\"\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/dirname>\nor available locally via: info '(coreutils) dirname invocation'\n";
+/* 写失败：先打印失败路径；stdout 的缓冲由 stop 再冲刷一次。 */
+deRfun writeFailure(long home, string programName): int {
+  writeErr(home, programName + ": write error\n");
+  return stop(home, 1L, programName);
+}
+
+/* 同名环境变量读取：get 失败按不存在处理；空值也是存在。 */
+deRfun envGet(string name, long* found): string {
+  *found = 0L;
+  try {
+    string value = obr::env::get(name);
+    *found = 1L;
+    return value;
+  } catch (fail missing) {
+    return "";
+  }
+}
+
+/* GNU getopt 诊断前缀是 argv[0] 最后一个 '/' 之后的部分；尾斜杠后为空串。 */
+deRfun baseNameOf(string name): string {
+  int count = length(name);
+  int at = count;
+  while (at > 0) {
+    if (name[at - 1] == '/') {
+      return name.sub(at, count - at);
+    }
+    at = at - 1;
+  }
+  return name;
+}
+
+/* ---------- 2. 帮助与版本文案 ---------- */
+
+deRfun helpText(string programName): string {
+  return "Usage: " + programName + " [OPTION] NAME...\nOutput each NAME with its last non-slash component and trailing slashes\nremoved; if NAME contains no /'s, output '.' (meaning the current directory).\n\n  -z, --zero     end each output line with NUL, not newline\n      --help     display this help and exit\n      --version  output version information and exit\n\nExamples:\n  " + programName + " /usr/bin/          -> \"/usr\"\n  " + programName + " dir1/str dir2/str  -> \"dir1\" followed by \"dir2\"\n  " + programName + " stdio.h            -> \".\"\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/dirname>\nor available locally via: info '(coreutils) dirname invocation'\n";
 }
 
 deRfun versionText(): string {
   return "dirname (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by David MacKenzie and Jim Meyering.\n";
 }
 
-/* 只看路径字符串。不打开路径，不删 . 和 ..。 */
+/* ---------- 3. 路径拆分（gnulib dir_len / mdir_name 的 POSIX 形态） ---------- */
+
+/* 只看路径字符串。不打开路径，不删 . 和 ..。
+   1) last_component 的起点：跳过开头连续斜杠；此后每遇到一段"斜杠后跟非斜杠"就把起点
+      移到该非斜杠字符，所以尾部斜杠自然被忽略，末尾组件是最后一段。
+   2) prefixLength 是受保护的根斜杠数：恰好开头两个斜杠且第三个字符不是斜杠时是 2，
+      否则只要开头是斜杠就是 1（"///" 及以上折成一个根）。
+   3) 从最后组件起点向前剥斜杠，剥到 prefixLength 为止；剥空输出 "."。
+   前导斜杠在仍有内容时按原样保留，因此 "///a/b" 得 "///a"，而 "////a" 只剩 "/"。 */
 deRfun dirOf(string path): string {
   int count = length(path);
-  if (count < 1) {
+  int base = 0;
+  while (base < count && path[base] == '/') {
+    base = base + 1;
+  }
+  long lastWasSlash = 0L;
+  int scan = base;
+  while (scan < count) {
+    if (path[scan] == '/') {
+      lastWasSlash = 1L;
+    } else if (lastWasSlash == 1L) {
+      base = scan;
+      lastWasSlash = 0L;
+    }
+    scan = scan + 1;
+  }
+  long prefix = 0L;
+  if (count > 0 && path[0] == '/') {
+    if (count > 1 && path[1] == '/' && (count == 2 || path[2] != '/')) {
+      prefix = 2L;
+    } else {
+      prefix = 1L;
+    }
+  }
+  int length = base;
+  while ((long)length > prefix && path[length - 1] == '/') {
+    length = length - 1;
+  }
+  if (length < 1) {
     return ".";
   }
-  int index = 0;
-  long slashes = 1L;
-  while (index < count) {
-    if (path[index] != '/') {
-      slashes = 0L;
-    }
-    index = index + 1;
-  }
-  if (slashes == 1L) {
-    return "/";
-  }
-  int end = count;
-  while (end > 0 && path[end - 1] == '/') {
-    end = end - 1;
-  }
-  if (end < 1) {
-    return "/";
-  }
-  long seen = 0L;
-  int last = 0;
-  index = 0;
-  while (index < end) {
-    if (path[index] == '/') {
-      seen = 1L;
-      last = index;
-    }
-    index = index + 1;
-  }
-  if (seen == 0L) {
-    return ".";
-  }
-  int prefix = last;
-  while (prefix > 0 && path[prefix - 1] == '/') {
-    prefix = prefix - 1;
-  }
-  if (prefix < 1) {
-    return "/";
-  }
-  return path.sub(0, prefix);
+  return path.sub(0, length);
 }
 
-/* 长选项名匹配：返回 1 表示 --zero，2 表示 --help，3 表示 --version；0 不认，-1 有歧义。 */
+/* ---------- 4. 长选项匹配 ---------- */
+
+/* 返回 1 表示 --zero，2 表示 --help，3 表示 --version；0 不认识，-1 有歧义。
+   空名字（--=...）与所有长选项都匹配，是歧义；其余三个名字首字母不同，只有唯一前缀。 */
 deRfun longMatch(string name): long {
+  int nlen = length(name);
+  if (nlen == 0) {
+    return -1L;
+  }
   if (name == "zero") { return 1L; }
   if (name == "help") { return 2L; }
   if (name == "version") { return 3L; }
   long hits = 0L;
   long code = 0L;
-  int nlen = length(name);
-  if (nlen > 0) {
-    if (nlen < 4 && "zero".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
-    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
-    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
-  }
+  if (nlen < 4 && "zero".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
+  if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
+  if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
   if (hits == 1L) {
     return code;
   }
@@ -140,94 +222,125 @@ deRfun longMatch(string name): long {
   return 0L;
 }
 
+/* ---------- 5. 主流程 ---------- */
+
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
+  int count = length(args);
+  /* 无参 main 不会进来；defensive 地保留 GNU 的缺省名字。 */
+  string programName = "dirname";
+  if (count > 0) {
+    programName = args[0];
+  }
+  string optionName = baseNameOf(programName);
   long zero = 0L;
   long ended = 0L;
-  int count = length(args);
+  long posixFound = 0L;
+  envGet("POSIXLY_CORRECT", &posixFound);
   int index = 1;
   list[string] ops = new list[string]();
   while (index < count) {
     string item = args[index];
-    if (ended == 0L && item == "--") {
-      ended = 1L;
-    } else if (ended == 0L && length(item) > 2 && item[0] == '-' && item[1] == '-') {
-      int eq = -1;
-      int pos = 2;
-      while (pos < length(item)) {
-        if (item[pos] == '=' && eq < 0) {
-          eq = pos;
+    int itemLen = length(item);
+    if (ended != 0L) {
+      ops.push(item);
+      index = index + 1;
+      continue;
+    }
+    if (itemLen == 0 || item[0] != '-' || itemLen == 1) {
+      /* 非选项。默认 getopt 置换：记下操作数后继续找选项；POSIXLY_CORRECT 时
+         从当前项起后面每一项（包括像选项的）都按操作数收完。 */
+      if (posixFound == 1L) {
+        while (index < count) {
+          ops.push(args[index]);
+          index = index + 1;
         }
-        pos = pos + 1;
-      }
-      string name = item;
-      if (eq >= 0) {
-        name = item.sub(2, eq - 2);
       } else {
-        name = item.sub(2, length(item) - 2);
+        ops.push(item);
+        index = index + 1;
       }
-      long which = longMatch(name);
-      if (which == 2L) {
-        if (eq >= 0) {
-          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+      continue;
+    }
+    if (itemLen == 2 && item[1] == '-') {
+      ended = 1L;
+      index = index + 1;
+      continue;
+    }
+    if (item[1] == '-') {
+      /* 长选项：名字取到第一个等号前；未知报整段原文（含 =value），
+         歧义报名字前缀，无参选项带等号报前缀。 */
+      string raw = item.sub(2, itemLen - 2);
+      int eq = -1;
+      int probe = 0;
+      while (probe < length(raw)) {
+        if (raw[probe] == '=') {
+          eq = probe;
+          probe = length(raw);
+        } else {
+          probe = probe + 1;
         }
-        sayText(home, helpText());
-        return stop(home, 0L);
+      }
+      string typed = raw;
+      if (eq >= 0) {
+        typed = raw.sub(0, eq);
+      }
+      long which = longMatch(typed);
+      if (which < 0L) {
+        return optionError(home, optionName, programName, "ambiguous option -- " + typed);
+      }
+      if (which == 0L) {
+        return optionError(home, optionName, programName, "unknown option -- " + raw);
+      }
+      if (eq >= 0) {
+        return optionError(home, optionName, programName, "option doesn't take an argument -- " + typed);
+      }
+      if (which == 2L) {
+        if (sayText(home, helpText(programName)) != 0L) {
+          return writeFailure(home, programName);
+        }
+        return stop(home, 0L, programName);
       }
       if (which == 3L) {
-        if (eq >= 0) {
-          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+        if (sayText(home, versionText()) != 0L) {
+          return writeFailure(home, programName);
         }
-        sayText(home, versionText());
-        return stop(home, 0L);
+        return stop(home, 0L, programName);
       }
-      if (which == 1L) {
-        if (eq >= 0) {
-          return optionError(home, "option '--" + name + "' doesn't allow an argument");
-        }
+      zero = 1L;
+      index = index + 1;
+      continue;
+    }
+    /* 短选项簇：逐个字符处理；z 以外的字符立即按未知选项报错。 */
+    int pos = 1;
+    while (pos < itemLen) {
+      char ch = item[pos];
+      if (ch == 'z') {
         zero = 1L;
-      } else if (which < 0L) {
-        return optionError(home, "option '--" + name + "' is ambiguous");
       } else {
-        return optionError(home, "unrecognized option '--" + name + "'");
+        return optionError(home, optionName, programName, "unknown option -- " + (char)ch);
       }
-    } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
-      int pos = 1;
-      while (pos < length(item)) {
-        char ch = item[pos];
-        if (ch == 'z') {
-          zero = 1L;
-        } else {
-          return optionError(home, "invalid option -- '" + (char)ch + "'");
-        }
-        pos = pos + 1;
-      }
-    } else {
-      ops.push(item);
+      pos = pos + 1;
     }
     index = index + 1;
   }
   int total = length(ops);
   if (total < 1) {
-    writeErr(home, "dirname: missing operand\nTry 'dirname --help' for more information.\n");
-    return stop(home, 1L);
+    writeErr(home, programName + ": missing operand\nTry '" + programName + " --help' for more information.\n");
+    return stop(home, 1L, programName);
   }
   int cursor = 0;
   while (cursor < total) {
     if (sayText(home, dirOf(ops[cursor])) != 0L) {
-      writeErr(home, "dirname: write error\n");
-      return stop(home, 1L);
+      return writeFailure(home, programName);
     }
     if (zero == 1L) {
       if (obr::print::byte(home, 0L) != 0L) {
-        writeErr(home, "dirname: write error\n");
-        return stop(home, 1L);
+        return writeFailure(home, programName);
       }
     } else if (sayText(home, "\n") != 0L) {
-      writeErr(home, "dirname: write error\n");
-      return stop(home, 1L);
+      return writeFailure(home, programName);
     }
     cursor = cursor + 1;
   }
-  return stop(home, 0L);
+  return stop(home, 0L, programName);
 }

@@ -1,28 +1,12 @@
-/* realpath。把路径收成绝对路径。
-   用法：realpath [-e|-m] [-q] [-s] [--relative-to dir] [--relative-base dir] [-h] [--help] [--] path...
-   一项一个参数。不把短旗标粘成一串，不认 --name=value。值是下一项。下标 0 是程序名。
-   单独一个 - 是名为 - 的路径。第一个不是旗标的参数结束旗标。-- 之后都是路径。
-   -h 与 --help 把用法写到标准输出，然后退出 0。
-   不认识的旗标写到标准错误：realpath: invalid option，然后退出 1。
-   没有路径：realpath: missing operand。
-   绝对路径从 / 起。相对路径接上当前目录。连续斜杠收成一条。. 丢掉，.. 删上一段，再往上停在 /。
-   末尾斜杠丢掉。空路径报 No such file or directory。
-   操作数或结果超过 8192 个 UTF-8 八位组，报 File name too long。
-   当前目录读不到时，相对路径报 cannot get current directory，绝对路径照常。
-   缺省只对收好的整条路径查看一次。成功写出绝对路径和换行。查看失败报原来的路径不存在，然后继续。
-   有失败则退出 1。
-   新旗标：-m 不查看，路径可以不存在。-e 从结果往上每一层都要在。-q 不写路径诊断，退出状态仍是 1。
-   -s 接受。--relative-to 把结果收成相对路径。--relative-base 只在结果位于该目录下时才收成相对路径。
-   库做不到、这里不假装：
-   没有 readlink，不能做物理展开，所以没有 -P。-s 是唯一的解析方式。
-   obr.fs.place 和 obr.fs.piece 的上限是 512 个八位组，装不下原来的 8192。
-   折叠和相对路径在这条命令里用字符串完成，不调用 place::full。 */
+/* realpath。客机没有符号链接。默认只允许最后一段不存在，-e 要求全部存在。
+   -m 仅折叠路径。-s 和 -L 在检查存在性之前折叠 ..。 */
 #VERSION 2
 #DYN
 import obr.sys.print;
 import obr.proc.exit;
 import obr.proc.proc;
-import obr.env.args;
+import obr.env.cli;
+import obr.sys.status;
 import obr.env.cwd;
 import obr.text.text;
 import obr.text.lead;
@@ -53,30 +37,11 @@ deRfun stop(long home, long code): int {
 }
 
 deRfun usage(long home): int {
-  obr::print::text(home, "usage: realpath [-e|-m] [-q] [-s] [--relative-to dir] [--relative-base dir] [-h] [--help] [--] path...\n");
+  obr::print::text(home, "Usage: realpath [OPTION]... FILE...\n");
+  obr::print::text(home, "  -e, --canonicalize-existing    -m, --canonicalize-missing\n");
+  obr::print::text(home, "  -L, --logical    -P, --physical    -s, --strip, --no-symlinks\n");
+  obr::print::text(home, "  --relative-to=DIR    --relative-base=DIR    -q, --quiet    -z, --zero\n");
   return stop(home, 0L);
-}
-
-deRfun badOpt(long home): int {
-  err(home, "realpath: invalid option\n");
-  return stop(home, 1L);
-}
-
-deRfun needArg(long home): int {
-  err(home, "realpath: option requires an argument\n");
-  return stop(home, 1L);
-}
-
-deRfun argAt(array[string] args, long index): string {
-  try {
-    return obr::args::at(args, index);
-  } catch (fail missed) {
-    long code = missed.code;
-    if (code == code) {
-      return "";
-    }
-  }
-  return "";
 }
 
 deRfun pushComp(list[string] parts, string comp): void {
@@ -251,31 +216,31 @@ deRfun relativize(string path, string base): string {
   return path;
 }
 
-deRfun exists(string path): long {
-  try {
-    obr::item::look(path);
-    return 1L;
-  } catch (fail missed) {
-    long code = missed.code;
-    if (code == code) {
-      return 0L;
+/* 在遇到 .. 之前检查上一个分量，不能把 missing/../file 当成 file。 */
+deRfun checkPath(string cwd, string path, long mode): long {
+  string cursor = path[0] == '/' ? "/" : cwd;
+  int i = 0;
+  int n = length(path);
+  while (i < n) {
+    int start = i;
+    while (i < n && path[i] != '/') { i = i + 1; }
+    string piece = path.sub(start, i - start);
+    boolean slash = i < n;
+    while (i < n && path[i] == '/') { i = i + 1; }
+    if (piece == "" || piece == ".") { continue; }
+    if (piece == "..") {
+      cursor = parentOf(cursor);
+      continue;
     }
-  }
-  return 0L;
-}
-
-deRfun existsAll(string path): long {
-  string cursor = path;
-  long guard = 0L;
-  while (guard < 8192L) {
-    guard = guard + 1L;
-    if (exists(cursor) == 0L) {
-      return 0L;
+    if (cursor != "/") { cursor = cursor + "/"; }
+    cursor = cursor + piece;
+    try {
+      obr::item::Item found = obr::item::look(cursor);
+      if (slash && found.kind != obr::item::Kind::Directory) { return 3L; }
+    } catch (fail missing) {
+      if (mode == 0L && i == n && missing.code == 2L) { return 0L; }
+      return missing.code;
     }
-    if (cursor == "/") {
-      return 1L;
-    }
-    cursor = parentOf(cursor);
   }
   return 0L;
 }
@@ -287,7 +252,7 @@ deRfun complain(long home, long quiet, string path, string tail): void {
   err(home, "realpath: " + path + tail);
 }
 
-deRfun resolve(long home, string cwd, long cwdOk, string path, long mode, long quiet): long {
+deRfun resolve(long home, string cwd, long cwdOk, string path, long mode, long quiet, boolean logical, ref string full): long {
   if (length(path) < 1) {
     complain(home, quiet, path, ": No such file or directory\n");
     return 1L;
@@ -298,7 +263,7 @@ deRfun resolve(long home, string cwd, long cwdOk, string path, long mode, long q
     return 1L;
   }
   long kind = 0L;
-  string full = canon(cwd, cwdOk, path, &kind);
+  full = canon(cwd, cwdOk, path, &kind);
   if (kind == 2L) {
     complain(home, quiet, path, ": cannot get current directory\n");
     return 1L;
@@ -307,14 +272,15 @@ deRfun resolve(long home, string cwd, long cwdOk, string path, long mode, long q
     complain(home, quiet, path, ": File name too long\n");
     return 1L;
   }
-  if (mode == 2L) {
-    if (existsAll(full) == 0L) {
-      complain(home, quiet, path, ": No such file or directory\n");
-      return 1L;
+  if (mode != 1L) {
+    string check = path;
+    if (logical) {
+      check = full;
+      if (path[length(path) - 1] == '/') { check = full + "/"; }
     }
-  } else if (mode != 1L) {
-    if (exists(full) == 0L) {
-      complain(home, quiet, path, ": No such file or directory\n");
+    long status = checkPath(cwd, check, mode);
+    if (status != 0L) {
+      complain(home, quiet, path, ": " + obr::status::reason(status) + "\n");
       return 1L;
     }
   }
@@ -323,61 +289,63 @@ deRfun resolve(long home, string cwd, long cwdOk, string path, long mode, long q
 
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  int count = length(args);
   int index = 1;
-  long ended = 0L;
+  int pos = 0;
   long mode = 0L;
   long quiet = 0L;
-  long haveTo = 0L;
-  long haveBase = 0L;
+  boolean zero = false;
+  boolean logical = false;
+  boolean haveTo = false;
+  boolean haveBase = false;
   string relTo = "";
   string relBase = "";
-  while (index < count && ended == 0L) {
-    string item = argAt(args, (long)index);
-    if (length(item) < 1 || item[0] != '-') {
-      ended = 1L;
+  list[string] paths = new list[string]();
+  while (index < length(args)) {
+    obr::cli::Option option = obr::cli::nextOption(args, index, pos, "");
+    string item = option.name;
+    if (item == "") {
+      paths.push(option.value);
     } else if (item == "--") {
-      index = index + 1;
-      ended = 1L;
-    } else if (item == "-") {
-      ended = 1L;
-    } else if (item == "-h" || item == "--help") {
-      return usage(home);
-    } else if (item == "-e") {
-      mode = 2L;
-      index = index + 1;
-    } else if (item == "-m") {
-      mode = 1L;
-      index = index + 1;
-    } else if (item == "-q") {
-      quiet = 1L;
-      index = index + 1;
-    } else if (item == "-s") {
-      index = index + 1;
+      continue;
     } else if (item == "--relative-to" || item == "--relative-base") {
-      long which = 0L;
-      if (item == "--relative-base") {
-        which = 1L;
+      if (!obr::cli::takeValue(args, index, option)) {
+        err(home, obr::cli::missingValue("realpath", item));
+        return stop(home, 1L);
       }
-      index = index + 1;
-      if (index >= count) {
-        return needArg(home);
-      }
-      string value = argAt(args, (long)index);
-      if (which == 1L) {
-        relBase = value;
-        haveBase = 1L;
+      if (item == "--relative-to") {
+        haveTo = true;
+        relTo = option.value;
       } else {
-        relTo = value;
-        haveTo = 1L;
+        haveBase = true;
+        relBase = option.value;
       }
-      index = index + 1;
+    } else if (option.attached) {
+      err(home, obr::cli::unexpectedValue("realpath", item));
+      return stop(home, 1L);
+    } else if (item == "--help") {
+      return usage(home);
+    } else if (item == "--version") {
+      obr::print::text(home, "realpath (GNU coreutils) 8.32\n");
+      return stop(home, 0L);
+    } else if (item == "-e" || item == "--canonicalize-existing") {
+      mode = 2L;
+    } else if (item == "-m" || item == "--canonicalize-missing") {
+      mode = 1L;
+    } else if (item == "-s" || item == "--strip" || item == "--no-symlinks" || item == "-L" || item == "--logical") {
+      logical = true;
+    } else if (item == "-P" || item == "--physical") {
+      logical = false;
+    } else if (item == "-q" || item == "--quiet") {
+      quiet = 1L;
+    } else if (item == "-z" || item == "--zero") {
+      zero = true;
     } else {
-      return badOpt(home);
+      err(home, obr::cli::badOption("realpath", item));
+      return stop(home, 1L);
     }
   }
-  if (index >= count) {
-    err(home, "realpath: missing operand\n");
+  if (length(paths) == 0) {
+    err(home, obr::cli::optionError("realpath", "missing operand"));
     return stop(home, 1L);
   }
   string cwd = "";
@@ -393,48 +361,30 @@ deRfun main(array[string] args): int {
       cwdOk = 0L;
     }
   }
-  string toCanon = "";
-  string baseCanon = "";
-  if (haveTo == 1L || haveBase == 1L) {
-    string toRaw = relTo;
-    string baseRaw = relBase;
-    if (haveTo == 0L) {
-      toRaw = relBase;
-    }
-    if (haveBase == 0L) {
-      baseRaw = relTo;
-    }
-    if (resolve(home, cwd, cwdOk, toRaw, mode, quiet) != 0L) {
-      return stop(home, 1L);
-    }
-    if (resolve(home, cwd, cwdOk, baseRaw, mode, quiet) != 0L) {
-      return stop(home, 1L);
-    }
-    long kind = 0L;
-    toCanon = canon(cwd, cwdOk, toRaw, &kind);
-    kind = 0L;
-    baseCanon = canon(cwd, cwdOk, baseRaw, &kind);
+  string baseCanon = "/";
+  if (haveBase && resolve(home, cwd, cwdOk, relBase, mode, quiet, logical, baseCanon) != 0L) {
+    return stop(home, 1L);
   }
+  string toCanon = baseCanon;
+  if (haveTo && resolve(home, cwd, cwdOk, relTo, mode, quiet, logical, toCanon) != 0L) {
+    return stop(home, 1L);
+  }
+  boolean relative = (haveTo || haveBase) && under(toCanon, baseCanon) == 1L;
   long failed = 0L;
-  while (index < count) {
-    string path = argAt(args, (long)index);
-    if (resolve(home, cwd, cwdOk, path, mode, quiet) != 0L) {
+  index = 0;
+  while (index < length(paths)) {
+    string full = "";
+    if (resolve(home, cwd, cwdOk, paths[index], mode, quiet, logical, full) != 0L) {
       failed = 1L;
     } else {
-      long kind = 0L;
-      string full = canon(cwd, cwdOk, path, &kind);
       string shown = full;
-      if (haveTo == 1L || haveBase == 1L) {
-        if (under(full, baseCanon) == 1L) {
-          shown = relativize(full, toCanon);
-        }
+      if (relative && under(full, baseCanon) == 1L) {
+        shown = relativize(full, toCanon);
       }
-      obr::print::text(home, shown + "\n");
+      obr::print::text(home, shown);
+      obr::print::byte(home, zero ? 0L : 10L);
     }
     index = index + 1;
   }
-  if (failed == 1L) {
-    return stop(home, 1L);
-  }
-  return stop(home, 0L);
+  return stop(home, failed);
 }

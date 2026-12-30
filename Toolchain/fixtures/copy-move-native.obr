@@ -1,0 +1,116 @@
+/* A recording filesystem for the full cp and mv entry points. Offsets are in bits.
+   /a and /b contain three bytes each. /out/a already exists and is newer than /a. */
+const long Window = 134217728L;
+const long Heap = Window + 1024L;
+const long Changes = Window + 1088L;
+const long Received = Window + 1152L;
+const long Unexpected = Window + 1216L;
+const long ExitCode = Window + 1280L;
+deRfun record(long id): void {
+  memory::store64(memory::load64(Changes) * 10L + id, Changes);
+}
+deRfun resetRecording(): void {
+  memory::store64(Window + 4194304L, Heap);
+  memory::store64(0L, Changes);
+  memory::store64(0L, Received);
+  memory::store64(0L, Unexpected);
+  memory::store64(-1L, ExitCode);
+}
+deRfun obr::proc::home(): long { return Window; }
+deRfun obr::proc::path(long home): long { return home + 16384L; }
+deRfun obr::proc::bytes(long home): long { return home + 131072L; }
+deRfun obr::proc::ioOctets(): long { return 262144L; }
+deRfun obr::proc::slot(long home, long offset): long { return memory::load64(home + offset); }
+deRfun obr::proc::alloc(long home, long size): long {
+  long address = memory::load64(Heap);
+  memory::store64(address + size, Heap);
+  return address;
+}
+deRfun obr::exit::once(long code): long { memory::store64(code, ExitCode); return code; }
+deRfun obr::print::text(long home, string value): long { return 0L; }
+deRfun obr::print::out(long home, long from, long count): long { return 0L; }
+deRfun obr::print::flush(long home): long { return 0L; }
+deRfun obr::proc::write(long home, long fd, long offset, long count): long { return 0L; }
+deRfun obr::proc::read(long home, long fd, long offset, long count): long {
+  memory::store64(0L, home + 320L);
+  return 0L;
+}
+deRfun obr::proc::getcwd(long home): long {
+  memory::storeOctet(47L, obr::proc::bytes(home));
+  memory::store64(1L, home + 256L);
+  return 0L;
+}
+deRfun currentPath(long home): string {
+  long at = obr::proc::path(home);
+  long ok = 0L;
+  return obr::text::decode(at + 64L, memory::load64(at), &ok);
+}
+deRfun obr::proc::stat(long home): long {
+  string name = currentPath(home);
+  long kind = 1L;
+  if (name == "/out" || name == "/dir") {
+    kind = 2L;
+  } else if (name != "/a" && name != "/b" && name != "/out/a" && name != "/dir/a") {
+    return 2L;
+  }
+  memory::store64(kind, home + 128L);
+  memory::store64(3L, home + 192L);
+  memory::store64(420L, home + 256L);
+  memory::store64(0L, home + 320L);
+  memory::store64(0L, home + 384L);
+  memory::store64(5L, home + 448L);
+  memory::store64(name == "/out/a" ? 20L : 10L, home + 576L);
+  return 0L;
+}
+deRfun obr::proc::open(long home, long flags): long {
+  string name = currentPath(home);
+  if (name == "/out" || name == "/dir") { return 4L; }
+  if (flags == 0L) {
+    if (name != "/a" && name != "/b" && name != "/dir/a") { return 2L; }
+    memory::store64(3L, home + 192L);
+  } else {
+    if (name == "/out/a" || name == "/new/a") { record(1L); }
+    else if (name == "/out/b") { record(2L); }
+    else { record(9L); }
+    memory::store64(4L, home + 192L);
+  }
+  return 0L;
+}
+deRfun obr::proc::close(long home, long fd): long { return 0L; }
+deRfun obr::proc::readInto(long home, long fd, long offset, long address, long count): long {
+  /* Deliberately short reads, including a zero byte in the middle. */
+  if (offset < 3L) {
+    memory::storeOctet(offset == 1L ? 0L : 65L + offset, address);
+    memory::store64(1L, home + 320L);
+  } else {
+    memory::store64(0L, home + 320L);
+  }
+  return 0L;
+}
+deRfun obr::proc::writeFrom(long home, long fd, long offset, long address, long count): long {
+  if (count != 1L || memory::loadOctet(address) != (offset == 1L ? 0L : 65L + offset)) {
+    memory::store64(1L, Unexpected);
+  }
+  memory::store64(memory::load64(Received) + count, Received);
+  memory::store64(count, home + 320L);
+  return 0L;
+}
+deRfun obr::proc::mkdir(long home): long { record(3L); return 0L; }
+deRfun obr::proc::readdir(long home, long index, long capacity): long {
+  if (index > 0L) { return 2L; }
+  memory::storeOctet(97L, obr::proc::bytes(home));
+  memory::store64(1L, home + 256L);
+  return 0L;
+}
+deRfun obr::proc::unlink(long home): long { record(9L); return 0L; }
+deRfun obr::proc::chmod(long home, long mode): long { record(4L); return 0L; }
+deRfun obr::proc::chown(long home, long uid, long gid): long { record(5L); return 0L; }
+deRfun obr::proc::utime(long home, long setAccess, long setModify, long access, long modify): long {
+  record(currentPath(home) == "/new" ? 7L : 6L);
+  return 0L;
+}
+@Fails deRfun obr::ops::rename(string from, string to): void {
+  if (from == "/a" && to == "/out/a") { record(1L); }
+  else if (from == "/b" && to == "/out/b") { record(2L); }
+  else { record(9L); }
+}

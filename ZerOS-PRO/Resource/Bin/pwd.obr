@@ -1,224 +1,558 @@
-/* pwd：输出当前工作目录，对齐 GNU coreutils。
-   选项：-L/--logical、-P/--physical、--help、--version；短选项可组合（-LP、-PL），
-   后写的生效；长选项可缩写，可出现在操作数前后（GNU getopt 置换）。
-   缺省与 GNU pwd 相同按 -P（物理路径）处理。操作数被忽略并在标准错误提示一次。
-   -L 检查环境 PWD：必须是绝对路径，分量不能为空、. 或 ..；走进去后读回物理路径
-   与当前一致才打印 PWD，否则退回物理路径。保持临时切换后恢复原目录。 */
+/* pwd：输出当前工作目录，对齐 GNU coreutils 8.32 的 pwd。
+   规格来源是实测：Git Bash（MSYS）里的 /usr/bin/pwd.exe 与 Linux /usr/bin/pwd，LC_ALL=C；
+   不把旧文件头当成规格。下面每一条都是对真实程序核对过的行为。
+
+   1. 选项与 getopt_long（GNU coreutils 8.32，optstring 是 "LP"）：
+      -L/--logical 与 -P/--physical 都不带参数；--help/--version 由 coreutils 追加。
+      默认是 -P，但环境里存在 POSIXLY_CORRECT（空值也算）时默认 -L。后写选项覆盖先写；
+      短选项可以粘连（-LP、-PL），长选项可用唯一前缀（--l、--p、--h、--v），
+      --logical=值 这类给无参数选项赋值会报 option doesn't take an argument -- <键入名>。
+      默认做选项置换：操作数前后的选项都解析，-- 之后全是操作数，单独 - 是操作数。
+      POSIXLY_CORRECT 存在时遇到第一个非选项就停止解析，其后（含 --）全是操作数。
+      多余操作数不是错误：标准错误写一次 "<完整程序名>: ignoring non-option arguments"，
+      退出 0；
+      这条警告不带操作数内容，所以不需要 GNU quote 转义。
+      本文件按 Git Bash 的 Cygwin/NetBSD 版 getopt 文案实现：
+        unknown option -- x / unknown option -- name / ambiguous option -- name /
+        option doesn't take an argument -- name
+      并保留参考构建在短选项粘连里扫到 '-' 时把余下部分当长选项的行为
+      （-L-help 等于 --help，-L--help 报 unknown option -- -help）。
+      Linux glibc 的 getopt 文案不同（如 invalid option -- 'x'），这是平台差异；
+      仓库测试在 Windows 的 8.32 上逐字节比，别的平台只核对退出码与是否写诊断。
+      空长选项名（--=x、--=）匹配全部四个长选项，所以报 ambiguous option -- ；
+      --bogus=x 的 unknown 文案保留 =x，--logi=1 的赋值文案使用键入的 logi。
+
+   2. 程序名：
+      argv[0] 去掉末尾大小写不敏感的 ".exe"（长度大于 4 才去，和参考构建一致）。
+      coreutils 自己的错误、Try 行、--help 的 Usage 用这个完整程序名（保留目录）；
+      getopt 自己的警告前缀只取最后一个 '/' 之后的一段；--version 固定写 pwd。
+      Linux GNU 不去 .exe，本文件跟随 Git Bash 参考构建；测试按平台区分。
+
+   3. -L 的 PWD 校验（照抄 GNU 8.32 logical_getcwd 的文字规则与系统调用规则）：
+      PWD 缺失、空串、不是以 '/' 开头，回退物理路径。
+      只拒绝分量恰好是 "." 或 ".." 的项；判定是扫描 "/." 后看下一字符：
+      后面没有字符或是 '/'，或者再一个 '.' 后没有字符或 '/'，就拒绝。
+      因此 ".hidden"、"..x"、"..." 这类名字允许；空分量、连续斜杠、末尾斜杠都允许，
+      而且成功时原样输出 PWD（保留末尾斜杠、连续斜杠以及不解析符号链接）。
+      用 stat(PWD) 与 stat(".") 比较 st_dev 和 st_ino，相同才用 PWD；否则回退物理。
+      不 chdir、不改进程目录，也不读 cwd 接口；-P 完全不看 PWD。
+
+   4. 物理路径：
+      先用 obr.fs.ops::cwd()。返回非空串就原样输出（根、尾斜杠、'//'、多斜杠、
+      甚至相对路径都保留，pwd 不做规范化或去尾斜杠）。
+      返回空串或抛错时，按 GNU 8.32 的 robust_getcwd 回退：从 "." 的 stat 开始，
+      逐层 opendir("..")，在父目录里找与当前目录 dev/ino 相同的目录项，再 chdir("..")，
+      直到与 "/" 同 inode，拼出绝对路径。错误文案照 GNU：
+        failed to get attributes of '/': <原因>
+        failed to stat '.': <原因>
+        cannot open directory '<..|../..|...>': <原因>
+        failed to chdir to '<...>': <原因>
+        failed to stat '<...>': <原因>
+        couldn't find directory entry in '<...>' with matching i-node
+      前缀是完整程序名，退出 1。回退会像 GNU 一样改变进程目录（随后立即退出）。
+      公共目录接口只给名字与种类、没有 inode/lstat，所以逐项用 stat 匹配（会跟随符号
+      链接），且不能区分 opendir 失败和 readdir 失败，统一报 cannot open directory。
+      ZerOS 无符号链接，这两点在真实 VFS 上不触发。
+      公共 cwd 接口上限是 8192 字节（内核 VfsPathMax）；GNU 8.32 的 robust_getcwd
+      没有这个限制，实测 Git Bash 能输出 9208 字节的当前目录。pwd 本身不额外截断，
+      测试用宿主注入的长 cwd 覆盖这一点；真实 VFS 的长路径限制属于系统边界。
+      cwd 的 '//'：本文件按 stat 的 POSIX 语义把 '//' 解析成根，GNU 在 Linux 也这样；
+      Git Bash 的 MSYS 把 '//' 当不同根、校验失败后回退物理路径，是平台差异。
+
+   5. 输出与退出：
+      stdout 是缓冲流；成功输出路径加一个换行，帮助/版本写 stdout。所有诊断写 stderr，
+      不向 stdout 写诊断。写失败（含 flush 失败）统一在收尾报一次
+      "<程序名>: write error" 并退出 1；帮助/版本同样受此检查。
+      GNU 的 atexit(close_stdout) 会附加 ": <strerror>"（如 Bad file descriptor）；
+      公共 stdout 只返回失败、不带 errno，所以本文件只写 write error，这是剩余差异。
+      SIGPIPE 无法在 Obr 里发出，管道关闭时 GNU 可能被信号终止，本文件仍报 write error。
+
+   6. 文案：
+      --help 与 --version 逐字节照 GNU 8.32 C 英文；Usage 行用第 2 条的完整程序名，
+      其余固定。--help/--version 在选项扫描中一遇到就输出并退出 0（stdout 写失败则
+      按第 5 节退出 1），不再处理其后的参数，也不发多余操作数警告。
+
+   本文件只做选项、环境 PWD、public cwd/stat/chdir 和目录列表的编排，不实现 VFS、
+   不读窗口、不解析真实符号链接、不提交诊断到 stdout。
+   本文件公开的选项字面量："-L" "--logical" "-P" "--physical" "--help" "--version"。 */
 #VERSION 2
 #DYN
 import obr.proc.exit;
 import obr.sys.stdout;
 import obr.sys.stderr;
+import obr.sys.status;
 import obr.fs.ops;
+import obr.fs.info;
+import obr.fs.directory;
 import obr.env.env;
 
-deRfun stop(long code): int {
-  if (obr::stdout::flush() < 0L) {
-    obr::stderr::write("pwd: write error\n");
-    if (code == 0L) {
-      code = 1L;
+/* 参考构建 set_program_name：末尾 ".exe" 不分大小写、总长超过 4 才去掉。 */
+deRfun lowerAscii(long c): long {
+  if (c >= 65L && c <= 90L) {
+    return c + 32L;
+  }
+  return c;
+}
+
+deRfun hasExeSuffix(string name): long {
+  int count = length(name);
+  if (count <= 4) {
+    return 0L;
+  }
+  string tail = ".exe";
+  int at = count - 4;
+  int i = 0;
+  while (i < 4) {
+    if (lowerAscii((long)name[at + i]) != (long)tail[i]) {
+      return 0L;
     }
+    i = i + 1;
+  }
+  return 1L;
+}
+
+deRfun programNameOf(string raw): string {
+  if (hasExeSuffix(raw) == 1L) {
+    return raw.sub(0, length(raw) - 4);
+  }
+  return raw;
+}
+
+/* getopt 警告前缀只取程序名里最后一个 '/' 之后的一段。 */
+deRfun shortNameOf(string prog): string {
+  int count = length(prog);
+  int last = -1;
+  int i = 0;
+  while (i < count) {
+    if (prog[i] == '/') {
+      last = i;
+    }
+    i = i + 1;
+  }
+  if (last < 0) {
+    return prog;
+  }
+  return prog.sub(last + 1, count - (last + 1));
+}
+
+/* 2. 输出与收尾。写失败只在收尾报一次，和 GNU close_stdout 的时机一致。 */
+deRfun finish(string prog, long code, long bad): int {
+  long failed = bad;
+  if (obr::stdout::flush() != 0L) {
+    failed = 1L;
+  }
+  if (failed != 0L) {
+    obr::stderr::write(prog + ": write error\n");
+    code = 1L;
   }
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun optionError(string text): int {
-  obr::stderr::write("pwd: " + text + "\nTry 'pwd --help' for more information.\n");
-  return stop(1L);
+/* 往 stdout 缓冲追加一段。返回 1 表示这次写失败；诊断留给 finish 统一报。 */
+deRfun say(string text): long {
+  if (obr::stdout::text(text) != 0L) {
+    return 1L;
+  }
+  return 0L;
 }
 
-deRfun helpText(): string {
-  return "Usage: pwd [OPTION]...\nPrint the full filename of the current working directory.\n\n  -L, --logical   use PWD from environment, even if it contains symlinks\n  -P, --physical  avoid all symlinks\n      --help     display this help and exit\n      --version  output version information and exit\n\nIf no option is specified, -P is assumed.\n\nNOTE: your shell may have its own version of pwd, which usually supersedes\nthe version described here.  Please refer to your shell's documentation\nfor details about the options it supports.\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/pwd>\nor available locally via: info '(coreutils) pwd invocation'\n";
+deRfun sayLine(string text): long {
+  long bad = say(text);
+  if (say("\n") != 0L) {
+    bad = 1L;
+  }
+  return bad;
 }
 
+/* getopt 自己的警告：短名前缀 + 警告 + Try 行（完整程序名）。 */
+deRfun getoptFail(string prog, string shortName, string warning): void {
+  obr::stderr::write(shortName + ": " + warning + "\nTry '" + prog + " --help' for more information.\n");
+}
+
+/* coreutils 自己的错误：完整程序名 + 一行。 */
+deRfun ordinaryFail(string prog, string text): void {
+  obr::stderr::write(prog + ": " + text + "\n");
+}
+
+/* 3. GNU 8.32 --help 文案；只有 Usage 行随程序名变化。 */
+deRfun helpText(string prog): string {
+  string out = "Usage: " + prog + " [OPTION]...\n";
+  out = out + "Print the full filename of the current working directory.\n\n";
+  out = out + "  -L, --logical   use PWD from environment, even if it contains symlinks\n";
+  out = out + "  -P, --physical  avoid all symlinks\n";
+  out = out + "      --help     display this help and exit\n";
+  out = out + "      --version  output version information and exit\n\n";
+  out = out + "If no option is specified, -P is assumed.\n\n";
+  out = out + "NOTE: your shell may have its own version of pwd, which usually supersedes\n";
+  out = out + "the version described here.  Please refer to your shell's documentation\n";
+  out = out + "for details about the options it supports.\n\n";
+  out = out + "GNU coreutils online help: <https://www.gnu.org/software/coreutils/>\n";
+  out = out + "Report any translation bugs to <https://translationproject.org/team/>\n";
+  out = out + "Full documentation <https://www.gnu.org/software/coreutils/pwd>\n";
+  out = out + "or available locally via: info '(coreutils) pwd invocation'\n";
+  return out;
+}
+
+/* GNU 8.32 --version 文案固定用正式程序名 pwd，与 argv[0] 无关。 */
 deRfun versionText(): string {
-  return "pwd (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Jim Meyering.\n";
+  string out = "pwd (GNU coreutils) 8.32\n";
+  out = out + "Copyright (C) 2020 Free Software Foundation, Inc.\n";
+  out = out + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n";
+  out = out + "This is free software: you are free to change and redistribute it.\n";
+  out = out + "There is NO WARRANTY, to the extent permitted by law.\n\n";
+  out = out + "Written by Jim Meyering.\n";
+  return out;
 }
 
-deRfun logicalOk(string path): long {
-  int count = length(path);
+/* 4.1 PWD 文字校验：扫描 "/."，只拒绝 '.' 或 '..' 恰好成段的项。
+   空分量、末尾斜杠、连续斜杠、.hidden / ..x 都允许。 */
+deRfun logicalTextOk(string pwd): long {
+  int count = length(pwd);
   if (count < 1) {
     return 0L;
   }
-  if (path[0] != '/') {
+  if (pwd[0] != '/') {
     return 0L;
   }
-  if (count == 1) {
-    return 1L;
-  }
-  int index = 1;
-  int start = 1;
-  while (index <= count) {
-    long boundary = 0L;
-    if (index == count) {
-      boundary = 1L;
-    } else if (path[index] == '/') {
-      boundary = 1L;
+  int i = 0;
+  while (i + 1 < count) {
+    if (pwd[i] == '/' && pwd[i + 1] == '.') {
+      int dot = i + 2;
+      if (dot >= count) {
+        return 0L;
+      }
+      if (pwd[dot] == '/') {
+        return 0L;
+      }
+      if (pwd[dot] == '.') {
+        int next = dot + 1;
+        if (next >= count || pwd[next] == '/') {
+          return 0L;
+        }
+      }
     }
-    if (boundary == 1L) {
-      int len = index - start;
-      if (len < 1) {
-        return 0L;
-      }
-      if (len == 1 && path[start] == '.') {
-        return 0L;
-      }
-      if (len == 2 && path[start] == '.' && path[start + 1] == '.') {
-        return 0L;
-      }
-      start = index + 1;
-    }
-    index = index + 1;
+    i = i + 1;
   }
   return 1L;
 }
 
-deRfun longMatch(string name): long {
+/* 4.2 与 GNU logical_getcwd 的第二段一致：stat(PWD) 和 stat(".") 必须同 dev/ino。 */
+deRfun logicalPwdUsable(string pwd): long {
+  try {
+    obr::info::Info there = obr::info::stat(pwd);
+    obr::info::Info here = obr::info::stat(".");
+    if (there.dev == here.dev && there.ino == here.ino) {
+      return 1L;
+    }
+  } catch (fail missed) {
+    return 0L;
+  }
+  return 0L;
+}
+
+/* 4.3 GNU robust_getcwd 的逐层回退。失败时写 GNU 文案并置 failed。 */
+deRfun robustCwd(string prog, out long failed): string {
+  failed = 0L;
+  obr::info::Info root;
+  try {
+    root = obr::info::stat("/");
+  } catch (fail missed) {
+    long code = missed.code;
+    ordinaryFail(prog, "failed to get attributes of '/': " + obr::status::reason(code));
+    failed = 1L;
+    return "";
+  }
+  obr::info::Info dot;
+  try {
+    dot = obr::info::stat(".");
+  } catch (fail missed) {
+    long code = missed.code;
+    ordinaryFail(prog, "failed to stat '.': " + obr::status::reason(code));
+    failed = 1L;
+    return "";
+  }
+  string suffix = "";
+  string up = "..";
+  while (dot.dev != root.dev || dot.ino != root.ino) {
+    list[obr::directory::Entry] entries;
+    try {
+      entries = obr::directory::list("..");
+    } catch (fail missed) {
+      long code = missed.code;
+      ordinaryFail(prog, "cannot open directory '" + up + "': " + obr::status::reason(code));
+      failed = 1L;
+      return "";
+    }
+    string foundName = "";
+    long found = 0L;
+    int total = length(entries);
+    int i = 0;
+    while (i < total) {
+      string name = entries[i].name;
+      if (name != "." && name != "..") {
+        try {
+          obr::info::Info candidate = obr::info::stat("../" + name);
+          if (candidate.dev == dot.dev && candidate.ino == dot.ino) {
+            foundName = name;
+            found = 1L;
+          }
+        } catch (fail missed) {
+          /* GNU 在 readdir 后跳过无法 stat 的项。 */
+        }
+      }
+      if (found == 1L) {
+        i = total;
+      } else {
+        i = i + 1;
+      }
+    }
+    if (found == 0L) {
+      ordinaryFail(prog, "couldn't find directory entry in '" + up + "' with matching i-node");
+      failed = 1L;
+      return "";
+    }
+    suffix = "/" + foundName + suffix;
+    try {
+      obr::ops::chdir("..");
+    } catch (fail missed) {
+      long code = missed.code;
+      ordinaryFail(prog, "failed to chdir to '" + up + "': " + obr::status::reason(code));
+      failed = 1L;
+      return "";
+    }
+    try {
+      dot = obr::info::stat(".");
+    } catch (fail missed) {
+      long code = missed.code;
+      ordinaryFail(prog, "failed to stat '" + up + "': " + obr::status::reason(code));
+      failed = 1L;
+      return "";
+    }
+    up = up + "/..";
+  }
+  if (length(suffix) == 0) {
+    return "/";
+  }
+  return suffix;
+}
+
+/* 1.1 长选项匹配：1 logical，2 physical，3 help，4 version；-1 未知，-2 歧义。
+   空名字匹配全部四项，所以是歧义，与参考 getopt 一致。 */
+deRfun beginsWith(string text, string prefix): long {
+  int count = length(prefix);
+  if (count > length(text)) {
+    return 0L;
+  }
+  int i = 0;
+  while (i < count) {
+    if (text[i] != prefix[i]) {
+      return 0L;
+    }
+    i = i + 1;
+  }
+  return 1L;
+}
+
+deRfun longId(string name): long {
   if (name == "logical") { return 1L; }
   if (name == "physical") { return 2L; }
   if (name == "help") { return 3L; }
   if (name == "version") { return 4L; }
-  int nlen = length(name);
   long hits = 0L;
-  long code = 0L;
-  if (nlen > 0) {
-    if (nlen < 7 && "logical".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
-    if (nlen < 8 && "physical".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
-    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
-    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 4L; }
+  long found = 0L;
+  if (beginsWith("logical", name) == 1L) { hits = hits + 1L; found = 1L; }
+  if (beginsWith("physical", name) == 1L) { hits = hits + 1L; found = 2L; }
+  if (beginsWith("help", name) == 1L) { hits = hits + 1L; found = 3L; }
+  if (beginsWith("version", name) == 1L) { hits = hits + 1L; found = 4L; }
+  if (hits == 1L) {
+    return found;
   }
-  if (hits == 1L) { return code; }
-  if (hits > 1L) { return -1L; }
-  return 0L;
+  if (hits > 1L) {
+    return -2L;
+  }
+  return -1L;
+}
+
+/* 1.2 处理一个长选项。返回 -1 表示继续；0/1 表示已经输出并完成，main 直接返回。
+   name 是不含等号、键入的选项名；display 是 getopt unknown 文案要显示的整段
+   （含 =值），hasValue 表示出现等号。没有选项带参数，所以等号一律是错误。 */
+deRfun applyLong(string prog, string shortName, string name, string display, long hasValue, long* logical): long {
+  long id = longId(name);
+  if (id == -1L) {
+    getoptFail(prog, shortName, "unknown option -- " + display);
+    return (long)finish(prog, 1L, 0L);
+  }
+  if (id == -2L) {
+    getoptFail(prog, shortName, "ambiguous option -- " + name);
+    return (long)finish(prog, 1L, 0L);
+  }
+  if (hasValue == 1L) {
+    getoptFail(prog, shortName, "option doesn't take an argument -- " + name);
+    return (long)finish(prog, 1L, 0L);
+  }
+  if (id == 1L) {
+    *logical = 1L;
+    return -1L;
+  }
+  if (id == 2L) {
+    *logical = 0L;
+    return -1L;
+  }
+  if (id == 3L) {
+    long bad = say(helpText(prog));
+    return (long)finish(prog, 0L, bad);
+  }
+  long bad = say(versionText());
+  return (long)finish(prog, 0L, bad);
+}
+
+/* 1.3 从一段文本里按第一个 '=' 拆出长选项名、整段显示和 hasValue。
+   参考 getopt 的 unknown 文案带 =值，赋值/歧义文案只带名字。 */
+deRfun splitLong(string raw, out string name, out string display, out long hasValue): void {
+  int count = length(raw);
+  int eq = -1;
+  int i = 0;
+  while (i < count) {
+    if (raw[i] == '=') {
+      eq = i;
+      i = count;
+    } else {
+      i = i + 1;
+    }
+  }
+  if (eq >= 0) {
+    name = raw.sub(0, eq);
+    display = raw;
+    hasValue = 1L;
+  } else {
+    name = raw;
+    display = raw;
+    hasValue = 0L;
+  }
 }
 
 deRfun main(array[string] args): int {
-  long logical = 0L;
-  long ended = 0L;
+  int argc = length(args);
+  string argv0 = "pwd";
+  if (argc > 0) {
+    argv0 = args[0];
+  }
+  string prog = programNameOf(argv0);
+  string shortName = shortNameOf(prog);
+
+  long posix = 0L;
+  try {
+    string correct = obr::env::get("POSIXLY_CORRECT");
+    if (length(correct) >= 0) {
+      posix = 1L;
+    }
+  } catch (fail missed) {
+    posix = 0L;
+  }
+  long logical = posix;
+
   long operands = 0L;
-  int count = length(args);
+  long ended = 0L;
   int index = 1;
-  while (index < count) {
+  while (index < argc) {
     string item = args[index];
-    if (ended == 0L && item == "--") {
+    if (ended == 1L) {
+      operands = operands + 1L;
+      index = index + 1;
+    } else if (item == "--") {
       ended = 1L;
-    } else if (ended == 0L && length(item) > 2 && item[0] == '-' && item[1] == '-') {
-      int eq = -1;
-      int pos = 2;
-      while (pos < length(item)) {
-        if (item[pos] == '=' && eq < 0) { eq = pos; }
-        pos = pos + 1;
+      index = index + 1;
+    } else if (length(item) < 1 || item[0] != '-' || item == "-") {
+      /* 非选项。默认置换下继续找后面的选项；POSIXLY_CORRECT 下从这里起全算操作数。 */
+      operands = operands + 1L;
+      if (posix == 1L) {
+        ended = 1L;
       }
-      string name = item.sub(2, (eq >= 0) ? eq - 2 : length(item) - 2);
-      long which = longMatch(name);
-      if (which == 3L || which == 4L || which == 1L || which == 2L) {
-        if (eq >= 0) {
-          return optionError("option '--" + name + "' doesn't allow an argument");
-        }
-        if (which == 3L) {
-          if (obr::stdout::text(helpText()) != 0L) {
-            obr::stderr::write("pwd: write error\n");
-            return stop(1L);
-          }
-          return stop(0L);
-        }
-        if (which == 4L) {
-          if (obr::stdout::text(versionText()) != 0L) {
-            obr::stderr::write("pwd: write error\n");
-            return stop(1L);
-          }
-          return stop(0L);
-        }
-        if (which == 1L) {
-          logical = 1L;
-        } else {
-          logical = 0L;
-        }
-      } else if (which < 0L) {
-        return optionError("option '--" + name + "' is ambiguous");
-      } else {
-        return optionError("unrecognized option '--" + name + "'");
+      index = index + 1;
+    } else if (length(item) > 2 && item[1] == '-') {
+      string raw = item.sub(2, length(item) - 2);
+      string name = "";
+      string display = "";
+      long hasValue = 0L;
+      splitLong(raw, name, display, hasValue);
+      long rc = applyLong(prog, shortName, name, display, hasValue, &logical);
+      if (rc >= 0L) {
+        return (int)rc;
       }
-    } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
-      int pos = 1;
-      while (pos < length(item)) {
-        char ch = item[pos];
+      index = index + 1;
+    } else {
+      /* 短选项组。参考构建在组里扫到 '-' 时把余下部分当长选项名。 */
+      int j = 1;
+      int in = length(item);
+      while (j < in) {
+        char ch = item[j];
         if (ch == 'L') {
           logical = 1L;
+          j = j + 1;
         } else if (ch == 'P') {
           logical = 0L;
+          j = j + 1;
+        } else if (ch == '-') {
+          string raw = item.sub(j + 1, in - (j + 1));
+          string name = "";
+          string display = "";
+          long hasValue = 0L;
+          splitLong(raw, name, display, hasValue);
+          long rc = applyLong(prog, shortName, name, display, hasValue, &logical);
+          if (rc >= 0L) {
+            return (int)rc;
+          }
+          j = in;
         } else {
-          return optionError("invalid option -- '" + (char)ch + "'");
+          getoptFail(prog, shortName, "unknown option -- " + ch);
+          return finish(prog, 1L, 0L);
         }
-        pos = pos + 1;
       }
-    } else {
-      operands = operands + 1L;
+      index = index + 1;
     }
-    index = index + 1;
   }
+
+  /* 多余操作数只是一条警告，退出码仍为 0。 */
   if (operands > 0L) {
-    obr::stderr::write("pwd: ignoring non-option arguments\n");
+    obr::stderr::write(prog + ": ignoring non-option arguments\n");
   }
-  string physical = "";
-  try {
-    physical = obr::ops::cwd()?;
-  } catch (fail missed) {
-    obr::stderr::write("pwd: cannot get current directory\n");
-    return stop(1L);
-  }
-  if (physical == "") {
-    obr::stderr::write("pwd: cannot get current directory\n");
-    return stop(1L);
-  }
-  string out = physical;
+
   if (logical == 1L) {
+    long havePwd = 0L;
     string pwd = "";
-    long have = 0L;
     try {
-      pwd = obr::env::get("PWD")?;
-      have = 1L;
+      pwd = obr::env::get("PWD");
+      havePwd = 1L;
     } catch (fail missed) {
-      have = 0L;
+      havePwd = 0L;
     }
-    if (have == 1L && logicalOk(pwd) == 1L) {
-      long moved = 0L;
-      try {
-        obr::ops::chdir(pwd)?;
-        moved = 1L;
-      } catch (fail missed) {
-        moved = 0L;
-      }
-      if (moved == 1L) {
-        string seen = "";
-        long saw = 0L;
-        try {
-          seen = obr::ops::cwd()?;
-          saw = 1L;
-        } catch (fail missed) {
-          saw = 0L;
-        }
-        long restored = 0L;
-        try {
-          obr::ops::chdir(physical)?;
-          restored = 1L;
-        } catch (fail missed) {
-          restored = 0L;
-        }
-        if (restored == 0L) {
-          obr::stderr::write("pwd: cannot restore current directory\n");
-          return stop(1L);
-        }
-        if (saw == 1L && seen == physical) {
-          out = pwd;
-        }
-      }
+    if (havePwd == 1L && logicalTextOk(pwd) == 1L && logicalPwdUsable(pwd) == 1L) {
+      long bad = sayLine(pwd);
+      return finish(prog, 0L, bad);
     }
   }
-  if (obr::stdout::text(out) != 0L || obr::stdout::text("\n") != 0L) {
-    obr::stderr::write("pwd: write error\n");
-    return stop(1L);
+
+  string physical = "";
+  long havePhysical = 0L;
+  try {
+    physical = obr::ops::cwd();
+    if (length(physical) > 0) {
+      havePhysical = 1L;
+    }
+  } catch (fail missed) {
+    havePhysical = 0L;
   }
-  return stop(0L);
+  if (havePhysical == 1L) {
+    long bad = sayLine(physical);
+    return finish(prog, 0L, bad);
+  }
+
+  long failed = 0L;
+  string fallback = robustCwd(prog, failed);
+  if (failed != 0L) {
+    return finish(prog, 1L, 0L);
+  }
+  long bad = sayLine(fallback);
+  return finish(prog, 0L, bad);
 }

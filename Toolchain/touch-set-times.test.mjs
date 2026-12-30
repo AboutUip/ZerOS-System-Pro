@@ -35,7 +35,7 @@ const { runNative, fresh, nativeFaultDetail } = runtime;
 const read = (file) => fs.readFileSync(file, "utf8").replace(/\r\n/gu, "\n");
 const touchText = read(path.join(repo, "ZerOS-PRO/Resource/Bin/touch.obr"));
 const touchStart = touchText.indexOf("deRfun touchOne(");
-const touchEnd = touchText.indexOf("deRfun takeValue(", touchStart);
+const touchEnd = touchText.indexOf("deRfun main(", touchStart);
 assert.ok(touchStart >= 0 && touchEnd > touchStart, "production touchOne fixture extraction");
 const touchOne = touchText.slice(touchStart, touchEnd);
 

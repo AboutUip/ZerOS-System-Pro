@@ -1,11 +1,31 @@
-/* basename：取出路径最后一段，可选地去掉后缀，对齐 GNU coreutils。
-   形式：basename NAME [SUFFIX] 或 basename OPTION... NAME...
-   选项：-a/--multiple、-s/--suffix=SUFFIX（隐含 -a）、-z/--zero、--help、--version。
-   短选项可组合，-s 可粘值或取下一项；长选项可 --suffix=SUFFIX 或 --suffix SUFFIX。
-   与 GNU basename 一致：第一个非选项操作数结束选项解析（不做选项置换）；-- 结束选项。
-   无 -a/-s 时最多两个操作数 NAME [SUFFIX]，多出报 extra operand；-a/-s 时每个都是 NAME。
-   规则：去掉末尾斜杠；全斜杠得到 /；空串得到空串；不解析 . 和 ..。
-   后缀为空、与整段相同或不是结尾时不删。输出默认换行，-z 用 NUL。 */
+/* basename：取出路径最后一段，可选地去掉后缀，对齐 GNU coreutils 8.32 的 basename。
+   规格来源是实测：Git Bash（MSYS/Cygwin）里的 /usr/bin/basename 与 Linux /usr/bin/basename；
+   参考构建的 getopt_long 是 Cygwin/NetBSD 版本，本文件按该构建的文案与解析细节处理。
+ - 形式：basename NAME [SUFFIX] 或 basename OPTION... NAME...。
+ - 选项：-a/--multiple、-s/--suffix=SUFFIX（隐含 -a）、-z/--zero、--help、--version。
+   GNU 的 optstring 是 "+as:z"：解析在第一个操作数处停止（不置换），单独一项 -- 结束选项。
+   长选项可写唯一前缀，参数可 --suffix=SUFFIX 或 --suffix SUFFIX；--help/--version 输出后退出 0。
+   短选项可粘写（-az、-s.x、-as.x）；参考构建在短选项粘写扫描到 '-' 时把余下部分当长选项
+   （-a-help 等于 --help，-a-s 等于 --suffix，-a--help 报 unknown option -- -help）。
+   无 -a/-s 时最多两个操作数 NAME [SUFFIX]；多于两个报 extra operand。
+   -s 隐含 -a，多个 -s 取最后一个值；-s '' 不删任何后缀。
+ - 名字规则：按字节语义只把 '/' 当分隔符；反斜杠和盘符是普通字符（POSIX GNU 语义；参考的
+   Windows MSYS 构建会把反斜杠当分隔符，本文件不跟随该平台特例）。去掉末尾斜杠；全斜杠时
+   恰为 "//" 得到 "//"，其余得到 "/"；空串得到空串；不解析 . 和 ..；根（"/"、"//"）不删后缀。
+ - 后缀只在名字严格长于后缀且正好以它结尾时删去；后缀为空、等于整名、更长或不是结尾都保留。
+ - 输出每个操作数一行，-z 用 NUL 结尾。多余操作数按 GNU 的 shell-escape-always 引用规则转义
+   （反斜杠、单引号、控制字符），诊断前缀按 argv[0] 推导：普通诊断与帮助用带目录、去掉
+   .exe 后缀的程序名，getopt 的警告用其最后一段，--version 固定为 basename。
+ - 已知限制：Obr 的 string 是 Unicode 标量，main 的 argv 解码要求合法 UTF-8，无法表达 NUL
+   与非法 UTF-8 字节，与 GNU 的纯字节模型不同；非 ASCII 的短选项字符也只能按标量报错。
+   GNU 的多余操作数引用在 C 区域按字节判断可打印性，某些 UTF-8 续字节（如 U+20AC 的 0x82）
+   会在参考构建里写成八进制转义，诊断本身因此不再是合法 UTF-8；Obr 标量串表示不了这种
+   字节序列，这里保留非 ASCII 标量的原 UTF-8。
+   stdout 写失败时公共打印库只返回失败、不带 errno，这里写 "basename: write error" 并以 1
+   退出；GNU 还会附 strerror，管道关闭时 GNU 可能被 SIGPIPE 终止，本实现无法发信号。
+   本文件公开的选项字面量："-a" "--multiple" "-s" "--suffix" "-z" "--zero"
+   "--help" "--version"。 */
+
 #VERSION 2
 #DYN
 import obr.proc.exit;
@@ -13,6 +33,8 @@ import obr.proc.proc;
 import obr.sys.print;
 import obr.text.text;
 
+/* 把一段字符串按 UTF-8 写到描述符 2。缓冲区 4096 个八位组、每次 512 个标量，足够装下任何
+   合法的单个标量块（4 字节 × 512 = 2048），写失败只能尽力而为。 */
 deRfun writeErr(long home, string text): void {
   int count = length(text);
   int at = 0;
@@ -30,6 +52,8 @@ deRfun writeErr(long home, string text): void {
   }
 }
 
+/* 把字符串按 UTF-8 写到缓冲的标准输出。返回 0 成功，1 编码或写入失败；不在这里写诊断，
+   由 stop 统一报告一次，和 GNU 退出时 close_stdout 只报一次的行为一致。 */
 deRfun sayText(long home, string text): long {
   int count = length(text);
   int at = 0;
@@ -53,40 +77,132 @@ deRfun sayText(long home, string text): long {
   return 0L;
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return (int)code;
+/* 统一收尾：先把缓冲写出去；此前任何一次写失败或这次 flush 失败都按 GNU close_stdout 的
+   退出行为报一次写错误并退出 1。prog 是普通诊断前缀。 */
+deRfun stop(long home, string prog, long code, long bad): int {
+  long failed = bad;
+  if (obr::print::flush(home) != 0L) {
+    failed = 1L;
+  }
+  if (failed != 0L) {
+    writeErr(home, prog + ": write error\n");
+    code = 1L;
+  }
+  return (int)obr::exit::once(code);
 }
 
-deRfun optionError(long home, string text): int {
-  writeErr(home, "basename: " + text + "\nTry 'basename --help' for more information.\n");
-  return stop(home, 1L);
+/* getopt 警告带 "Try" 行；参考构建的警告前缀是 argv[0] 的最后一段（短名），不是带目录的
+   程序名。warning 只写 "unknown option -- x" 这类正文。 */
+deRfun getoptMessage(long home, string shortName, string prog, string warning): void {
+  writeErr(home, shortName + ": " + warning + "\nTry '" + prog + " --help' for more information.\n");
 }
 
-deRfun helpText(): string {
-  return "Usage: basename NAME [SUFFIX]\n  or:  basename OPTION... NAME...\nPrint NAME with any leading directory components removed.\nIf specified, also remove a trailing SUFFIX.\n\nMandatory arguments to long options are mandatory for short options too.\n  -a, --multiple       support multiple arguments and treat each as a NAME\n  -s, --suffix=SUFFIX  remove a trailing SUFFIX; implies -a\n  -z, --zero           end each output line with NUL, not newline\n      --help     display this help and exit\n      --version  output version information and exit\n\nExamples:\n  basename /usr/bin/sort          -> \"sort\"\n  basename include/stdio.h .h     -> \"stdio\"\n  basename -s .h include/stdio.h  -> \"stdio\"\n  basename -a any/str1 any/str2   -> \"str1\" followed by \"str2\"\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/basename>\nor available locally via: info '(coreutils) basename invocation'\n";
+/* coreutils 自己用 error()+usage(EXIT_FAILURE) 报的错（缺操作数、多余操作数）。 */
+deRfun operandError(long home, string prog, string text): int {
+  writeErr(home, prog + ": " + text + "\nTry '" + prog + " --help' for more information.\n");
+  return stop(home, prog, 1L, 0L);
 }
 
+/* GNU 8.32 --help 的逐字节文案（bash 版）：程序名出现在两行 Usage 和四行 Examples，
+   其余文档 URL 与 info 名固定为 basename。 */
+deRfun helpText(string prog): string {
+  string out = "Usage: " + prog + " NAME [SUFFIX]\n  or:  " + prog + " OPTION... NAME...\n";
+  out = out + "Print NAME with any leading directory components removed.\n";
+  out = out + "If specified, also remove a trailing SUFFIX.\n\n";
+  out = out + "Mandatory arguments to long options are mandatory for short options too.\n";
+  out = out + "  -a, --multiple       support multiple arguments and treat each as a NAME\n";
+  out = out + "  -s, --suffix=SUFFIX  remove a trailing SUFFIX; implies -a\n";
+  out = out + "  -z, --zero           end each output line with NUL, not newline\n";
+  out = out + "      --help     display this help and exit\n";
+  out = out + "      --version  output version information and exit\n\n";
+  out = out + "Examples:\n";
+  out = out + "  " + prog + " /usr/bin/sort          -> \"sort\"\n";
+  out = out + "  " + prog + " include/stdio.h .h     -> \"stdio\"\n";
+  out = out + "  " + prog + " -s .h include/stdio.h  -> \"stdio\"\n";
+  out = out + "  " + prog + " -a any/str1 any/str2   -> \"str1\" followed by \"str2\"\n\n";
+  out = out + "GNU coreutils online help: <https://www.gnu.org/software/coreutils/>\n";
+  out = out + "Report any translation bugs to <https://translationproject.org/team/>\n";
+  out = out + "Full documentation <https://www.gnu.org/software/coreutils/basename>\n";
+  out = out + "or available locally via: info '(coreutils) basename invocation'\n";
+  return out;
+}
+
+/* GNU 8.32 --version 文案固定用正式程序名 basename，与 argv[0] 无关。 */
 deRfun versionText(): string {
   return "basename (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by David MacKenzie.\n";
 }
 
-/* 每个标量都是斜杠才算。空串不是，结果不能因此变成 /。 */
+/* 参考构建（MSYS）的 set_program_name：末尾 ".exe" 不分大小写、且总长超过 4 才去掉。
+   例如 ".exe" 保留，"a.exe" 变 "a"，"foo.exe.foo" 不变。 */
+deRfun lowerAscii(long c): long {
+  if (c >= 65L && c <= 90L) {
+    return c + 32L;
+  }
+  return c;
+}
+
+deRfun hasExeSuffix(string name): long {
+  int n = length(name);
+  if (n <= 4) {
+    return 0L;
+  }
+  string tail = ".exe";
+  int at = n - 4;
+  int i = 0;
+  while (i < 4) {
+    if (lowerAscii((long)name[at + i]) != (long)tail[i]) {
+      return 0L;
+    }
+    i = i + 1;
+  }
+  return 1L;
+}
+
+deRfun programNameOf(string raw): string {
+  if (hasExeSuffix(raw) == 1L) {
+    return raw.sub(0, length(raw) - 4);
+  }
+  return raw;
+}
+
+/* getopt 警告前缀只取程序名里最后一个 '/' 之后的一段；没有 '/' 就是整个程序名。 */
+deRfun shortNameOf(string prog): string {
+  int n = length(prog);
+  int last = -1;
+  int i = 0;
+  while (i < n) {
+    if (prog[i] == '/') {
+      last = i;
+    }
+    i = i + 1;
+  }
+  if (last < 0) {
+    return prog;
+  }
+  return prog.sub(last + 1, n - (last + 1));
+}
+
+/* 取路径最后一段。空串保持空串；全斜杠按 GNU/POSIX 根规则：恰为两个斜杠是 "//"，
+   其它（含单个、三个以上）是 "/"；非全斜杠先去掉末尾斜杠，再从最后一个 '/' 之后取到结尾。
+   反斜杠不参与分隔，也不做 . / .. 解析。 */
 deRfun baseOf(string path): string {
   int count = length(path);
   if (count < 1) {
     return "";
   }
   int index = 0;
-  long slash = 1L;
+  long allSlash = 1L;
   while (index < count) {
     if (path[index] != '/') {
-      slash = 0L;
+      allSlash = 0L;
+      break;
     }
     index = index + 1;
   }
-  if (slash == 1L) {
+  if (allSlash == 1L) {
+    if (count == 2) {
+      return "//";
+    }
     return "/";
   }
   int end = count;
@@ -104,8 +220,10 @@ deRfun baseOf(string path): string {
   return path.sub(start, end - start);
 }
 
-/* 后缀比整段短且正好是结尾才删；等于整段或为空保留。 */
-deRfun strip(string name, string suffix): string {
+/* 按 GNU remove_suffix：只有名字严格长于后缀、且后缀正好是结尾时才删；空后缀、后缀等于
+   整个名字、后缀更长或不是结尾都不动。这里比较的是 Unicode 标量，合法 UTF-8 下与逐字节
+   结尾匹配等价（UTF-8 自同步，合法后缀的匹配起点一定在标量边界）。 */
+deRfun stripSuffix(string name, string suffix): string {
   int nlen = length(name);
   int slen = length(suffix);
   if (slen < 1 || nlen <= slen) {
@@ -122,48 +240,192 @@ deRfun strip(string name, string suffix): string {
   return name.sub(0, start);
 }
 
-/* 1=middle; 2=help; 3=version; 0 unknown; -1 ambiguous */
-deRfun longMatch(string name): long {
-  if (name == "multiple") { return 1L; }
-  if (name == "suffix") { return 4L; }
-  if (name == "zero") { return 5L; }
-  if (name == "help") { return 2L; }
-  if (name == "version") { return 3L; }
-  int nlen = length(name);
+/* GNU shell-escape-always 引用的转义表：7..13 用字母，其余控制字符（含 127）用三位八进制；
+   单引号前加反斜杠，反斜杠写两份；其余标量原样（合法 UTF-8 的非 ASCII 字节即原样输出）。 */
+deRfun octalDigit(long value): string {
+  string digits = "01234567";
+  return digits.sub((int)value, 1);
+}
+
+deRfun escapeBody(long c): string {
+  if (c == 7L) { return "a"; }
+  if (c == 8L) { return "b"; }
+  if (c == 12L) { return "f"; }
+  if (c == 10L) { return "n"; }
+  if (c == 13L) { return "r"; }
+  if (c == 9L) { return "t"; }
+  if (c == 11L) { return "v"; }
+  if (c == 39L) { return "'"; }
+  if (c == 92L) { return "\\"; }
+  return octalDigit((c / 64L) % 8L) + octalDigit((c / 8L) % 8L) + octalDigit(c % 8L);
+}
+
+deRfun quoteText(string text): string {
+  string out = "'";
+  int i = 0;
+  int n = length(text);
+  while (i < n) {
+    long c = (long)text[i];
+    if (c == 39L || c == 92L || c < 32L || c == 127L) {
+      out = out + "\\" + escapeBody(c);
+    } else {
+      out = out + text.sub(i, 1);
+    }
+    i = i + 1;
+  }
+  return out + "'";
+}
+
+/* typed 是长选项名的前缀匹配；isPrefix 判定 typed 是否为 full 的前缀。 */
+deRfun isPrefix(string full, string typed): long {
+  int n = length(typed);
+  if (n > length(full)) {
+    return 0L;
+  }
+  int i = 0;
+  while (i < n) {
+    if (full[i] != typed[i]) {
+      return 0L;
+    }
+    i = i + 1;
+  }
+  return 1L;
+}
+
+/* 1=multiple、2=help、3=version、4=suffix、5=zero、0=未知、-1=多义。
+   五个长选项的 val 各不相同，所以两个以上前缀命中即为多义；空前缀命中全部，报 ambiguous。 */
+deRfun longMatch(string typed): long {
   long hits = 0L;
   long code = 0L;
-  if (nlen > 0) {
-    if (nlen < 8 && "multiple".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
-    if (nlen < 6 && "suffix".sub(0, nlen) == name) { hits = hits + 1L; code = 4L; }
-    if (nlen < 4 && "zero".sub(0, nlen) == name) { hits = hits + 1L; code = 5L; }
-    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
-    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
+  if (isPrefix("multiple", typed) == 1L) { hits = hits + 1L; code = 1L; }
+  if (isPrefix("suffix", typed) == 1L) { hits = hits + 1L; code = 4L; }
+  if (isPrefix("zero", typed) == 1L) { hits = hits + 1L; code = 5L; }
+  if (isPrefix("help", typed) == 1L) { hits = hits + 1L; code = 2L; }
+  if (isPrefix("version", typed) == 1L) { hits = hits + 1L; code = 3L; }
+  if (hits == 1L) {
+    return code;
   }
-  if (hits == 1L) { return code; }
-  if (hits > 1L) { return -1L; }
+  if (hits > 1L) {
+    return -1L;
+  }
   return 0L;
 }
 
-deRfun emitName(long home, string path, string suffix, long zero): int {
-  if (sayText(home, strip(baseOf(path), suffix)) != 0L) {
-    writeErr(home, "basename: write error\n");
-    return 1;
+/* 解析一个长选项 remainder（"名称[=值]"），对应参考构建的 parse_long_options。
+   返回 0 已处理并继续，2 已选 --help，3 已选 --version，-1 已写警告（应按选项错误退出）。
+   index 指向当前 argv 项；suffix 无 '=' 时消费下一项，所以这里把 index 推进到被消费项，
+   调用方在返回 0 后再加一跳到下一项。警告正文用键入的名字（不许带 = 值），未知选项用完整
+   remainder（含 = 值），缺参用键入名字，和 Cygwin getopt_long 一致。 */
+deRfun parseLong(long home, string shortName, string prog, string remainder,
+                 array[string] args, int total, ref int index,
+                 ref long multi, ref long zero, ref string suffix): long {
+  int eq = -1;
+  int pos = 0;
+  int n = length(remainder);
+  while (pos < n) {
+    if (remainder[pos] == '=' && eq < 0) {
+      eq = pos;
+    }
+    pos = pos + 1;
+  }
+  string typed = remainder;
+  string attached = "";
+  long hasAttached = 0L;
+  if (eq >= 0) {
+    typed = remainder.sub(0, eq);
+    attached = remainder.sub(eq + 1, n - (eq + 1));
+    hasAttached = 1L;
+  }
+  long which = longMatch(typed);
+  if (which < 0L) {
+    getoptMessage(home, shortName, prog, "ambiguous option -- " + typed);
+    return -1L;
+  }
+  if (which == 0L) {
+    getoptMessage(home, shortName, prog, "unknown option -- " + remainder);
+    return -1L;
+  }
+  if (which == 2L || which == 3L) {
+    if (hasAttached == 1L) {
+      getoptMessage(home, shortName, prog, "option doesn't take an argument -- " + typed);
+      return -1L;
+    }
+    return which;
+  }
+  if (which == 1L || which == 5L) {
+    if (hasAttached == 1L) {
+      getoptMessage(home, shortName, prog, "option doesn't take an argument -- " + typed);
+      return -1L;
+    }
+    if (which == 1L) {
+      multi = 1L;
+    } else {
+      zero = 1L;
+    }
+    return 0L;
+  }
+  /* which == 4，--suffix：等号粘值或吃掉下一项，并隐含 -a。 */
+  if (hasAttached == 1L) {
+    suffix = attached;
+  } else {
+    index = index + 1;
+    if (index >= total) {
+      getoptMessage(home, shortName, prog, "option requires an argument -- " + typed);
+      return -1L;
+    }
+    suffix = args[index];
+  }
+  multi = 1L;
+  return 0L;
+}
+
+/* parseLong 或选项错误返回后的收尾：帮助/版本写出后正常退出 0（写失败由 stop 改 1），
+   其余选项错误已写警告，补 flush 后退出 1。 */
+deRfun afterLong(long home, string prog, long parsed): int {
+  if (parsed == 2L) {
+    long bad = sayText(home, helpText(prog));
+    return stop(home, prog, 0L, bad);
+  }
+  if (parsed == 3L) {
+    long bad = sayText(home, versionText());
+    return stop(home, prog, 0L, bad);
+  }
+  return stop(home, prog, 1L, 0L);
+}
+
+/* 输出一个操作数的结果和结尾字节。根 "/" 与 "//" 是绝对路径，按 GNU 跳过删后缀；
+   写失败只返回 1，由 main 汇总、stop 在结尾报一次。 */
+deRfun emitName(long home, string path, string suffix, long zero): long {
+  string base = baseOf(path);
+  string out = base;
+  if (base != "/" && base != "//") {
+    out = stripSuffix(base, suffix);
+  }
+  long bad = 0L;
+  if (sayText(home, out) != 0L) {
+    bad = 1L;
   }
   if (zero == 1L) {
     if (obr::print::byte(home, 0L) != 0L) {
-      writeErr(home, "basename: write error\n");
-      return 1;
+      bad = 1L;
     }
-  } else if (sayText(home, "\n") != 0L) {
-    writeErr(home, "basename: write error\n");
-    return 1;
+  } else {
+    if (sayText(home, "\n") != 0L) {
+      bad = 1L;
+    }
   }
-  return 0;
+  return bad;
 }
 
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
   int total = length(args);
+  string rawName = "basename";
+  if (total > 0) {
+    rawName = args[0];
+  }
+  string prog = programNameOf(rawName);
+  string shortName = shortNameOf(prog);
   int index = 1;
   long ended = 0L;
   long multi = 0L;
@@ -172,95 +434,60 @@ deRfun main(array[string] args): int {
   while (index < total && ended == 0L) {
     string item = args[index];
     if (item == "--") {
+      /* 单独的 -- 结束选项；它自己不是操作数。 */
       ended = 1L;
       index = index + 1;
-    } else if (length(item) > 2 && item[0] == '-' && item[1] == '-') {
-      int eq = -1;
-      int pos = 2;
-      while (pos < length(item)) {
-        if (item[pos] == '=' && eq < 0) {
-          eq = pos;
-        }
-        pos = pos + 1;
-      }
-      string name = item.sub(2, (eq >= 0) ? eq - 2 : length(item) - 2);
-      string attached = "";
-      long hasAttached = 0L;
-      if (eq >= 0) {
-        attached = item.sub(eq + 1, length(item) - (eq + 1));
-        hasAttached = 1L;
-      }
-      long which = longMatch(name);
-      if (which == 2L) {
-        if (hasAttached == 1L) {
-          return optionError(home, "option '--help' doesn't allow an argument");
-        }
-        sayText(home, helpText());
-        return stop(home, 0L);
-      }
-      if (which == 3L) {
-        if (hasAttached == 1L) {
-          return optionError(home, "option '--version' doesn't allow an argument");
-        }
-        sayText(home, versionText());
-        return stop(home, 0L);
-      }
-      if (which == 1L) {
-        if (hasAttached == 1L) {
-          return optionError(home, "option '--multiple' doesn't allow an argument");
-        }
-        multi = 1L;
-      } else if (which == 5L) {
-        if (hasAttached == 1L) {
-          return optionError(home, "option '--zero' doesn't allow an argument");
-        }
-        zero = 1L;
-      } else if (which == 4L) {
-        if (hasAttached == 1L) {
-          suffix = attached;
-        } else {
-          index = index + 1;
-          if (index >= total) {
-            return optionError(home, "option '--suffix' requires an argument");
-          }
-          suffix = args[index];
-        }
-        multi = 1L;
-      } else if (which < 0L) {
-        return optionError(home, "option '--" + name + "' is ambiguous");
-      } else {
-        return optionError(home, "unrecognized option '--" + name + "'");
-      }
-      index = index + 1;
     } else if (length(item) > 1 && item[0] == '-') {
-      int pos = 1;
-      long stopCluster = 0L;
-      while (pos < length(item) && stopCluster == 0L) {
-        char ch = item[pos];
-        if (ch == 'a') {
-          multi = 1L;
-          pos = pos + 1;
-        } else if (ch == 'z') {
-          zero = 1L;
-          pos = pos + 1;
-        } else if (ch == 's') {
-          if (pos + 1 < length(item)) {
-            suffix = item.sub(pos + 1, length(item) - (pos + 1));
-          } else {
-            index = index + 1;
-            if (index >= total) {
-              return optionError(home, "option requires an argument -- 's'");
-            }
-            suffix = args[index];
-          }
-          multi = 1L;
-          stopCluster = 1L;
-        } else {
-          return optionError(home, "invalid option -- '" + (char)ch + "'");
+      if (item[1] == '-') {
+        /* "--名字"：从两个横线之后开始长选项。 */
+        string remainder = item.sub(2, length(item) - 2);
+        long parsed = parseLong(home, shortName, prog, remainder, args, total, index, multi, zero, suffix);
+        if (parsed != 0L) {
+          return afterLong(home, prog, parsed);
         }
+        index = index + 1;
+      } else {
+        /* 短选项粘连：逐字符处理；'-' 之后（参考构建）转成长选项。 */
+        int pos = 1;
+        long tokenDone = 0L;
+        while (pos < length(item) && tokenDone == 0L) {
+          char ch = item[pos];
+          if (ch == '-') {
+            string remainder = item.sub(pos + 1, length(item) - (pos + 1));
+            long parsed = parseLong(home, shortName, prog, remainder, args, total, index, multi, zero, suffix);
+            if (parsed != 0L) {
+              return afterLong(home, prog, parsed);
+            }
+            tokenDone = 1L;
+          } else if (ch == 'a') {
+            multi = 1L;
+            pos = pos + 1;
+          } else if (ch == 'z') {
+            zero = 1L;
+            pos = pos + 1;
+          } else if (ch == 's') {
+            if (pos + 1 < length(item)) {
+              suffix = item.sub(pos + 1, length(item) - (pos + 1));
+            } else {
+              index = index + 1;
+              if (index >= total) {
+                getoptMessage(home, shortName, prog, "option requires an argument -- s");
+                return stop(home, prog, 1L, 0L);
+              }
+              suffix = args[index];
+            }
+            multi = 1L;
+            tokenDone = 1L;
+          } else {
+            getoptMessage(home, shortName, prog, "unknown option -- " + ch);
+            return stop(home, prog, 1L, 0L);
+          }
+        }
+        /* 若 s 或长选项吃掉了下一项，index 已指向被吃掉的项，这里的加一跳过它。 */
+        index = index + 1;
       }
-      index = index + 1;
     } else {
+      /* 非选项（含单独 "-"）结束选项解析；因 '+' 不置换，后面全是操作数。 */
       ended = 1L;
     }
   }
@@ -271,29 +498,28 @@ deRfun main(array[string] args): int {
   }
   int count = length(ops);
   if (count < 1) {
-    writeErr(home, "basename: missing operand\nTry 'basename --help' for more information.\n");
-    return stop(home, 1L);
+    return operandError(home, prog, "missing operand");
   }
   if (multi == 0L && count > 2) {
-    writeErr(home, "basename: extra operand '" + ops[2] + "'\nTry 'basename --help' for more information.\n");
-    return stop(home, 1L);
+    return operandError(home, prog, "extra operand " + quoteText(ops[2]));
   }
+  long bad = 0L;
   if (multi == 0L) {
     string use = "";
     if (count == 2) {
       use = ops[1];
     }
-    if (emitName(home, ops[0], use, zero) != 0) {
-      return stop(home, 1L);
+    if (emitName(home, ops[0], use, zero) != 0L) {
+      bad = 1L;
     }
-    return stop(home, 0L);
+    return stop(home, prog, bad, bad);
   }
   int cursor = 0;
   while (cursor < count) {
-    if (emitName(home, ops[cursor], suffix, zero) != 0) {
-      return stop(home, 1L);
+    if (emitName(home, ops[cursor], suffix, zero) != 0L) {
+      bad = 1L;
     }
     cursor = cursor + 1;
   }
-  return stop(home, 0L);
+  return stop(home, prog, bad, bad);
 }

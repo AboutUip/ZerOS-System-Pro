@@ -111,3 +111,92 @@ deRfun obr::cli::has(array[string] args, string flag): boolean {
   }
   return out;
 }
+
+deRfun obr::cli::nextOption(array[string] args, ref int index, ref int pos, string shortValues): obr::cli::Option {
+  obr::cli::Option option;
+  option.name = "";
+  option.value = "";
+  option.attached = false;
+  string word = args[index];
+  int size = length(word);
+  if (pos < 0 || size < 2 || word[0] != '-') {
+    option.value = word;
+    index = index + 1;
+    return option;
+  }
+  if (word[1] == '-') {
+    index = index + 1;
+    if (size == 2) {
+      pos = -1;
+      option.name = "--";
+      return option;
+    }
+    int end = 2;
+    while (end < size && word[end] != '=') {
+      end = end + 1;
+    }
+    if (end == 2) {
+      option.name = word;
+      return option;
+    }
+    option.name = word.sub(0, end);
+    if (end < size) {
+      option.attached = true;
+      option.value = word.sub(end + 1, size - end - 1);
+    }
+    return option;
+  }
+  if (pos == 0) {
+    pos = 1;
+  }
+  char key = word[pos];
+  option.name = "-" + key;
+  pos = pos + 1;
+  int k = 0;
+  while (k < length(shortValues)) {
+    if (shortValues[k] == key && pos < size) {
+      option.attached = true;
+      option.value = word.sub(pos, size - pos);
+      pos = size;
+      break;
+    }
+    k = k + 1;
+  }
+  if (pos == size) {
+    index = index + 1;
+    pos = 0;
+  }
+  return option;
+}
+
+deRfun obr::cli::takeValue(array[string] args, ref int index, ref obr::cli::Option option): boolean {
+  if (option.attached) {
+    return true;
+  }
+  if (index >= length(args)) {
+    return false;
+  }
+  option.value = args[index];
+  index = index + 1;
+  return true;
+}
+
+deRfun obr::cli::optionError(string command, string detail): string {
+  return command + ": " + detail + "\nTry '" + command + " --help' for more information.\n";
+}
+
+deRfun obr::cli::badOption(string command, string name): string {
+  int start = name[1] == '-' ? 2 : 1;
+  return obr::cli::optionError(command, "unknown option -- " + name.sub(start, length(name) - start));
+}
+
+deRfun obr::cli::missingValue(string command, string name): string {
+  if (name[1] == '-') {
+    return obr::cli::optionError(command, "option requires an argument -- " + name.sub(2, length(name) - 2));
+  }
+  return obr::cli::optionError(command, "option requires an argument -- " + name.sub(1, 1));
+}
+
+deRfun obr::cli::unexpectedValue(string command, string name): string {
+  return obr::cli::optionError(command, "option '" + name + "' doesn't allow an argument");
+}

@@ -1,23 +1,9 @@
-/* POSIX chmod。形式是 chmod [-R] [-v] [-c] [-f] [--reference file] [--] mode file...
-   main 收 array[string]。下标 0 是程序名。一项一个参数，短旗标不粘成一串，不认等号取值。
-   值是下一项。单独一项 -- 之后都是操作数。
-   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
-   不认识的旗标写 chmod: invalid option，然后 obr::exit::once(1)。
-   以 - 开头、又不是上面这些旗标的词，仍是 mode。因此 chmod -x file 是符号模式。
-   补上的旗标：-v 每改一个就写一行，-c 只在权限真的变了才写，-f 不写诊断。
-   --reference 的下一项是路径，权限取 stat 槽 256 的低 9 位，当作绝对模式。
-   做不到，不假装：没有符号链接，-H、-L、-P 是不认识的旗标。
-   符号模式仍不认 s、t、X，也不认 u=g 这种互相复制。库能写下这些位，这里不解析。
-   obr.fs.mode 和 obr.fs.item 把路径收成 256 个八位组的 C 字符串，
-   这条命令的路径可以到 8192，所以改权限、列目录仍走 obr.proc.proc。
-   八进制是 1 到 4 个 0-7，可以有一个前导 0，只留低 9 位。
-   符号模式按逗号分段，每段是 [ugoa]* 接着一个 +、- 或 =，再接着 [rwx]*。
-   没写 who 当成 a。没有 umask。没有 mode 或没有文件，而且也没有 --reference：
-   chmod: missing operand，退出 1。模式非法：chmod: invalid mode，后面的文件继续，最终退出 1。
-   标准输出用 obr.sys.print 的 text。诊断写描述符 2。退出只用 obr.proc.exit 的 once。 */
+/* chmod。先收集全部路径，避免无效选项出现之前已经修改文件。
+   以减号开头的权限表达式（如 -x）作为 MODE 处理。 */
 #VERSION 2
 #DYN
 import obr.fs.fd;
+import obr.env.cli;
 import obr.proc.exit;
 import obr.proc.proc;
 import obr.sys.oct;
@@ -51,27 +37,7 @@ deRfun complain(string text): void {
 
 deRfun stop(long code): int {
   obr::exit::once(code);
-  return 0;
-}
-
-deRfun takeAt(array[string] args, long index): string {
-  long n = length(args);
-  if (index < 0L || index >= n) {
-    return "";
-  }
-  return args[index];
-}
-
-deRfun isOpt(string item): long {
-  int n = length(item);
-  if (n < 2) {
-    return 0L;
-  }
-  long bit = item[0];
-  if (bit == 45L) {
-    return 1L;
-  }
-  return 0L;
+  return (int)code;
 }
 
 deRfun note(long quiet, string prefix, string path, string suffix): void {
@@ -290,6 +256,16 @@ deRfun applyMode(long current, long isDir, string text): long {
   return mode & 4095L;
 }
 
+deRfun modeTextOf(long value): string {
+  string out = "";
+  long place = 512L;
+  while (place > 0L) {
+    out = out + (char)(48L + ((value / place) % 8L));
+    place = place / 8L;
+  }
+  return out;
+}
+
 deRfun loadMode(string path, long* kind, long* mode): long {
   long home = obr::proc::home();
   if (obr::text::put(obr::proc::path(home), path) != 0L) {
@@ -330,7 +306,10 @@ deRfun walkPath(ChmodOpt opt, list[string] seen, string path, long depth): long 
     note(opt.quiet, "chmod: ", path, ": cannot change mode\n");
     failed = 1L;
   } else if (opt.verbose == 1L || (opt.changes == 1L && (long)(oldMode & 4095L) != (long)(fresh & 4095L))) {
-    show("chmod: mode of " + path + " changed to " + obr::num::text(fresh) + "\n");
+    string before = modeTextOf(oldMode);
+    string after = modeTextOf(fresh);
+    string change = before == after ? " retained as " : " changed from " + before + " to ";
+    show("mode of '" + path + "'" + change + after + "\n");
   }
   if (opt.recursive != 1L || dirKind(kind) != 1L) {
     return failed;
@@ -397,55 +376,63 @@ deRfun main(array[string] args): int {
   long quiet = 0L;
   long hasRef = 0L;
   string refPath = "";
-  long index = 1L;
-  long count = length(args);
-  long ended = 0L;
-  while (index < count && ended == 0L) {
-    string item = takeAt(args, index);
-    if (item == "--") {
-      index = index + 1L;
-      ended = 1L;
-    } else if (item == "-h" || item == "--help") {
-      show("usage: chmod [-h|--help] [-R] [-v] [-c] [-f] [--] mode file...\n");
-      show("usage: chmod [-h|--help] [-R] [-v] [-c] [-f] [--reference file] [--] file...\n");
-      return stop(0L);
-    } else if (item == "-R") {
-      recursive = 1L;
-      index = index + 1L;
-    } else if (item == "-v") {
-      verbose = 1L;
-      index = index + 1L;
-    } else if (item == "-c") {
-      changes = 1L;
-      index = index + 1L;
-    } else if (item == "-f") {
-      quiet = 1L;
-      index = index + 1L;
-    } else if (item == "--reference") {
-      index = index + 1L;
-      if (index >= count) {
-        complain("chmod: missing operand\n");
-        return stop(1L);
-      }
-      refPath = takeAt(args, index);
-      hasRef = 1L;
-      index = index + 1L;
-    } else if (item == "-H" || item == "-L" || item == "-P") {
-      complain("chmod: invalid option\n");
-      return stop(1L);
-    } else if (isOpt(item) == 1L) {
-      string mark = "";
-      if (length(item) >= 2) {
-        mark = item.sub(1, 1);
-      }
-      if (mark == "-") {
-        complain("chmod: invalid option\n");
-        return stop(1L);
-      }
-      ended = 1L;
-    } else {
-      ended = 1L;
+  int next = 1;
+  int pos = 0;
+  list[string] ops = new list[string]();
+  while (next < length(args)) {
+    if (pos == 0 && hasRef == 0L && length(ops) == 0 && length(args[next]) > 1
+        && args[next][0] == '-' && applyMode(0L, 0L, args[next]) >= 0L) {
+      ops.push(args[next]);
+      next = next + 1;
+      continue;
     }
+    obr::cli::Option option = obr::cli::nextOption(args, next, pos, "");
+    string item = option.name;
+    if (item == "") {
+      ops.push(option.value);
+    } else if (item == "--") {
+      continue;
+    } else if (item == "--reference") {
+      if (!obr::cli::takeValue(args, next, option)) {
+        complain(obr::cli::missingValue("chmod", item));
+        return stop(1L);
+      }
+      refPath = option.value;
+      hasRef = 1L;
+    } else if (option.attached) {
+      complain(obr::cli::unexpectedValue("chmod", item));
+      return stop(1L);
+    } else if (item == "--help") {
+      show("Usage: chmod [OPTION]... MODE FILE...\n  or:  chmod [OPTION]... --reference=RFILE FILE...\n");
+      show("  -R, --recursive    -v, --verbose    -c, --changes    -f, --silent, --quiet\n");
+      return stop(0L);
+    } else if (item == "--version") {
+      show("chmod (GNU coreutils) 8.32\n");
+      return stop(0L);
+    } else if (item == "-R" || item == "--recursive") {
+      recursive = 1L;
+    } else if (item == "-v" || item == "--verbose") {
+      verbose = 1L;
+      changes = 0L;
+    } else if (item == "-c" || item == "--changes") {
+      changes = 1L;
+      verbose = 0L;
+    } else if (item == "-f" || item == "--silent" || item == "--quiet") {
+      quiet = 1L;
+    } else {
+      complain(obr::cli::badOption("chmod", item));
+      return stop(1L);
+    }
+  }
+  int count = length(ops);
+  int index = 0;
+  if (count == 0) {
+    complain(obr::cli::optionError("chmod", "missing operand"));
+    return stop(1L);
+  }
+  if (hasRef == 0L && count == 1) {
+    complain(obr::cli::optionError("chmod", "missing operand after '" + ops[0] + "'"));
+    return stop(1L);
   }
   long absolute = 0L;
   long modeBits = 0L;
@@ -460,25 +447,12 @@ deRfun main(array[string] args): int {
     absolute = 1L;
     modeBits = mode & 4095L;
   } else {
-    if (index >= count) {
-      complain("chmod: missing operand\n");
-      return stop(1L);
-    }
-    modeText = takeAt(args, index);
-    index = index + 1L;
+    modeText = ops[index];
+    index = index + 1;
     if (applyMode(0L, 0L, modeText) < 0L) {
-      while (index < count) {
-        if (quiet == 0L) {
-          complain("chmod: invalid mode\n");
-        }
-        index = index + 1L;
-      }
+      complain(obr::cli::optionError("chmod", "invalid mode: '" + modeText + "'"));
       return stop(1L);
     }
-  }
-  if (index >= count) {
-    complain("chmod: missing operand\n");
-    return stop(1L);
   }
   ChmodOpt opt;
   opt.recursive = recursive;
@@ -491,10 +465,10 @@ deRfun main(array[string] args): int {
   list[string] seen = new list[string]();
   long failed = 0L;
   while (index < count) {
-    if (walkPath(opt, seen, takeAt(args, index), 1L) != 0L) {
+    if (walkPath(opt, seen, ops[index], 1L) != 0L) {
       failed = 1L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   if (failed != 0L) {
     return stop(1L);
