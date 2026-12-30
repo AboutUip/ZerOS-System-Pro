@@ -70,6 +70,7 @@ export const DEFAULT_SIBLING_IMPLEMENTATIONS = Object.freeze([
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const defaultRepoRoot = path.resolve(here, "../..");
+const driverMetaSchemaLine = "obr-driver-meta 1";
 let codecCache = null;
 const requireFromHere = createRequire(import.meta.url);
 
@@ -717,7 +718,7 @@ function normalizeArtifactList(artifacts) {
 }
 
 /**
- * Validate a primary ZBIN artifact plus optional `.debug`/`.obrmeta` sidecars.
+ * Validate a primary ZBIN artifact plus optional `.debug`/`.obrmeta`/`.drvmeta` sidecars.
  * Used as the semantic bundle validator on cache hits.
  */
 export function validateZbinArtifactBundle({
@@ -725,15 +726,17 @@ export function validateZbinArtifactBundle({
   primaryName = null,
   expectedKind = null,
   requireDebug = false,
+  requireDriverMeta = false,
 } = {}) {
   const list = normalizeArtifactList(artifacts);
   const byName = new Map(list.map((artifact) => [artifact.name, artifact.data]));
+  const isSidecar = (name) => name.endsWith(".debug") || name.endsWith(".obrmeta") || name.endsWith(".drvmeta");
   let primary;
   if (primaryName !== null && primaryName !== undefined) {
     primary = byName.get(String(primaryName));
     if (!primary) throw new Error(`ZBIN artifact bundle missing primary ${primaryName}`);
   } else {
-    const candidates = list.filter((artifact) => !artifact.name.endsWith(".debug") && !artifact.name.endsWith(".obrmeta"));
+    const candidates = list.filter((artifact) => !isSidecar(artifact.name));
     if (candidates.length !== 1) throw new Error("ZBIN artifact bundle primary artifact is ambiguous");
     primary = candidates[0].data;
   }
@@ -745,14 +748,27 @@ export function validateZbinArtifactBundle({
   const debugEntry = list.find((artifact) => artifact.name.endsWith(".debug"));
   if (requireDebug && !debugEntry) throw new Error("ZBIN artifact bundle missing debug sidecar");
   if (debugEntry) view.validateZbinDebug(debugEntry.data, image);
-  return { primaryName: primaryName ?? null, image, hasDebug: Boolean(debugEntry) };
+  const driverMeta = list.find((artifact) => artifact.name.endsWith(".drvmeta"));
+  if (requireDriverMeta && !driverMeta) throw new Error("ZBIN artifact bundle missing driver metadata sidecar");
+  if (driverMeta) {
+    const text = driverMeta.data.toString("utf8");
+    if (!text.startsWith(`${driverMetaSchemaLine}\n`)) {
+      throw new Error("ZBIN driver metadata sidecar has invalid schema marker");
+    }
+  }
+  return {
+    primaryName: primaryName ?? null,
+    image,
+    hasDebug: Boolean(debugEntry),
+    hasDriverMeta: Boolean(driverMeta),
+  };
 }
 
 /** Read primary output and existing sidecars into a cache artifact bundle. */
 export function collectZbinOutputArtifacts(outputPath, primaryName, { requireDebug = false } = {}) {
   if (!fs.existsSync(outputPath)) throw new Error(`ZBIN build did not write output ${outputPath}`);
   const artifacts = [{ name: String(primaryName), data: fs.readFileSync(outputPath) }];
-  for (const suffix of [".debug", ".obrmeta"]) {
+  for (const suffix of [".debug", ".obrmeta", ".drvmeta"]) {
     const sidecar = `${outputPath}${suffix}`;
     if (fs.existsSync(sidecar)) artifacts.push({ name: `${primaryName}${suffix}`, data: fs.readFileSync(sidecar) });
   }
@@ -776,6 +792,7 @@ export function writeZbinArtifactBundle({
     if (artifact.name === primaryName) destination = outputPath;
     else if (artifact.name === `${primaryName}.debug`) destination = `${outputPath}.debug`;
     else if (artifact.name === `${primaryName}.obrmeta`) destination = `${outputPath}.obrmeta`;
+    else if (artifact.name === `${primaryName}.drvmeta`) destination = `${outputPath}.drvmeta`;
     else throw new Error(`ZBIN artifact bundle contains unknown artifact ${artifact.name}`);
     atomicWriteFileSync(destination, artifact.data);
   }

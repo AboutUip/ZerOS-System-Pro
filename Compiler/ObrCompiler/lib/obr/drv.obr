@@ -1,0 +1,291 @@
+/* 驱动侧设备总线/输入枢纽实现。只通过服务 170/171 与内核交互，不直接触碰
+   设备固定地址；输入驱动统一经 obr.drv 的 recv/send/inputSubmit 传递标准线格式帧。 */
+import board;
+import memory;
+import obr.sys.os;
+import obr.drv;
+
+/* 本核窗口起点。与 obr.proc.proc::base 同一策略：先 query 重试，再无绑定走服务 65。 */
+deRfun drvWindow(): long {
+  long value = query(1L, 8L, obr::os::core());
+  long tries = 0L;
+  while (value == 0L && tries < 20L) {
+    obr::os::dwell(1L);
+    value = query(1L, 8L, obr::os::core());
+    tries = tries + 1L;
+  }
+  if (value == 0L) {
+    value = obr::os::svc(65L);
+  }
+  return value;
+}
+
+deRfun drvDeviceCall(long base, long op, long a0, long a1, long a2, long a3): long {
+  memory::store64(op, base + obr::drv::WindowOp);
+  memory::store64(a0, base + obr::drv::WindowArg0);
+  memory::store64(a1, base + obr::drv::WindowArg1);
+  memory::store64(a2, base + obr::drv::WindowArg2);
+  memory::store64(a3, base + obr::drv::WindowArg3);
+  return obr::os::svc(obr::drv::ServiceDeviceBus);
+}
+
+deRfun drvHubCall(long base, long op, long a0, long a1, long a2, long a3): long {
+  memory::store64(op, base + obr::drv::WindowOp);
+  memory::store64(a0, base + obr::drv::WindowArg0);
+  memory::store64(a1, base + obr::drv::WindowArg1);
+  memory::store64(a2, base + obr::drv::WindowArg2);
+  memory::store64(a3, base + obr::drv::WindowArg3);
+  return obr::os::svc(obr::drv::ServiceInputHub);
+}
+
+deRfun obr::drv::window(): long {
+  return drvWindow();
+}
+
+deRfun obr::drv::bytes(): long {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return 0L;
+  }
+  return base + obr::drv::WindowData;
+}
+
+deRfun obr::drv::slotCount(): long {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  return drvDeviceCall(base, obr::drv::OpSlotCount, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::drv::slotGet(long slotIndex): long {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  /* 描述块写到 base + 131072，随后可用 slotStringEquals 等读取。 */
+  return drvDeviceCall(base, obr::drv::OpSlotGet, slotIndex, 0L, 0L, 0L);
+}
+
+deRfun drvSlotFieldEquals(long base, long offset, string text): long {
+  long count = (long)length(text);
+  if (count < 1L || count > obr::drv::StringBytes) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    long found = memory::loadOctet(base + offset + index * 8L);
+    found = found & 255L;
+    long want = (long)text[(int)index];
+    want = want & 255L;
+    if (found != want) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  if (count < obr::drv::StringBytes) {
+    long tail = memory::loadOctet(base + offset + count * 8L);
+    tail = tail & 255L;
+    if (tail != 0L) {
+      return 0L;
+    }
+  }
+  return 1L;
+}
+
+deRfun obr::drv::slotStringEquals(long offset, string text): long {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return 0L;
+  }
+  return drvSlotFieldEquals(base, offset, text);
+}
+
+/* 按设备描述（class/protocol）扫描槽表；用于当前绑定尚未建立或热插拔后的重新发现。 */
+deRfun obr::drv::findSlot(string className, string protocol, out long slotId, out long generation): long {
+  slotId = -1L;
+  generation = 0L;
+  long base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  long count = drvDeviceCall(base, obr::drv::OpSlotCount, 0L, 0L, 0L, 0L);
+  if (count < 0L) {
+    return count;
+  }
+  if (count > 16L) {
+    count = 16L;
+  }
+  long index = 0L;
+  while (index < count) {
+    long status = drvDeviceCall(base, obr::drv::OpSlotGet, index, 0L, 0L, 0L);
+    if (status == 0L) {
+      base = drvWindow();
+      if (base <= 0L) {
+        return -3L;
+      }
+      long state = memory::load64(base + obr::drv::SlotStateOffset);
+      long mask = memory::load64(base + obr::drv::ResourceMaskOffset);
+      long classOk = drvSlotFieldEquals(base, obr::drv::ClassOffset, className);
+      long protocolOk = 1L;
+      if ((long)length(protocol) > 0L) {
+        protocolOk = drvSlotFieldEquals(base, obr::drv::ProtocolOffset, protocol);
+      }
+      long mailboxOk = mask & obr::drv::ResourceMailbox;
+      if (state == 1L) {
+        if (mailboxOk != 0L && classOk == 1L && protocolOk == 1L) {
+          slotId = memory::load64(base + obr::drv::SlotIdOffset);
+          generation = memory::load64(base + obr::drv::GenerationOffset);
+          return 0L;
+        }
+      }
+    }
+    index = index + 1L;
+  }
+  return -2L;
+}
+
+deRfun obr::drv::currentBinding(out long slotId, out long generation): long {
+  slotId = 0L;
+  generation = 0L;
+  long base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  long status = drvDeviceCall(base, obr::drv::OpCurrent, 0L, 0L, 0L, 0L);
+  if (status != 0L) {
+    return status;
+  }
+  base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  slotId = memory::load64(base + obr::drv::SlotIdOffset);
+  generation = memory::load64(base + obr::drv::GenerationOffset);
+  return 0L;
+}
+
+deRfun obr::drv::currentSlot(): long {
+  long slotId = 0L;
+  long generation = 0L;
+  long status = obr::drv::currentBinding(slotId, generation);
+  if (status != 0L) {
+    return status;
+  }
+  return slotId;
+}
+
+deRfun obr::drv::currentGeneration(): long {
+  long slotId = 0L;
+  long generation = 0L;
+  long status = obr::drv::currentBinding(slotId, generation);
+  if (status != 0L) {
+    return status;
+  }
+  return generation;
+}
+
+deRfun obr::drv::claim(long slotId, long generation, long resourceKind): long {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  return drvDeviceCall(base, obr::drv::OpClaim, slotId, generation, resourceKind, 0L);
+}
+
+deRfun obr::drv::release(long handle): long {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  return drvDeviceCall(base, obr::drv::OpRelease, handle, 0L, 0L, 0L);
+}
+
+deRfun obr::drv::recv(long handle, long maxBytes): long {
+  if (maxBytes < 0L || maxBytes > obr::drv::MaxIoBytes) {
+    return -22L;
+  }
+  long base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  return drvDeviceCall(base, obr::drv::OpRecv, handle, maxBytes, 0L, 0L);
+}
+
+deRfun obr::drv::send(long handle, long length): long {
+  if (length < 0L || length > obr::drv::MaxIoBytes) {
+    return -22L;
+  }
+  long base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  return drvDeviceCall(base, obr::drv::OpSend, handle, length, 0L, 0L);
+}
+
+deRfun obr::drv::inputAttach(long kind, long slotId, long generation): long {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  return drvHubCall(base, obr::drv::HubAttach, kind, slotId, generation, 0L);
+}
+
+deRfun obr::drv::inputSubmit(long endpoint, long length): long {
+  if (length < 0L) {
+    return -22L;
+  }
+  long base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  return drvHubCall(base, obr::drv::HubSubmit, endpoint, length, 0L, 0L);
+}
+
+deRfun obr::drv::inputClose(long endpoint): long {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  return drvHubCall(base, obr::drv::HubClose, endpoint, 0L, 0L, 0L);
+}
+
+deRfun obr::drv::inputActiveCount(long kind): long {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return -3L;
+  }
+  return drvHubCall(base, obr::drv::HubActiveCount, kind, 0L, 0L, 0L);
+}
+
+deRfun obr::drv::loadOctet(long index): long {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return 0L;
+  }
+  return memory::loadOctet(base + obr::drv::WindowData + index * 8L) & 255L;
+}
+
+deRfun obr::drv::storeOctet(long index, long value): void {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return;
+  }
+  memory::storeOctet(value, base + obr::drv::WindowData + index * 8L);
+}
+
+deRfun obr::drv::load64(long index): long {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return 0L;
+  }
+  return memory::load64(base + obr::drv::WindowData + index * 8L);
+}
+
+deRfun obr::drv::store64(long index, long value): void {
+  long base = drvWindow();
+  if (base <= 0L) {
+    return;
+  }
+  memory::store64(value, base + obr::drv::WindowData + index * 8L);
+}

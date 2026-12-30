@@ -5,6 +5,68 @@ import path from "node:path";
 /* Default ZBIN/ZCP3 kernel build flags shared by build-kernel and build-guest. */
 export const kernelZbinArgs = ["-zbin", "--heap-bytes", "33554432", "--bit-address-memory"];
 
+/* Driver metadata contract (`/drivers/<name>.zo.drvmeta`):
+   first line is the schema marker, then `key value` lines in UTF-8 with LF endings. */
+export const driverMetaSchema = "obr-driver-meta 1";
+
+function metaToken(value, what) {
+  const text = String(value ?? "");
+  if (text.length === 0 || /[\s\u0000]/.test(text)) {
+    throw new Error(`driver metadata ${what} must be a single non-empty token`);
+  }
+  return text;
+}
+
+export function formatDriverMeta(meta) {
+  if (meta === null || typeof meta !== "object") {
+    throw new Error("driver metadata must be an object");
+  }
+  const moduleName = metaToken(meta.module, "module");
+  const version = String(meta.version ?? "1.0.0");
+  if (!/^\d+\.\d+\.\d+$/.test(version)) {
+    throw new Error(`driver metadata version must be x.y.z, got ${version}`);
+  }
+  const abi = Number(meta.abi ?? 1);
+  if (abi !== 1) {
+    throw new Error(`driver metadata abi must be 1, got ${String(meta.abi)}`);
+  }
+  const matches = Array.isArray(meta.matches) ? meta.matches : [];
+  if (matches.length === 0) {
+    throw new Error("driver metadata requires at least one match line");
+  }
+  const lines = [driverMetaSchema, `module ${moduleName}`, `version ${version}`, `abi ${abi}`];
+  for (const match of matches) {
+    if (match === null || typeof match !== "object") {
+      throw new Error("driver metadata match must be an object");
+    }
+    const tokens = [`class=${metaToken(match.class, "match class")}`];
+    for (const key of ["protocol", "vendor", "device"]) {
+      if (match[key] !== undefined && match[key] !== null && String(match[key]).length > 0) {
+        tokens.push(`${key}=${metaToken(match[key], `match ${key}`)}`);
+      }
+    }
+    lines.push(`match ${tokens.join(" ")}`);
+  }
+  const provides = meta.provides === undefined
+    ? []
+    : Array.isArray(meta.provides) ? meta.provides : [meta.provides];
+  for (const capability of provides) {
+    lines.push(`provides ${metaToken(capability, "provides")}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function formatDriversIndex(names) {
+  const unique = [...new Set((Array.isArray(names) ? names : []).map((name) => String(name)))];
+  for (const name of unique) {
+    if (name.length === 0 || name.includes("/") || name.includes("\\") || name.includes("\u0000")) {
+      throw new Error(`drivers index entry must be a relative filename, got ${JSON.stringify(name)}`);
+    }
+  }
+  unique.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  return unique.length === 0 ? "" : `${unique.join("\n")}\n`;
+}
+
 export function paths(repoRoot) {
   const product = path.join(repoRoot, "ZerOS-PRO");
   const root = path.join(product, "Hardware", "Nas", "Root");
@@ -400,9 +462,33 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     ["flatloop", path.join(repoRoot, "Driver/Test/flatloop.obr"), path.join(p.root, "drivers/flatloop.zo")],
     ["handover", path.join(repoRoot, "Driver/Test/handover.obr"), path.join(p.root, "drivers/handover.zo")],
     ["holdover", path.join(repoRoot, "Driver/Test/holdover.obr"), path.join(p.root, "drivers/holdover.zo")],
-    ["inputdev", path.join(repoRoot, "Driver/Input/inputdev.obr"), path.join(p.root, "drivers/inputdev.zo")],
-    ["kbd", path.join(repoRoot, "Driver/Input/kbd.obr"), path.join(p.root, "drivers/kbd.zo")],
-    ["mouse", path.join(repoRoot, "Driver/Input/mouse.obr"), path.join(p.root, "drivers/mouse.zo")],
+    ["inputdev", path.join(repoRoot, "Driver/Input/inputdev.obr"), path.join(p.root, "drivers/inputdev.zo"), {
+      driverMeta: {
+        module: "inputdev",
+        version: "1.0.0",
+        abi: 1,
+        matches: [{ class: "input.synthetic", protocol: "TEST" }],
+        provides: ["test"],
+      },
+    }],
+    ["kbd", path.join(repoRoot, "Driver/Input/kbd.obr"), path.join(p.root, "drivers/kbd.zo"), {
+      driverMeta: {
+        module: "kbd",
+        version: "1.0.0",
+        abi: 1,
+        matches: [{ class: "input.keyboard", protocol: "ZKP2" }],
+        provides: ["input"],
+      },
+    }],
+    ["mouse", path.join(repoRoot, "Driver/Input/mouse.obr"), path.join(p.root, "drivers/mouse.zo"), {
+      driverMeta: {
+        module: "mouse",
+        version: "1.0.0",
+        abi: 1,
+        matches: [{ class: "input.pointer", protocol: "ZPP2" }],
+        provides: ["input"],
+      },
+    }],
     ["gpu", path.join(repoRoot, "Driver/Gpu/gpu.obr"), path.join(p.root, "drivers/gpu.zo")],
     ["gpuflat", path.join(repoRoot, "Driver/Test/gpuflat.obr"), path.join(p.root, "drivers/gpuflat.zo")],
     ["flatwrite", path.join(repoRoot, "Driver/Test/flatwrite.obr"), path.join(p.root, "drivers/flatwrite.zo")],
@@ -411,7 +497,13 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     driverTargets.push([name, path.join(repoRoot, "Driver/Test", `${name}.obr`), path.join(p.root, "drivers", `${name}.zo`)]);
   }
   for (const [id, source, output, extra = {}] of driverTargets) {
-    make(`drivers/${id}`, [source], output, userIncludeDirs, ["-pie", "-slot", "0", "-flat"], { meta: { chmod: 0o755, driver: true, ...extra } });
+    const meta = { chmod: 0o755, driver: true, ...extra };
+    if (meta.driverMeta !== undefined) {
+      /* 校验格式并固定清单输出路径，供镜像根 /drivers 打包与缓存侧车使用。 */
+      formatDriverMeta(meta.driverMeta);
+      meta.driverMetaOutput = `${output}.drvmeta`;
+    }
+    make(`drivers/${id}`, [source], output, userIncludeDirs, ["-pie", "-slot", "0", "-flat"], { meta });
   }
 
   const bin = path.join(p.product, "Resource/Bin");
