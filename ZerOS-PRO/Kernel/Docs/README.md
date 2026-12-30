@@ -40,6 +40,9 @@
 | 91 | 读取控制台下一整行。 |
 | 156 | 总页数和空闲页写到字节区开头两个字。 |
 | 167、168、169 | NAS 空间、syslog 审计文本、打开文件列表。 |
+| 46、55、56、57 | 旧驱动管理入口：扁平驱动拉起、重启、管理/查询与按驱动路径分槽的 handover 状态交接。 |
+| 170 | DeviceBus 共享区槽/邮箱服务：slotCount、slotGet、claim、release、current、recv、send，按 pid/slot/generation 隔离。 |
+| 171 | 通用输入枢纽服务：键盘/指针端点 attach、submit、close、activeCount，以及旧输入环回退对齐。 |
 
 ## 系统调用授权边界
 `Sys/syscall.obr` 的 `syscallPolicyClass` / `syscallPolicyError` 是用户 `svc(16)` 进入内核前的统一授权清单，分支内不再散落 PID/euid 判断：

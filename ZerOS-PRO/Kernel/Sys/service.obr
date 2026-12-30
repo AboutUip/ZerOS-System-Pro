@@ -22,6 +22,7 @@ import audit;
 import park;
 import handoff;
 import user;
+import drvman;
 
 const long SvcMax = 32L;
 const long SvcConfigMax = 65536L;
@@ -667,6 +668,7 @@ deRfun serviceConsoleStartSlot(long slot, long parent): long {
 
 deRfun serviceProcessExit(long pid, long code): void {
   if (pid <= 0L) { return; }
+  drvProcessExit(pid);
   array[ServiceEnt] table = svcTable();
   long index = 0L;
   while (index < SvcMax) {

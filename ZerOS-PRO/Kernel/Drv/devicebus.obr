@@ -54,10 +54,16 @@ deRfun dbMailboxBase(long slot): long {
 
 deRfun deviceBusInit(): void {
   if (memory::load64(DeviceBusBaseBits) == DeviceBusMagic) {
+    long fixed = 0L;
+    if (memory::load64(DeviceBusBaseBits + DeviceBusHeaderVersion) != DeviceBusVersion) {
+      memory::store64(DeviceBusVersion, DeviceBusBaseBits + DeviceBusHeaderVersion);
+      fixed = 1L;
+    }
     if (memory::load64(DeviceBusBaseBits + DeviceBusHeaderSlotCount) != DeviceBusMaxSlots) {
       memory::store64(DeviceBusMaxSlots, DeviceBusBaseBits + DeviceBusHeaderSlotCount);
-      memory::fence();
+      fixed = 1L;
     }
+    if (fixed != 0L) { memory::fence(); }
     return;
   }
   memory::store64(DeviceBusVersion, DeviceBusBaseBits + DeviceBusHeaderVersion);
@@ -111,6 +117,7 @@ deRfun deviceBusSlotFieldByte(long slot, long field, long index): long {
       || index < 0L || index >= 64L) {
     return 0L;
   }
+  if (dbHeaderOk() == 0L) { return 0L; }
   long offset = 256L;
   if (field == 1L) { offset = 768L; }
   else if (field == 2L) { offset = 1280L; }
@@ -368,29 +375,42 @@ deRfun dbClaimService(long home, long pid): long {
   if (memory::load64(base + 64L) != 1L) { return -2L; }
   if (memory::load64(base) != generation) { return -13L; }
   if ((long)(memory::load64(base + 128L) & 1L) == 0L) { return -13L; }
+  /* 清理已退出进程/已消失槽留下的活动 claim，再检查 mailbox 是否被占用。
+     同一 pid 重复 claim 幂等返回原句柄；其它 pid 独占失败返回 -16。 */
+  deviceBusRefreshClaims();
   array[DbClaim] table = dbClaims();
   long index = 0L;
+  long target = -1L;
+  long stale = -1L;
   while (index < DbClaimMax) {
-    if (table[index].state == 0L) {
-      long handle = dbNextHandle();
-      long guard = 0L;
-      while (dbHandleUsed(table, handle) != 0L && guard < DbClaimMax) {
-        handle = dbNextHandle();
-        guard = guard + 1L;
-      }
-      DbClaim claim = table[index];
-      claim.state = 1L;
-      claim.handle = handle;
-      claim.pid = pid;
-      claim.slot = slot;
-      claim.generation = generation;
-      claim.kind = kind;
-      dbClaimTotal(1L);
-      return handle;
+    DbClaim existing = table[index];
+    if (existing.state == 1L && existing.slot == slot
+        && existing.generation == generation && existing.kind == kind) {
+      if (existing.pid == pid) { return existing.handle; }
+      return -16L;
     }
+    if (existing.state == 0L && target < 0L) { target = index; }
+    if (existing.state == 2L && stale < 0L) { stale = index; }
     index = index + 1L;
   }
-  return -12L;
+  if (target < 0L) { target = stale; }
+  if (target < 0L) { return -12L; }
+  DbClaim claim = table[(int)target];
+  claim.state = 0L;
+  long handle = dbNextHandle();
+  long guard = 0L;
+  while (dbHandleUsed(table, handle) != 0L && guard < DbClaimMax) {
+    handle = dbNextHandle();
+    guard = guard + 1L;
+  }
+  claim.state = 1L;
+  claim.handle = handle;
+  claim.pid = pid;
+  claim.slot = slot;
+  claim.generation = generation;
+  claim.kind = kind;
+  dbClaimTotal(1L);
+  return handle;
 }
 
 deRfun dbReleaseService(long home, long pid): long {
@@ -499,7 +519,7 @@ deRfun dbSendService(long home, long pid): long {
   if (overflow != 0L || producer < consumer || producer - consumer > DeviceBusRingBytes) {
     memory::store64(consumer, ring + DeviceBusRingProducer);
     memory::store64(0L, ring + DeviceBusRingOverflow);
-    return -13L;
+    return -11L;
   }
   if (length == 0L) { return 0L; }
   long used = producer - consumer;

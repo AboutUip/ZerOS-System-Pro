@@ -13,6 +13,8 @@ const long HubMaxFrames = 64L;
 const long HubMaxEndpoints = 64L;
 const long HubKbdHeader = 56L;
 const long HubKbdTextMax = 65536L;
+/* 与 TS InputProtocol 的 safeNumberFromBigInt 上限一致：u64 公共字段须 <= 2^53-1。 */
+const long HubSafeMax = 9007199254740991L;
 
 class HubQueue {
   long head;
@@ -105,9 +107,11 @@ deRfun hubKindCounts(): array[long] {
 deRfun hubKindAdjust(long kind, long delta): void {
   if (kind != InputHubKindKeyboard && kind != InputHubKindPointer) { return; }
   array[long] counts = hubKindCounts();
-  counts[(int)kind] = counts[(int)kind] + delta;
-  if (counts[(int)kind] < 0L) { counts[(int)kind] = 0L; }
-  hubActiveTotal(delta);
+  long before = counts[(int)kind];
+  long after = before + delta;
+  if (after < 0L) { after = 0L; }
+  counts[(int)kind] = after;
+  hubActiveTotal(after - before);
 }
 
 deRfun hubEndpoints(): array[HubEndpoint] {
@@ -226,6 +230,16 @@ deRfun hubAttach(long home, long pid): long {
   hubValidateEndpoints();
   if (deviceBusClaimValid(pid, slot, generation) == 0L) { return -13L; }
   array[HubEndpoint] table = hubEndpoints();
+  /* 同一驱动重复 attach 同一槽/代次/种类保持幂等，避免重复端点放大 activeCount。 */
+  long existing = 0L;
+  while (existing < HubMaxEndpoints) {
+    HubEndpoint old = table[(int)existing];
+    if (old.state == 1L && old.pid == pid && old.slot == slot
+        && old.generation == generation && old.kind == kind) {
+      return old.handle;
+    }
+    existing = existing + 1L;
+  }
   long index = 0L;
   while (index < HubMaxEndpoints) {
     if (table[index].state == 0L) {
@@ -336,7 +350,9 @@ deRfun hubValidateKeyboard(long buf, long length): long {
   long action = memory::load64(buf + 32L * 8L);
   long modifiers = memory::load64(buf + 40L * 8L);
   long textLength = memory::load64(buf + 48L * 8L);
-  if (sequence <= 0L || time < 0L || seat <= 0L) { return 0L; }
+  if (sequence <= 0L || sequence > HubSafeMax) { return 0L; }
+  if (time < 0L || time > HubSafeMax) { return 0L; }
+  if (seat <= 0L || seat > HubSafeMax) { return 0L; }
   if (key < 0L || key > 65535L || modifiers < 0L || modifiers > 15L) { return 0L; }
   if (action < 1L || action > 6L) { return 0L; }
   if (textLength < 0L || textLength > HubKbdTextMax) { return 0L; }
@@ -364,9 +380,12 @@ deRfun hubValidatePointer(long buf, long length): long {
   long output = memory::load64(buf + 24L * 8L);
   long epoch = memory::load64(buf + 32L * 8L);
   long buttons = memory::load64(buf + 88L * 8L);
-  if (sequence <= 0L || time < 0L) { return 0L; }
+  if (sequence <= 0L || sequence > HubSafeMax) { return 0L; }
+  if (time < 0L || time > HubSafeMax) { return 0L; }
   if (pointer < 1L || pointer > 32L) { return 0L; }
-  if (output < 1L || epoch < 1L || buttons < 0L) { return 0L; }
+  if (output < 1L || output > HubSafeMax) { return 0L; }
+  if (epoch < 1L || epoch > HubSafeMax) { return 0L; }
+  if (buttons < 0L || buttons > HubSafeMax) { return 0L; }
   return 1L;
 }
 

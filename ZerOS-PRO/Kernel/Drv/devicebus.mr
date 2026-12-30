@@ -45,6 +45,8 @@ deRfun deviceBusClaimValid(long pid, long slot, long generation): long;
 deRfun deviceBusRefreshClaims(): void;
 deRfun deviceBusRevokePid(long pid): void;
 deRfun deviceBusRevokeSlot(long slot): void;
-/* 驱动管理器在任务首次运行前预分配绑定；op4 current 优先返回它。 */
+/* 驱动管理器在任务首次运行前预分配绑定；op4 current 优先返回它。
+   claim 对同一 slot/generation 的 mailbox 独占：同 pid 重复请求返回原句柄，
+   其它 pid 返回 -16；stale 句柄表项可回收复用。 */
 deRfun deviceBusBindTask(long pid, long slot, long generation): long;
 deRfun deviceBusUnbindTask(long pid): void;
