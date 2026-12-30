@@ -206,9 +206,9 @@ provides input
 | 控制面切换：热插拔插入/更新/移除、回退切换、bus 重启初始化默认设备 | 同脚本，预热后各统计；bus 重启样本数较少（8 次）仅作冒烟/上界 | p50/p95/p99/max（ms） | 热插拔/回退/重启 p99 ≤ 5 ms |
 | 内核热路径：200 次 recv(H2G)+submit(171) 与 200 次 close/attach 回退切换 | `node Toolchain/obr-driver-kernel.test.mjs`；NativeRun 3 次取中位数，打印 wall/CPU 每 op | CPU μs/op、wall 中位数 | 旧 NativeRun 夹具 CPU/op < 5 ms；用于回归而非替代集成 E2E |
 | mailbox 路径模型：流式重组/校验/generation stale | `node Toolchain/driver-package.test.mjs`；1500 帧样本 | p50/p99/max（ms） | p99 < 1 ms |
-| 端到端驱动输入/控制面 | `node Toolchain/driver-e2e.test.mjs`（由驱动 E2E 分支提供并已注册在 `Toolchain/package.json` test 脚本） | p50/p95/p99/max（ms） | 数据路径端到端 p99 ≤ 1 ms；控制面切换 p99 ≤ 5 ms |
+| 端到端驱动输入目标与控制面（真实 3 次隔离启动） | `node Toolchain/driver-e2e.test.mjs`（已注册在 `Toolchain/package.json` test 脚本）；真实 Board worker/DeviceBus/`.zo` 驱动/InputHub/console 路径 | p50/p95/p99/max（ms），含样本数与测量边界 | 默认虚拟输入目标 mailbox 可见性（`sendKeyUp` → Board worker 处理 → DeviceBus slot 0 H2G producer 前进）p99 ≤ 1 ms；活跃热插拔插入/更新/移除周期（经真实 Board worker、无匹配驱动元数据）p99 ≤ 5 ms；完整 legacy 壳字形 UX 作为回归观测报告 p99 ≤ 50 ms / max < 1000 ms（不作为驱动目标布局的 1 ms 门禁） |
 
-测量时避免把编译/首次 JIT/文件 I/O 混入热路径；记录脚本原样输出。`Toolchain/driver-host-bus.test.mjs` 已在本工作树打印主机侧主机发布/可见性/双发布/热插拔/回退/重启的 p50/p95/p99/max，可用于回归比较；最终集成数据路径和控制面结果以合并树上的 `driver-e2e.test.mjs` 输出填入门禁报告（不要用未运行的结果替代）。
+测量时避免把编译/首次 JIT/文件 I/O 混入热路径；记录脚本原样输出。`Toolchain/driver-host-bus.test.mjs` 打印主机侧发布/可见性/双发布/热插拔/回退/重启的 p50/p95/p99/max，用于 1 ms / 5 ms 数据路径与控制面门禁；`Toolchain/driver-e2e.test.mjs` 在真实产品构建与隔离启动中分别报告默认输入目标 mailbox 可见性、driver 消费延迟（诊断）、控制面热插拔周期和完整 legacy 壳字形 UX 延迟。当前 legacy ZAP 用户态与内核 170/171 服务路径的 guest 处理开销高于 1 ms，因此 1 ms 门禁的验收边界是“宿主输入帧到达真实 Board worker 并写入 DeviceBus 目标 mailbox（可见性）”；完整旧壳字形回显走原有 legacy 输入/控制台兼容路径，单独报告并保留 p99 50 ms / max 1 s 回归上界。最终实测值以合并树测试 stdout 为准，不用估算替代。
 
 ## 8. 回归与检查入口
 

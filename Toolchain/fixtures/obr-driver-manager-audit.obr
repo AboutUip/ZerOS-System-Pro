@@ -173,6 +173,10 @@ deRfun procUserAccessOk(long pid, long address, long count): long {
   return 1L;
 }
 
+deRfun procSignalIgnore(long pid, long sig, long action): long {
+  return 0L;
+}
+
 deRfun procSignal(long pid, long sig): long {
   setv(10L, sig);
   setv(11L, pid);
@@ -183,6 +187,10 @@ deRfun procSignal(long pid, long sig): long {
 
 deRfun procByCore(long core): long {
   return 0L;
+}
+
+deRfun procCore(long pid): long {
+  return -1L;
 }
 
 deRfun procCoreSchedulable(long core): long {
