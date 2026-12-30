@@ -36,10 +36,16 @@
 | 9、34 | 读目录项、批量目录项。 |
 | 10、11、31 | 客根 mkdir、unlink、utime，经 nasfd 落到 NAS。 |
 | 41、42、43、44、45 | 网卡客核的五个服务号，逻辑在 `nicGuest`。 |
+| 46 | 驱动管理旧入口：按调用者路径装入并派生 flat 驱动（`drvSpawnFlat`），返回 pid/core/origin；兼容保留。 |
+| 55 | 驱动管理旧入口：按路径重启驱动（`drvRestartDriver`），撤销旧 pid 的 DeviceBus/InputHub 资源后重新派生。 |
+| 56 | 驱动管理旧入口：`drvManage` 加载、停止、列出、查询/回滚当前驱动，保留旧 op 1..12 语义。 |
+| 57 | 驱动管理旧入口：按驱动路径分槽的 handover 读写/清除（`drvHandover`），并镜像默认槽兼容旧读取。 |
 | 88、92、93 | 按 uid/gid 派生、带口令切换身份、查询能否 sudo。 |
 | 91 | 读取控制台下一整行。 |
 | 156 | 总页数和空闲页写到字节区开头两个字。 |
 | 167、168、169 | NAS 空间、syslog 审计文本、打开文件列表。 |
+| 170 | DeviceBus v1：通用槽表查询、mailbox 认领/释放/当前绑定与 H2G/G2H 环收发。 |
+| 171 | InputHub：按 mailbox claim 接入输入端点，校验并排队 ZKP2/ZPP2 帧，控制旧输入环抑制/回退。 |
 
 ## 系统调用授权边界
 `Sys/syscall.obr` 的 `syscallPolicyClass` / `syscallPolicyError` 是用户 `svc(16)` 进入内核前的统一授权清单，分支内不再散落 PID/euid 判断：

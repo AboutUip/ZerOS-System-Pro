@@ -53,7 +53,7 @@
       "usermod"
     ],
     "sourceOnlyFiles": 11,
-    "buildOnlySourceFiles": 170,
+    "buildOnlySourceFiles": 173,
     "binSourceFilesInBuild": 203,
     "binSourceFilesNotInBuild": 11,
     "blockSize": {
@@ -2006,7 +2006,7 @@
     ]
   },
   "buildUnion": {
-    "targetSourceCount": 373,
+    "targetSourceCount": 376,
     "sourceTreeSourceCount": 214,
     "sourceOnlyFiles": [
       "ZerOS-PRO/Resource/Bin/arg.mr",
@@ -2021,7 +2021,7 @@
       "ZerOS-PRO/Resource/Bin/lib/terminfo.obr",
       "ZerOS-PRO/Resource/Bin/lib/userlib.mr"
     ],
-    "buildOnlySourceCount": 170,
+    "buildOnlySourceCount": 173,
     "buildOnlySourceFiles": [
       "Compiler/ObrCompiler/lib/obr/fs/path.obr",
       "Compiler/ObrCompiler/lib/obr/proc/exit.obr",
@@ -2062,12 +2062,15 @@
       "ZerOS-PRO/Kernel/Drv/clk.obr",
       "ZerOS-PRO/Kernel/Drv/clkdeadline.obr",
       "ZerOS-PRO/Kernel/Drv/clkirq.obr",
+      "ZerOS-PRO/Kernel/Drv/devicebus.obr",
       "ZerOS-PRO/Kernel/Drv/dmacopy.obr",
       "ZerOS-PRO/Kernel/Drv/dmadir.obr",
       "ZerOS-PRO/Kernel/Drv/dmafault.obr",
       "ZerOS-PRO/Kernel/Drv/dmaid.obr",
       "ZerOS-PRO/Kernel/Drv/dmaq.obr",
+      "ZerOS-PRO/Kernel/Drv/drvman.obr",
       "ZerOS-PRO/Kernel/Drv/gpu.obr",
+      "ZerOS-PRO/Kernel/Drv/inputhub.obr",
       "ZerOS-PRO/Kernel/Drv/iommuen.obr",
       "ZerOS-PRO/Kernel/Drv/iommufault.obr",
       "ZerOS-PRO/Kernel/Drv/iommuid.obr",
@@ -2702,6 +2705,9 @@
         "ZerOS-PRO/Kernel/Drv/nicguest.obr",
         "ZerOS-PRO/Kernel/Drv/shellbridge.obr",
         "ZerOS-PRO/Kernel/Drv/shellcap.obr",
+        "ZerOS-PRO/Kernel/Drv/devicebus.obr",
+        "ZerOS-PRO/Kernel/Drv/inputhub.obr",
+        "ZerOS-PRO/Kernel/Drv/drvman.obr",
         "ZerOS-PRO/Kernel/Drv/gpu.obr",
         "ZerOS-PRO/Kernel/Fs/vfs.obr",
         "ZerOS-PRO/Kernel/Fs/vfs/Node.obr",
@@ -2743,12 +2749,12 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 1260858,
+        "sourceBytes": 1336095,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 54,
         "optionCount": 0,
-        "sourceCount": 88
+        "sourceCount": 91
       },
       "positive": {
         "kind": "build-gate",
@@ -3933,8 +3939,8 @@
       "id": "drivers/nic-v1",
       "kind": "driver",
       "name": "drivers/nic-v1",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -3986,8 +3992,8 @@
       "id": "drivers/flat-v1",
       "kind": "driver",
       "name": "drivers/flat-v1",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4039,8 +4045,8 @@
       "id": "drivers/flatloop",
       "kind": "driver",
       "name": "drivers/flatloop",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4092,8 +4098,8 @@
       "id": "drivers/handover",
       "kind": "driver",
       "name": "drivers/handover",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4145,8 +4151,8 @@
       "id": "drivers/holdover",
       "kind": "driver",
       "name": "drivers/holdover",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4198,8 +4204,8 @@
       "id": "drivers/inputdev",
       "kind": "driver",
       "name": "drivers/inputdev",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback); emits <output>.drvmeta + /drivers/drivers.index",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4219,10 +4225,10 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 1146,
+        "sourceBytes": 3571,
         "usesIoOctets": false,
         "directIo4096": false,
-        "semantic4096Literals": 0,
+        "semantic4096Literals": 1,
         "optionCount": 0,
         "sourceCount": 1
       },
@@ -4251,8 +4257,8 @@
       "id": "drivers/kbd",
       "kind": "driver",
       "name": "drivers/kbd",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback); emits <output>.drvmeta + /drivers/drivers.index",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4272,10 +4278,10 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 3090,
+        "sourceBytes": 9511,
         "usesIoOctets": false,
         "directIo4096": false,
-        "semantic4096Literals": 0,
+        "semantic4096Literals": 1,
         "optionCount": 0,
         "sourceCount": 1
       },
@@ -4304,8 +4310,8 @@
       "id": "drivers/mouse",
       "kind": "driver",
       "name": "drivers/mouse",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback); emits <output>.drvmeta + /drivers/drivers.index",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4325,10 +4331,10 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 1867,
+        "sourceBytes": 5730,
         "usesIoOctets": false,
         "directIo4096": false,
-        "semantic4096Literals": 0,
+        "semantic4096Literals": 1,
         "optionCount": 0,
         "sourceCount": 1
       },
@@ -4357,8 +4363,8 @@
       "id": "drivers/gpu",
       "kind": "driver",
       "name": "drivers/gpu",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4410,8 +4416,8 @@
       "id": "drivers/gpuflat",
       "kind": "driver",
       "name": "drivers/gpuflat",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4463,8 +4469,8 @@
       "id": "drivers/flatwrite",
       "kind": "driver",
       "name": "drivers/flatwrite",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4516,8 +4522,8 @@
       "id": "drivers/plaina",
       "kind": "driver",
       "name": "drivers/plaina",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4569,8 +4575,8 @@
       "id": "drivers/plainb",
       "kind": "driver",
       "name": "drivers/plainb",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4622,8 +4628,8 @@
       "id": "drivers/plainc",
       "kind": "driver",
       "name": "drivers/plainc",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4675,8 +4681,8 @@
       "id": "drivers/bad",
       "kind": "driver",
       "name": "drivers/bad",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4728,8 +4734,8 @@
       "id": "drivers/depbad",
       "kind": "driver",
       "name": "drivers/depbad",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",
@@ -4781,8 +4787,8 @@
       "id": "drivers/capbad",
       "kind": "driver",
       "name": "drivers/capbad",
-      "caller": "kernel loader / flat driver dispatch",
-      "linkMode": "flat driver: -pie -slot 0 -flat",
+      "caller": "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)",
+      "linkMode": "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)",
       "linkFlags": [
         "-pie",
         "-slot",

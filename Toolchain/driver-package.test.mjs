@@ -14,6 +14,7 @@
  *   evidence, including generation-change rebind detection.
  */
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -24,7 +25,15 @@ import {
   formatDriverMeta,
   formatDriversIndex,
   guestTargets,
+  validateDriverMetaBytes,
+  validateDriverMetaText,
 } from "./Build/Plan.mjs";
+import {
+  buildZbinSourceTargetInput,
+  validateZbinArtifactBundle,
+  writeZbinArtifactBundle,
+  zbinCacheKey,
+} from "./Build/ZbinSupport.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -131,6 +140,26 @@ try {
   assert.equal(indexText.endsWith("\n"), true);
   assert.equal(indexText.includes("\r"), false);
   assert.throws(() => formatDriversIndex(["../escape.drvmeta"]), /relative filename/);
+  assert.throws(() => formatDriversIndex([".."]), /relative filename/);
+  assert.throws(() => formatDriversIndex(["not-a-meta.txt"]), /\.drvmeta/);
+
+  /* drvmeta schema validation matches the driver manager parser contract. */
+  const parsedMeta = validateDriverMetaText(sampleText);
+  assert.equal(parsedMeta.module, "sample");
+  assert.equal(parsedMeta.version, "1.2.3");
+  assert.equal(parsedMeta.abi, 1);
+  assert.equal(parsedMeta.matches.length, 2);
+  assert.deepEqual(parsedMeta.provides, ["test"]);
+  assert.equal(validateDriverMetaBytes(Buffer.from(sampleText, "utf8")).module, "sample");
+  assert.throws(() => validateDriverMetaText(sampleText.replace(/\n/g, "\r\n")), /LF/);
+  assert.throws(() => validateDriverMetaText(sampleText.slice(0, -1)), /end with LF/);
+  assert.throws(() => validateDriverMetaText(sampleText.replace("obr-driver-meta 1", "obr-driver-meta 2")), /schema marker/);
+  assert.throws(() => validateDriverMetaText(`${sampleText}module dup\n`), /module/);
+  assert.throws(() => validateDriverMetaText(`${sampleText}unknown value\n`), /unknown key/);
+  const singleMatchText = formatDriverMeta({ ...sampleMeta, matches: [sampleMeta.matches[0]] });
+  assert.throws(() => validateDriverMetaText(singleMatchText.replace("match class=input.synthetic protocol=TEST\n", "")), /at least one match/);
+  assert.throws(() => validateDriverMetaText(sampleText.replace("class=input.synthetic protocol=TEST", "protocol=TEST")), /class=/);
+  assert.throws(() => validateDriverMetaBytes(Buffer.from([0xff, 0xfe, 0xfd]), "invalid"), /UTF-8/);
 
   const targets = guestTargets(repo);
   const expectedMeta = new Map([
@@ -253,6 +282,7 @@ deRfun main(): int {
     mouse: "Driver/Input/mouse.obr",
     inputdev: "Driver/Input/inputdev.obr",
   };
+  const driverZbinBytes = new Map();
   for (const [name, rel] of Object.entries(driverSources)) {
     const sourcePath = path.join(repo, rel);
     const source = fs.readFileSync(sourcePath, "utf8");
@@ -266,31 +296,210 @@ deRfun main(): int {
     }
     assert.equal(/\bdwell\s*\(\s*(?:[1-9][0-9]{2,}|[2-9][0-9])\s*L\s*\)/.test(source), false, `${name} avoids coarse dwell polling`);
     const zbytes = compileDriver(sourcePath, path.join(work, `${name}.zo`), { zbin: true });
+    driverZbinBytes.set(name, zbytes);
     assert.equal(zbinView.parseZbin(zbytes).kindName, "driver", `${name}.zo kind`);
     compileDriver(sourcePath, path.join(work, `${name}-legacy.zo`), { zbin: false });
+  }
+
+  /* 3a. Artifact bundle sidecar validation (schema/duplicates/missing/unknown). */
+  {
+    const kbdMeta = targets.find((item) => item.id === "drivers/kbd").driverMeta;
+    const kbdZbin = driverZbinBytes.get("kbd");
+    const primaryName = "kbd.zo";
+    const metaArtifact = { name: `${primaryName}.drvmeta`, data: Buffer.from(formatDriverMeta(kbdMeta), "utf8") };
+    const valid = validateZbinArtifactBundle({
+      artifacts: [
+        { name: primaryName, data: kbdZbin },
+        metaArtifact,
+      ],
+      primaryName,
+      expectedKind: "driver",
+      requireDriverMeta: true,
+    });
+    assert.equal(valid.hasDriverMeta, true);
+    assert.equal(valid.image.kindName, "driver");
+    assert.equal(
+      validateZbinArtifactBundle({
+        artifacts: [{ name: primaryName, data: kbdZbin }, metaArtifact],
+        primaryName,
+        expectedKind: "driver",
+      }).hasDriverMeta,
+      true,
+    );
+    assert.throws(
+      () => validateZbinArtifactBundle({
+        artifacts: [{ name: primaryName, data: kbdZbin }],
+        primaryName,
+        expectedKind: "driver",
+        requireDriverMeta: true,
+      }),
+      /missing driver metadata/,
+    );
+    assert.throws(
+      () => validateZbinArtifactBundle({
+        artifacts: [
+          { name: primaryName, data: kbdZbin },
+          { name: `${primaryName}.drvmeta`, data: Buffer.from("obr-driver-meta 1\nmodule kbd\n", "utf8") },
+        ],
+        primaryName,
+        requireDriverMeta: true,
+      }),
+      /driver metadata/,
+    );
+    assert.throws(
+      () => validateZbinArtifactBundle({
+        artifacts: [
+          { name: primaryName, data: kbdZbin },
+          metaArtifact,
+          { name: `${primaryName}.drvmeta`, data: metaArtifact.data },
+        ],
+        primaryName,
+        requireDriverMeta: true,
+      }),
+      /duplicate artifact/,
+    );
+    assert.throws(
+      () => validateZbinArtifactBundle({
+        artifacts: [
+          { name: primaryName, data: kbdZbin },
+          metaArtifact,
+          { name: "mouse.zo.drvmeta", data: metaArtifact.data },
+        ],
+        primaryName,
+        requireDriverMeta: true,
+      }),
+      /unknown sidecar/,
+    );
+    assert.throws(
+      () => validateZbinArtifactBundle({
+        artifacts: [
+          { name: primaryName, data: kbdZbin },
+          metaArtifact,
+          { name: `${primaryName}.unknown`, data: Buffer.from("x") },
+        ],
+        primaryName,
+        requireDriverMeta: true,
+      }),
+      /unknown sidecar/,
+    );
+    assert.throws(
+      () => validateZbinArtifactBundle({
+        artifacts: [
+          { name: primaryName, data: kbdZbin },
+          { name: `${primaryName}.drvmeta`, data: Buffer.from(formatDriverMeta(kbdMeta).replace("obr-driver-meta 1", "obr-driver-meta 2"), "utf8") },
+        ],
+        primaryName,
+        requireDriverMeta: true,
+      }),
+      /driver metadata/,
+    );
+    /* Materializing a bundle without drvmeta clears a stale sidecar at the output path. */
+    const bundleDir = path.join(work, "bundle-materialize");
+    fs.mkdirSync(bundleDir, { recursive: true });
+    const bundleOut = path.join(bundleDir, "kbd.zo");
+    const staleMeta = `${bundleOut}.drvmeta`;
+    fs.writeFileSync(staleMeta, formatDriverMeta(kbdMeta), "utf8");
+    writeZbinArtifactBundle({
+      artifacts: [{ name: primaryName, data: kbdZbin }],
+      outputPath: bundleOut,
+      primaryName,
+    });
+    assert.equal(fs.existsSync(staleMeta), false, "absent drvmeta artifact removes stale sidecar");
+    assert.deepEqual(fs.readFileSync(bundleOut), kbdZbin);
+  }
+
+  /* Cache key covers driver metadata, compile flags and source content. */
+  {
+    const keyWork = path.join(work, "cache-key");
+    fs.mkdirSync(keyWork, { recursive: true });
+    const fixtureSource = path.join(keyWork, "driver.obr");
+    fs.writeFileSync(fixtureSource, "import obr.drv;\ndeRfun main(): int { return 0; }\n", "utf8");
+    const baseArgs = {
+      repoRoot: repo,
+      action: "zbin:build",
+      targetId: "drivers/sample",
+      kind: "driver",
+      compiler: { tool: "obrc", identity: "0".repeat(64), tag: "" },
+      flags: ["-zbin", "-driver", "-pie", "-slot", "0", "-flat"],
+      includes: includeDirs,
+      sources: [fixtureSource],
+      options: { outputName: "sample.zo", driverMeta: sampleMeta },
+    };
+    const inputA = buildZbinSourceTargetInput(baseArgs);
+    const keyA = zbinCacheKey(inputA);
+    assert.deepEqual(inputA.options.driverMeta, sampleMeta);
+    assert.equal(zbinCacheKey(buildZbinSourceTargetInput(baseArgs)), keyA, "cache key deterministic");
+    const changedMeta = buildZbinSourceTargetInput({
+      ...baseArgs,
+      options: { outputName: "sample.zo", driverMeta: { ...sampleMeta, version: "1.2.4" } },
+    });
+    assert.notEqual(zbinCacheKey(changedMeta), keyA, "driverMeta participates in cache key");
+    const changedFlags = buildZbinSourceTargetInput({
+      ...baseArgs,
+      flags: [...baseArgs.flags, "-debug"],
+    });
+    assert.notEqual(zbinCacheKey(changedFlags), keyA, "compile flags participate in cache key");
+    fs.appendFileSync(fixtureSource, "/* source change */\n", "utf8");
+    const changedSource = buildZbinSourceTargetInput(baseArgs);
+    assert.notEqual(zbinCacheKey(changedSource), keyA, "source content participates in cache key");
   }
 
   /* ---------------------------------------------------------------------- */
   /* 3b. build-guest custom plan writes drvmeta + sorted drivers.index.      */
   /* ---------------------------------------------------------------------- */
   const buildGuest = path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs");
+  const resourceBinDir = path.join(repo, "ZerOS-PRO/Resource/Bin");
+  const binSnapshot = () => {
+    const files = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.isFile()) {
+          files.push(`${path.relative(resourceBinDir, full).replace(/\\/g, "/")}:${crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex")}`);
+        }
+      }
+    };
+    walk(resourceBinDir);
+    return files.sort().join("\n");
+  };
+  const binBefore = binSnapshot();
   {
     const outDir = path.join(work, "build-zbin", "drivers");
     const planPath = path.join(work, "plan-zbin.json");
     const kbdTarget = targets.find((item) => item.id === "drivers/kbd");
-    fs.writeFileSync(planPath, `${JSON.stringify({
+    fs.mkdirSync(outDir, { recursive: true });
+    const staleMetaFile = path.join(outDir, "stale-old.zo.drvmeta");
+    const corruptStaleMetaFile = path.join(outDir, "legacy-broken.zo.drvmeta");
+    fs.writeFileSync(staleMetaFile, formatDriverMeta({ ...kbdTarget.driverMeta, module: "staleold" }), "utf8");
+    fs.writeFileSync(corruptStaleMetaFile, "not a drvmeta\n", "utf8");
+    const writePlan = (driverMeta) => fs.writeFileSync(planPath, `${JSON.stringify({
       skipProvision: true,
       skipObsoleteCleanup: true,
-      targets: [{
-        id: "drivers/kbd",
-        driver: true,
-        sources: [path.join(repo, "Driver/Input/kbd.obr")],
-        includes: includeDirs,
-        linkFlags: ["-pie", "-slot", "0", "-flat"],
-        output: path.join(outDir, "kbd.zo"),
-        driverMeta: kbdTarget.driverMeta,
-      }],
+      targets: [
+        {
+          id: "drivers/kbd",
+          driver: true,
+          sources: [path.join(repo, "Driver/Input/kbd.obr")],
+          includes: includeDirs,
+          linkFlags: ["-pie", "-slot", "0", "-flat"],
+          output: path.join(outDir, "kbd.zo"),
+          driverMeta,
+        },
+        {
+          id: "drivers/temporary-check",
+          driver: true,
+          temporary: true,
+          outputName: "temporary-check.zo",
+          sources: [path.join(repo, "Driver/Input/kbd.obr")],
+          includes: includeDirs,
+          linkFlags: ["-pie", "-slot", "0", "-flat"],
+          output: path.join(outDir, "temporary-check.zo"),
+          driverMeta,
+        },
+      ],
     }, null, 2)}\n`, "utf8");
+    writePlan(kbdTarget.driverMeta);
     const built = spawnSync(process.execPath, [buildGuest, "--zbin", "--full", "--jobs", "4"], {
       cwd: work,
       env: { ...process.env, ZEROS_ZBIN_GUEST_PLAN: planPath },
@@ -309,6 +518,11 @@ deRfun main(): int {
     assert.ok(fs.existsSync(indexFile), "zbin: drivers.index written");
     assert.equal(fs.readFileSync(metaFile, "utf8"), formatDriverMeta(kbdTarget.driverMeta));
     assert.equal(fs.readFileSync(indexFile, "utf8"), "kbd.zo.drvmeta\n");
+    assert.equal(fs.existsSync(staleMetaFile), false, "stale .drvmeta cleaned from output dir");
+    assert.equal(fs.existsSync(corruptStaleMetaFile), false, "corrupt stale .drvmeta cleaned from output dir");
+    assert.equal(fs.existsSync(path.join(outDir, "temporary-check.zo")), false, "temporary target not installed");
+    assert.equal(fs.existsSync(path.join(outDir, "temporary-check.zo.drvmeta")), false, "temporary drvmeta not installed");
+    assert.equal(fs.readFileSync(indexFile, "utf8").includes("temporary"), false, "temporary target not indexed");
     const image = fs.readFileSync(path.join(outDir, "kbd.zo"));
     assert.equal(image.subarray(0, 4).toString("ascii"), "ZBIN");
     assert.equal(image.readUInt16LE(6), 3);
@@ -316,6 +530,10 @@ deRfun main(): int {
     const cacheDir = path.join(work, "zbin-cache");
     const outputs = [];
     for (const pass of ["miss", "hit"]) {
+      if (pass === "hit") {
+        fs.rmSync(metaFile, { force: true });
+        fs.rmSync(indexFile, { force: true });
+      }
       const incremental = spawnSync(
         process.execPath,
         [buildGuest, "--zbin", "--incremental", "--jobs", "4", "--cache-dir", cacheDir],
@@ -338,6 +556,29 @@ deRfun main(): int {
     }
     assert.match(outputs[0], /hits=0 misses=1/, "first incremental build populates cache");
     assert.match(outputs[1], /hits=1 misses=0/, "second incremental build is a cache hit");
+    /* Changing metadata invalidates the cache key and updates drvmeta/index. */
+    const changedMeta = { ...kbdTarget.driverMeta, version: "1.2.3" };
+    writePlan(changedMeta);
+    const changed = spawnSync(
+      process.execPath,
+      [buildGuest, "--zbin", "--incremental", "--jobs", "4", "--cache-dir", cacheDir],
+      {
+        cwd: work,
+        env: { ...process.env, ZEROS_ZBIN_GUEST_PLAN: planPath },
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 180000,
+      },
+    );
+    assert.equal(
+      changed.status,
+      0,
+      `build-guest cache metadata change failed (${changed.status}):\n${changed.stdout}\n${changed.stderr}`,
+    );
+    assert.match(changed.stdout, /hits=0 misses=1/, "driverMeta change invalidates cache key");
+    assert.equal(fs.readFileSync(metaFile, "utf8"), formatDriverMeta(changedMeta));
+    assert.equal(fs.readFileSync(indexFile, "utf8"), "kbd.zo.drvmeta\n");
+    assert.equal(binSnapshot(), binBefore, "build-guest custom plan leaves Resource/Bin untouched");
   }
 
   /* ---------------------------------------------------------------------- */

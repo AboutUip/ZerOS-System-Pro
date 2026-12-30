@@ -22,10 +22,10 @@
       "system-call": 56
     },
     "legacySyscalls": 92,
-    "legacyKernelServices": 50,
-    "legacyServiceCallSites": 50,
+    "legacyKernelServices": 56,
+    "legacyServiceCallSites": 22,
     "bootFaultPaths": 12,
-    "activeLibrariesAndDrivers": 560,
+    "activeLibrariesAndDrivers": 562,
     "legacyUserlandCopies": 62,
     "platformDevices": 1,
     "protocolEndpoints": 20,
@@ -33,11 +33,11 @@
     "commandOptions": 1399,
     "dispositions": {
       "new-operation": 109,
-      "guest-combination": 885,
-      "explicit-cancel": 72
+      "guest-combination": 893,
+      "explicit-cancel": 44
     },
     "buildTargets": 236,
-    "buildSourceFiles": 373,
+    "buildSourceFiles": 376,
     "oldProtocolIdHitsInBuildSources": 0,
     "legacyCopiesInBuildSources": 0,
     "missingCapabilities": 0
@@ -5174,6 +5174,74 @@
       "source": "ZerOS-PRO/Kernel/Docs/README.md"
     },
     {
+      "id": "KernelService.46",
+      "kind": "legacy-kernel-service",
+      "service": 46,
+      "descriptions": [
+        "驱动管理旧入口：按调用者路径装入并派生 flat 驱动（`drvSpawnFlat`），返回 pid/core/origin；兼容保留。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.spawn",
+        "ZKABI2.KABIOperation.bindlib",
+        "ZKABI2.KABIOperation.device"
+      ],
+      "note": "旧驱动管理入口 drvSpawnFlat：装入 flat 驱动并派生任务，由通用进程/动态绑定/设备操作组合",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.55",
+      "kind": "legacy-kernel-service",
+      "service": 55,
+      "descriptions": [
+        "驱动管理旧入口：按路径重启驱动（`drvRestartDriver`），撤销旧 pid 的 DeviceBus/InputHub 资源后重新派生。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.signal",
+        "ZKABI2.KABIOperation.spawn",
+        "ZVHP2.VHPOperation.revoke"
+      ],
+      "note": "旧驱动管理入口 drvRestartDriver：撤销旧驱动资源并重新派生",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.56",
+      "kind": "legacy-kernel-service",
+      "service": 56,
+      "descriptions": [
+        "驱动管理旧入口：`drvManage` 加载、停止、列出、查询/回滚当前驱动，保留旧 op 1..12 语义。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.spawn",
+        "ZKABI2.KABIOperation.signal",
+        "ZKABI2.KABIOperation.enumerate",
+        "ZVHP2.VHPOperation.enumerate"
+      ],
+      "note": "旧驱动管理入口 drvManage：加载/停止/列出/回滚当前驱动",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.57",
+      "kind": "legacy-kernel-service",
+      "service": 57,
+      "descriptions": [
+        "驱动管理旧入口：按驱动路径分槽的 handover 读写/清除（`drvHandover`），并镜像默认槽兼容旧读取。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.device",
+        "ZKABI2.KABIOperation.spawn"
+      ],
+      "note": "旧驱动 handover 状态交接按驱动路径分槽并镜像默认槽",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
       "id": "KernelService.65",
       "kind": "legacy-kernel-service",
       "service": 65,
@@ -5424,6 +5492,44 @@
       ],
       "note": "打开文件列表由枚举/描述符快照组合",
       "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.170",
+      "kind": "legacy-kernel-service",
+      "service": 170,
+      "descriptions": [
+        "DeviceBus v1：通用槽表查询、mailbox 认领/释放/当前绑定与 H2G/G2H 环收发。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZVHP2.VHPOperation.enumerate",
+        "ZVHP2.VHPOperation.describe",
+        "ZVHP2.VHPOperation.bind",
+        "ZVHP2.VHPOperation.revoke",
+        "ZXD2.XDOperation.poll",
+        "ZXD2.XDOperation.wait"
+      ],
+      "note": "DeviceBus 服务 170：通用槽枚举/描述、mailbox 绑定/撤销与 H2G/G2H 环收发",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.171",
+      "kind": "legacy-kernel-service",
+      "service": 171,
+      "descriptions": [
+        "InputHub：按 mailbox claim 接入输入端点，校验并排队 ZKP2/ZPP2 帧，控制旧输入环抑制/回退。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKP2.KPOperation.read",
+        "ZKP2.KPOperation.snapshot",
+        "ZPP2.PPOperation.read",
+        "ZPP2.PPOperation.snapshot"
+      ],
+      "note": "InputHub 服务 171：接入端点、校验并排队标准 ZKP2/ZPP2 帧，控制旧输入环回退",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
     }
   ],
   "legacyServiceCallSites": [
@@ -5666,220 +5772,10 @@
       "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
     },
     {
-      "id": "LegacyServiceCallSite.Driver/Gpu/gpu.obr#57",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Gpu/gpu.obr",
-      "service": 57,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Gpu/gpu.obr#57",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Gpu/gpu.obr",
-      "service": 57,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
       "id": "LegacyServiceCallSite.Driver/Gpu/gpu.obr#70",
       "kind": "legacy-service-call-site",
       "source": "Driver/Gpu/gpu.obr",
       "service": 70,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/inputdev.obr#57",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/inputdev.obr",
-      "service": 57,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/inputdev.obr#57",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/inputdev.obr",
-      "service": 57,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/kbd.obr#57",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/kbd.obr",
-      "service": 57,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/kbd.obr#57",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/kbd.obr",
-      "service": 57,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/kbd.obr#57",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/kbd.obr",
-      "service": 57,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/kbd.obr#58",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/kbd.obr",
-      "service": 58,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/kbd.obr#59",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/kbd.obr",
-      "service": 59,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/kbd.obr#72",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/kbd.obr",
-      "service": 72,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/mouse.obr#57",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/mouse.obr",
-      "service": 57,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/mouse.obr#57",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/mouse.obr",
-      "service": 57,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/mouse.obr#62",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/mouse.obr",
-      "service": 62,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/mouse.obr#64",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/mouse.obr",
-      "service": 64,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Driver/Input/mouse.obr#64",
-      "kind": "legacy-service-call-site",
-      "source": "Driver/Input/mouse.obr",
-      "service": 64,
       "disposition": "explicit-cancel",
       "productSignoff": {
         "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
@@ -5922,188 +5818,6 @@
       "kind": "legacy-service-call-site",
       "source": "Driver/Time/time.obr",
       "service": 50,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/drv.obr#56",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/drv.obr",
-      "service": 56,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/drv.obr#56",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/drv.obr",
-      "service": 56,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/drv.obr#56",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/drv.obr",
-      "service": 56,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/drv.obr#56",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/drv.obr",
-      "service": 56,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/drv.obr#56",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/drv.obr",
-      "service": 56,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/drv.obr#56",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/drv.obr",
-      "service": 56,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/drv.obr#56",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/drv.obr",
-      "service": 56,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/drv.obr#56",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/drv.obr",
-      "service": 56,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/drv.obr#56",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/drv.obr",
-      "service": 56,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/drv.obr#56",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/drv.obr",
-      "service": 56,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/drv.obr#56",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/drv.obr",
-      "service": 56,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/drv.obr#57",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/drv.obr",
-      "service": 57,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.ZerOS-PRO/Resource/Bin/gpuflat.obr#46",
-      "kind": "legacy-service-call-site",
-      "source": "ZerOS-PRO/Resource/Bin/gpuflat.obr",
-      "service": 46,
       "disposition": "explicit-cancel",
       "productSignoff": {
         "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
@@ -6280,6 +5994,8 @@
         "dynbindAfterAt",
         "dynbindKept",
         "dynbindZbinAt",
+        "dynbindZbinDriverAt",
+        "dynbindZbinRole",
         "loaderArena",
         "loaderBoot",
         "loaderByte",
@@ -6297,6 +6013,7 @@
         "loaderCacheTick",
         "loaderCacheValid",
         "loaderCacheVictim",
+        "loaderCheckDriverAt",
         "loaderCheckZap",
         "loaderCheckZapAt",
         "loaderContentHash",
@@ -6305,10 +6022,12 @@
         "loaderImageAt",
         "loaderImageBudget",
         "loaderInstall",
+        "loaderInstallDriver",
         "loaderIsZbin",
         "loaderPrepare",
         "loaderPrepareAt",
         "loaderPrepareBase",
+        "loaderPrepareDriverBase",
         "loaderReadAll",
         "loaderReadAllAt",
         "loaderReadPath",
@@ -6341,8 +6060,8 @@
       ],
       "sourceHashes": {
         "ZerOS-PRO/Boot/Load.obr": "97f0e238f20d90b603e2d7ad4c3c3e0f4361c027867ef625ec87f5b0769c8a26",
-        "ZerOS-PRO/Kernel/Exec/loader.obr": "46e18fb51ce03b07df005efecd0ac40ce881653ea880777e9077b73feb8db2ab",
-        "ZerOS-PRO/Kernel/Exec/dynbind.obr": "7451a2624b11c4c6d9a1813f2cf3d0485b435f90a890d94e9230ebe1df0961f2",
+        "ZerOS-PRO/Kernel/Exec/loader.obr": "05921305d4a92d00b0e2bc5851f9292de902d2a1f07445a3bd4f415a1c7e3a5b",
+        "ZerOS-PRO/Kernel/Exec/dynbind.obr": "2ccc00c085b57299138ca17453f2ecdecaa52d60643caaa1c8e4be4554c282da",
         "ZerOS-PRO/Kernel/Exec/spawn.obr": "564ba57c4aef11e214cfd8e4229ee105bfe1ff5b22c2848a3e5c60aee6dde403"
       }
     },
@@ -6410,7 +6129,7 @@
         "readyStore"
       ],
       "sourceHashes": {
-        "ZerOS-PRO/Kernel/Init/start.obr": "054811c3fa01252389d2b2b2b878dbb9aec01a151ce75ee80f5c136e84621a30",
+        "ZerOS-PRO/Kernel/Init/start.obr": "716f866ae912b5ff5fcad8e536440bdf7489ed8e1488502a107685658b2d08c5",
         "ZerOS-PRO/Kernel/Init/handoff.obr": "34577420c20edf9d10d072b9e0283feecf39a7082ecbc7c038473d6a28060e5e",
         "ZerOS-PRO/Kernel/Init/bootlog.obr": "9c0b79a2279eba9ec2daf5bd3a4d5ea454bb6dce4695e85cfeadac90a9039fc3",
         "ZerOS-PRO/Kernel/Init/readiness.obr": "520cc5947af953500d109cd23fa451ac25e4b8ef13e7faed1b8c53311417fa96",
@@ -6860,7 +6579,7 @@
       "sourceHashes": {
         "ZerOS-PRO/Kernel/Sys/syscall.mr": "95da47118bf242ba95a5284bc563792514c05797d61912735064fada3e8a1af9",
         "ZerOS-PRO/Kernel/Sys/syscall.obr": "27937c885d4c00c9987ccf098bbbd6c05c4898a8b30a837c08c370d68b2f8478",
-        "ZerOS-PRO/Kernel/Sys/dispatch.obr": "cb022525173b8ac1631760111a66ba8ad34a73cdc477375975c54888ebc91277"
+        "ZerOS-PRO/Kernel/Sys/dispatch.obr": "ca70cffaf90da5d91640b0c3b4b8dd53343c72cd692dd38c22611e728488ff53"
       }
     },
     {
@@ -7208,7 +6927,7 @@
       "sourceHashes": {
         "ZerOS-PRO/Hardware/Expansion/Host/Zxd2Device.ts": "423de06a79ed8e514a2ea71b9fbfff8805ec50c2f50f8059869c99ef664c374d",
         "ZerOS-PRO/Hardware/Motherboard/Host/FaultDelivery.ts": "52ac5a81e4a4598bccc5d33790e7077b53ad5390ef91604807b3d5ef84c9d87d",
-        "ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts": "54085450dbf008f6e3a2aaae30e14db0862c6b6367a090f5510bf9ef06f6667a"
+        "ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts": "d9b556e6463c95f888ede1c96256652eb02a79e3f4302af3783d29049fb5cdb2"
       }
     },
     {
@@ -7690,6 +7409,55 @@
         "composedOf": [
           "ZGP2.GPOperation.batch",
           "ZGP2.Draw.glyphs"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/drv.mr",
+        "kind": "library-module",
+        "source": "Compiler/ObrCompiler/lib/obr/drv.mr",
+        "symbols": [
+          "bytes",
+          "claim",
+          "currentBinding",
+          "currentGeneration",
+          "currentSlot",
+          "findSlot",
+          "inputActiveCount",
+          "inputAttach",
+          "inputClose",
+          "inputSubmit",
+          "load64",
+          "loadOctet",
+          "recv",
+          "release",
+          "send",
+          "slotCount",
+          "slotGet",
+          "slotStringEquals",
+          "store64",
+          "storeOctet",
+          "window"
+        ],
+        "sourceSha256": "feb1adfbcd402d2db92b721e100ea00dd93defdc130a0a1e711723273bb83d65",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.identity"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/drv.obr",
+        "kind": "library-object",
+        "source": "Compiler/ObrCompiler/lib/obr/drv.obr",
+        "symbols": [
+          "drvDeviceCall",
+          "drvHubCall",
+          "drvSlotFieldEquals",
+          "drvWindow"
+        ],
+        "sourceSha256": "f3c456508196670069dc1a86dcc2ace118f39f74d7517f93762941148218bedb",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.identity"
         ]
       },
       {
@@ -13901,9 +13669,11 @@
         "kind": "driver-artifact",
         "source": "Driver/Input/inputdev.obr",
         "symbols": [
-          "main"
+          "dropBinding",
+          "main",
+          "saveHandover"
         ],
-        "sourceSha256": "8b5eea9dd0cb67b8e765b3e8e756c61a45c71e233d3902dbefeda49c6ec7dcc9",
+        "sourceSha256": "5ccd31c846bdb0e081d627b923b2cef7d2e5b9fd7f74872f6abcf6056bef146c",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKP2.KPOperation.read",
@@ -13915,9 +13685,14 @@
         "kind": "driver-artifact",
         "source": "Driver/Input/kbd.obr",
         "symbols": [
-          "main"
+          "dropBinding",
+          "frameLength",
+          "frameValid",
+          "main",
+          "saveHandover",
+          "validUtf8"
         ],
-        "sourceSha256": "d34346e0ac549295cdd68fa77c016eccd3156c1b8ec5d4a793ae3ca1ffb55cfd",
+        "sourceSha256": "b8e0fe64012f1dc9d6d1b872f4f6dbc97919281a7345cf02a1615c904d7849ec",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKP2.KPOperation.read",
@@ -13929,11 +13704,12 @@
         "kind": "driver-artifact",
         "source": "Driver/Input/mouse.obr",
         "symbols": [
-          "homeNow",
+          "dropBinding",
           "main",
-          "publish"
+          "pointerFrameOk",
+          "saveHandover"
         ],
-        "sourceSha256": "aae9f305435274ae9142a7cacbc79f7366f37328d56676c8d3071cfa8ba599da",
+        "sourceSha256": "2910ce06b1a9bbd49be7cb6f7769310f14fdaac698404e2ae26b2fcd75adc2e4",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKP2.KPOperation.read",
@@ -29577,8 +29353,12 @@
       ],
       "idSourceReferences": [
         "Compiler/ObrCompiler/lib/obr/protocol/generated.mr",
+        "Driver/Input/kbd.obr",
         "ZerOS-PRO/Boot/Bios.obr",
         "ZerOS-PRO/Boot/Keys.obr",
+        "ZerOS-PRO/Hardware/DeviceBus/Config/DeviceBusLayout.ts",
+        "ZerOS-PRO/Hardware/DeviceBus/Host/DefaultVirtualInput.ts",
+        "ZerOS-PRO/Hardware/DeviceBus/Host/DeviceBusPage.ts",
         "ZerOS-PRO/Hardware/Diagnostics/Host/TraceReport.ts",
         "ZerOS-PRO/Hardware/Display/Host/PublishKeyboard.ts",
         "ZerOS-PRO/Hardware/Input/Config/InputWireLayout.ts",
@@ -29593,11 +29373,14 @@
         "ZerOS-PRO/Hardware/Motherboard/Seat/CpuSeat.ts",
         "ZerOS-PRO/Hardware/Motherboard/Seat/ExpansionSeat.ts",
         "ZerOS-PRO/Hardware/Nic/Server/src/protocol_constants_generated.rs",
+        "ZerOS-PRO/Kernel/Drv/inputhub.obr",
         "ZerOS-PRO/Kernel/Fs/inputwire.mr",
         "ZerOS-PRO/Kernel/Fs/inputwire.obr",
         "ZerOS-PRO/Kernel/Fs/keyboard.obr"
       ],
       "buildSourceConsumers": [
+        "Driver/Input/kbd.obr",
+        "ZerOS-PRO/Kernel/Drv/inputhub.obr",
         "ZerOS-PRO/Kernel/Fs/inputwire.obr",
         "ZerOS-PRO/Kernel/Fs/keyboard.obr"
       ]
@@ -29620,9 +29403,13 @@
       ],
       "idSourceReferences": [
         "Compiler/ObrCompiler/lib/obr/protocol/generated.mr",
+        "Driver/Input/mouse.obr",
         "Driver/Pointer/pointer.mr",
         "Driver/Pointer/pointer.obr",
         "ZerOS-PRO/Boot/Bios.obr",
+        "ZerOS-PRO/Hardware/DeviceBus/Config/DeviceBusLayout.ts",
+        "ZerOS-PRO/Hardware/DeviceBus/Host/DefaultVirtualInput.ts",
+        "ZerOS-PRO/Hardware/DeviceBus/Host/DeviceBusPage.ts",
         "ZerOS-PRO/Hardware/Diagnostics/Host/TraceReport.ts",
         "ZerOS-PRO/Hardware/Display/Host/PublishPointer.ts",
         "ZerOS-PRO/Hardware/Input/Config/InputWireLayout.ts",
@@ -29637,11 +29424,14 @@
         "ZerOS-PRO/Hardware/Nic/Server/src/protocol_constants_generated.rs",
         "ZerOS-PRO/Hardware/Pointer/Enum/Button.ts",
         "ZerOS-PRO/Hardware/Pointer/Enum/EventKind.ts",
+        "ZerOS-PRO/Kernel/Drv/inputhub.obr",
         "ZerOS-PRO/Kernel/Fs/console.obr",
         "ZerOS-PRO/Kernel/Fs/inputwire.mr",
         "ZerOS-PRO/Kernel/Fs/inputwire.obr"
       ],
       "buildSourceConsumers": [
+        "Driver/Input/mouse.obr",
+        "ZerOS-PRO/Kernel/Drv/inputhub.obr",
         "ZerOS-PRO/Kernel/Fs/console.obr",
         "ZerOS-PRO/Kernel/Fs/inputwire.obr"
       ]
@@ -30169,12 +29959,15 @@
       "ZerOS-PRO/Kernel/Drv/clk.obr",
       "ZerOS-PRO/Kernel/Drv/clkdeadline.obr",
       "ZerOS-PRO/Kernel/Drv/clkirq.obr",
+      "ZerOS-PRO/Kernel/Drv/devicebus.obr",
       "ZerOS-PRO/Kernel/Drv/dmacopy.obr",
       "ZerOS-PRO/Kernel/Drv/dmadir.obr",
       "ZerOS-PRO/Kernel/Drv/dmafault.obr",
       "ZerOS-PRO/Kernel/Drv/dmaid.obr",
       "ZerOS-PRO/Kernel/Drv/dmaq.obr",
+      "ZerOS-PRO/Kernel/Drv/drvman.obr",
       "ZerOS-PRO/Kernel/Drv/gpu.obr",
+      "ZerOS-PRO/Kernel/Drv/inputhub.obr",
       "ZerOS-PRO/Kernel/Drv/iommuen.obr",
       "ZerOS-PRO/Kernel/Drv/iommufault.obr",
       "ZerOS-PRO/Kernel/Drv/iommuid.obr",
