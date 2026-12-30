@@ -3439,11 +3439,12 @@ export namespace ZerOS {
               /* A 1 ms dwell used to fall through this branch without waiting,
                  turning kernel polling loops into tens of thousands of
                  synchronous bridge round-trips per second.  Wait out the last
-                 sub-tick slice as a real short timer so dwell(1) yields at
-                 least one host tick without spinning. */
-              await new Promise<void>((resolve): void => {
-                setTimeout(resolve, Math.max(1, Math.ceil(left)));
-              });
+                 sub-tick slice with message-channel turns: Windows timers have
+                 ~15.6 ms granularity, so setTimeout(1) turns every dwell(1)
+                 into a 15 ms stall on the driver/input hot path. */
+              while (performance.now() < deadline) {
+                await yieldHostTurn();
+              }
               break;
             }
             /* 等待期间不连续让出：客程序在跑时其它核的 dwell 仍走墙钟或

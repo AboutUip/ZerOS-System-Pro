@@ -30,8 +30,9 @@ const long DrvMetaMax = 32L;
 const long DrvInstanceMax = 32L;
 const long DrvHandoverMax = 16L;
 const long DrvRetryMax = 3L;
-/* 毫秒级非阻塞状态机：1ms 重启退避、2ms SIGTERM grace，随后 SIGKILL。 */
-const long DrvStopTimeout = 2L;
+/* 非阻塞状态机：1 tick 重启退避；SIGTERM 后给 20 tick（10ms 定时器约 200ms）
+   让 svc(19) 驱动观察信号并导出 handover，随后 SIGKILL。 */
+const long DrvStopTimeout = 20L;
 const long DrvKillTimeout = 2L;
 const long DrvRestartDelay = 1L;
 const long DrvListMax = 8192L;
@@ -820,6 +821,8 @@ deRfun drvManageLoad(long caller, long home, long useCurrent, long killOld, long
   long oldPid = memory::load64(home + 128L);
   if (killOld == 1L && oldPid > 1L && procState(oldPid) == 1L) {
     if (force == 0L) {
+      /* Let svc(19) drivers observe SIGTERM and export handover before exiting. */
+      procSignalIgnore(oldPid, 15L, 2L);
       procSignal(oldPid, 15L);
       return 12L;
     }
@@ -864,6 +867,8 @@ deRfun drvManageRollback(long caller, long home, long force): long {
   long oldPid = memory::load64(home + 128L);
   if (oldPid > 1L && procState(oldPid) == 1L) {
     if (force == 0L) {
+      /* Let svc(19) drivers observe SIGTERM and export handover before exiting. */
+      procSignalIgnore(oldPid, 15L, 2L);
       procSignal(oldPid, 15L);
       return 12L;
     }
@@ -922,6 +927,7 @@ deRfun drvManage(long caller, long home): long {
   }
   if (op == 8L) {
     if (pid < 2L || procState(pid) != 1L) { return -2L; }
+    procSignalIgnore(pid, 15L, 2L);
     procSignal(pid, 15L);
     return 0L;
   }
@@ -1061,6 +1067,7 @@ deRfun drvStopInstance(long index): void {
     inst.state = 2L;
     inst.stopAt = schedClock();
     inst.stopSignal = 1L;
+    procSignalIgnore(inst.pid, 15L, 2L);
     procSignal(inst.pid, 15L);
   } else {
     deviceBusRevokePid(inst.pid);

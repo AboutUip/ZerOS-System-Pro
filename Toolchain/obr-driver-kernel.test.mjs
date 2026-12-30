@@ -51,7 +51,7 @@ assert.ok(!devicebusMr.includes("32768L"));
 assert.match(devicebusObr, /memory::store64\(DeviceBusMaxSlots, DeviceBusBaseBits \+ DeviceBusHeaderSlotCount\)/);
 assert.match(devicebusObr, /return DeviceBusMaxSlots;/);
 assert.match(devicebusMr, /DeviceBusOpSlotCount = 0L/);
-assert.match(drvmanObr, /const long DrvStopTimeout = 2L;/);
+assert.match(drvmanObr, /const long DrvStopTimeout = 20L;/);
 assert.ok(!drvmanObr.includes("DrvStopTimeout = 120L") && !drvmanObr.includes("DrvRestartDelay = 25L"));
 assert.match(drvmanObr, /const long DrvRestartDelay = 1L;/);
 assert.match(drvmanObr, /const long DrvRetryMax = 3L;/);

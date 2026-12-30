@@ -392,6 +392,25 @@ deRfun dispatchYield(long core, long pid, long result): void {
   dispatchStepScheduler(core, pid, tid, result, 1L, 0L, 1L);
 }
 
+/* 旧 ABI（--legacy）用户任务用裸 yield 指令让出核时，核心会以“已让出”停住，
+   不经过服务 16。监督循环必须把这些仍属于活进程的核重新排上，否则驱动轮询
+   循环会在第一次空闲让出后永久停住。 */
+deRfun dispatchResumeYielded(): void {
+  long core = 0L;
+  while (core < MachineCoreCount) {
+    if (procCoreSchedulable(core) == 1L) {
+      long pid = procByCore(core);
+      if (pid > 0L && procState(pid) == 1L && procLoaded(pid) != 0L
+          && query(1L, 5L, core) == 0L && query(1L, 11L, core) == 1L
+          && query(1L, 13L, core) == 0L
+          && dispatchCoreStates()[core].stoppedPid != pid) {
+        obr::os::schedule(core);
+      }
+    }
+    core = core + 1L;
+  }
+}
+
 deRfun dispatchMigrationPending(long core, long pid): long {
   if (pid < 1L || procState(pid) != 1L || procLoaded(pid) == 0L || procCore(pid) != core) {
     return 0L;
@@ -1081,6 +1100,7 @@ deRfun dispatchLoop(): void {
   array[long] owners = procCoreOwners();
   while (1) {
     consoleSyncFocus();
+    dispatchResumeYielded();
     dispatchBreak();
     drvManagerPump();
     long input = consolePoll();
@@ -1101,8 +1121,10 @@ deRfun dispatchLoop(): void {
       if (ready != 1L) { break; }
       batch = batch + 1L;
       long core = value / 4294967296L;
-      worked = true;
       long service = value % 4294967296L;
+      if (core != 0L || service != 17L) {
+        worked = true;
+      }
       /* 鎻愮ず绗︽妸閫€鍑虹爜鏀惧湪楂?16 浣嶃€傜洃鐫ｆ牳鍙湅 35锛屽涓诲湪杩涘叆鍓嶅凡缁忚涓嬮€€鍑虹爜銆?*/
       if (service % 65536L == 35L) {
         service = 35L;
