@@ -6,9 +6,11 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { diagnosticBootRequested, syncZxd2Fixture } from "../ZerOS-PRO/Hardware/Nas/Server/provision.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -22,6 +24,8 @@ const readiness = read("ZerOS-PRO/Kernel/Init/readiness.obr");
 const errMr = read("ZerOS-PRO/Kernel/Init/errscreen.mr");
 const errScreen = read("ZerOS-PRO/Kernel/Init/errscreen.obr");
 const bootLog = read("ZerOS-PRO/Kernel/Init/bootlog.obr");
+const zxd2Driver = read("ZerOS-PRO/Kernel/Drv/zxd2.obr");
+const provision = read("ZerOS-PRO/Hardware/Nas/Server/provision.mjs");
 const board = read("ZerOS-PRO/Hardware/Motherboard/Host/BoardDispatch.ts");
 const query = read("ZerOS-PRO/Hardware/Motherboard/Host/HardwareQuery.ts");
 const errorPictureSource = read("ZerOS-PRO/Hardware/Motherboard/Host/ErrorPicture.ts");
@@ -106,6 +110,7 @@ const diagBoot = start.slice(start.indexOf("deRfun diagnosticBoot(long mode): in
 assert.ok(diagBoot.includes("readinessReset(2L, 1L << ReadyDev::Trap, 1L);"));
 assert.ok(diagBoot.includes("errorScreenShow(2L, ti);"));
 assert.ok(diagBoot.includes("long result = diagnosticInitialize();"));
+assert.ok(diagBoot.includes("long zxd = zxd2DiagInit();"));
 assert.ok(diagBoot.includes("screenCode = bootCheck(readinessStatus(ReadyDev::Trap));"));
 assert.ok(diagBoot.includes("errorScreenShow(3L, screenCode);"));
 assert.ok(diagBoot.includes("handoffStopPen();"));
@@ -119,6 +124,35 @@ assert.ok(bootLog.includes('obr::nas::open("/tmp/boot.log"'), "bootlog writes /t
 assert.equal(bootLog.includes("/temp/boot.log"), false, "bootlog no longer writes /temp/boot.log");
 assert.ok(errScreen.includes("log: /tmp/boot.log"), "error screen shows /tmp/boot.log");
 assert.equal(errScreen.includes("log: /temp/boot.log"), false, "error screen no longer shows /temp/boot.log");
+
+/* ZXD2 fixture-heavy checks only run in diagnostic boot; normal boot and
+   provisioning must not create the 512 MiB file or /tmp/zxd2-data.txt. */
+assert.ok(zxd2Driver.includes("deRfun zxd2InitMode(long full): long"));
+assert.ok(zxd2Driver.includes("deRfun zxd2Init(): long"));
+assert.ok(zxd2Driver.includes("deRfun zxd2DiagInit(): long"));
+assert.ok(zxd2Driver.includes("if (full != 0L)"));
+assert.ok(provision.includes("export function diagnosticBootRequested"));
+assert.ok(provision.includes("syncZxd2Fixture();"));
+assert.equal(provision.includes("\n  seedZxd2Fixture();"), false, "normal provision does not seed ZXD2 fixtures");
+{
+  const policyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-zxd2-policy-"));
+  try {
+    fs.mkdirSync(path.join(policyRoot, "boot"), { recursive: true });
+    fs.mkdirSync(path.join(policyRoot, "tmp"), { recursive: true });
+    fs.writeFileSync(path.join(policyRoot, "tmp", "big512.bin"), "placeholder");
+    fs.writeFileSync(path.join(policyRoot, "tmp", "zxd2-data.txt"), "hello zxd2");
+    assert.equal(diagnosticBootRequested(policyRoot), false);
+    assert.equal(syncZxd2Fixture(policyRoot), false);
+    assert.equal(fs.existsSync(path.join(policyRoot, "tmp", "big512.bin")), false, "normal root drops big512 fixture");
+    assert.equal(fs.existsSync(path.join(policyRoot, "tmp", "zxd2-data.txt")), false, "normal root drops zxd2 data fixture");
+    fs.writeFileSync(path.join(policyRoot, "boot", "diagnostics"), Buffer.from([1]));
+    assert.equal(diagnosticBootRequested(policyRoot), true);
+    fs.writeFileSync(path.join(policyRoot, "boot", "diagnostics"), Buffer.from([2]));
+    assert.equal(diagnosticBootRequested(policyRoot), false, "fault-screen mode is not full diagnostic boot");
+  } finally {
+    fs.rmSync(policyRoot, { recursive: true, force: true });
+  }
+}
 
 /* 4. Error path stops firmware pen before drawing; error screen uses published panel dims. */
 assert.ok(handoffMr.includes("deRfun handoffStopPen(): void;"));

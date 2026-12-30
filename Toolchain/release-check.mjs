@@ -29,8 +29,6 @@ const Excluded = new Set([ManifestName, SumsName]);
 export const RequiredFiles = [
   "ZerOS-PRO/Hardware/Nas/Root/.zeros-meta.json",
   "ZerOS-PRO/Hardware/Nas/Root/etc/rc",
-  "ZerOS-PRO/Hardware/Nas/Root/tmp/big512.bin",
-  "ZerOS-PRO/Hardware/Nas/Root/tmp/zxd2-data.txt",
   "ZerOS-PRO/Hardware/Nas/Root/kernel/start",
   "ZerOS-PRO/Hardware/Nas/Root/kernel/init",
   "ZerOS-PRO/Hardware/Nas/Root/os/sh",
@@ -238,6 +236,14 @@ export function verifyStage(stageDir) {
   const walked = walkEntries(root);
   const actualNames = walked.files;
   const problems = [];
+  for (const forbidden of [
+    "ZerOS-PRO/Hardware/Nas/Root/tmp/big512.bin",
+    "ZerOS-PRO/Hardware/Nas/Root/tmp/zxd2-data.txt",
+  ]) {
+    if (actualNames.includes(forbidden)) {
+      problems.push(`diagnostic-only ZXD2 fixture present in normal release: ${forbidden}`);
+    }
+  }
   for (const link of walked.links) {
     problems.push(`link or special entry ${link}`);
   }

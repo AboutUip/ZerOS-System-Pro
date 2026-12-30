@@ -443,6 +443,9 @@ function removeObsoleteNicArtifacts() {
   /* 历史测试/崩溃运行遗留在正式客根的夹具和日志不随产品发布。 */
   fs.rmSync(path.resolve(root, "test"), { recursive: true, force: true });
   fs.rmSync(path.resolve(root, "var/log/crash.log"), { force: true });
+  /* ZXD2 完整自检夹具只在诊断启动时按 /boot/diagnostics 生成，正常客根不保留 512 MiB 测试数据。 */
+  fs.rmSync(path.resolve(root, "tmp/big512.bin"), { force: true });
+  fs.rmSync(path.resolve(root, "tmp/zxd2-data.txt"), { force: true });
 }
 
 function runProvision() {

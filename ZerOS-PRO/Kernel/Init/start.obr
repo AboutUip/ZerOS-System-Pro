@@ -343,6 +343,11 @@ deRfun diagnosticBoot(long mode): int {
     return 0;
   }
   long result = diagnosticInitialize();
+  if (result == 0L) {
+    long zxd = zxd2DiagInit();
+    bootLogNum("diag zxd2 ", zxd);
+    if (zxd != 0L) { result = zxd; }
+  }
   long screenCode = result;
   if (result == 0L) {
     screenCode = bootCheck(readinessStatus(ReadyDev::Trap));

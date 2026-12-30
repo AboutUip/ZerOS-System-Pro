@@ -6129,7 +6129,7 @@
         "readyStore"
       ],
       "sourceHashes": {
-        "ZerOS-PRO/Kernel/Init/start.obr": "716f866ae912b5ff5fcad8e536440bdf7489ed8e1488502a107685658b2d08c5",
+        "ZerOS-PRO/Kernel/Init/start.obr": "fde33aab90fdfaa01ac7ceb95dd060fa019a5c2c25b62ff9c8a89afbc2540242",
         "ZerOS-PRO/Kernel/Init/handoff.obr": "34577420c20edf9d10d072b9e0283feecf39a7082ecbc7c038473d6a28060e5e",
         "ZerOS-PRO/Kernel/Init/bootlog.obr": "1967b55fd68dc4ce0aaf6acb6e4052f326d6af4b1a4fb2c4336876603bbe030b",
         "ZerOS-PRO/Kernel/Init/readiness.obr": "520cc5947af953500d109cd23fa451ac25e4b8ef13e7faed1b8c53311417fa96",
@@ -29485,6 +29485,7 @@
         "ZerOS-PRO/Hardware/Motherboard/Test/BoardSelfCheck.ts",
         "ZerOS-PRO/Hardware/Nas/Bootstrap/NasRuntime.ts",
         "ZerOS-PRO/Hardware/Nas/Config/NasConfig.ts",
+        "ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs",
         "ZerOS-PRO/Hardware/Nas/Server/nas-flow.mjs",
         "ZerOS-PRO/Hardware/Nas/Server/nas-frame.mjs",
         "ZerOS-PRO/Hardware/Nas/Server/provision.mjs",

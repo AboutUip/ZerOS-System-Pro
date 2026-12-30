@@ -85,7 +85,6 @@ export function seedRc() {
   }
 }
 
-/** 客机内核 ZXD2 启动自检所需的确定性 512 MiB 夹具与数据文件。 */
 /** Seed /etc/init.conf only when absent; runtime enable/disable edits stay intact. */
 export function seedInitConf() {
   if (!fs.existsSync(resourceInitConf)) {
@@ -99,8 +98,22 @@ export function seedInitConf() {
   }
 }
 
-export function seedZxd2Fixture() {
-  const tmp = path.join(root, "tmp");
+/** 诊断启动（/boot/diagnostics 存在且不是故障屏模式 2/50）才需要 ZXD2 完整自检夹具。 */
+export function diagnosticBootRequested(rootDir = root) {
+  const marker = path.join(rootDir, "boot", "diagnostics");
+  try {
+    if (!fs.statSync(marker).isFile()) return false;
+    const data = fs.readFileSync(marker);
+    if (data.length === 0) return true;
+    return data[0] !== 2 && data[0] !== 50;
+  } catch {
+    return false;
+  }
+}
+
+/** 客机内核 ZXD2 诊断自检所需的确定性 512 MiB 夹具与数据文件；正常客根不生成。 */
+export function seedZxd2Fixture(rootDir = root) {
+  const tmp = path.join(rootDir, "tmp");
   fs.mkdirSync(tmp, { recursive: true });
   const bigPath = path.join(tmp, "big512.bin");
   const bigBytes = 536870912;
@@ -146,6 +159,24 @@ export function seedZxd2Fixture() {
   }
 }
 
+/** 仅在诊断启动标记存在时生成 ZXD2 夹具；正常启动直接返回 false，不创建大文件。 */
+export function seedZxd2FixtureIfDiagnostic(rootDir = root) {
+  if (!diagnosticBootRequested(rootDir)) return false;
+  seedZxd2Fixture(rootDir);
+  return true;
+}
+
+/** 正常客根清理遗留 ZXD2 诊断夹具；诊断启动则补齐夹具。 */
+export function syncZxd2Fixture(rootDir = root) {
+  if (diagnosticBootRequested(rootDir)) {
+    seedZxd2Fixture(rootDir);
+    return true;
+  }
+  fs.rmSync(path.join(rootDir, "tmp", "big512.bin"), { force: true });
+  fs.rmSync(path.join(rootDir, "tmp", "zxd2-data.txt"), { force: true });
+  return false;
+}
+
 /** 新客卷的权限/属主侧车。已有条目保留，只补齐标准系统路径。 */
 export function seedVolumeMeta() {
   const metaPath = path.join(root, ".zeros-meta.json");
@@ -174,7 +205,6 @@ export function seedVolumeMeta() {
     "/etc/group": { mode: 420, uid: 0, gid: 0, context: etc },
     "/etc/sudoers": { mode: 288, uid: 0, gid: 0, context: secret },
     "/etc/init.conf": { mode: 420, uid: 0, gid: 0, context: etc },
-    "/tmp/zxd2-data.txt": { mode: 384, uid: 0, gid: 0, context: tmpCtx },
   };
   let changed = false;
   for (const [key, value] of Object.entries(defaults)) {
@@ -182,6 +212,10 @@ export function seedVolumeMeta() {
       metadata[key] = value;
       changed = true;
     }
+  }
+  if (!fs.existsSync(path.join(root, "tmp", "zxd2-data.txt")) && metadata["/tmp/zxd2-data.txt"] !== undefined) {
+    delete metadata["/tmp/zxd2-data.txt"];
+    changed = true;
   }
   if (changed || !fs.existsSync(metaPath)) {
     const ordered = {};
@@ -388,7 +422,7 @@ if (isDirectRun()) {
   seedUsers();
   seedNetwork();
   seedRelease();
-  seedZxd2Fixture();
+  syncZxd2Fixture();
   seedVolumeMeta();
   copyFonts();
   copyTimeZones();

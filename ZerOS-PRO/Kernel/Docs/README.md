@@ -4,7 +4,7 @@
 
 在 `Toolchain` 执行 `npm run interactive`，然后单独运行 NAS 服务和 `npm run dev`。
 装入的内核是 `kernel/start`。
-`/boot/diagnostics` 为一字节二进制 1 时执行额外的 CPU 映像回归和内核 ABI、进程、映射、基准自检。
+`/boot/diagnostics` 为一字节二进制 1 时执行额外的 CPU 映像回归、ZXD2 完整自检（含 512 MiB 文件读取）和内核 ABI、进程、映射、基准自检；此时才需要 `/tmp/big512.bin` 与 `/tmp/zxd2-data.txt` 夹具。正常构建与正常启动不生成这两个文件，ZXD2 只做硬件/队列基本初始化。
 引导状态写到客机 `/tmp/boot.log`。检查真实界面时必须读画布和命令输出，不能以探针代替。
 
 ## 客机服务

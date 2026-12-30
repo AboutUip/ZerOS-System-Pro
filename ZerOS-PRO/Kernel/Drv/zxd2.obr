@@ -345,7 +345,7 @@ deRfun zxd2PutDirPath(long offset): void {
   zxd2Write(offset + 12L, 0x00000072L);
 }
 
-deRfun zxd2Init(): long {
+deRfun zxd2InitMode(long full): long {
   long witness = (long)Zxd2Witness::Base;
   memory::store64(0L, witness + (long)Zxd2Witness::Done * 64L);
   memory::store64(0L, witness + (long)Zxd2Witness::Status * 64L);
@@ -468,6 +468,7 @@ deRfun zxd2Init(): long {
     return -16L;
   }
 
+  if (full != 0L) {
   /* 4) open("/tmp/zxd2-data.txt", mode=1) + write("hello zxd2") + close */
   zxd2Put64((long)Zxd2Reg::InputRing + 0L, 1L);
   zxd2PutTmpPath((long)Zxd2Reg::InputRing + 8L);
@@ -521,6 +522,7 @@ deRfun zxd2Init(): long {
   if (zxd2Request(1L, 10L, (long)Zxd2Reg::InputRing, 13L, 0L) != 0L
       || zxd2LastUsed() != 0L) {
     return -24L;
+  }
   }
   /* 7) 数据队列 2..8 各做一次 stat("/kernel/start")。 */
   long checked = 0L;
@@ -625,6 +627,7 @@ deRfun zxd2Init(): long {
   }
   zxd2Store64((long)Zxd2Reg::InputRing, 0L);
   memory::store64(1L, witness + (long)Zxd2Witness::Width8 * 64L);
+  if (full != 0L) {
   /* 512 MiB 单请求 IOMMU 直连：op 15 lease-fill（字节模式 0xA5）。 */
   zxd2Put64((long)Zxd2Reg::InputRing, 0x00000000A5A5A5A5L);
   long bigStatus = zxd2Request(8L, 15L, (long)Zxd2Reg::InputRing, 8L, 0L);
@@ -685,5 +688,16 @@ deRfun zxd2Init(): long {
       || zxd2LastUsed() != 0L) {
     return -62L;
   }
+  }
   return 0L;
+}
+
+/* 正常启动只做硬件/队列基本检查；需要 /tmp/zxd2-data.txt 与 /tmp/big512.bin
+   的完整自检（含 512 MiB 大租约与真实 NAS 读取）仅在诊断启动运行。 */
+deRfun zxd2Init(): long {
+  return zxd2InitMode(0L);
+}
+
+deRfun zxd2DiagInit(): long {
+  return zxd2InitMode(1L);
 }
