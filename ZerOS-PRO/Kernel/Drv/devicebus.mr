@@ -1,0 +1,50 @@
+/* 通用 DeviceBus 共享区与设备句柄服务（服务 170）。
+   共享区按位地址寻址：每个八位组相距 8 位；u64 小端。
+   布局固定在监督核尾部，紧接旧 InputRingEndBits。 */
+const long DeviceBusBaseBits = 704646784L;
+const long DeviceBusRegionBits = 2097152L;
+const long DeviceBusMagic = 0x32534244L;
+const long DeviceBusVersion = 1L;
+const long DeviceBusHeaderVersion = 64L;
+const long DeviceBusHeaderSlotCount = 128L;
+const long DeviceBusHeaderHotplugSeq = 192L;
+const long DeviceBusSlotsBase = 1024L;
+const long DeviceBusSlotStride = 4096L;
+const long DeviceBusMaxSlots = 16L;
+const long DeviceBusMailboxBase = 131072L;
+const long DeviceBusMailboxStride = 98304L;
+const long DeviceBusRingProducer = 0L;
+const long DeviceBusRingConsumer = 64L;
+const long DeviceBusRingGeneration = 128L;
+const long DeviceBusRingOverflow = 192L;
+const long DeviceBusRingData = 1024L;
+const long DeviceBusRingBytes = 4096L;
+/* 2026-12 对齐：H2G 头 1024 + 数据 4096*8 = 33792 位，G2H 紧接其后。 */
+const long DeviceBusG2HOffset = 33792L;
+
+/* 服务 170 操作号。 */
+const long DeviceBusOpSlotCount = 0L;
+const long DeviceBusOpSlotGet = 1L;
+const long DeviceBusOpClaim = 2L;
+const long DeviceBusOpRelease = 3L;
+const long DeviceBusOpCurrent = 4L;
+const long DeviceBusOpRecv = 5L;
+const long DeviceBusOpSend = 6L;
+
+deRfun deviceBusInit(): void;
+deRfun deviceBusService(long home, long pid): long;
+deRfun deviceBusSlotCount(): long;
+deRfun deviceBusHotplugSeq(): long;
+deRfun deviceBusSlotGeneration(long slot): long;
+deRfun deviceBusSlotState(long slot): long;
+deRfun deviceBusSlotResourceMask(long slot): long;
+/* field: 0=class 1=vendor 2=device 3=protocol；index 0..63。 */
+deRfun deviceBusSlotFieldByte(long slot, long field, long index): long;
+deRfun deviceBusSlotLive(long slot, long generation): long;
+deRfun deviceBusClaimValid(long pid, long slot, long generation): long;
+deRfun deviceBusRefreshClaims(): void;
+deRfun deviceBusRevokePid(long pid): void;
+deRfun deviceBusRevokeSlot(long slot): void;
+/* 驱动管理器在任务首次运行前预分配绑定；op4 current 优先返回它。 */
+deRfun deviceBusBindTask(long pid, long slot, long generation): long;
+deRfun deviceBusUnbindTask(long pid): void;

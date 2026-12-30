@@ -1,0 +1,7 @@
+/* 驱动管理器与旧驱动服务 46/55/56/57。 */
+deRfun drvManagerInit(): long;
+deRfun drvManagerPump(): void;
+deRfun drvSpawnFlat(long caller, long home): long;
+deRfun drvRestartDriver(long caller, long home): long;
+deRfun drvManage(long caller, long home): long;
+deRfun drvHandover(long caller, long home): long;

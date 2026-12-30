@@ -6,6 +6,7 @@
    视图停在历史里时，新字节只记进格子，不把画面拉回底部。 */
 import console;
 import inputwire;
+import inputhub;
 import termface;
 import termtheme;
 import monocell;
@@ -1810,9 +1811,56 @@ deRfun consoleScrollView(long previous, long next): void {
   }
 }
 
+/* hub 端点激活时消费标准 ZPP2 帧（固定 96 B）。 */
+deRfun consoleTakePointerHub(): long {
+  long guard = 0L;
+  long changed = 0L;
+  long before = conScrollBack();
+  long hid = 0L;
+  ConsoleSlot view = consoleView();
+  while (guard < 64L) {
+    long length = inputHubFrameLength(2L);
+    if (length != 96L) { break; }
+    long wheelY = inputHubFrameGet64(2L, 80L);
+    if (wheelY != 0L) {
+      long sign = 1L;
+      long magnitude = wheelY;
+      if (magnitude < 0L) {
+        sign = -1L;
+        magnitude = 0L - magnitude;
+      }
+      long pixels = magnitude / 256L;
+      if (pixels < 1L) { pixels = 1L; }
+      long height = termRowHeight();
+      if (height < 1L) { height = 1L; }
+      long lines = pixels / height;
+      if (lines < 1L) { lines = 1L; }
+      if (sign < 0L) { lines = 0L - lines; }
+      if (hid == 0L && before == 0L) {
+        consoleCursor(view, false);
+        hid = 1L;
+      }
+      if (conScrollWheelLines(lines) == 1L) { changed = 1L; }
+    }
+    inputHubFrameDrop(2L);
+    guard = guard + 1L;
+  }
+  if (changed == 1L) {
+    consoleScrollView(before, conScrollBack());
+    view.viewDirty = 1L;
+  } else if (hid == 1L) {
+    consoleCursor(view, true);
+  }
+  return changed;
+}
+
 /* ZPP2 指针事件：滚轮增量是 1/256 逻辑像素。读走移动、按键和滚轮，
    只有垂直分量驱动回滚；每项按序号消费，不碰固件扩展口。 */
 deRfun consoleTakePointer(): long {
+  inputHubPump();
+  if (inputHubModeActive(2L) == 1L) {
+    return consoleTakePointerHub();
+  }
   if (memory::load64(InputPointerBaseBits + InputHdrMagic) != InputMagicPointer) {
     inputWireInit();
   }

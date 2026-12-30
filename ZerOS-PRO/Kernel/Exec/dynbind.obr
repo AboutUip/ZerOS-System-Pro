@@ -330,8 +330,8 @@ deRfun dynKeepZbin(long size, long base, long dataAt, long len): long {
   return 0L;
 }
 
-deRfun dynbindZbinAt(long core, long size, long base): long {
-  if (imagecheckValidAt(base, size, ImagecheckRoleExec) != 0L) {
+deRfun dynbindZbinRole(long core, long size, long base, long role): long {
+  if (imagecheckValidAt(base, size, role) != 0L) {
     return -8L;
   }
   long count = memory::load64(base + 32L * 8L);
@@ -426,6 +426,14 @@ deRfun dynbindZbinAt(long core, long size, long base): long {
     index = index + 1L;
   }
   return 0L;
+}
+
+deRfun dynbindZbinAt(long core, long size, long base): long {
+  return dynbindZbinRole(core, size, base, ImagecheckRoleExec);
+}
+
+deRfun dynbindZbinDriverAt(long core, long size, long base): long {
+  return dynbindZbinRole(core, size, base, ImagecheckRoleDriver);
 }
 
 deRfun dynbindAfter(long core, long size): long {

@@ -13,6 +13,9 @@ import proc;
 import account;
 import auth;
 import service;
+import devicebus;
+import inputhub;
+import drvman;
 import fsmeta;
 import sched;
 import cpu;
@@ -1033,6 +1036,12 @@ if (service == 93L) { return accountSudo(procUid(pid)); }
   if (service == 41L || service == 42L || service == 43L || service == 44L || service == 45L) {
     return nicGuest(core, service);
   }
+  if (service == 46L) { return drvSpawnFlat(pid, home); }
+  if (service == 55L) { return drvRestartDriver(pid, home); }
+  if (service == 56L) { return drvManage(pid, home); }
+  if (service == 57L) { return drvHandover(pid, home); }
+  if (service == 170L) { return deviceBusService(home, pid); }
+  if (service == 171L) { return inputHubService(home, pid); }
   if (service == conlineServiceNo()) {
     long result = conlineService(core);
     if (result == conlineHeld()) { return parkConline(core); }
@@ -1073,6 +1082,7 @@ deRfun dispatchLoop(): void {
   while (1) {
     consoleSyncFocus();
     dispatchBreak();
+    drvManagerPump();
     long input = consolePoll();
     long fed = 0L;
     boolean worked = input != 0L;
