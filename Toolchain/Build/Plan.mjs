@@ -522,7 +522,7 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     /* App 也可以静态链初版网络栈；只有源码真的 import 才追加，老 App 零变化。 */
     const appText = bodies.map((full) => fs.readFileSync(full, "utf8")).join("\n");
     const appExtras = [];
-    if (appText.includes("import net")) appExtras.push(path.join(p.nic, "net.obr"), path.join(p.nic, "niclib.obr"));
+    if (/\bimport\s+net\s*;/u.test(appText)) appExtras.push(path.join(p.nic, "net.obr"), path.join(p.nic, "niclib.obr"));
     if (appText.includes("import obr.sys.print")) appExtras.push(path.join(p.lib, "obr", "sys", "print.obr"));
     if (mainFile !== null) {
       const guest = entry.name === "sh" ? path.join(p.root, "os/sh") : path.join(p.root, "app", entry.name);
@@ -630,7 +630,7 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     if (source.includes("import obr.text.text")) extra.push(text);
     if (source.includes("import obr.text.base")) extra.push(base);
     if (source.includes("import obr.text.fmt")) extra.push(path.join(p.lib, "obr", "text", "fmt.obr"), text);
-    if (source.includes("import net")) extra.push(path.join(p.nic, "net.obr"), path.join(p.nic, "niclib.obr"));
+    if (/\bimport\s+net\s*;/u.test(source)) extra.push(path.join(p.nic, "net.obr"), path.join(p.nic, "niclib.obr"));
     if (source.includes("import obr.sys.print")) extra.push(path.join(p.lib, "obr", "sys", "print.obr"));
     if (source.includes("import obr.sys.oct")) extra.push(path.join(p.lib, "obr", "sys", "oct.obr"));
     if (source.includes("import obr.proc.exit")) extra.push(path.join(p.lib, "obr", "proc", "exit.obr"));

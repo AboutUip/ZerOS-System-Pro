@@ -151,6 +151,19 @@ long got = netlib::pingPoll(h, 200L, &r); /* 1=有事件，0=等待窗口内无�
 | `-O` | 用 `pingOutstanding`/`pingOldestSeq` 输出在途/最早未回包提示 |
 | 每条结果行 | 直接读 `PingReply.status/seq/bytes/ttl/rttMs/peerIp/sendMs/recvMs` |
 
+### `ping` 命令消费方式
+
+`ZerOS-PRO/Resource/Bin/ping.obr` 已按上表改为 `#DYN import netlib;`（不再 `import net;`，Plan 只静态追加标准库并把 `netlib` 列为唯一动态依赖）。命令行为：
+
+- 先 `netlib::start(8000L)` 读 `/etc/network.conf`（默认 radio→station→DHCP→DNS 或显式 virtual/loopback/static）；失败时读 `snapshot` 报状态/阶段并退出 2。
+- 用 `netlib::pingOpen`（域名或点分 IPv4，失败按 `ErrUnresolved`/`ErrTimeout`/`ErrArg` 等退出 2）取得 handle/peerIp；`PingOptions` 映射 `-s/-t/-W/-M do|dont`，空 pattern 或 `-p` 偶数十六进制（2..32 位）传入。
+- 事件循环用 `pingSend` 发下一个序号，按内核毫秒时钟算下一发送/截止/超时，只用 `pingPoll(handle, waitMs, &reply)` 事件驱动等待（无 100ms 固定轮询）；`-l` 首轮预发受 128 在途上限，`-f` 零间隔连续发，`-A` 按 RTT 自适应（下限 2ms），`-w` 同时约束 ARP/解析/回包等待；`-O` 用 `pingOutstanding`/`pingOldestSeq` 输出 `no answer yet for icmp_seq=N`。
+- 输出/统计按 iputils 风格：头部 `PING <target> (<ip>) <size>(<size+28>) bytes of data.`，回显 `... icmp_seq=N ttl=T time=R.000 ms`，重复 `(DUP!)`，不可达 `From <peer>: icmp_seq=N Destination Host Unreachable`，汇总 `N packets transmitted, M received...` 与 `rtt min/avg/max/mdev = ...`（mdev 由命令自行累计正常回包 RTT 计算）。退出码：至少 1 个正常回包 0；无正常回包 1；参数/解析/初始化/致命网络错误 2。
+- Ctrl+C：命令用 `obr.signal::hand(2/15)` 接管，`pending()` 检测；等待被终端中断提前返回（遇到零长度接收取消时 `pingPoll` 立即按无事件返回 0，调用者可重查信号/期限，这是向后兼容的内部行为修正），中断后仍输出已发送/收到统计并按 0/1 退出。
+- 限制：IPv4、无分片/重组（payload 最大 1472）、无反向 DNS/接口/源地址/socket 选项；未知或不支持的 iputils 选项明确拒绝并退出 2。完整选项表/错误校验见 `ZerOS-PRO/Resource/Bin/README.md`；测试为 `Toolchain/ping-dyn.test.mjs` 与 `Toolchain/ping-e2e.test.mjs`。
+
+另：`pingPoll` 对 ICMP type 3/11 的不可达回告现在按标准引用报文检查内层原 IP 头的源地址为本机、目的地址为 ping 目标（之前误查内层目的地址等于本机，导致真实路由器的标准 Destination Unreachable 引用无法匹配输出）；公开头文件、导出数量和返回约定未变。
+
 ## TCP
 
 - `tcpConnect(host, port, timeoutMs)` / `tcpConnectIp(ip, port, timeoutMs)`：解析（域名时）+ ARP + 三次握手，成功返回句柄；超时 `ErrTimeout`。

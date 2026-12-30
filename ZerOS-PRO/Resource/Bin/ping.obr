@@ -1,228 +1,1167 @@
-/* ping：把一个 IPv4 地址解析出来，再发 ICMP echo。
-   用法：ping [-h] [--help] [-c count] [-W milliseconds] [-i seconds] [--] address
-   没写 -c 时发 4 个。没写 -W 时每个应答最多等 1000 毫秒。
-   没写 -i 时一次交给网卡栈发完。写了 -i 就每次发 1 个，中间用 obr.proc.wait 等这么多整秒。
-   等待按 1000 毫秒一段拆开，因为 dwell 只收 0 到 1000。
-   地址只认点分十进制。下标 0 是程序名。一项一个参数。
-   粘在一起的短旗标和等号赋值都不认。值是下一项。
-   单独一项 -- 之后都是操作数。第一个操作数是地址，再多的操作数留着不看。
-   还做不到，不要当成已经完成：
-   域名、包长、生存时间、网卡名、IPv6、填充字节、洪泛、时间戳。
-   obr.fs、obr.text、obr.proc、obr.env、obr.stat 都不发 ICMP，网卡栈也不收这些参数。
-   没有地址时用法写到标准输出，退出 2。地址不是 IPv4 时写 ping: invalid ip，退出 2。
-   不认识的旗标写 ping: invalid option，退出 1。
-   -h 与 --help 把用法写到标准输出后退出 0。 */
+/* ping：经 netlib 高层链路（/lib/netlib.zdll）发送 IPv4 ICMP echo。
+   支持域名和点分十进制 IPv4；默认 /etc/network.conf 由 netlib::start 完成
+   radio station→DHCP→DNS（或显式 virtual/loopback/static）初始化。
+   命令行尽量兼容 Linux iputils ping（IPv4）；不支持的 iputils 选项明确拒绝，
+   不会静默忽略。只取第一个目标操作数，多余操作数忽略（与 iputils 一致），
+   所有选项可写在目标前后，-- 之后全部按操作数处理。
+   不支持：IPv6、-I 网卡/源地址、-B、-Q、-T、-F、-e、-m、-S、-r、-R、-d、
+   -N、-C、-U、-b、-g、-z、-Z、-x、-u、-6、-M probe、分片/重组（载荷最大 1472）。
+   输出在标准输出，参数/解析/初始化/网络致命错误在标准错误；退出码：
+   收到至少 1 个正常回包 0；没有正常回包（超时/不可达/发送失败/Ctrl+C）1；
+   参数、用法、域名解析或初始化失败等 2。
+   Ctrl+C 由信号接口捕获（hand(2)/hand(15)），中断后打印已发送/收到统计并采用
+   0/1 退出规则。等待按内核毫秒时钟精确计算下一次发送、截止和超时时刻，交给
+   netlib::pingPoll 事件驱动等待，不做固定 100ms 轮询。 */
+
+#VERSION 2
 #DYN
-import net;
+import netlib;
 import obr.sys.print;
 import obr.proc.proc;
 import obr.proc.exit;
-import obr.proc.wait;
-import obr.env.args;
+import obr.proc.signal;
 import obr.text.text;
 import obr.text.num;
 
-deRfun pingErr(string text): void {
-  long home = obr::proc::home();
-  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (n > 0L) {
-    obr::proc::write(home, 2L, 0L, n);
+const long PingMaxPayload = 1472L;
+const long PingDefaultSize = 56L;
+const long PingDefaultTtl = 64L;
+const long PingDefaultTimeoutMs = 1000L;
+const long PingDefaultIntervalMs = 1000L;
+const long PingMinIntervalMs = 2L;
+const long PingMaxPreload = 128L;
+const long PingMaxSeconds = 100000000L;
+const long PingFlagDontFragment = 1L;
+const long ExitOk = 0L;
+const long ExitNoReply = 1L;
+const long ExitError = 2L;
+
+struct PingOpts {
+  long count;          /* 0 表示不设上限 */
+  long intervalMs;
+  long timeoutMs;
+  long deadlineSet;
+  long deadlineMs;
+  long size;
+  long ttl;
+  long flags;
+  long quiet;
+  long numeric;
+  long outstanding;
+  long timestamp;
+  long audible;
+  long flood;
+  long adaptive;
+  long verbose;
+  long preload;
+  long sawInterval;
+  string pattern;
+}
+
+struct Run {
+  long handle;
+  long attempted;
+  long sendFailures;
+  long nextSendAt;
+  long startMs;
+  long deadlineAt;
+  long intervalMs;
+  long rttCount;
+  long rttSum;
+  long rttSumSq;
+  long rttMin;
+  long rttMax;
+  long received;
+  long duplicates;
+  long unreachable;
+  long interrupted;
+  long fatal;
+  long busy;
+}
+
+deRfun ipText(long value): string {
+  long a = (value / 16777216L) % 256L;
+  long b = (value / 65536L) % 256L;
+  long c = (value / 256L) % 256L;
+  long d = value % 256L;
+  return obr::num::text(a) + "." + obr::num::text(b) + "." + obr::num::text(c) + "." + obr::num::text(d);
+}
+
+deRfun msText(long value): string {
+  if (value < 0L) {
+    value = 0L;
   }
+  return obr::num::text(value) + ".000";
 }
 
-deRfun pingDie(string text): int {
-  pingErr(text);
-  obr::exit::once(1L);
-  return 1;
-}
-
-deRfun pingStop(long code): int {
-  long home = obr::proc::home();
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return 0;
-}
-
-deRfun pingHelp(): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: ping [-h] [--help] [-c count] [-W milliseconds] [-i seconds] [--] address\n");
-  obr::print::flush(home);
-  obr::exit::once(0L);
-  return 0;
-}
-
-deRfun pingAt(array[string] args, int index): string {
-  try {
-    return obr::args::at(args, index);
-  } catch (fail missed) {
-    return "";
+deRfun padNum(long value, long width): string {
+  if (value < 0L) {
+    value = 0L;
   }
-}
-
-deRfun pingNum(string text, long* out): long {
-  try {
-    *out = obr::num::parse(text);
-    return 1L;
-  } catch (fail missed) {
-    return 0L;
+  string s = obr::num::text(value);
+  while ((long)length(s) < width) {
+    s = "0" + s;
   }
+  return s;
 }
 
-deRfun pingWait(long milliseconds): long {
-  long left = milliseconds;
-  while (left > 0L) {
-    long step = left;
-    if (step > 1000L) {
-      step = 1000L;
-    }
-    try {
-      obr::wait::ms(step);
-    } catch (fail missed) {
-      return 1L;
-    }
-    left = left - step;
+deRfun nowMs(long home): long {
+  if (obr::proc::clock(home) == 0L) {
+    return obr::proc::slot(home, 128L);
   }
   return 0L;
 }
 
-deRfun pingIp(long value): string {
-  string a = obr::num::text(value / 16777216L % 256L);
-  string b = obr::num::text(value / 65536L % 256L);
-  string c = obr::num::text(value / 256L % 256L);
-  string d = obr::num::text(value % 256L);
-  return a + "." + b + "." + c + "." + d;
+deRfun timePrefix(long home): string {
+  long ms = nowMs(home);
+  if (ms < 0L) {
+    ms = 0L;
+  }
+  long sec = ms / 1000L;
+  long frac = ms % 1000L;
+  return "[" + obr::num::text(sec) + "." + padNum(frac * 1000L, 6L) + "] ";
+}
+
+deRfun writeErr(long home, string text): void {
+  long total = (long)length(text);
+  long at = 0L;
+  while (at < total) {
+    long room = total - at;
+    if (room > 512L) {
+      room = 512L;
+    }
+    string part = text.sub((int)at, (int)room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + room;
+  }
+}
+
+deRfun die(long home, string message, long code): int {
+  writeErr(home, message);
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun verboseLine(long home, string text): void {
+  writeErr(home, "ping: verbose: " + text + "\n");
+}
+
+deRfun errReason(long code): string {
+  if (code == -2L) return "network not ready";
+  if (code == -3L) return "name not resolved";
+  if (code == -4L) return "timeout";
+  if (code == -5L) return "I/O error";
+  if (code == -6L) return "payload too large";
+  if (code == -7L) return "invalid argument";
+  if (code == -8L) return "format error";
+  if (code == -9L) return "crypto error";
+  if (code == -11L) return "alert";
+  if (code == -12L) return "busy";
+  return "error";
+}
+
+deRfun stageName(long stage): string {
+  if (stage == 1L) return "config";
+  if (stage == 2L) return "wire";
+  if (stage == 3L) return "dhcp";
+  if (stage == 4L) return "dns";
+  if (stage == 5L) return "ready";
+  return "unknown";
+}
+
+deRfun wireName(long wire): string {
+  if (wire == 0L) return "virtual";
+  if (wire == 1L) return "loopback";
+  if (wire == 2L) return "udp";
+  if (wire == 3L) return "radio";
+  return "unknown";
+}
+
+deRfun usageText(): string {
+  return "Usage\n  ping [options] <destination>\n\n"
+    + "Options:\n"
+    + "  <destination>      dns name or IPv4 address (first operand only; extra operands ignored)\n"
+    + "  -4                 use IPv4 (default)\n"
+    + "  -a, --audible      ring the terminal bell on echo replies\n"
+    + "  -A, --adaptive     adapt interval to RTT (floor 2 ms)\n"
+    + "  -c <count>, --count=<count>\n"
+    + "                     stop after <count> packets are transmitted (1..2147483647)\n"
+    + "  -D, --timestamp    print [epoch.seconds] before reply/outstanding lines\n"
+    + "  -f, --flood        flood mode: send with zero interval as fast as capacity allows\n"
+    + "  -h, -?, --help     print this help and exit\n"
+    + "  -i <interval>, --interval=<interval>\n"
+    + "                     seconds between packets (default 1, minimum 0.002)\n"
+    + "  -l <preload>, --preload=<preload>\n"
+    + "                     send <preload> packets before waiting replies (1..128)\n"
+    + "  -M <mode>, --pmtudisc=<mode>\n"
+    + "                     Path MTU Discovery: do (set DF) or dont (clear DF); probe rejected\n"
+    + "  -n, --numeric      numeric output (no reverse DNS; replies are always numeric)\n"
+    + "  -O, --outstanding  report no answer yet for icmp_seq=N before sending next packet\n"
+    + "  -p <pattern>, --pattern=<hex>\n"
+    + "                     up to 16 bytes of hex payload padding (even, 2..32 hex digits)\n"
+    + "  -q, --quiet        print only the header and summary\n"
+    + "  -s <size>, --size=<size>\n"
+    + "                     payload bytes 0..1472 (default 56; larger exceeds netlib no-fragment limit)\n"
+    + "  -t <ttl>, --ttl=<ttl>\n"
+    + "                     time to live 1..255 (default 64)\n"
+    + "  -v, --verbose      verbose diagnostics on stderr\n"
+    + "  -V, --version      print version and exit\n"
+    + "  -w <deadline>, --deadline=<deadline>\n"
+    + "                     total deadline in seconds before exit\n"
+    + "  -W <timeout>, --timeout=<timeout>\n"
+    + "                     seconds to wait for each reply (default 1)\n"
+    + "  --                 end option parsing; following tokens are operands\n\n"
+    + "Unsupported iputils options (-6, -I, -B, -Q, -T, -F, -e, -m, -S, -r, -R, -d,\n"
+    + "  -N, -C, -U, -b, -g, -z, -Z, -x, -u, -M probe) and unknown options are rejected with\n"
+    + "  exit code 2. IPv6, fragmentation, reverse DNS, source/interface selection and\n"
+    + "  timestamp/TOS/mark socket options are not implemented.\n"
+    + "Exit status: 0 if at least one normal echo reply arrived; 1 if none arrived\n"
+    + "  (timeouts/unreachable/send failures/interrupt); 2 for usage, resolution,\n"
+    + "  initialization or fatal network errors.\n";
+}
+
+deRfun versionText(): string {
+  return "ping (ZerOS netlib) 1.0\n";
+}
+
+deRfun help(long home): int {
+  obr::print::text(home, usageText());
+  obr::print::flush(home);
+  obr::exit::once(ExitOk);
+  return (int)ExitOk;
+}
+
+deRfun version(long home): int {
+  obr::print::text(home, versionText());
+  obr::print::flush(home);
+  obr::exit::once(ExitOk);
+  return (int)ExitOk;
+}
+
+deRfun defaultOpts(PingOpts* o): void {
+  o.count = 0L;
+  o.intervalMs = PingDefaultIntervalMs;
+  o.timeoutMs = PingDefaultTimeoutMs;
+  o.deadlineSet = 0L;
+  o.deadlineMs = 0L;
+  o.size = PingDefaultSize;
+  o.ttl = PingDefaultTtl;
+  o.flags = 0L;
+  o.quiet = 0L;
+  o.numeric = 0L;
+  o.outstanding = 0L;
+  o.timestamp = 0L;
+  o.audible = 0L;
+  o.flood = 0L;
+  o.adaptive = 0L;
+  o.verbose = 0L;
+  o.preload = 1L;
+  o.sawInterval = 0L;
+  o.pattern = "";
+}
+
+deRfun parseUint(string text, long* out, long limit): long {
+  long n = (long)length(text);
+  if (n < 1L) {
+    return 0L;
+  }
+  long value = 0L;
+  long index = 0L;
+  while (index < n) {
+    long ch = (long)text[(int)index];
+    if (ch < 48L || ch > 57L) {
+      return 0L;
+    }
+    long digit = ch - 48L;
+    if (limit < digit || value > (limit - digit) / 10L) {
+      return 0L;
+    }
+    value = value * 10L + digit;
+    index = index + 1L;
+  }
+  *out = value;
+  return 1L;
+}
+
+/* 非负十进制秒（0.2 / 1.5 / .5），按最近毫秒取整。 */
+deRfun parseSecondsMs(string text, long* out): long {
+  long n = (long)length(text);
+  if (n < 1L) {
+    return 0L;
+  }
+  long whole = 0L;
+  long frac = 0L;
+  long fracDigits = 0L;
+  long digits = 0L;
+  long seenDot = 0L;
+  long index = 0L;
+  while (index < n) {
+    long ch = (long)text[(int)index];
+    if (ch == 46L) {
+      if (seenDot != 0L) {
+        return 0L;
+      }
+      seenDot = 1L;
+    } else if (ch >= 48L && ch <= 57L) {
+      long digit = ch - 48L;
+      digits = digits + 1L;
+      if (seenDot == 0L) {
+        if (PingMaxSeconds < digit || whole > (PingMaxSeconds - digit) / 10L) {
+          return 0L;
+        }
+        whole = whole * 10L + digit;
+      } else if (fracDigits < 6L) {
+        frac = frac * 10L + digit;
+        fracDigits = fracDigits + 1L;
+      }
+    } else {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  if (digits < 1L) {
+    return 0L;
+  }
+  while (fracDigits < 6L) {
+    frac = frac * 10L;
+    fracDigits = fracDigits + 1L;
+  }
+  long ms = whole * 1000L + (frac + 500L) / 1000L;
+  if (ms < 0L) {
+    return 0L;
+  }
+  *out = ms;
+  return 1L;
+}
+
+deRfun hexDigit(long ch): long {
+  if (ch >= 48L && ch <= 57L) return ch - 48L;
+  if (ch >= 65L && ch <= 70L) return ch - 55L;
+  if (ch >= 97L && ch <= 102L) return ch - 87L;
+  return -1L;
+}
+
+deRfun setCount(long home, PingOpts* o, string val): void {
+  long v = 0L;
+  if (parseUint(val, &v, 2147483647L) == 0L || v < 1L) {
+    die(home, "ping: invalid count '" + val + "': expected integer 1..2147483647\n", ExitError);
+    return;
+  }
+  o.count = v;
+}
+
+deRfun setInterval(long home, PingOpts* o, string val): void {
+  long v = 0L;
+  if (parseSecondsMs(val, &v) == 0L) {
+    die(home, "ping: invalid interval '" + val + "': expected decimal seconds\n", ExitError);
+    return;
+  }
+  if (v < PingMinIntervalMs) {
+    die(home, "ping: interval '" + val + "' is too small: minimum is 0.002 seconds\n", ExitError);
+    return;
+  }
+  o.intervalMs = v;
+  o.sawInterval = 1L;
+}
+
+deRfun setTimeoutOpt(long home, PingOpts* o, string val): void {
+  long v = 0L;
+  if (parseSecondsMs(val, &v) == 0L || v < 1L) {
+    die(home, "ping: invalid timeout '" + val + "': expected decimal seconds > 0\n", ExitError);
+    return;
+  }
+  o.timeoutMs = v;
+}
+
+deRfun setDeadline(long home, PingOpts* o, string val): void {
+  long v = 0L;
+  if (parseSecondsMs(val, &v) == 0L || v < 1L) {
+    die(home, "ping: invalid deadline '" + val + "': expected decimal seconds > 0\n", ExitError);
+    return;
+  }
+  o.deadlineMs = v;
+  o.deadlineSet = 1L;
+}
+
+deRfun setSize(long home, PingOpts* o, string val): void {
+  long v = 0L;
+  if (parseUint(val, &v, 2147483647L) == 0L) {
+    die(home, "ping: invalid size '" + val + "': expected integer 0..1472\n", ExitError);
+    return;
+  }
+  if (v > PingMaxPayload) {
+    die(home, "ping: payload size " + val + " exceeds netlib maximum of 1472 bytes (fragmentation is not supported)\n", ExitError);
+    return;
+  }
+  o.size = v;
+}
+
+deRfun setTtl(long home, PingOpts* o, string val): void {
+  long v = 0L;
+  if (parseUint(val, &v, 255L) == 0L || v < 1L) {
+    die(home, "ping: invalid ttl '" + val + "': expected integer 1..255\n", ExitError);
+    return;
+  }
+  o.ttl = v;
+}
+
+deRfun setPreload(long home, PingOpts* o, string val): void {
+  long v = 0L;
+  if (parseUint(val, &v, PingMaxPreload) == 0L || v < 1L) {
+    die(home, "ping: invalid preload '" + val + "': expected integer 1..128 (netlib outstanding limit)\n", ExitError);
+    return;
+  }
+  o.preload = v;
+}
+
+deRfun setPattern(long home, PingOpts* o, string val): void {
+  long n = (long)length(val);
+  if (n < 2L) {
+    die(home, "ping: invalid pattern '" + val + "': expected 2..32 hexadecimal characters (even length)\n", ExitError);
+    return;
+  }
+  if (n > 32L) {
+    die(home, "ping: invalid pattern '" + val + "': too long (maximum 32 hex digits / 16 bytes)\n", ExitError);
+    return;
+  }
+  if (n % 2L != 0L) {
+    die(home, "ping: invalid pattern '" + val + "': odd number of hex digits (must be even)\n", ExitError);
+    return;
+  }
+  long index = 0L;
+  while (index < n) {
+    if (hexDigit((long)val[(int)index]) < 0L) {
+      die(home, "ping: invalid pattern '" + val + "': invalid hex digit\n", ExitError);
+      return;
+    }
+    index = index + 1L;
+  }
+  o.pattern = val;
+}
+
+deRfun setPmtu(long home, PingOpts* o, string val): void {
+  if (val == "do") {
+    o.flags = PingFlagDontFragment;
+    return;
+  }
+  if (val == "dont") {
+    o.flags = 0L;
+    return;
+  }
+  if (val == "probe") {
+    die(home, "ping: pmtudisc mode 'probe' is unsupported: only 'do' and 'dont' are supported\n", ExitError);
+    return;
+  }
+  die(home, "ping: invalid pmtudisc option '" + val + "': expected 'do' or 'dont'\n", ExitError);
+}
+
+deRfun isInterrupted(): long {
+  long mask = obr::signal::pending();
+  if ((mask / 4L) % 2L == 1L) {          /* SIGINT = 2, bit 1<<2 */
+    return 1L;
+  }
+  if ((mask / 32768L) % 2L == 1L) {      /* SIGTERM = 15, bit 1<<15 */
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun emitLine(long home, PingOpts* o, string body, long bell): void {
+  if (o.quiet == 1L) {
+    return;
+  }
+  string line = "";
+  if (bell == 1L && o.audible == 1L) {
+    line = line + (char)7;
+  }
+  if (o.timestamp == 1L) {
+    line = line + timePrefix(home);
+  }
+  line = line + body + "\n";
+  obr::print::text(home, line);
+  obr::print::flush(home);
+}
+
+deRfun sendPacket(long home, PingOpts* o, Run* r): long {
+  if (o.outstanding == 1L) {
+    long pending = netlib::pingOutstanding(r.handle);
+    if (pending > 0L) {
+      long oldest = netlib::pingOldestSeq(r.handle);
+      if (oldest >= 0L) {
+        emitLine(home, o, "no answer yet for icmp_seq=" + obr::num::text(oldest + 1L), 0L);
+      }
+    }
+  }
+  long seq = netlib::pingSend(r.handle);
+  if (seq < 0L) {
+    if (seq == netlib::ErrBusy) {
+      r.busy = 1L;
+      return 0L;
+    }
+    r.attempted = r.attempted + 1L;
+    r.sendFailures = r.sendFailures + 1L;
+    if (o.verbose == 1L) {
+      verboseLine(home, "send failed for request " + obr::num::text(r.attempted) + ": status=" + obr::num::text(seq) + " (" + errReason(seq) + ")");
+    }
+    return 1L;
+  }
+  r.attempted = r.attempted + 1L;
+  r.busy = 0L;
+  return 1L;
+}
+
+deRfun handleReply(long home, PingOpts* o, Run* r, PingReply* reply): void {
+  long status = reply.status;
+  long seqNo = reply.seq + 1L;
+  if (status == netlib::PingStatusOk) {
+    string body = obr::num::text(reply.bytes + 8L) + " bytes from " + ipText(reply.peerIp)
+      + ": icmp_seq=" + obr::num::text(seqNo) + " ttl=" + obr::num::text(reply.ttl)
+      + " time=" + msText(reply.rttMs) + " ms";
+    emitLine(home, o, body, 1L);
+    r.received = r.received + 1L;
+    r.rttCount = r.rttCount + 1L;
+    r.rttSum = r.rttSum + reply.rttMs;
+    r.rttSumSq = r.rttSumSq + reply.rttMs * reply.rttMs;
+    if (r.rttCount == 1L || reply.rttMs < r.rttMin) {
+      r.rttMin = reply.rttMs;
+    }
+    if (r.rttCount == 1L || reply.rttMs > r.rttMax) {
+      r.rttMax = reply.rttMs;
+    }
+    if (o.adaptive == 1L) {
+      long iv = reply.rttMs;
+      if (iv < PingMinIntervalMs) {
+        iv = PingMinIntervalMs;
+      }
+      long now = nowMs(home);
+      long cand = now;
+      if (iv > reply.rttMs) {
+        cand = now + (iv - reply.rttMs);
+      }
+      if (cand < r.nextSendAt) {
+        r.nextSendAt = cand;
+      }
+    }
+    return;
+  }
+  if (status == netlib::PingStatusDuplicate) {
+    long dupRtt = reply.recvMs - reply.sendMs;
+    if (dupRtt < 0L) {
+      dupRtt = 0L;
+    }
+    string body = obr::num::text(reply.bytes + 8L) + " bytes from " + ipText(reply.peerIp)
+      + ": icmp_seq=" + obr::num::text(seqNo) + " ttl=" + obr::num::text(reply.ttl)
+      + " time=" + msText(dupRtt) + " ms (DUP!)";
+    emitLine(home, o, body, 1L);
+    r.duplicates = r.duplicates + 1L;
+    return;
+  }
+  if (status == netlib::PingStatusUnreachable) {
+    string body = "From " + ipText(reply.peerIp) + ": icmp_seq=" + obr::num::text(seqNo)
+      + " Destination Host Unreachable";
+    emitLine(home, o, body, 0L);
+    r.unreachable = r.unreachable + 1L;
+    if (o.verbose == 1L) {
+      verboseLine(home, "destination unreachable from " + ipText(reply.peerIp)
+        + " for icmp_seq=" + obr::num::text(seqNo));
+    }
+    return;
+  }
+  if (status == netlib::PingStatusTimeout) {
+    if (o.verbose == 1L) {
+      verboseLine(home, "request timeout for icmp_seq=" + obr::num::text(seqNo));
+    }
+    return;
+  }
+  if (status == netlib::PingStatusSendError || status == netlib::PingStatusUnresolved
+      || status == netlib::PingStatusError) {
+    if (o.verbose == 1L) {
+      verboseLine(home, "event status=" + obr::num::text(status) + " for icmp_seq=" + obr::num::text(seqNo));
+    }
+  }
+}
+
+deRfun isqrt(long value): long {
+  if (value <= 0L) {
+    return 0L;
+  }
+  long x = value;
+  long y = (x + value / x) / 2L;
+  while (y < x) {
+    x = y;
+    y = (x + value / x) / 2L;
+  }
+  return x;
+}
+
+deRfun verboseSetup(long home, NetState* st, PingOpts* o, string target, long peerIp, long intervalMs, long deadlineAt, long startMs): void {
+  string wire = wireName(st.wire);
+  string gw = "none";
+  if (st.gateway > 0L) {
+    gw = ipText(st.gateway);
+  }
+  string dns = "auto";
+  if (st.dns > 0L) {
+    dns = ipText(st.dns);
+  }
+  verboseLine(home, "netlib ready: wire=" + wire + " ip=" + ipText(st.ip) + "/" + obr::num::text(st.prefix)
+    + " gateway=" + gw + " dns=" + dns + " dhcp=" + obr::num::text(st.dhcp) + " stage=" + obr::num::text(st.stage));
+  verboseLine(home, "target " + target + " resolved to " + ipText(peerIp));
+  string line = "options size=" + obr::num::text(o.size) + " ttl=" + obr::num::text(o.ttl)
+    + " timeoutMs=" + obr::num::text(o.timeoutMs) + " intervalMs=" + obr::num::text(intervalMs)
+    + " preload=" + obr::num::text(o.preload) + " flags=" + obr::num::text(o.flags)
+    + " flood=" + obr::num::text(o.flood) + " adaptive=" + obr::num::text(o.adaptive);
+  if (o.count > 0L) {
+    line = line + " count=" + obr::num::text(o.count);
+  }
+  if (o.deadlineSet == 1L) {
+    line = line + " deadlineMs=" + obr::num::text(deadlineAt - startMs);
+  }
+  if ((long)length(o.pattern) > 0L) {
+    line = line + " pattern=" + o.pattern;
+  }
+  verboseLine(home, line);
 }
 
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  int count = length(args);
-  int index = 1;
-  int ended = 0;
-  long packets = 4L;
-  long timeout = 1000L;
-  long sawInterval = 0L;
-  long interval = 0L;
-  string address = "";
-  int haveAddress = 0;
+  PingOpts opts;
+  defaultOpts(&opts);
+  long count = (long)length(args);
+  long index = 1L;
+  long ended = 0L;
+  long haveTarget = 0L;
+  string target = "";
+
   while (index < count) {
-    string item = pingAt(args, index);
-    if (ended == 0 && obr::text::same(item, "--") == 1L) {
-      ended = 1;
-      index = index + 1;
+    string item = args[(int)index];
+    if (ended == 1L) {
+      if (haveTarget == 0L) {
+        target = item;
+        haveTarget = 1L;
+      }
+      index = index + 1L;
       continue;
     }
-    if (ended == 0 && (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L)) {
-      return pingHelp();
-    }
-    if (ended == 0 && obr::text::same(item, "-c") == 1L) {
-      index = index + 1;
-      if (index >= count) {
-        return pingDie("ping: option requires an argument\n");
-      }
-      long value = 0L;
-      if (pingNum(pingAt(args, index), &value) == 0L || value < 1L) {
-        return pingDie("ping: invalid count\n");
-      }
-      packets = value;
-      index = index + 1;
+    if (item == "--") {
+      ended = 1L;
+      index = index + 1L;
       continue;
     }
-    if (ended == 0 && obr::text::same(item, "-W") == 1L) {
-      index = index + 1;
-      if (index >= count) {
-        return pingDie("ping: option requires an argument\n");
-      }
-      long value = 0L;
-      if (pingNum(pingAt(args, index), &value) == 0L || value < 0L) {
-        return pingDie("ping: invalid timeout\n");
-      }
-      timeout = value;
-      index = index + 1;
-      continue;
-    }
-    if (ended == 0 && obr::text::same(item, "-i") == 1L) {
-      index = index + 1;
-      if (index >= count) {
-        return pingDie("ping: option requires an argument\n");
-      }
-      long value = 0L;
-      if (pingNum(pingAt(args, index), &value) == 0L || value < 0L) {
-        return pingDie("ping: invalid interval\n");
-      }
-      sawInterval = 1L;
-      interval = value;
-      index = index + 1;
-      continue;
-    }
-    if (ended == 0 && length(item) >= 2 && item[0] == '-') {
-      return pingDie("ping: invalid option\n");
-    }
-    if (haveAddress == 0) {
-      address = item;
-      haveAddress = 1;
-    }
-    index = index + 1;
-  }
-  if (haveAddress == 0) {
-    obr::print::text(home, "usage: ping [-h] [--help] [-c count] [-W milliseconds] [-i seconds] [--] address\n");
-    return pingStop(2L);
-  }
-  long room = obr::text::span(address);
-  if (room < 1L || room > 64L) {
-    obr::print::text(home, "ping: invalid ip\n");
-    return pingStop(2L);
-  }
-  long packed = obr::proc::alloc(home, (room + 1L) * 8L);
-  if (packed == 0L) {
-    obr::print::text(home, "ping: invalid ip\n");
-    return pingStop(2L);
-  }
-  long packedN = obr::text::encode(packed, room, address);
-  long target = 0L;
-  if (packedN < 1L || net::parseIpText(packed, packedN, &target) == 0L) {
-    obr::print::text(home, "ping: invalid ip\n");
-    return pingStop(2L);
-  }
-  NetConfig cfg = net::load(home, "/etc/network.conf");
-  if (cfg.ok == 0L) {
-    obr::print::text(home, "ping: invalid network.conf\n");
-    return pingStop(1L);
-  }
-  long ready = net::ready(home, cfg);
-  if (ready != net::StatusOk) {
-    obr::print::text(home, "ping: nic not ready " + obr::num::text(ready) + "\n");
-    return pingStop(1L);
-  }
-  obr::print::text(home, "PING " + pingIp(target) + "\n");
-  long replies = 0L;
-  if (sawInterval == 0L) {
-    replies = net::ping(home, cfg, target, packets, timeout);
-  } else {
-    long sent = 0L;
-    while (sent < packets) {
-      long one = net::ping(home, cfg, target, 1L, timeout);
-      if (one < 0L) {
-        replies = one;
-        sent = packets;
-      } else {
-        replies = replies + one;
-        sent = sent + 1L;
-        if (sent < packets && pingWait(interval * 1000L) != 0L) {
-          return pingDie("ping: invalid interval\n");
+    long len = (long)length(item);
+    if (len >= 2L && item[0] == '-' && item[1] == '-') {
+      long eq = -1L;
+      long scan = 2L;
+      while (scan < len) {
+        if (item[(int)scan] == '=') {
+          eq = scan;
+          scan = len;
+        } else {
+          scan = scan + 1L;
         }
       }
+      long hasVal = 0L;
+      string name = "";
+      string value = "";
+      if (eq >= 0L) {
+        hasVal = 1L;
+        name = item.sub(2, (int)(eq - 2L));
+        value = item.sub((int)(eq + 1L), (int)(len - eq - 1L));
+      } else {
+        name = item.sub(2, (int)(len - 2L));
+      }
+
+      if (name == "help") {
+        if (hasVal == 1L) {
+          return die(home, "ping: option '--help' does not allow an argument\n", ExitError);
+        }
+        return help(home);
+      }
+      if (name == "version") {
+        if (hasVal == 1L) {
+          return die(home, "ping: option '--version' does not allow an argument\n", ExitError);
+        }
+        return version(home);
+      }
+      if (name == "quiet" || name == "numeric" || name == "outstanding" || name == "timestamp"
+          || name == "audible" || name == "flood" || name == "adaptive" || name == "verbose") {
+        if (hasVal == 1L) {
+          return die(home, "ping: option '--" + name + "' does not allow an argument\n", ExitError);
+        }
+        if (name == "quiet") opts.quiet = 1L;
+        else if (name == "numeric") opts.numeric = 1L;
+        else if (name == "outstanding") opts.outstanding = 1L;
+        else if (name == "timestamp") opts.timestamp = 1L;
+        else if (name == "audible") opts.audible = 1L;
+        else if (name == "flood") opts.flood = 1L;
+        else if (name == "adaptive") opts.adaptive = 1L;
+        else opts.verbose = 1L;
+        index = index + 1L;
+        continue;
+      }
+
+      long isValueOpt = 0L;
+      if (name == "count" || name == "interval" || name == "timeout" || name == "deadline"
+          || name == "size" || name == "ttl" || name == "pattern" || name == "preload"
+          || name == "pmtudisc") {
+        isValueOpt = 1L;
+      }
+      if (isValueOpt == 1L) {
+        if (hasVal == 0L) {
+          if (index + 1L >= count) {
+            return die(home, "ping: option '--" + name + "' requires an argument\n", ExitError);
+          }
+          index = index + 1L;
+          value = args[(int)index];
+        }
+        if (name == "count") setCount(home, &opts, value);
+        else if (name == "interval") setInterval(home, &opts, value);
+        else if (name == "timeout") setTimeoutOpt(home, &opts, value);
+        else if (name == "deadline") setDeadline(home, &opts, value);
+        else if (name == "size") setSize(home, &opts, value);
+        else if (name == "ttl") setTtl(home, &opts, value);
+        else if (name == "pattern") setPattern(home, &opts, value);
+        else if (name == "preload") setPreload(home, &opts, value);
+        else setPmtu(home, &opts, value);
+        index = index + 1L;
+        continue;
+      }
+
+      if (name == "address" || name == "bypass" || name == "debug" || name == "flowlabel"
+          || name == "interface" || name == "ip-timestamp" || name == "linger" || name == "mark"
+          || name == "mtu" || name == "ignore-loopback" || name == "sndbuf" || name == "tos"
+          || name == "tclass" || name == "nodeinfo" || name == "identifier" || name == "quality"
+          || name == "packetize" || name == "schedule" || name == "router-alert" || name == "echo") {
+        return die(home, "ping: unsupported option '--" + name + "'\n", ExitError);
+      }
+      return die(home, "ping: invalid option '--" + name + "'\n", ExitError);
+    }
+
+    if (len >= 2L && item[0] == '-') {
+      long at = 1L;
+      while (at < len) {
+        long ch = (long)item[(int)at];
+        long isFlag = 0L;
+        if (ch == 52L) { /* 4 */
+          isFlag = 1L;
+        } else if (ch == 97L) { /* a */
+          opts.audible = 1L; isFlag = 1L;
+        } else if (ch == 65L) { /* A */
+          opts.adaptive = 1L; isFlag = 1L;
+        } else if (ch == 68L) { /* D */
+          opts.timestamp = 1L; isFlag = 1L;
+        } else if (ch == 102L) { /* f */
+          opts.flood = 1L; isFlag = 1L;
+        } else if (ch == 110L) { /* n */
+          opts.numeric = 1L; isFlag = 1L;
+        } else if (ch == 79L) { /* O */
+          opts.outstanding = 1L; isFlag = 1L;
+        } else if (ch == 113L) { /* q */
+          opts.quiet = 1L; isFlag = 1L;
+        } else if (ch == 118L) { /* v */
+          opts.verbose = 1L; isFlag = 1L;
+        } else if (ch == 104L || ch == 63L) { /* h ? */
+          return help(home);
+        } else if (ch == 86L) { /* V */
+          return version(home);
+        }
+        if (isFlag == 1L) {
+          at = at + 1L;
+          continue;
+        }
+
+        long takesValue = 0L;
+        if (ch == 99L || ch == 105L || ch == 87L || ch == 119L || ch == 115L || ch == 116L
+            || ch == 112L || ch == 108L || ch == 77L) {
+          takesValue = 1L;
+        }
+        if (takesValue == 1L) {
+          string value = "";
+          if (at + 1L < len) {
+            value = item.sub((int)(at + 1L), (int)(len - at - 1L));
+          } else {
+            if (index + 1L >= count) {
+              return die(home, "ping: option '-" + item.sub((int)at, 1) + "' requires an argument\n", ExitError);
+            }
+            index = index + 1L;
+            value = args[(int)index];
+          }
+          if (ch == 99L) setCount(home, &opts, value);
+          else if (ch == 105L) setInterval(home, &opts, value);
+          else if (ch == 87L) setTimeoutOpt(home, &opts, value);
+          else if (ch == 119L) setDeadline(home, &opts, value);
+          else if (ch == 115L) setSize(home, &opts, value);
+          else if (ch == 116L) setTtl(home, &opts, value);
+          else if (ch == 112L) setPattern(home, &opts, value);
+          else if (ch == 108L) setPreload(home, &opts, value);
+          else setPmtu(home, &opts, value);
+          at = len;
+          continue;
+        }
+
+        long unsupported = 0L;
+        if (ch == 54L || ch == 66L || ch == 73L || ch == 76L || ch == 81L || ch == 84L
+            || ch == 70L || ch == 101L || ch == 109L || ch == 83L || ch == 114L || ch == 82L
+            || ch == 100L || ch == 78L || ch == 67L || ch == 85L || ch == 98L || ch == 103L
+            || ch == 122L || ch == 90L || ch == 120L || ch == 117L) {
+          unsupported = 1L;
+        }
+        if (unsupported == 1L) {
+          return die(home, "ping: unsupported option '-" + item.sub((int)at, 1) + "'\n", ExitError);
+        }
+        return die(home, "ping: invalid option '-" + item.sub((int)at, 1) + "'\n", ExitError);
+      }
+      index = index + 1L;
+      continue;
+    }
+
+    if (haveTarget == 0L) {
+      target = item;
+      haveTarget = 1L;
+    }
+    index = index + 1L;
+  }
+
+  if (haveTarget == 0L || (long)length(target) < 1L) {
+    return die(home, "ping: usage error: Destination address required\nTry 'ping --help' for more information.\n", ExitError);
+  }
+  if (opts.flood == 1L && opts.adaptive == 1L) {
+    return die(home, "ping: invalid option combination: -f/--flood and -A/--adaptive cannot be combined\n", ExitError);
+  }
+  long intervalMs = opts.intervalMs;
+  if (opts.flood == 1L && opts.sawInterval == 0L) {
+    intervalMs = 0L;
+  }
+
+  long initRc = netlib::start(8000L);
+  if (initRc != 0L) {
+    NetState initState;
+    initState.ok = 0L;
+    initState.status = initRc;
+    initState.wire = -1L;
+    initState.mac = 0L;
+    initState.ip = 0L;
+    initState.prefix = 0L;
+    initState.gateway = 0L;
+    initState.dns = 0L;
+    initState.dhcp = 0L;
+    initState.stage = 0L;
+    netlib::snapshot(&initState);
+    long initStatus = initRc;
+    if (initState.status < 0L) {
+      initStatus = initState.status;
+    }
+    return die(home, "ping: network initialization failed: status=" + obr::num::text(initStatus)
+      + " (" + errReason(initStatus) + ") stage=" + obr::num::text(initState.stage)
+      + " (" + stageName(initState.stage) + ")\n", ExitError);
+  }
+  NetState state;
+  state.ok = 0L;
+  state.status = 0L;
+  state.wire = 0L;
+  state.mac = 0L;
+  state.ip = 0L;
+  state.prefix = 0L;
+  state.gateway = 0L;
+  state.dns = 0L;
+  state.dhcp = 0L;
+  state.stage = 0L;
+  netlib::snapshot(&state);
+
+  PingOptions netOpts;
+  netOpts.payloadSize = 0L;
+  netOpts.ttl = 0L;
+  netOpts.timeoutMs = 0L;
+  netOpts.flags = 0L;
+  netlib::pingDefaults(&netOpts);
+  netOpts.payloadSize = opts.size;
+  netOpts.ttl = opts.ttl;
+  netOpts.timeoutMs = opts.timeoutMs;
+  netOpts.flags = opts.flags;
+  if (opts.deadlineSet == 1L && opts.deadlineMs < netOpts.timeoutMs) {
+    /* -w 也必须约束 ARP/解析的阻塞等待，不能超过总截止时间。 */
+    netOpts.timeoutMs = opts.deadlineMs;
+  }
+  long peerIp = 0L;
+  long handle = netlib::pingOpen(target, &netOpts, opts.pattern, &peerIp);
+  if (handle <= 0L) {
+    long openStatus = handle;
+    if (openStatus == netlib::ErrUnresolved) {
+      return die(home, "ping: " + target + ": Name or service not known (status -3)\n", ExitError);
+    }
+    if (openStatus == netlib::ErrTimeout) {
+      return die(home, "ping: " + target + ": Temporary failure in name resolution (timeout, status -4)\n", ExitError);
+    }
+    if (openStatus == netlib::ErrArg) {
+      return die(home, "ping: " + target + ": invalid destination or argument (status -7)\n", ExitError);
+    }
+    return die(home, "ping: " + target + ": cannot open ping handle: status=" + obr::num::text(openStatus)
+      + " (" + errReason(openStatus) + ")\n", ExitError);
+  }
+
+  Run run;
+  run.handle = handle;
+  run.attempted = 0L;
+  run.sendFailures = 0L;
+  run.startMs = nowMs(home);
+  run.nextSendAt = run.startMs;
+  run.deadlineAt = -1L;
+  if (opts.deadlineSet == 1L) {
+    run.deadlineAt = run.startMs + opts.deadlineMs;
+  }
+  run.intervalMs = intervalMs;
+  run.rttCount = 0L;
+  run.rttSum = 0L;
+  run.rttSumSq = 0L;
+  run.rttMin = 0L;
+  run.rttMax = 0L;
+  run.received = 0L;
+  run.duplicates = 0L;
+  run.unreachable = 0L;
+  run.interrupted = 0L;
+  run.fatal = 0L;
+  run.busy = 0L;
+
+  if (opts.verbose == 1L) {
+    verboseSetup(home, &state, &opts, target, peerIp, intervalMs, run.deadlineAt, run.startMs);
+  }
+
+  string header = "PING " + target + " (" + ipText(peerIp) + ") "
+    + obr::num::text(opts.size) + "(" + obr::num::text(opts.size + 28L) + ") bytes of data.\n";
+  obr::print::text(home, header);
+  obr::print::flush(home);
+
+  try {
+    obr::signal::hand(2L);
+    obr::signal::hand(15L);
+  } catch (fail bad) {
+    if (bad.code == 0L) {
     }
   }
-  if (replies < 0L) {
-    obr::print::text(home, "ping: arp failed " + obr::num::text(0L - replies) + "\n");
-    return pingStop(4L);
+
+  /* 首轮预发 -l N 个（默认 1 个）。 */
+  long preloadLeft = opts.preload;
+  while (preloadLeft > 0L && (opts.count == 0L || run.attempted < opts.count)) {
+    if (isInterrupted() == 1L) {
+      run.interrupted = 1L;
+      break;
+    }
+    long t = nowMs(home);
+    if (run.deadlineAt >= 0L && t >= run.deadlineAt) {
+      break;
+    }
+    long consumed = sendPacket(home, &opts, &run);
+    if (consumed == 0L) {
+      break;
+    }
+    preloadLeft = preloadLeft - 1L;
   }
-  obr::print::text(home, obr::num::text(replies) + "/" + obr::num::text(packets) + " packets received\n");
-  if (replies == 0L) {
-    return pingStop(4L);
+  run.nextSendAt = nowMs(home) + run.intervalMs;
+
+  while (run.interrupted == 0L && run.fatal == 0L) {
+    if (isInterrupted() == 1L) {
+      run.interrupted = 1L;
+      break;
+    }
+    long now = nowMs(home);
+    if (run.deadlineAt >= 0L && now >= run.deadlineAt) {
+      break;
+    }
+
+    /* 到期就立即发送；洪泛/零间隔可连续发到计数或 netlib 在途上限。 */
+    long canSend = (opts.count == 0L || run.attempted < opts.count) ? 1L : 0L;
+    while (canSend == 1L && run.busy == 0L) {
+      if (isInterrupted() == 1L) {
+        run.interrupted = 1L;
+        break;
+      }
+      now = nowMs(home);
+      if (run.deadlineAt >= 0L && now >= run.deadlineAt) {
+        break;
+      }
+      if (now < run.nextSendAt) {
+        break;
+      }
+      long consumed = sendPacket(home, &opts, &run);
+      if (consumed == 0L) {
+        break;
+      }
+      if (opts.count != 0L && run.attempted >= opts.count) {
+        canSend = 0L;
+        break;
+      }
+      run.nextSendAt = nowMs(home) + run.intervalMs;
+      if (run.intervalMs > 0L) {
+        break;
+      }
+    }
+    if (run.interrupted != 0L) {
+      break;
+    }
+
+    now = nowMs(home);
+    if (run.deadlineAt >= 0L && now >= run.deadlineAt) {
+      break;
+    }
+    long outstanding = netlib::pingOutstanding(handle);
+    if (outstanding < 0L) {
+      run.fatal = 1L;
+      writeErr(home, "ping: pingOutstanding failed: status=" + obr::num::text(outstanding)
+        + " (" + errReason(outstanding) + ")\n");
+      break;
+    }
+    if (opts.count != 0L && run.attempted >= opts.count && outstanding == 0L) {
+      break;
+    }
+
+    long wait = 0L;
+    long stillCanSend = (opts.count == 0L || run.attempted < opts.count) ? 1L : 0L;
+    if (stillCanSend == 1L && run.busy == 0L) {
+      wait = run.nextSendAt - now;
+      if (wait < 0L) {
+        wait = 0L;
+      }
+    } else {
+      wait = opts.timeoutMs;
+      if (wait < 1L) {
+        wait = 1L;
+      }
+    }
+    if (run.deadlineAt >= 0L) {
+      long left = run.deadlineAt - now;
+      if (left < 0L) {
+        left = 0L;
+      }
+      if (wait < 0L || left < wait) {
+        wait = left;
+      }
+    }
+    if (wait == 0L) {
+      if (run.deadlineAt >= 0L && now >= run.deadlineAt) {
+        break;
+      }
+      if (stillCanSend == 1L && run.busy == 0L && run.nextSendAt <= now) {
+        continue;
+      }
+      wait = 1L;
+    }
+
+    PingReply reply;
+    reply.status = netlib::PingStatusNone;
+    reply.seq = -1L;
+    reply.bytes = 0L;
+    reply.ttl = 0L;
+    reply.rttMs = 0L;
+    reply.peerIp = 0L;
+    reply.sendMs = 0L;
+    reply.recvMs = 0L;
+    long polled = netlib::pingPoll(handle, wait, &reply);
+    if (polled < 0L) {
+      run.fatal = 1L;
+      writeErr(home, "ping: pingPoll failed: status=" + obr::num::text(polled)
+        + " (" + errReason(polled) + ")\n");
+      break;
+    }
+    run.busy = 0L;
+    if (polled == 1L) {
+      handleReply(home, &opts, &run, &reply);
+    }
   }
-  if (replies == packets) {
-    return pingStop(0L);
+
+  long statsRc = 0L;
+  PingStats stats;
+  stats.sent = 0L;
+  stats.received = 0L;
+  stats.duplicates = 0L;
+  stats.timeouts = 0L;
+  stats.unreachable = 0L;
+  stats.errors = 0L;
+  stats.pending = 0L;
+  stats.minRttMs = 0L;
+  stats.avgRttMs = 0L;
+  stats.maxRttMs = 0L;
+  stats.lastRttMs = 0L;
+  statsRc = netlib::pingStats(handle, &stats);
+  netlib::pingClose(handle);
+
+  long received = run.received;
+  long duplicates = run.duplicates;
+  long unreachable = run.unreachable;
+  long pending = 0L;
+  long netlibTimeouts = 0L;
+  if (statsRc == 0L) {
+    received = stats.received;
+    duplicates = stats.duplicates;
+    unreachable = stats.unreachable;
+    pending = stats.pending;
+    netlibTimeouts = stats.timeouts;
   }
-  return pingStop(1L);
+  long transmitted = run.attempted;
+  long errors = run.sendFailures + unreachable;
+  long elapsed = nowMs(home) - run.startMs;
+  if (elapsed < 0L) {
+    elapsed = 0L;
+  }
+  long loss = 0L;
+  if (transmitted > 0L) {
+    long lost = transmitted - received;
+    if (lost < 0L) {
+      lost = 0L;
+    }
+    loss = lost * 100L / transmitted;
+  }
+
+  string summary = "--- " + target + " ping statistics ---\n";
+  string statLine = obr::num::text(transmitted) + " packets transmitted, " + obr::num::text(received) + " received";
+  if (duplicates > 0L) {
+    statLine = statLine + ", +" + obr::num::text(duplicates) + " duplicates";
+  }
+  if (errors > 0L) {
+    statLine = statLine + ", +" + obr::num::text(errors) + " errors";
+  }
+  statLine = statLine + ", " + obr::num::text(loss) + "% packet loss, time " + obr::num::text(elapsed) + "ms\n";
+  summary = summary + statLine;
+  if (received > 0L) {
+    long minMs = run.rttMin;
+    long maxMs = run.rttMax;
+    long avgMs = 0L;
+    long mdev = 0L;
+    if (run.rttCount > 0L) {
+      avgMs = run.rttSum / run.rttCount;
+      long avgSq = run.rttSumSq / run.rttCount;
+      long variance = avgSq - avgMs * avgMs;
+      if (variance < 0L) {
+        variance = 0L;
+      }
+      mdev = isqrt(variance);
+    } else if (statsRc == 0L) {
+      minMs = stats.minRttMs;
+      maxMs = stats.maxRttMs;
+      avgMs = stats.avgRttMs;
+    }
+    summary = summary + "rtt min/avg/max/mdev = " + msText(minMs) + "/" + msText(avgMs)
+      + "/" + msText(maxMs) + "/" + msText(mdev) + " ms\n";
+  }
+  obr::print::text(home, summary);
+  obr::print::flush(home);
+
+  if (opts.verbose == 1L) {
+    verboseLine(home, "done: transmitted=" + obr::num::text(transmitted) + " received=" + obr::num::text(received)
+      + " duplicates=" + obr::num::text(duplicates) + " errors=" + obr::num::text(errors)
+      + " timeouts=" + obr::num::text(netlibTimeouts) + " pending=" + obr::num::text(pending)
+      + " interrupted=" + obr::num::text(run.interrupted) + " elapsedMs=" + obr::num::text(elapsed));
+  }
+
+  long code = ExitNoReply;
+  if (run.fatal != 0L) {
+    code = ExitError;
+  } else if (received > 0L) {
+    code = ExitOk;
+  }
+  obr::exit::once(code);
+  return (int)code;
 }

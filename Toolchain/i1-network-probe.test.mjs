@@ -125,8 +125,9 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
   assert.equal(I1_NETWORK_SILENT_CELLS.silent.expectedExitCode, 4);
   assert.equal(I1_NETWORK_SILENT_CELLS.silentUdp.peerMode, "arp-only");
   assert.equal(I1_NETWORK_SILENT_CELLS.longWait.explicitLongWait, true);
-  assert.match(I1_NETWORK_SILENT_CELLS.longWait.command, /ping -c 1 -W 1500/);
-  assert.equal(I1_NETWORK_SILENT_CELLS.longWait.expectedExitCode, 4);
+  assert.match(I1_NETWORK_SILENT_CELLS.longWait.command, /ping -c 1 -W 1\.5/);
+  assert.equal(I1_NETWORK_SILENT_CELLS.longWait.expectedExitCode, 1);
+  assert.equal(I1_NETWORK_SILENT_CELLS.longWait.expectedStdoutIncludes, "1 packets transmitted, 0 received");
 
   const manifest1 = getWorkloadById("network-internal-1mib-data");
   const manifest64 = getWorkloadById("network-internal-64mib-throughput");
@@ -784,7 +785,7 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
       "host control",
       "SHA256SUMS",
       "network-silent-destination",
-      "ping -c 1 -W 1500",
+      "ping -c 1 -W 1.5",
       "5181",
       "5173 forbidden",
     ]) assert.ok(notes.includes(needle), `notes mention ${needle}`);

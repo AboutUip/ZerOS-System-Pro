@@ -1712,7 +1712,8 @@ deRfun nlPingTake(long home, long index, long rx, long got, PingReply* out): lon
     if (nlU8(rx + 42L * 8L) != 69L || nlU8(rx + 42L * 8L + 9L * 8L) != 1L) {
       return 0L;
     }
-    if (nlGet32(rx, 42L + 16L) != cfg.ip) {
+    long target = nlHandleGet(home, index, NlHPingTarget);
+    if (nlGet32(rx, 42L + 12L) != cfg.ip || nlGet32(rx, 42L + 16L) != target) {
       return 0L;
     }
     if (nlGet16(rx, 66L) != id) {
@@ -1797,6 +1798,20 @@ export deRfun netlib::pingPoll(long handle, long waitMs, PingReply* out): long {
       }
     }
     long got = nic::recvWait(rx, 1600L, wait);
+    if (got == 0L || got == -4L) {
+      /* Host/port wait cancelled early (terminal break / EINTR) or an
+         oversized non-ping frame was dropped; legal no-event return so
+         callers can re-check their own deadlines or signals. */
+      out.status = netlib::PingStatusNone;
+      out.seq = -1L;
+      out.bytes = 0L;
+      out.ttl = 0L;
+      out.rttMs = 0L;
+      out.peerIp = 0L;
+      out.sendMs = 0L;
+      out.recvMs = nlNow(home);
+      return 0L;
+    }
     if (got > 0L) {
       long event = nlPingTake(home, index, rx, got, out);
       if (event != 0L) {

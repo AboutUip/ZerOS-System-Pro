@@ -19,13 +19,58 @@
 
 ## ip / arp / ping
 
-初版网络命令，静态链接 `Driver/Nic/net.obr`、`niclib.obr` 和 `obr.sys.print.obr`，不依赖新的 `.zdll`。
+`ip`、`arp` 仍静态链接 `Driver/Nic/net.obr`、`niclib.obr` 和 `obr.sys.print.obr`，不依赖新的 `.zdll`。`ping` 已改为 `#DYN import netlib;`，通过 `/lib/netlib.zdll` 工作，不再 `import net;`、直接操作原始帧/NIC 队列/wireText 或 home 网络偏移；`Toolchain/Build/Plan.mjs` 因此不再给 `ping` 追加 `net.obr`/`niclib.obr`，而 `ip`/`arp` 和 `/app/netecho` 保持原静态依赖。
 
 - `ip`：读取 `/etc/network.conf`，打印 `ip <地址>/<前缀> gateway <网关> mac <MAC> wire <线>`；`ip=dhcp` 时地址段打印 `ip dhcp`（其余字段仍来自配置）。只读，不探测 NIC。
 - `arp <IP>`：发 ARP request；在线打印 `<IP> -> <MAC>` 并退出 0，3 次重试后超时打印 `arp: no reply 4` 并退出 4，参数不合法退出 2。
-- `ping <IP>`：ARP 解析后发 4 个 ICMP echo；在线打印 `4/4 packets received` 并退出 0，无 reply 退出 4，参数不合法退出 2。
+- `ping [options] <destination>`：经 netlib 解析域名或点分 IPv4，按 Linux iputils ping（IPv4）习惯输出并统计。详见下面 `ping` 小节。
 
-`arp`/`ping` 收发前调用 `net::ready`；Rust 服务未启动或线不匹配时打印 `nic not ready <状态>` 并失败，不回退其它线。默认 `/etc/network.conf` 是 `wire=radio` + `ip=dhcp`，由高层库 `netlib` 完成 radio station→DHCP→DNS 自动配置；这些旧命令只做静态读取，`ip=dhcp` 时无法自行获取地址（`arp`/`ping` 需要显式静态配置或改用 `#DYN import netlib;`）。`wire=virtual`/`virtual:SEGMENT`、`wire=loopback`、`wire=udp:HOST:PORT` 只能由配置显式选择。`ip` 会按配置打印 `wire radio`、`wire virtual`、`wire loopback` 或 `wire udp <地址>:<端口>`。
+`arp` 收发前调用 `net::ready`；Rust 服务未启动或线不匹配时打印 `nic not ready <状态>` 并失败，不回退其它线。默认 `/etc/network.conf` 是 `wire=radio` + `ip=dhcp`：`ping` 通过 `netlib::start` 自动完成 radio station→DHCP→DNS 配置和域名解析，`arp` 仍是旧静态读取，`ip=dhcp` 时需要显式静态配置或改用 `netlib`。`wire=virtual`/`virtual:SEGMENT`、`wire=loopback`、`wire=udp:HOST:PORT` 只能由配置显式选择。`ip` 会按配置打印 `wire radio`、`wire virtual`、`wire loopback` 或 `wire udp <地址>:<端口>`。
+
+### ping
+
+形式：`ping [options] <destination>`。目标可以是域名或点分 IPv4；只取第一个目标操作数，多余操作数忽略（与 iputils 一致）；选项可写在目标前后，`--` 之后全部按操作数处理。短选项支持粘写/组合（如 `-c1`、`-i0.2`、`-qO`、`-Mdo`、`-qOc2`），带值短选项可把值粘在同一项或使用下一项；长选项支持 `--name value` 与 `--name=value`。
+
+连接初始化只用高层库：`netlib::start(8000L)` 读取 `/etc/network.conf`（默认 radio→station→DHCP→DNS；显式 virtual/loopback/UDP/静态配置仍可用），失败时在标准错误打印状态/原因和 `snapshot` 阶段并以 2 退出，不静默切换线路；之后 `pingOpen` 解析域名/IPv4（失败退出 2），`pingSend`/`pingPoll` 在库内完成 ARP、下一跳、校验、匹配和超时。载荷上限 1472 字节（netlib 不做分片/重组）。
+
+支持选项（不支持的 iputils 选项/未知选项均明确拒绝，标准错误写 `ping: unsupported option ...` 或 `ping: invalid option ...`，退出 2）：
+
+| 选项 | 参数/默认 | 语义与校验 |
+|------|-----------|------------|
+| `-4` | 开关 | IPv4（唯一支持的协议，默认）；接受 |
+| `-a`, `--audible` | 开关 | 每个正常/重复回显前输出 BEL (`0x07`) |
+| `-A`, `--adaptive` | 开关 | 自适应间隔：按 RTT 调整，下限 2ms（与 `-f` 互斥，组合报错退出 2） |
+| `-c N`, `--count=N` | 1..2147483647，默认无限 | 发够 N 个后等待全部完成/超时；0/负数/非整数拒绝 |
+| `-D`, `--timestamp` | 开关 | 回显/重复/不可达/`no answer yet` 行前缀 `[epoch.seconds.microseconds] `（系统实时钟毫秒换算 6 位小数）；头部与统计行不带时间戳（iputils 风格） |
+| `-f`, `--flood` | 开关 | 洪泛调度：未显式给 `-i` 时间隔为 0，快速连续发到计数或在途上限（128）；仍按正常格式打印回显，统计一致 |
+| `-h`, `-?`, `--help` | 开关 | 用法写到标准输出并退出 0 |
+| `-i SEC`, `--interval=SEC` | 小数秒，默认 1，最小 0.002 | 间隔转毫秒；小于 2ms/非法/负数拒绝；支持 `0.2` 等 |
+| `-l N`, `--preload=N` | 1..128，默认 1 | 首轮预发 N 个（受 count/deadline 约束）；0、负数、>128（netlib 在途上限）拒绝 |
+| `-M MODE`, `--pmtudisc=MODE` | `do` 或 `dont` | `do` 设置 DF（`PingFlagDontFragment`），`dont` 清除（默认清除）；`probe` 明确报不支持，其它值非法，退出 2 |
+| `-n`, `--numeric` | 开关 | 数值输出；本实现没有反向 DNS，始终数值，显式接受 |
+| `-O`, `--outstanding` | 开关 | 发下一个包前若有未回包，用 `pingOutstanding`/`pingOldestSeq` 输出 `no answer yet for icmp_seq=N` |
+| `-p HEX`, `--pattern=HEX` | 2..32 个十六进制字符，偶数 | 最多 16 字节循环填充；空/奇数长度/超长/非十六进制字符拒绝 |
+| `-q`, `--quiet` | 开关 | 只输出头部与统计（不输出逐包/在途/不可达行） |
+| `-s N`, `--size=N` | 0..1472，默认 56 | ICMP 数据区字节数；>1472 明确报超过 netlib 1472 不分片上限并退出 2；头部打印 `N(N+28)` |
+| `-t N`, `--ttl=N` | 1..255，默认 64 | IPv4 TTL |
+| `-v`, `--verbose` | 开关 | 标准错误输出初始化配置摘要、解析结果、有效选项、超时/不可达/发送失败详情和收尾统计 |
+| `-V`, `--version` | 开关 | 版本文本写到标准输出并退出 0 |
+| `-w SEC`, `--deadline=SEC` | 小数秒 > 0 | 总截止时间；到点停止发送/收尾统计；同时约束 per-packet/ARP/解析等待，不睡过截止时间 |
+| `-W SEC`, `--timeout=SEC` | 小数秒 > 0，默认 1 | 每包等待应答秒数（iputils 秒，不是旧版毫秒），转毫秒写入 `PingOptions.timeoutMs` |
+| `--` | 终止符 | 后续 token 全按操作数；第一个为目标，其余忽略 |
+
+明确拒绝的 iputils 选项：`-6`、`-I`、`-B`、`-Q`、`-T`、`-F`、`-e`、`-m`、`-S`、`-r`、`-R`、`-d`、`-N`、`-C`、`-U`、`-b`、`-g`、`-z`、`-Z`、`-x`、`-u`、`-L`、`-M probe` 以及 `--address`/`--bypass`/`--debug`/`--flowlabel`/`--interface`/`--ip-timestamp`/`--linger`/`--mark`/`--mtu`/`--ignore-loopback`/`--sndbuf`/`--tos`/`--tclass`/`--nodeinfo`/`--identifier`/`--quality` 等；未知短/长选项、缺失参数、非法/越界值、`--flag=value`、`-f -A` 组合都以清晰消息退出 2。
+
+输出与统计：
+
+- 头部：`PING <target> (<peer-ip>) <size>(<size+28>) bytes of data.`（点分 IP 也写 `PING 10.0.0.1 (10.0.0.1) ...`；`-q` 仍保留头部）。
+- 每包：`<payload+8> bytes from <peer-ip>: icmp_seq=<seq+1> ttl=<ttl> time=<rtt>.000 ms`；重复回包末尾加 ` (DUP!)`；不可达为 `From <peer-ip>: icmp_seq=<seq+1> Destination Host Unreachable`。
+- 统计（始终输出，无回复也输出）：`--- <target> ping statistics ---`、`N packets transmitted, M received[, +K duplicates][, +E errors], X% packet loss, time Tms`；仅收到正常回包时输出 `rtt min/avg/max/mdev = min/avg/max/mdev ms`（全部 3 位小数，mdev 由正常回包 RTT 自算总体标准差）。`transmitted` 计发送尝试，`errors` 含发送失败与不可达回告，重复不计入 received。
+- 退出码：至少收到 1 个正常回包 -> 0；没有正常回包（超时/不可达/发送全失败/Ctrl+C）-> 1；参数/语法/用法/域名解析失败/网络初始化失败/致命网络错误 -> 2。
+- Ctrl+C：用 `obr.proc.signal` 的 `hand(2)`/`hand(15)` 捕获（不再默认终止），`pending` 检测待处理位；中断后（包括阻塞等待被提前返回）关闭句柄、打印已发送/收到统计并按同一 0/1 规则退出。默认没有 `-c` 时持续运行到 Ctrl+C 或 `-w` 截止（不制造无法停止的命令）。
+- 调度：所有等待按内核毫秒时钟（`obr::proc::clock`）计算下一次发送/截止/超时/在途最早到期，交给 `netlib::pingPoll` 的事件驱动等待；`-i 0.01` 的 10 个包按 10ms 间隔精确等待而不是 100ms 轮询，`pingPoll` 返回 0 时重新计算真实下一期限。`-f` 只有零间隔时连续发；`-A` 根据回包 RTT 调整（下限 2ms）。
+
+限制：只做 IPv4；不分片/重组（载荷 >1472 拒绝）；不做反向 DNS，没有 `-I`/源地址/接口选择；没有 socket 级 TOS/mark/timestamp/debug 选项。测试：`node Toolchain/ping-dyn.test.mjs`（Plan 构建与 `#DYN` 闭包）、`node Toolchain/ping-e2e.test.mjs`（原生 CPU + 虚拟网络/虚拟文件系统：CLI/选项/输出/统计/域名/DHCP DNS/回退/超时/截止/预发/洪泛/自适应/Ctrl+C/性能/错误）。
 
 ## pwd
 

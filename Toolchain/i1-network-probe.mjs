@@ -37,7 +37,7 @@
  *        normal    ARP+UDP echo (must answer promptly, not sleep 800 ms)
  *        silent    no ARP reply (silent at network level)
  *        arp-only  ARP reply but no UDP echo (silent at application level)
- *      Explicit long wait uses `ping -c 1 -W 1500 10.0.0.1` (user-visible
+ *      Explicit long wait uses `ping -c 1 -W 1.5 10.0.0.1` (user-visible
  *      `-W` semantics) and is reported outside the 800 ms interactive gate.
  *   controlled-link
  *      Capability detection reads the NIC server sources (virtual-switch
@@ -195,15 +195,15 @@ export const I1_NETWORK_SILENT_CELLS = Object.freeze({
   }),
   longWait: Object.freeze({
     id: "long-wait",
-    command: "ping -c 1 -W 1500 10.0.0.1",
+    command: "ping -c 1 -W 1.5 10.0.0.1",
     peerMode: "arp-only",
-    expectedExitCode: 4,
-    expectedStdoutIncludes: "0/1 packets received",
+    expectedExitCode: 1,
+    expectedStdoutIncludes: "1 packets transmitted, 0 received",
     timeoutMs: NORMAL_TIMEOUT_MS_DEFAULT,
     scoredInteractive: false,
     explicitLongWait: true,
     waitMs: 1500,
-    description: "explicit user-visible long connection wait (`ping -W 1500`) reported separately from the 800 ms interactive deadline",
+    description: "explicit user-visible long connection wait (`ping -W 1.5`, seconds) reported separately from the 800 ms interactive deadline",
   }),
 });
 
@@ -4783,7 +4783,7 @@ function makeVariantReport(workloadId, variant, plan, runs, options) {
       silentUdpVerificationStats: silentUdpValues.length > 0 ? summarizeSamples(silentUdpValues) : null,
       explicitLongWait: verifications.map((item) => item.explicitLongWait ?? null).filter(Boolean),
       cells: I1_NETWORK_SILENT_CELLS,
-      note: "normal target must respond promptly; silent request total deadline <=800ms; explicit ping -W 1500 long wait is reported separately with its own semantics, not held to 800ms.",
+      note: "normal target must respond promptly; silent request total deadline <=800ms; explicit ping -W 1.5 long wait is reported separately with its own semantics, not held to 800ms.",
     };
     if (!samplesAllOk) reasons.push(`silent samples not all ok (${samples.length}/${expectedCount})`);
     if (!verificationsOk) reasons.push("verification not ok");
@@ -5093,7 +5093,7 @@ export function buildNotes(reportOrInput) {
   lines.push("- `network-internal-1mib-data`: real zeros-nic virtual wire ZNC2 segment `virtual:i1bench`, one 1 MiB frame, full byte verification; data phase = wall clock TX submit -> RX complete; p95 <= 20 ms.");
   lines.push("- `network-internal-64mib-throughput`: real zeros-nic virtual wire 64 MiB = 64 x 1 MiB frames in ZNC2 batches with the receiver ZNC2 endpoint in a separate Node process (independent JS event loop; every byte verified in that receiver process); payload counted once; compared to same-run same-host loopback TCP 64 MiB binary control (ephemeral 127.0.0.1 port, receiving server also in a separate Node process, counted once); internal/host median ratio >= 0.5 for the new variant. The old baseline records the same measurements without gating new-variant thresholds.");
   lines.push("- `network-rtt20-100mbit-16mib`: default `--controlled-link=detect` performs capability detection only (NIC shaping options, host traffic-control availability, TcpMaxWindow vs BDP 250000 B) and never fabricates a transfer; planned samples are retained blocked with value=null/measured=null/maxSuccess=null and the detected blockers/preconditions recorded. Optional `--controlled-link=virtual-time` runs a deterministic virtual-time guest harness (real compiled OBR guest images, exact 20 ms RTT propagation, 0 loss, 100 Mbit/s strict serialization, real product max window) and is explicitly labelled non-real-time, not fixed-environment eligible, and never claims a pass if window-insufficient.");
-  lines.push("- `network-silent-destination`: real headed page + `/app/netecho` + local virtual-switch peer modes: normal (ARP+UDP echo, must answer promptly <800 ms), silent (no ARP reply, total deadline <=800 ms), arp-only application-silent (secondary), explicit long wait `ping -c 1 -W 1500 10.0.0.1` reported separately with user-visible `-W` semantics.");
+  lines.push("- `network-silent-destination`: real headed page + `/app/netecho` + local virtual-switch peer modes: normal (ARP+UDP echo, must answer promptly <800 ms), silent (no ARP reply, total deadline <=800 ms), arp-only application-silent (secondary), explicit long wait `ping -c 1 -W 1.5 10.0.0.1` reported separately with user-visible `-W` semantics.");
   lines.push("");
   lines.push("## Fixed environment");
   lines.push("");
