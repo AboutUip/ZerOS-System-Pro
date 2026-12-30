@@ -8,6 +8,7 @@
  * Driver/Nic/niclib 编成 /lib/nic.zdll；Driver/Time/time 编成 /lib/time.zdll；
  * Driver/Nic/niccore 链接进内核。离线时区数据库由 provision.mjs 安装。
  * Resource/App 的每个子目录是一个程序：带 main 的那份是入口，目录树里其余 .obr 都链进去。
+ * 正式 `/drivers` 只安装产品驱动；`Driver/Test` 夹具不进入正式客根（旧遗留产物会在构建时清理）。
  * 本机红测/诊断程序放在本地工作区（ZEROS_DEV_ROOT，不随仓库交付），默认不参与标准构建；
  * 需要时用本地工作区的 App/build.mjs 按名字单独编进 /app。
  * sh 的客路径仍是 /os/sh。其它程序写成 /app/目录名。*-check.obr 只在宿主编过，不装进客根。
@@ -56,7 +57,6 @@ const board = path.resolve(product, "Hardware/Motherboard");
 const nicDriver = path.resolve(repo, "Driver/Nic");
 const inputDriver = path.resolve(repo, "Driver/Input");
 const gpuDriver = path.resolve(repo, "Driver/Gpu");
-const testDriver = path.resolve(repo, "Driver/Test");
 const timeDriver = path.resolve(repo, "Driver/Time");
 const resourceBin = path.resolve(product, "Resource/Bin");
 
@@ -431,6 +431,14 @@ function removeObsoleteNicArtifacts() {
     path.resolve(root, "drivers/nic-v2.manifest"),
   ]) {
     fs.rmSync(file, { force: true });
+  }
+  /* 历史构建曾把 Driver/Test 夹具装进正式 /drivers；清理旧产物，
+     正式构建只保留产品驱动与带 .drvmeta 清单的驱动。 */
+  for (const name of [
+    "bad", "capbad", "depbad", "flat-v1", "flatloop", "flatwrite",
+    "gpuflat", "handover", "holdover", "plaina", "plainb", "plainc",
+  ]) {
+    fs.rmSync(path.resolve(root, `drivers/${name}.zo`), { force: true });
   }
 }
 
@@ -1053,36 +1061,14 @@ fs.mkdirSync(zoDir, { recursive: true });
 const zoV1 = path.resolve(zoDir, "nic-v1.zo");
 compile([path.resolve(nicDriver, "niczo.obr")], zoV1, [...userIncludes, "-flat"]);
 fs.chmodSync(zoV1, 0o755);
-compile(
-  [path.resolve(testDriver, "flatmark.obr")],
-  path.resolve(zoDir, "flat-v1.zo"),
-  [...userIncludes, "-flat"],
-);
-fs.chmodSync(path.resolve(zoDir, "flat-v1.zo"), 0o755);
-/* 150 任务运行红测的工作负载：flat yield 循环，跑完即退。 */
-const zoLoop = path.resolve(zoDir, "flatloop.zo");
-compile([path.resolve(testDriver, "flatloop.obr")], zoLoop, [...userIncludes, "-flat"]);
-fs.chmodSync(zoLoop, 0o755);
-compile([path.resolve(testDriver, "handover.obr")], path.resolve(zoDir, "handover.zo"), [...userIncludes, "-flat"]);
-fs.chmodSync(path.resolve(zoDir, "handover.zo"), 0o755);
-compile([path.resolve(testDriver, "holdover.obr")], path.resolve(zoDir, "holdover.zo"), [...userIncludes, "-flat"]);
-fs.chmodSync(path.resolve(zoDir, "holdover.zo"), 0o755);
 compile([path.resolve(inputDriver, "inputdev.obr")], path.resolve(zoDir, "inputdev.zo"), [...userIncludes, "-flat"]);
 fs.chmodSync(path.resolve(zoDir, "inputdev.zo"), 0o755);
 compile([path.resolve(inputDriver, "kbd.obr")], path.resolve(zoDir, "kbd.zo"), [...userIncludes, "-flat"]);
 fs.chmodSync(path.resolve(zoDir, "kbd.zo"), 0o755);
 compile([path.resolve(inputDriver, "mouse.obr")], path.resolve(zoDir, "mouse.zo"), [...userIncludes, "-flat"]);
 compile([path.resolve(gpuDriver, "gpu.obr")], path.resolve(zoDir, "gpu.zo"), [...userIncludes, "-flat"]);
-compile([path.resolve(testDriver, "gpuflat.obr")], path.resolve(zoDir, "gpuflat.zo"), [...userIncludes, "-flat"]);
-compile([path.resolve(testDriver, "flatwrite.obr")], path.resolve(zoDir, "flatwrite.zo"), [...userIncludes, "-flat"]);
-fs.chmodSync(path.resolve(zoDir, "flatwrite.zo"), 0o755);
-fs.chmodSync(path.resolve(zoDir, "gpuflat.zo"), 0o755);
 fs.chmodSync(path.resolve(zoDir, "gpu.zo"), 0o755);
 fs.chmodSync(path.resolve(zoDir, "mouse.zo"), 0o755);
-for (const plain of ["plaina", "plainb", "plainc", "bad", "depbad", "capbad"]) {
-  compile([path.resolve(testDriver, `${plain}.obr`)], path.resolve(zoDir, `${plain}.zo`), [...userIncludes, "-flat"]);
-  fs.chmodSync(path.resolve(zoDir, `${plain}.zo`), 0o755);
-}
 const serialDrivers = guestTargets(repo, { debugMaps }).filter((target) => target.driverMeta !== undefined);
 for (const target of serialDrivers) {
   if (target.output && fs.existsSync(target.output)) writeDriverMetaSidecar(target, target.output);

@@ -561,12 +561,10 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     make(id, sources, path.join(p.root, id), dirs, ["-shared", "-slot", "0"]);
   }
 
+  /* 只把正式产品驱动装进客根 /drivers；Driver/Test 的加载/失败/handover 夹具
+     不进入正式构建计划，需要时由测试在临时 Root 中单独编译。 */
   const driverTargets = [
     ["nic-v1", path.join(p.nic, "niczo.obr"), path.join(p.root, "drivers/nic-v1.zo")],
-    ["flat-v1", path.join(repoRoot, "Driver/Test/flatmark.obr"), path.join(p.root, "drivers/flat-v1.zo")],
-    ["flatloop", path.join(repoRoot, "Driver/Test/flatloop.obr"), path.join(p.root, "drivers/flatloop.zo")],
-    ["handover", path.join(repoRoot, "Driver/Test/handover.obr"), path.join(p.root, "drivers/handover.zo")],
-    ["holdover", path.join(repoRoot, "Driver/Test/holdover.obr"), path.join(p.root, "drivers/holdover.zo")],
     ["inputdev", path.join(repoRoot, "Driver/Input/inputdev.obr"), path.join(p.root, "drivers/inputdev.zo"), {
       driverMeta: {
         module: "inputdev",
@@ -595,12 +593,7 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
       },
     }],
     ["gpu", path.join(repoRoot, "Driver/Gpu/gpu.obr"), path.join(p.root, "drivers/gpu.zo")],
-    ["gpuflat", path.join(repoRoot, "Driver/Test/gpuflat.obr"), path.join(p.root, "drivers/gpuflat.zo")],
-    ["flatwrite", path.join(repoRoot, "Driver/Test/flatwrite.obr"), path.join(p.root, "drivers/flatwrite.zo")],
   ];
-  for (const name of ["plaina", "plainb", "plainc", "bad", "depbad", "capbad"]) {
-    driverTargets.push([name, path.join(repoRoot, "Driver/Test", `${name}.obr`), path.join(p.root, "drivers", `${name}.zo`)]);
-  }
   for (const [id, source, output, extra = {}] of driverTargets) {
     const meta = { chmod: 0o755, driver: true, ...extra };
     if (meta.driverMeta !== undefined) {

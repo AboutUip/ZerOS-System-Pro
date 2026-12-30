@@ -186,6 +186,25 @@ try {
     metaNames.push(path.basename(target.driverMetaOutput));
   }
   assert.equal(indexText, formatDriversIndex(metaNames));
+  /* Production /drivers only contains product drivers; Driver/Test fixtures
+     are never part of the normal guest build plan or Root. */
+  assert.equal(targets.length, 224, "updated guest target count after test fixtures removal");
+  const driverTargets = targets.filter((item) => item.id.startsWith("drivers/"));
+  assert.deepEqual(
+    driverTargets.map((item) => item.id).sort(),
+    ["drivers/gpu", "drivers/inputdev", "drivers/kbd", "drivers/mouse", "drivers/nic-v1"],
+    "only product drivers are installed in /drivers",
+  );
+  assert.equal(
+    targets.some((item) => item.sources.some((source) => source.replace(/\\/g, "/").includes("/Driver/Test/"))),
+    false,
+    "Driver/Test fixtures are not part of guestTargets",
+  );
+  assert.equal(
+    targets.some((item) => item.output && /[\\/]drivers[\\/](bad|capbad|depbad|flat-v1|flatloop|flatwrite|gpuflat|handover|holdover|plain[abc])\.zo$/u.test(item.output)),
+    false,
+    "test driver fixtures are not emitted into Root/drivers",
+  );
 
   /* Field matching: parsed match lines require every key=value token to hit the
      descriptor field, with `*` globbing, and multiple match lines OR together. */

@@ -20,8 +20,8 @@
 | protocol endpoints | 20 |
 | commands | 198 |
 | command option literals | 1399 |
-| build targets | 236 |
-| build source files | 376 |
+| build targets | 224 |
+| build source files | 364 |
 
 处置分布：new-operation=109，guest-combination=893，explicit-cancel=44；missingCapabilities=0。
 

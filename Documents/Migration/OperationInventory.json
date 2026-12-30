@@ -36,8 +36,8 @@
       "guest-combination": 893,
       "explicit-cancel": 44
     },
-    "buildTargets": 236,
-    "buildSourceFiles": 376,
+    "buildTargets": 224,
+    "buildSourceFiles": 364,
     "oldProtocolIdHitsInBuildSources": 0,
     "legacyCopiesInBuildSources": 0,
     "missingCapabilities": 0
@@ -29918,7 +29918,7 @@
     }
   ],
   "buildTargets": {
-    "targets": 236,
+    "targets": 224,
     "sourceFiles": [
       "Compiler/ObrCompiler/lib/obr/fs/path.obr",
       "Compiler/ObrCompiler/lib/obr/proc/exit.obr",
@@ -29942,18 +29942,6 @@
       "Driver/Nic/niccore.obr",
       "Driver/Nic/niclib.obr",
       "Driver/Nic/niczo.obr",
-      "Driver/Test/bad.obr",
-      "Driver/Test/capbad.obr",
-      "Driver/Test/depbad.obr",
-      "Driver/Test/flatloop.obr",
-      "Driver/Test/flatmark.obr",
-      "Driver/Test/flatwrite.obr",
-      "Driver/Test/gpuflat.obr",
-      "Driver/Test/handover.obr",
-      "Driver/Test/holdover.obr",
-      "Driver/Test/plaina.obr",
-      "Driver/Test/plainb.obr",
-      "Driver/Test/plainc.obr",
       "Driver/Time/time.obr",
       "ZerOS-PRO/Kernel/Arch/trap.obr",
       "ZerOS-PRO/Kernel/Drv/clk.obr",

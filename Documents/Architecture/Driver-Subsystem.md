@@ -146,6 +146,7 @@ provides input
 ### 4.2 构建路径与缓存
 
 - 目标清单：`Plan.guestTargets` 为 `kbd`/`mouse`/`inputdev` 设置 `driver:true`、`driverMeta` 与 `driverMetaOutput=<output>.drvmeta`；输出目录为客根 `ZerOS-PRO/Hardware/Nas/Root/drivers`（或自定义计划的目标输出目录）。构建只读 `Resource/Bin` 源文件，拒绝把任何构建/清单文件写进 `Resource/Bin`。
+- 正式 `/drivers` 只安装产品驱动：`nic-v1.zo`、`inputdev.zo`、`kbd.zo`、`mouse.zo`、`gpu.zo`（其中带 `driverMeta` 的输入驱动附 `.drvmeta` 并进入 `drivers.index`）。`Driver/Test/*.obr` 是加载/失败隔离/handover/flat 兼容测试夹具，不进入默认 `guestTargets`、不写入正式 `Root/drivers`；需要它们的测试应在临时 Root 中单独编译。`build-guest` 会清理历史构建遗留在 `Root/drivers` 的这些夹具文件。
 - `build-guest` 全量/ZBIN `--full`、非 ZBIN legacy 全量、legacy/ZBIN 增量命中与非命中、`--serial` 均产出 `.drvmeta` 与索引；临时 `*-check`/`temporary` 目标只写系统临时目录且不进入索引。
 - ZBIN 增量构建把主输出及 `.drvmeta`/`.debug`/`.obrmeta` 作为同一 artifact bundle 存入 `.cache/zbin`。缓存 key 覆盖 ZBIN 格式身份、编译器/链接器身份、目标 id/kind、全部编译/链接 flags（含 `-driver`、`-flat`、`-debug` 等）、include 路径、源文件与传递头/清单/impl 摘要，以及 `options.driverMeta` 和输出 basename；修改 `driverMeta` 或源码/编译选项都会换 key。
 - 命中时 `validateZbinArtifactBundle` 校验主映像 kind、`.debug`（如要求/存在）、`.drvmeta` 严格 schema、重复 artifact、缺失必需 sidecar 和未知/不匹配 primary 的 sidecar；损坏条目自愈重建。物化缺少 `.drvmeta` 的 bundle 时清除同路径遗留的 `.drvmeta`。
