@@ -4,11 +4,13 @@ const vscode = require("vscode");
 const { ids, config } = require("./client");
 const kinds = {
   namespace: "Module", module: "Module", function: "Function", method: "Method",
-  variable: "Variable", parameter: "Variable", field: "Field", constant: "Constant",
-  struct: "Struct", union: "Struct", enum: "Enum", enumMember: "EnumMember",
-  class: "Class", interface: "Interface", keyword: "Keyword"
+  constructor: "Constructor", variable: "Variable", parameter: "Variable",
+  typeParameter: "TypeParameter", typeAlias: "TypeParameter",
+  field: "Field", constant: "Constant", struct: "Struct", union: "Struct",
+  enum: "Enum", enumMember: "EnumMember", class: "Class", interface: "Interface",
+  keyword: "Keyword"
 };
-const rank = { parameter: 0, variable: 0, field: 1, method: 1, function: 2, keyword: 5 };
+const rank = { parameter: 0, variable: 0, typeParameter: 0, field: 1, method: 1, function: 2, typeAlias: 2, keyword: 5 };
 const args = p => ({ line: p.line, col: p.character });
 const range = p => new vscode.Range(p.line, p.start, p.line, p.end);
 
@@ -23,6 +25,9 @@ function describe(item, full = true) {
     const where = item.at ? `:${item.at.line + 1}` : "";
     md.appendMarkdown("\n\n");
     md.appendText([item.owner, vscode.workspace.asRelativePath(item.file) + where].filter(Boolean).join(" · "));
+  } else if (item.owner) {
+    md.appendMarkdown("\n\n");
+    md.appendText(item.owner);
   }
   return md;
 }
@@ -53,8 +58,10 @@ function completion(item, doc, pos) {
 function registerProviders(context, client) {
   const api = vscode.languages;
   const selector = ids.flatMap(language => ["file", "untitled"].map(scheme => ({ language, scheme })));
-  const tokenTypes = Object.keys(kinds).filter(k => k !== "keyword" && k !== "module");
-  const legend = new vscode.SemanticTokensLegend(tokenTypes.map(k => k === "field" ? "property" : k === "union" ? "type" : k), ["declaration"]);
+  const tokenTypes = Object.keys(kinds).filter(k => k !== "module");
+  const semanticType = k => k === "field" ? "property" :
+    (k === "union" || k === "typeAlias") ? "type" : k === "constructor" ? "method" : k;
+  const legend = new vscode.SemanticTokensLegend(tokenTypes.map(semanticType), ["declaration"]);
   const navigate = action => async (doc, pos, token) => {
     const items = await client.ask(doc, action, args(pos), token);
     return items?.filter(s => s.file && s.at).map(s => new vscode.Location(

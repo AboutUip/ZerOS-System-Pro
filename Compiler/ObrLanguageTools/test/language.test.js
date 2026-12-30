@@ -241,3 +241,274 @@ test("原生镜像反汇编支持新增 escape 编码", () => {
     "sum16 r0, r1, r2, r3"
   ]);
 });
+
+test("新语法：namespace/using、类型别名、元组解构、注解与多级指针不产生结构误报", async () => {
+  const text = `#VERSION 2
+#DYN
+using Handle = long;
+using PP = long**;
+using CVP = const volatile long*;
+using Maybe = Option[long];
+using Res = Result[long, string];
+using T = tuple[int, long];
+using CD = complex[double];
+using Money = fixed[16];
+using VI = vector[int, 4];
+namespace app {
+  using Local = Handle;
+  enum Kind : ulong { One = 1, Two = 2 }
+  @Packed struct Wire { byte tag; int** pp; long tail; }
+  @Friend(Peer) class Box[T] {
+    private T value;
+    const long* cp;
+    array[int, 4] inlineArr;
+    deRfun Box(T v): void { value = v; }
+    deRfun get(): T { return value; }
+    @Overwrite deRfun area(): long { return 1L; }
+    @Destruct deRfun cleanup(): void {}
+    @Callfun(app.obr) deRfun guarded(): void {}
+    @Fails deRfun risky(): long { return 0L; }
+  }
+  class Peer { deRfun peek(Box[long] b): long { return 0L; } }
+  interface Shape { @Fails deRfun area(): long; }
+  class Rect implements Shape { deRfun Rect(): void {} @Fails deRfun area(): long { return 2L; } }
+  namespace math { deRfun add(long a, long b): long { return a + b; } }
+  const long Base = 10L;
+}
+using app::math::add;
+using namespace app::math;
+deRfun make(): closure(long): long { return lambda(long x): long { return x + 1L; }; }
+async deRfun step(long v): long { return v; }
+async deRfun chain(long v): long { long a = await step(v); return a; }
+@Fails deRfun work(ref long total, out long got, fn(long): long cb): long {
+  defer total = 0L;
+  assert total >= 0L, "nonneg";
+  try {
+    long** pp = null;
+    const volatile long* cv = null;
+    array[long, 3] arr;
+    long v = arr[0];
+    var (a, b) = (1, 2L);
+    long x = cb(a + b);
+    return x;
+  } catch (fail e) {
+    throw fail.of(e.code, "bad");
+  }
+  return 0L;
+}`;
+  const { ask } = fixture(text);
+  assert.deepEqual(await ask("diagnostics"), []);
+  const symbols = await ask("outline");
+  const namesKinds = symbols.map(s => `${s.kind}:${s.full}`);
+  assert.ok(namesKinds.includes("typeAlias:Maybe"));
+  assert.ok(namesKinds.includes("namespace:app"));
+  assert.ok(namesKinds.includes("method:app::Box::area"));
+  assert.ok(namesKinds.includes("field:app::Box::cp"));
+  assert.ok(namesKinds.includes("enumMember:app::Kind::One"));
+  const hovered = await ask("hover", 5, 8); // using Maybe = Option[long];
+  assert.equal(hovered[0].kind, "typeAlias");
+  assert.equal(hovered[0].type, "Option[long]");
+});
+
+test("Option/Result/complex/fixed/vector/tuple 的悬浮、成员补全与静态构造", async () => {
+  const text = `#VERSION 2
+using Maybe = Option[long];
+using Res = Result[long, string];
+using Money = fixed[16];
+using CD = complex[double];
+using VI = vector[int, 4];
+using T = tuple[int, long];
+deRfun make(): Maybe { return some(42L); }
+deRfun work(): long {
+  Maybe a = make();
+  Res r = Result[long, string]::Ok(5L);
+  CD z = complex[double](1.0D, 2.0D);
+  CD c = z.conj();
+  Money m = Money::fromRaw(7L);
+  long raw = m.raw();
+  VI v = vector[int, 4](1, 2, 3, 4);
+  T t = (11, 22L);
+  var (d0, d1) = t;
+  long total = a.unwrapOr(0L) + z.re + raw + v[0] + d0 + d1;
+  a.
+  r.
+  z.
+  m.
+  Option[long]::
+  Money::
+  return total;
+}`;
+  const { ask } = fixture(text);
+  assert.deepEqual(await ask("diagnostics"), []);
+  const lines = text.split("\n");
+  assert.deepEqual(names(await ask("complete", 19, lines[19].length)), ["isSome", "isNone", "unwrap", "unwrapOr"]);
+  assert.deepEqual(names(await ask("complete", 20, lines[20].length)), ["isOk", "isErr", "unwrap", "unwrapOr", "unwrapErr", "unwrapErrOr"]);
+  assert.deepEqual(names(await ask("complete", 21, lines[21].length)), ["re", "im", "conj", "real", "imag"]);
+  assert.deepEqual(names(await ask("complete", 22, lines[22].length)), ["raw"]);
+  assert.deepEqual(names(await ask("complete", 23, lines[23].length)), ["Some", "None"]);
+  assert.deepEqual(names(await ask("complete", 24, lines[24].length)), ["fromRaw"]);
+  const someHover = await ask("hover", 1, lines[1].indexOf("Maybe"));
+  assert.equal(someHover[0].kind, "typeAlias");
+  const okHover = await ask("hover", 10, lines[10].indexOf("Ok"));
+  assert.equal(okHover[0].kind, "enumMember");
+  assert.match(okHover[0].detail, /Result\[long,string\]::Ok/);
+  const conjHover = await ask("hover", 12, lines[12].indexOf("conj"));
+  assert.equal(conjHover[0].name, "conj");
+  assert.match(conjHover[0].doc, /共轭/);
+  const fromRawHover = await ask("hover", 13, lines[13].indexOf("fromRaw"));
+  assert.equal(fromRawHover[0].type, "fixed[16]");
+  const rawHover = await ask("hover", 14, lines[14].indexOf("raw"));
+  assert.equal(rawHover[0].type, "long");
+  const reHover = await ask("hover", 18, lines[18].indexOf(".re") + 1);
+  assert.equal(reHover[0].type, "double");
+  const unwrapHover = await ask("hover", 18, lines[18].indexOf("unwrapOr"));
+  assert.equal(unwrapHover[0].owner, "Option[long]");
+  assert.match(unwrapHover[0].doc, /default/);
+  const d0Hover = await ask("hover", 17, lines[17].indexOf("d0,"));
+  assert.equal(d0Hover[0].type, "int");
+  const d1Hover = await ask("hover", 17, lines[17].indexOf("d1"));
+  assert.equal(d1Hover[0].type, "long");
+});
+
+test("lambda/closure、绑定方法、泛型参数、using 跳转与闭包签名提示", async () => {
+  const text = `#VERSION 2
+namespace app {
+  const long Base = 10L;
+  deRfun add(long a, long b): long { return a + b; }
+  class Counter {
+    long n;
+    deRfun Counter(long v): void { n = v; }
+    deRfun bump(): long { n = n + 1L; return n; }
+  }
+  deRfun id[T](T x): T { return x; }
+}
+using app::add;
+using app::Counter;
+using app::id;
+deRfun apply(tuple[int, long] t, Option[long] o, closure(long): long cb): long { return 0L; }
+deRfun work(long start): long {
+  Counter counter = new Counter(start);
+  closure(long): long f = &counter.bump;
+  closure(long, long): long g = lambda(long x, long y): long { return x + y + start; };
+  return f() + g(1L, 2L) + add(1L, 2L) + id[long](start);
+}`;
+  const { ask } = fixture(text);
+  assert.deepEqual(await ask("diagnostics"), []);
+  const lines = text.split("\n");
+  const usingHover = await ask("hover", 11, lines[11].indexOf("add"));
+  assert.equal(usingHover[0].full, "app::add");
+  assert.equal(usingHover[0].kind, "function");
+  const def = await ask("definition", 19, lines[19].indexOf("add("));
+  assert.equal(def[0].name, "add");
+  assert.equal(def[0].at.line, 3);
+  const lambdaHover = await ask("hover", 18, lines[18].indexOf("lambda"));
+  assert.equal(lambdaHover[0].kind, "keyword");
+  assert.match(lambdaHover[0].doc, /闭包/);
+  const paramHover = await ask("hover", 18, lines[18].indexOf("long x") + 5);
+  assert.equal(paramHover[0].kind, "parameter");
+  assert.equal(paramHover[0].type, "long");
+  const capturedHover = await ask("hover", 18, lines[18].indexOf("start"));
+  assert.equal(capturedHover[0].name, "start");
+  assert.equal(capturedHover[0].type, "long");
+  const boundHover = await ask("hover", 17, lines[17].indexOf("bump"));
+  assert.equal(boundHover[0].kind, "method");
+  assert.equal(boundHover[0].owner, "app::Counter");
+  const genericHover = await ask("hover", 9, lines[9].indexOf("T"));
+  assert.equal(genericHover[0].kind, "typeParameter");
+  const sig = await ask("signature", 19, lines[19].indexOf("g(1L,") + 7);
+  assert.equal(sig.parameter, 1);
+  assert.deepEqual(sig.all[0].params.map(p => p.type), ["long", "long"]);
+  const applyHover = await ask("hover", 14, lines[14].indexOf("apply"));
+  assert.equal(applyHover[0].params[0].type, "tuple[int, long]");
+  assert.equal(applyHover[0].params[1].type, "Option[long]");
+  assert.equal(applyHover[0].params[2].type, "closure(long): long");
+  const lambdaComplete = await ask("complete", 18, lines[18].indexOf("x + y"));
+  assert.ok(names(lambdaComplete).includes("x") && names(lambdaComplete).includes("y") && names(lambdaComplete).includes("start"));
+});
+
+test("memory::* 内建兜底文档与补全、语义高亮覆盖类型别名/方法/解构变量", async () => {
+  const text = `using Maybe = Option[long];
+deRfun f(Maybe o): long {
+  var (a, b) = (1, 2L);
+  byte* block = memory::alloc(64L);
+  memory::free(block);
+  return o.unwrapOr(a) + b;
+}`;
+  const { ask } = fixture(text);
+  assert.deepEqual(await ask("diagnostics"), []);
+  const lines = text.split("\n");
+  const allocHover = await ask("hover", 3, lines[3].indexOf("alloc"));
+  assert.equal(allocHover[0].owner, "memory");
+  assert.equal(allocHover[0].type, "byte*");
+  assert.match(allocHover[0].doc, /16 字节对齐/);
+  const freeHover = await ask("hover", 4, lines[4].indexOf("free"));
+  assert.equal(freeHover[0].type, "long");
+  assert.match(freeHover[0].doc, /-22/);
+  const memCompletion = names(await ask("complete", 3, lines[3].indexOf("memory::") + 8));
+  assert.ok(memCompletion.includes("alloc") && memCompletion.includes("free") && memCompletion.includes("move"));
+  const tokens = await ask("tokens", 0, 0, lines.length - 1);
+  const sourceLine = line => lines[line];
+  const has = (line, word, kind) => tokens.some(t => t[0] === line && t[3] === kind &&
+    sourceLine(line).slice(t[1], t[1] + t[2]) === word);
+  assert.ok(has(0, "Maybe", "typeAlias"));
+  assert.ok(has(2, "a", "variable"));
+  assert.ok(has(5, "unwrapOr", "method"));
+  assert.ok(has(3, "alloc", "function"));
+});
+
+test("补全与签名覆盖 using 名称、泛型别名基名、推断构造与 @Fails 局部闭包", async () => {
+  const text = `#VERSION 2
+using BoxGen = Box;
+class Box[T] { T value; deRfun Box(T v): void { value = v; } deRfun get(): T { return value; } }
+namespace lib { deRfun helper(long x): long { return x; } }
+using namespace lib;
+deRfun work(): long {
+  BoxGen[long] b = new BoxGen[long](1L);
+  @Fails closure(long): long safe = lambda(long x): long { return x; };
+  b.
+  some(42L).
+  complex[double](1.0D, 2.0D).
+  return helper(1L) + b.get() + safe(1L);
+}`;
+  const { ask } = fixture(text);
+  assert.deepEqual(await ask("diagnostics"), []);
+  const lines = text.split("\n");
+  const boxMembers = names(await ask("complete", 8, lines[8].length));
+  assert.ok(boxMembers.includes("value") && boxMembers.includes("get"));
+  const optionMembers = names(await ask("complete", 9, lines[9].length));
+  assert.ok(optionMembers.includes("isSome") && optionMembers.includes("unwrapOr"));
+  const complexMembers = names(await ask("complete", 10, lines[10].length));
+  assert.ok(complexMembers.includes("re") && complexMembers.includes("conj"));
+  const usingComplete = names(await ask("complete", 11, lines[11].indexOf("helper") + 2));
+  assert.ok(usingComplete.includes("helper"));
+  const safeHover = await ask("hover", 7, lines[7].indexOf("safe"));
+  assert.match(safeHover[0].type, /@Fails closure\(long\): long/);
+  const complexSig = await ask("signature", 10, lines[10].indexOf("2.0D"));
+  assert.equal(complexSig.parameter, 1);
+  assert.equal(complexSig.all[0].name, "complex[double]");
+});
+
+test("结构 lint 负例：非法注解、元组解构、缺分号与非法位置", () => {
+  const cases = [
+    ["未知注解", "@Mystery deRfun f(): void {}", /未知注解 @Mystery/],
+    ["@Packed 放错位置", "@Packed class C { }", /@Packed 只能写在 struct 声明前/],
+    ["@Overwrite 放错位置", "@Overwrite deRfun f(): void {}", /类方法才能写 @Overwrite/],
+    ["@Friend 缺少参数", "@Friend() class C { }", /@Friend 缺少名字/],
+    ["@Callfun 写法不对", "@Callfun(!) deRfun f(): void {}", /@Callfun/],
+    ["元组解构至少两个变量", "deRfun f(): void { var (a) = (1, 2); }", /元组解构至少需要两个变量/],
+    ["元组解构重复变量", "deRfun f(): void { var (a, a) = (1, 2); }", /元组解构变量重复 a/],
+    ["元组解构缺少等号", "deRfun f(): void { var (a, b); }", /元组解构缺少 =/],
+    ["元组解构缺少右侧表达式", "deRfun f(): void { var (a, b) = ; }", /元组解构缺少右侧表达式/],
+    ["元组解构缺少分号", "deRfun f(): void { var (a, b) = (1, 2) }", /元组解构缺少 ;/],
+    ["字段缺少分号", "struct S { long a long b; }", /字段缺少 ;/],
+    ["using 缺少分号", "using Alias = long\ndeRfun f(): void {}", /using 缺少 ;/],
+    ["局部声明缺少分号", "deRfun f(): void {\n  int x = 1\n}", /声明缺少 ;/],
+    ["using 在函数体内", "deRfun f(): void {\n  using X = long;\n}", /using 只能写在文件顶层或 namespace 顶层/],
+    ["非法表达式注解", "deRfun f(): void {\n  @Other lambda(): void {}\n}", /@ 只接受 @Fails lambda/],
+    ["namespace 后多写分号", "namespace n { deRfun f(): void {} };", /namespace 的 } 后面不能写 ;/]
+  ];
+  for (const [label, source, pattern] of cases) {
+    const issues = analyze(new Source(file, source)).issues;
+    assert.ok(issues.some(i => pattern.test(i.message)), `${label}: ${JSON.stringify(issues)}`);
+  }
+});

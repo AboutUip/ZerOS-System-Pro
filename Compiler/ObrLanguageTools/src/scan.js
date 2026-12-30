@@ -3,7 +3,9 @@
 // 列始终是 UTF-16 偏移，与 VS Code 的 Position 对齐。行缓存只保存行内位置，
 // 插入换行不会迫使后面每一个标记平移或重新分词。
 const identifier = /[A-Za-z_][A-Za-z_0-9]*/y;
-const numeric = /(?:0[xX][a-fA-F0-9]+|\d+(?:\.\d+)?)[lLFD]?/y;
+// 与 Lexer.cpp 的字面量口径对齐：十六进制/十进制、科学计数法、
+// U/L/UL/LU/ULL 无符号与长整数后缀，以及 F32/LD 浮点后缀。
+const numeric = /(?:0[xX][0-9a-fA-F]+(?:[uU][lL]{0,2}|[lL][uU]?)?|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?:(?:[fF]32|[lL][dD]|[fFdD])|(?:[uU][lL]{0,2}|[lL][uU]?))?)/y;
 const zapToken = /[A-Za-z_][\w.]*|0x[\da-f]+|\d+|[^\s]/gi;
 const closing = new Map([["(", ")"], ["[", "]"], ["{", "}"]]);
 const ends = new Set(closing.values());

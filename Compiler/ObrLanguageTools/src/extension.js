@@ -9,8 +9,13 @@ const { key } = require("./project");
 
 function diagnostics(items, source) {
   return items.map(t => {
-    const entry = new vscode.Diagnostic(new vscode.Range(t.line, t.start, t.line, t.end), t.message, vscode.DiagnosticSeverity.Error);
+    const severity = t.severity === "warning" ? vscode.DiagnosticSeverity.Warning :
+      (t.severity === "info" || t.severity === "hint" ? vscode.DiagnosticSeverity.Information : vscode.DiagnosticSeverity.Error);
+    const help = t.help !== undefined && t.help !== null
+      ? "\n" + (typeof t.help === "string" ? t.help : JSON.stringify(t.help)) : "";
+    const entry = new vscode.Diagnostic(new vscode.Range(t.line, t.start, t.line, t.end), t.message + help, severity);
     entry.source = source;
+    if (t.code !== undefined && t.code !== null) entry.code = t.code;
     return entry;
   });
 }
@@ -133,16 +138,21 @@ function activate(context) {
         note("依赖有未保存修改，已跳过磁盘检查。");
         return;
       }
-      update(file, { text: "Obr: 检查中", detail: "obrc -c -S", busy: true });
+      update(file, { text: "Obr: 检查中", detail: "obrc lint", busy: true });
       const result = await check({ compiler: binary, file, dirs: info.dirs, signal, snapshot: doc.isDirty ? doc.getText() : undefined });
       if (!result || !valid()) return;
+      const items = result.diagnostics ?? parseDiagnostic(result.output, file, doc.getText().split(/\r\n|\r|\n/));
       if (result.ok) {
-        update(file, { text: "Obr: 通过", detail: "obrc 单文件检查通过，不含链接。" });
-        if (manual) vscode.window.setStatusBarMessage("Obr: obrc 检查通过", 4000);
+        if (items.length) compiler.set(doc.uri, diagnostics(items, "obrc"));
+        const detail = result.mode === "lint-json" ? "obrc --lint 检查通过。" : "obrc 单文件检查通过，不含链接。";
+        update(file, { text: items.length ? `Obr: 通过（${items.length} 个警告）` : "Obr: 通过", detail });
+        if (manual) vscode.window.setStatusBarMessage(items.length ? `Obr: obrc 检查通过（${items.length} 个警告）` : "Obr: obrc 检查通过", 4000);
         return;
       }
-      note(result.output);
-      const items = parseDiagnostic(result.output, file, doc.getText().split(/\r\n|\r|\n/));
+      const summary = result.mode === "lint-json" && items.length
+        ? items.map(t => `${t.line + 1}: ${t.message}${t.code !== undefined ? ` [${t.code}]` : ""}`).join("\n")
+        : result.output;
+      note(summary);
       if (items.length) compiler.set(doc.uri, diagnostics(items, "obrc"));
       else if (manual) output.show(true);
     }, error => note(error.message));
