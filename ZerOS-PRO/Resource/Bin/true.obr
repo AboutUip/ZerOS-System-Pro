@@ -1,57 +1,128 @@
-/* POSIX true。操作数全部忽略，包括单独的 -。
-   旗标一项一个词。不把短旗标粘成 -abc，不认 --name=value。
-   下标 0 是程序名。单独一项 -- 之后都是操作数，不再当旗标。
-   接受 -h 和 --help：用法写到标准输出，然后退出 0。
-   不认识的旗标写 true: invalid option，退出 1。
-   还缺、库做不到：--version。obr.fs、obr.text、obr.proc、obr.env、obr.stat
-   都没有这条命令的版本字符串，这里不假装印出版本。 */
+/* true：对齐 GNU coreutils 8.32 的实测行为（Git Bash /usr/bin/true.exe、Linux /usr/bin/true）。
+   文件职责：返回成功状态；只在 argv 总长 2 且唯一参数恰为 --help 或 --version 时输出文案。
+     - 不做 getopt：-h、--、-x、--bogus、--ver、--help=x、多一个操作数、操作数在前等
+       全部静默忽略，不写标准输出/标准错误，退出 0。
+     - POSIXLY_CORRECT 设置、为空或不设置都不改变行为（GNU 不读它）。
+     - 帮助的 Usage / "  or:" 两行用程序名（argv[0]）；版本首行、NOTE 与文档链接固定 true。
+     - 程序名取 argv[0]，不截目录；Git Bash 参考构建只去掉末尾 ".exe"（不分大小写，
+       且总长大于 4），例如 "a.exe" 变 "a"、".exe" 保留；Linux 参考不去 .exe，测试按平台
+       限制该用例。
+     - 写失败：文案写入失败或收尾 flush 失败时，向 stderr 写 "<程序名>: write error\n"
+       并退出 1（GNU 退出 1 且消息带 strerror；Obr 公共输出库只交回失败、没有 errno）。
+       没有正文输出时真实 print 库不写描述符，所以关闭 stdout 或 /dev/full 时正常调用
+       仍退出 0、无诊断，与 GNU 一致。
+     - 不读 stdin，不访问文件系统，不改变目录或权限；stderr 写失败不改变退出码。
+   代码组织：
+     1. 文案（helpText / versionText）
+     2. 程序名规则（lowerAscii / hasExeSuffix / programNameOf）
+     3. 输出与结束（writeError / stop / emit）
+     4. main：只判唯一参数，其余忽略
+   测试：Toolchain/boolean-gnu.test.mjs（真实 GNU 8.32 逐字节对照）。 */
 #VERSION 2
 #DYN
 import obr.proc.exit;
 import obr.sys.stdout;
 import obr.sys.stderr;
 
-deRfun stop(long code): int {
+/* 1. 文案。帮助只把程序名放进前两行；版本首行按 GNU 固定为 true。 */
+deRfun helpText(string prog): string {
+  return "Usage: " + prog + " [ignored command line arguments]\n"
+    + "  or:  " + prog + " OPTION\n"
+    + "Exit with a status code indicating success.\n"
+    + "\n"
+    + "      --help     display this help and exit\n"
+    + "      --version  output version information and exit\n"
+    + "\n"
+    + "NOTE: your shell may have its own version of true, which usually supersedes\n"
+    + "the version described here.  Please refer to your shell's documentation\n"
+    + "for details about the options it supports.\n"
+    + "\n"
+    + "GNU coreutils online help: <https://www.gnu.org/software/coreutils/>\n"
+    + "Report any translation bugs to <https://translationproject.org/team/>\n"
+    + "Full documentation <https://www.gnu.org/software/coreutils/true>\n"
+    + "or available locally via: info '(coreutils) true invocation'\n";
+}
+
+deRfun versionText(): string {
+  return "true (GNU coreutils) 8.32\n"
+    + "Copyright (C) 2020 Free Software Foundation, Inc.\n"
+    + "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
+    + "This is free software: you are free to change and redistribute it.\n"
+    + "There is NO WARRANTY, to the extent permitted by law.\n"
+    + "\n"
+    + "Written by Jim Meyering.\n";
+}
+
+/* 2. 程序名规则：只实现参考构建的 .exe 后缀规则，目录部分原样保留。 */
+deRfun lowerAscii(long c): long {
+  if (c >= 65L && c <= 90L) {
+    return c + 32L;
+  }
+  return c;
+}
+
+deRfun hasExeSuffix(string name): long {
+  int count = length(name);
+  /* 总长恰为 4 或更短的 ".exe" 不是可剥离的后缀，GNU 实测保留原样。 */
+  if (count <= 4) {
+    return 0L;
+  }
+  string tail = ".exe";
+  int at = count - 4;
+  int i = 0;
+  while (i < 4) {
+    if (lowerAscii((long)name[at + i]) != (long)tail[i]) {
+      return 0L;
+    }
+    i = i + 1;
+  }
+  return 1L;
+}
+
+deRfun programNameOf(string raw): string {
+  if (hasExeSuffix(raw) == 1L) {
+    return raw.sub(0, length(raw) - 4);
+  }
+  return raw;
+}
+
+/* 3. 输出与结束。写错误只报一次：GNU 的 close_stdout 也只在收尾报一次。 */
+deRfun writeError(string prog): int {
+  obr::stderr::write(prog + ": write error\n");
+  return (int)obr::exit::once(1L);
+}
+
+deRfun stop(string prog, long code): int {
+  /* 没有缓冲字节时真实库不碰描述符；这里统一 flush 以覆盖已排队但未写出的正文。 */
   if (obr::stdout::flush() < 0L) {
-    obr::stderr::write("true: write error\n");
-    if (code == 0L) {
-      code = 1L;
-    }
+    return writeError(prog);
   }
-  obr::exit::once(code);
-  return 0;
+  return (int)obr::exit::once(code);
 }
 
-deRfun err(string text): void {
-  obr::stderr::write(text);
-}
-
-deRfun help(): int {
-  if (obr::stdout::text("usage: true [-h] [--help] [--] [operand...]\n") != 0L) {
-    err("true: write error\n");
-    return stop(1L);
+deRfun emit(string prog, string text, long code): int {
+  if (obr::stdout::text(text) != 0L) {
+    return writeError(prog);
   }
-  return stop(0L);
+  return stop(prog, code);
 }
 
+/* 4. main。GNU true 的 --help / --version 只认“唯一参数”，不是 getopt 选项。 */
 deRfun main(array[string] args): int {
-  int count = length(args);
-  int index = 1;
-  int ended = 0;
-  while (index < count && ended == 0) {
-    string item = args[index];
-    if (item == "--") {
-      ended = 1;
-    } else if (item == "-h" || item == "--help") {
-      return help();
-    } else if (item == "-") {
-      index = index + 1;
-    } else if (length(item) > 0 && item[0] == '-') {
-      err("true: invalid option\n");
-      return stop(1L);
-    } else {
-      index = index + 1;
+  string raw = "";
+  if (length(args) > 0) {
+    raw = args[0];
+  }
+  string prog = programNameOf(raw);
+  if (length(args) == 2) {
+    string only = args[1];
+    if (only == "--help") {
+      return emit(prog, helpText(prog), 0L);
+    }
+    if (only == "--version") {
+      return emit(prog, versionText(), 0L);
     }
   }
-  return stop(0L);
+  /* 其余所有参数组合（含未知选项、操作数、--、-h、多参数）一律忽略。 */
+  return stop(prog, 0L);
 }

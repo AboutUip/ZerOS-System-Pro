@@ -301,7 +301,9 @@ const offerRequest = (verb, payload) => encodeOfferPayload(320, rawOffer(verb, p
   assert.ok(escape.includes("1114111L") && escape.includes("55296L") && escape.includes("57343L"), "escape rejects out-of-range and surrogates");
   assert.ok(escape.includes("esc == 69L") && escape.includes("esc == 120L") && escape.includes("esc == 117L") && escape.includes("esc == 85L"), "escape parses E/x/u/U");
   assert.ok(wc.includes("obr::width::scalar") && wc.includes("obr::width::tab"), "wc uses shared width");
-  assert.ok(echo.includes("obr::escape::parse"), "echo uses shared escape");
+  assert.ok(echo.includes("deRfun echoWord(") && echo.includes("deRfun echoHexDigit(") && echo.includes("deRfun echoOctal(")
+    && echo.includes("deRfun echoPosix("), "echo implements the GNU 8.32 byte-level option/escape parser");
+  assert.equal(echo.includes("obr::escape::parse"), false, "echo does not inherit printf-only \\u/\\U/\\E escapes");
   assert.ok(printfBin.includes("obr::escape::parse"), "printf uses shared escape");
 }
 

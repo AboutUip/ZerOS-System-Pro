@@ -12,5 +12,20 @@ deRfun has(array[string] args, string flag): boolean;
 @Fails deRfun number(array[string] args, string flag): long;
 /* 从 start 起取出剩余参数；start 超出末尾是 Missing，等于末尾返回空数组。 */
 @Fails deRfun rest(array[string] args, long start): array[string];
+
+/* 从 index=1、pos=0 开始逐项读取。name 为空时 value 是操作数。
+   -- 自身返回 name="--"，此后的项都作为操作数。短选项可连写。
+   shortValues 列出需要值的短选项字母；长选项的 = 值保留空串。 */
+struct Option {
+  string name;
+  string value;
+  boolean attached;
+}
+deRfun nextOption(array[string] args, ref int index, ref int pos, string shortValues): obr::cli::Option;
+deRfun takeValue(array[string] args, ref int index, ref obr::cli::Option option): boolean;
+deRfun optionError(string command, string detail): string;
+deRfun badOption(string command, string name): string;
+deRfun missingValue(string command, string name): string;
+deRfun unexpectedValue(string command, string name): string;
 }
 }

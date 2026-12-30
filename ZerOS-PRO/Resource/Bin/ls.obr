@@ -1,21 +1,5 @@
-/* POSIX.1-2017 ls，加上事实标准的短旗标粘连和长选项。形式是
-   ls [-1ACFHLRSacdfghiklmnopqrstux] [-w columns] [--all] [--almost-all]
-      [--classify] [--color[=auto|always|never]] [--directory]
-      [--human-readable] [--inode] [--long] [--recursive] [--reverse]
-      [--help] [--] [file...]
-   下标 0 是程序名。一项一个参数。
-   短旗标可以粘成一串：-la、-lh、-al、-ltr、-laR 都行，按字节从左到右生效，
-   后写的盖过先写的，重复没有额外作用。只有 -w 的值是下一项，所以 -w 不能
-   和别的旗标粘在一起。
-   长选项只认下面这些，不带等号；--color 可以带 =auto、=always 或 =never。
-   单独一项 -- 结束选项。单独一个 - 是名为减号的操作数。
-   第一个不是选项的参数也结束选项。
-   不认识的短旗标和长选项都写 ls: invalid option，然后退出 1。
-   短旗标：-1、-A、-C、-F、-H、-L、-R、-S、-a、-c、-d、-f、-g、-h、
-   -i、-k、-l、-m、-n、-o、-p、-q、-r、-s、-t、-u、-w、-x。
-   -H、-L 只为兼容接受；没有符号链接可跟，不改变走法。
-   --help 把用法写到标准输出，退出 0。--color 接受但不插 ANSI 颜色。
-   -w 的下一项是列宽，1 到 4096，盖过 COLUMNS。
+/* ls。短选项可以组合，-w 接受紧接或分开的值，-- 后只读文件名。
+   客机没有符号链接，-H、-L 不改变遍历。--color 只校验参数。
 
    -h 现在是人类可读大小，不再是帮助；帮助只剩 --help。
    大小按 1024 进制写，例如 1234 是 1.2K，3565158 是 3.4M。
@@ -30,9 +14,9 @@
    没有操作数就列当前目录，路径用一个点。点开头的目录项隐藏。
    内核的目录批读不交 . 和 ..，-a 时在名字池和 entry 表里补这两项；
    -A 显示其余点开头的名字，但不补 . 和 ..。直接写在命令行上的名字不受这条限制。
-   -a 与 -A 后写的为准。-f 强制打开 -a，并且不排序；-r、-S、-t 不再起作用。
+   -a 优先于 -A。-f 同时打开 -a 和 -U。
 
-   缺省按列向下排，一行放得下几个名字就放几个。
+   终端缺省按列向下排。管道和文件每行一个名字。
    交互壳的标准输出是 /dev/con，不是伪终端从端，读不到窗口列数时按 80 列排。
    -1 仍是每行一个，而且不取消长格式。
    -C 按列向下，-x 按行向右，-m 用逗号加空格隔开并按宽度折行。
@@ -43,7 +27,7 @@
 
    长格式的栏是：可选的序列号、可选的块数、类型和 9 位权限、
    链接数、属主、属组、大小、时间、名字。大小缺省是字节数，-h 改人类可读。
-   列目录时长格式先写一行 total，值是这一层各项 512 字节块数的合计；
+   列目录时长格式先写一行 total，值是这一层各项块数的合计；
    -h 只改大小列，不改 total，total 仍是整数块数。
    时间缺省用修改时间。六个月以内写成 Mmm dd HH:MM，否则写成 Mmm dd  YYYY。
    月份是固定的英文缩写。日按两位，不足补空格。年份前是两个空格，好和时:分对齐。
@@ -52,7 +36,7 @@
    -i 写 obr.stat.node 交回的节点字。这个字是节点号加 1。
    长格式的链接数固定写 1。内核 stat 也只写 1，不再为这一栏对每个名字做 stat。
    -s 用 obr.stat.blocks 交回的 512 字节块数，目录的 total 用这一层的合计。
-   -k 把这个块数按 1024 字节向上折成一半。取不到块数时才用字节数向上取整。
+   默认和 -k 将块数换算为 1024 字节单位。取不到块数时才用字节数向上取整。
    没有用户名和组名。obr.stat.acct 和 obr.stat.stgid 在 stat 缓冲里是 0，
    不是服务 4 的属主和属组，所以这一栏仍写 uid、gid。-n 和 -l 这一栏相同。
    权限只留低 9 位，没有 s、S、t、T。
@@ -65,7 +49,7 @@
    -p 只给目录加 /。-F 和 -p 后写的为准。
    -q 把小于 32 或大于 126 的八位组换成问号。宽度按八位组计算。
 
-   -d 只列出操作数自己。-R 递归列子目录。两个都出现时后写的为准。
+   -d 只列出操作数自己。-R 递归列子目录。两个都出现时只列操作数。
    不带 -R 时不分配子目录名字池，路径栈和祖先栈只留一层。
    这一层的名字池仍然要：名字先收下，排完才写。
    -a 会显示 . 和 ..，但收集子目录时按名字跳过这两项，不进入，避免目录循环。
@@ -89,7 +73,8 @@
    现在时刻仍用 time::clock 的墙上时间。obr.time.clock 是调度时钟，不能拿来判断六个月。 */
 #VERSION 2
 #DYN
-import obr.env.args;
+import obr.env.cli;
+import obr.term.termio;
 import obr.env.cwd;
 import obr.env.env;
 import obr.term.win;
@@ -190,11 +175,11 @@ deRfun why(long home, long status): void {
 }
 
 deRfun blameWhy(long home, long addr, long count, long status): void {
-  writeErr(home, "ls: ");
+  writeErr(home, "ls: cannot access '");
   if (count > 0L) {
     writeErrSpan(home, addr, count);
   }
-  writeErr(home, ": ");
+  writeErr(home, "': ");
   why(home, status);
   writeErr(home, "\n");
 }
@@ -247,7 +232,7 @@ deRfun finish(long home, long code): int {
 
 deRfun fail(long home, string text): int {
   writeErr(home, text);
-  return finish(home, 1L);
+  return finish(home, 2L);
 }
 
 deRfun sameSpan(long left, long leftLen, long right, long rightLen): long {
@@ -2882,23 +2867,34 @@ deRfun columnsOf(): long {
 }
 
 deRfun usage(long home): int {
-  obr::print::text(home, "usage: ls [-1ACFHLRSacdfghiklmnopqrstux] [-w columns] [--all] [--almost-all] [--classify] [--color[=auto|always|never]] [--directory] [--human-readable] [--inode] [--long] [--recursive] [--reverse] [--help] [--] [file...]\n");
-  obr::print::flush(home);
-  obr::exit::once(0L);
-  return 0;
+  obr::print::text(home, "Usage: ls [OPTION]... [FILE]...\n");
+  obr::print::text(home, "  -a, --all    -A, --almost-all    -d, --directory    -R, --recursive\n");
+  obr::print::text(home, "  -1, -C, -x, -m, -l, --format=WORD    -w, --width=COLS\n");
+  obr::print::text(home, "  -S, -t, -U, --sort=size|time|none    -r, --reverse    --time=atime|ctime\n");
+  obr::print::text(home, "  -h, --human-readable    -i, --inode    -s, --size    -F, --classify\n");
+  obr::print::text(home, "  -n, --numeric-uid-gid    -p, --indicator-style=slash    --help    --version\n");
+  return finish(home, 0L);
 }
 
-deRfun argItem(array[string] args, long index): string {
-  try {
-    return obr::args::at(args, index);
-  } catch (fail e) {
-    return "";
-  }
+/* 短选项和长选项共用同一个状态转换。 */
+deRfun shortName(string item): string {
+  if (item == "--all") { return "-a"; }
+  if (item == "--almost-all") { return "-A"; }
+  if (item == "--classify") { return "-F"; }
+  if (item == "--directory") { return "-d"; }
+  if (item == "--human-readable") { return "-h"; }
+  if (item == "--inode") { return "-i"; }
+  if (item == "--long") { return "-l"; }
+  if (item == "--recursive") { return "-R"; }
+  if (item == "--reverse") { return "-r"; }
+  if (item == "--numeric-uid-gid") { return "-n"; }
+  if (item == "--size") { return "-s"; }
+  if (item == "--hide-control-chars") { return "-q"; }
+  if (item == "--dereference") { return "-L"; }
+  if (item == "--dereference-command-line") { return "-H"; }
+  return item;
 }
 
-/* 认一个短旗标字节，改对应的局部变量。返回 1 表示认了，0 表示不认识。
-   粘连时按字节从左到右调用，所以后写的版式仍盖过先写的。
-   -w 的值是下一项，不走这里。 */
 deRfun setFlag(long ch, long* shape, long* shaped, long* dots, long* descend, long* mark, long* reverse, long* sortKey, long* unsorted, long* inode, long* unit, long* quote, long* timeSelect, long* showBlocks, long* omitOwner, long* omitGroup, long* human): long {
   if (ch == 49L) {
     *shaped = 1L;
@@ -2906,7 +2902,7 @@ deRfun setFlag(long ch, long* shape, long* shaped, long* dots, long* descend, lo
       *shape = 0L;
     }
   } else if (ch == 65L) {
-    *dots = 2L;
+    if (*dots != 1L) { *dots = 2L; }
   } else if (ch == 67L) {
     *shape = 2L;
     *shaped = 1L;
@@ -2915,9 +2911,13 @@ deRfun setFlag(long ch, long* shape, long* shaped, long* dots, long* descend, lo
   } else if (ch == 72L || ch == 76L) {
     /* -H、-L：没有符号链接，接受但不改走法。 */
   } else if (ch == 82L) {
-    *descend = 1L;
+    if (*descend != 2L) { *descend = 1L; }
   } else if (ch == 83L) {
+    *unsorted = 0L;
     *sortKey = 1L;
+  } else if (ch == 85L) {
+    *unsorted = 1L;
+    *sortKey = 0L;
   } else if (ch == 97L) {
     *dots = 1L;
   } else if (ch == 99L) {
@@ -2926,6 +2926,13 @@ deRfun setFlag(long ch, long* shape, long* shaped, long* dots, long* descend, lo
     *descend = 2L;
   } else if (ch == 102L) {
     *unsorted = 1L;
+    *dots = 1L;
+    *sortKey = 0L;
+    *showBlocks = 0L;
+    if (*shape == 1L) {
+      *shape = 0L;
+      *shaped = 0L;
+    }
   } else if (ch == 103L) {
     *shape = 1L;
     *shaped = 1L;
@@ -2959,6 +2966,7 @@ deRfun setFlag(long ch, long* shape, long* shaped, long* dots, long* descend, lo
   } else if (ch == 115L) {
     *showBlocks = 1L;
   } else if (ch == 116L) {
+    *unsorted = 0L;
     *sortKey = 2L;
   } else if (ch == 117L) {
     *timeSelect = 2L;
@@ -2988,7 +2996,7 @@ deRfun main(array[string] args): int {
   long sortKey = 0L;
   long unsorted = 0L;
   long inode = 0L;
-  long unit = 512L;
+  long unit = 1024L;
   long quote = 0L;
   long timeSelect = 0L;
   long showBlocks = 0L;
@@ -2996,99 +3004,91 @@ deRfun main(array[string] args): int {
   long omitGroup = 0L;
   long human = 0L;
   long widthOverride = 0L;
-  long index = 1L;
-  long count = length(args);
-  while (index < count) {
-    string item = argItem(args, index);
-    int raw = length(item);
-    long dash = 0L;
-    if (raw > 1) {
-      long lead = item[0];
-      if (lead == 45L) {
-        dash = 1L;
-      }
+  int index = 1;
+  int pos = 0;
+  list[string] ops = new list[string]();
+  while (index < length(args)) {
+    obr::cli::Option option = obr::cli::nextOption(args, index, pos, "w");
+    string item = option.name;
+    if (item == "") {
+      ops.push(option.value);
+      continue;
     }
-    if (item == "--") {
-      index = index + 1L;
-      break;
-    }
-    if (item == "--help") {
-      return usage(home);
-    }
-    if (dash == 0L) {
-      break;
-    }
-    if (item == "-w") {
-      index = index + 1L;
-      if (index >= count) {
-        return fail(home, "ls: option requires an argument\n");
+    if (item == "--") { continue; }
+    if (item == "-w" || item == "--width" || item == "--format" || item == "--sort"
+        || item == "--time" || item == "--indicator-style") {
+      if (!obr::cli::takeValue(args, index, option)) {
+        return fail(home, obr::cli::missingValue("ls", item));
       }
-      string value = argItem(args, index);
-      long columns = 0L;
-      long ok = 0L;
-      try {
-        columns = obr::num::parse(value);
-        ok = 1L;
-      } catch (fail e) {
-        ok = 0L;
-      }
-      if (ok != 1L || columns < 1L) {
-        return fail(home, "ls: invalid columns\n");
-      }
-      if (columns > 4096L) {
-        columns = 4096L;
-      }
-      widthOverride = columns;
-    } else if (raw > 2 && (long)item[1] == 45L) {
-      /* 长选项。-- 已在前面结束选项，--help 已在前面处理。 */
-      if (item == "--all") {
-        dots = 1L;
-      } else if (item == "--almost-all") {
-        dots = 2L;
-      } else if (item == "--classify") {
-        mark = 1L;
-      } else if (item == "--color" || item == "--color=auto"
-          || item == "--color=always" || item == "--color=never") {
-        /* 接受颜色选项，但本库没有颜色，不插 ANSI 转义。 */
-      } else if (item == "--directory") {
-        descend = 2L;
-      } else if (item == "--human-readable") {
-        human = 1L;
-      } else if (item == "--inode") {
-        inode = 1L;
-      } else if (item == "--long") {
-        shape = 1L;
-        shaped = 1L;
-      } else if (item == "--recursive") {
-        descend = 1L;
-      } else if (item == "--reverse") {
-        reverse = 1L;
-      } else {
-        return fail(home, "ls: invalid option\n");
-      }
-    } else {
-      /* 短旗标粘连：-la、-lh、-al、-ltr、-laR 都按字节从左到右认。 */
-      long pos = 1L;
-      while (pos < (long)raw) {
-        long ch = item[pos];
-        if (setFlag(ch, &shape, &shaped, &dots, &descend, &mark, &reverse, &sortKey, &unsorted, &inode, &unit, &quote, &timeSelect, &showBlocks, &omitOwner, &omitGroup, &human) == 0L) {
-          return fail(home, "ls: invalid option\n");
+      string value = option.value;
+      if (item == "-w" || item == "--width") {
+        long columns = -1L;
+        try {
+          columns = obr::num::parse(value);
+        } catch (fail bad) {
+          columns = -1L;
         }
-        pos = pos + 1L;
+        if (columns < 0L || value == "") {
+          return fail(home, "ls: invalid line width: '" + value + "'\n");
+        }
+        widthOverride = (columns == 0L || columns > 4096L) ? 4096L : columns;
+        continue;
       }
+      if (item == "--format") {
+        if (value == "long" || value == "verbose") { item = "-l"; }
+        else if (value == "single-column") { item = "-1"; }
+        else if (value == "vertical") { item = "-C"; }
+        else if (value == "horizontal" || value == "across") { item = "-x"; }
+        else if (value == "commas") { item = "-m"; }
+      } else if (item == "--sort") {
+        if (value == "size") { item = "-S"; }
+        else if (value == "time") { item = "-t"; }
+        else if (value == "none") { item = "-U"; }
+      } else if (item == "--time") {
+        if (value == "access" || value == "atime" || value == "use") { item = "-u"; }
+        else if (value == "ctime" || value == "status") { item = "-c"; }
+      } else if (item == "--indicator-style") {
+        if (value == "slash") { item = "-p"; }
+        else if (value == "classify") { item = "-F"; }
+        else if (value == "none") { mark = 0L; continue; }
+      }
+      if (item == option.name) {
+        return fail(home, "ls: invalid argument '" + value + "' for '" + item + "'\n");
+      }
+    } else if (item == "--color") {
+      if (option.attached && option.value != "auto" && option.value != "always" && option.value != "never") {
+        return fail(home, "ls: invalid argument '" + option.value + "' for '--color'\n");
+      }
+      continue;
+    } else if (option.attached) {
+      return fail(home, obr::cli::unexpectedValue("ls", item));
+    } else if (item == "--help") {
+      return usage(home);
+    } else if (item == "--version") {
+      obr::print::text(home, "ls (GNU coreutils) 8.32\n");
+      return finish(home, 0L);
+    } else {
+      item = shortName(item);
     }
-    index = index + 1L;
+    if (length(item) != 2 || setFlag((long)item[1], &shape, &shaped, &dots, &descend, &mark, &reverse, &sortKey, &unsorted, &inode, &unit, &quote, &timeSelect, &showBlocks, &omitOwner, &omitGroup, &human) == 0L) {
+      return fail(home, obr::cli::badOption("ls", item));
+    }
   }
-  /* 没指定版式时按列向下。一行放得下几个名字就放几个。-1 已经把 shaped 记下。 */
   if (shaped == 0L) {
-    shape = 2L;
+    try {
+      if (obr::termio::isTerminal(1L)) {
+        shape = 2L;
+      }
+    } catch (fail unavailable) {
+      shape = 0L;
+    }
   }
-  /* -f 在全部选项看完后再生效，后写的 -A 也盖不住它。 */
   if (unsorted == 1L) {
-    dots = 1L;
     reverse = 0L;
-    sortKey = 0L;
+  } else if (timeSelect != 0L && sortKey == 0L && shape != 1L) {
+    sortKey = 2L;
   }
+  long count = length(ops);
   /* 子目录名字池按需增长；32 层路径栈只在 -R 时申请。单目录只留当前这一层。 */
   long pathSlots = 1L;
   long frameBytes = 512L;
@@ -3165,9 +3165,10 @@ deRfun main(array[string] args): int {
   long fileN = 0L;
   list[long] dirAts = new list[long]();
   list[long] dirLens = new list[long]();
-  long cursor = index;
+  long operandFailed = 0L;
+  long cursor = 0L;
   long running = 1L;
-  if (index >= count) {
+  if (count == 0L) {
     cursor = -1L;
   }
   while (running == 1L) {
@@ -3179,7 +3180,7 @@ deRfun main(array[string] args): int {
       pathLen = 1L;
       running = 0L;
     } else {
-      operand = argItem(args, cursor);
+      operand = ops[(int)cursor];
       long n = obr::text::span(operand);
       if (n < 0L || n > 8192L) {
         return fail(home, "ls: path too long\n");
@@ -3208,7 +3209,7 @@ deRfun main(array[string] args): int {
     long status = statOf(home, path, pathLen, &kind, &size, &mode, &uid, &gid, timeSelect, &stamp);
     if (status != 0L) {
       blameWhy(home, path, pathLen, status);
-      memory::store64(1L, opt + 960L);
+      operandFailed = 1L;
     } else if (descend != 2L && isDir(kind) == 1L) {
       dirAts.push(path);
       dirLens.push(pathLen);
@@ -3243,6 +3244,7 @@ deRfun main(array[string] args): int {
     }
     dirIndex = dirIndex + 1;
   }
+  if (operandFailed != 0L) { return finish(home, 2L); }
   if ((memory::load64(opt + 960L)) != 0L) {
     return finish(home, 1L);
   }

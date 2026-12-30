@@ -1,124 +1,214 @@
-/* rmdir：删除空目录，对齐 GNU coreutils。
+/* rmdir：删除空目录。目标行为是 GNU coreutils 8.32 的 rmdir（实测以 Git Bash 的
+   /usr/bin/rmdir 为准；Linux /usr/bin/rmdir 的选项诊断文案和根目录 errno 不同，见下）。
    形式：rmdir [OPTION]... DIRECTORY...
-   选项：-p/--parents、-v/--verbose、--ignore-fail-on-non-empty、--help、--version。
-   短选项可组合（-pv）；长选项可出现在操作数前后（GNU getopt 置换），-- 结束选项。
-   -v 在尝试删除每个目录前向标准输出写：rmdir: removing directory, '路径'。
-   --ignore-fail-on-non-empty 只忽略“目录非空”这一类错误，其它错误照常报并退出 1。
-   -p 按字面削掉上一级并继续，某层失败或忽略非空即停；不展开 . 和 ..，不删根。
-   错误写标准错误：rmdir: failed to remove '路径': 原因；缺失操作数与选项错误附 GNU Try 行。 */
+   选项：-p/--parents、隐藏别名 --path、-v/--verbose、--ignore-fail-on-non-empty、
+   --help、--version。
+   用法与诊断：
+   - 短选项可组合（-pv、-vp、-pvv），它们都不取参数；长选项支持唯一前缀。
+     实测 Git Bash 8.32 的 getopt 诊断是 MSYS 风格：unknown option -- x、
+     ambiguous option -- name、option doesn't take an argument -- name（均不带引号），
+     随后写 Try 'rmdir --help' for more information.；缺操作数写 missing operand。
+     Linux glibc 的 8.32 用另一种 getopt 文案；这里以实测的 Git Bash 8.32 为准。
+   - GNU 默认置换选项与操作数；POSIXLY_CORRECT 存在（即使为空串）时在第一个非选项
+     处停止扫描，其后全部按操作数原样处理。-- 结束选项。
+   - --path 是 GNU 8.32 的已弃用别名，等同 -p；帮助文本里不列它。
+     --path 与 --parents 的缩写同属一个选项，所以 --p、--pa 不报歧义；
+     --v、--ver 同时匹配 verbose/version，报 ambiguous option。
+   - 路径与输出按 quoteaf（shell_escape_always）写：单引号包裹，名字里的单引号、
+     控制字符按 GNU 的 '\'' 与 $'...' 形式转义；非 ASCII 在 LC_ALL=C 的 Git Bash
+     实测按原标量写出。
+   - 顶层删除失败写：rmdir: failed to remove '路径': 原因。
+     -p 删父目录失败写：rmdir: failed to remove directory '路径': 原因。
+   删除语义：
+   - 空目录成功；非空目录由内核拒绝（ENOTEMPTY）；文件/非目录报 Not a directory；
+     缺失报 No such file or directory；权限等错误原样映射到 obr.sys.status::reason。
+   - 先 obr.fs.info::stat 确认目录，再调 obr.fs.ops::remove。后者走内核 unlink，
+     对本仓库 VFS 只有当目录为空时才会删掉目录节点（非空返回 -39）。没有公开的
+     “只删目录”接口能同时覆盖完整 8192 八位组路径：obr.fs.dir::remove 只走
+     256 八位组上限的旧服务 76，所以不用它。两次调用之间不是原子检查：这是公开
+     fs 接口的边界，不是本命令另加的限制。ZerOS/公开 Kind 没有符号链接种类，
+     所以无法表达或测试符号链接（GNU 对指向目录的符号链接报 Not a directory）。
+   - 末段是 "." 报 Invalid argument；末段是 ".." 报 Directory not empty；
+     空串报 No such file or directory；全斜杠（根）在 Git Bash 实测报 Permission
+     denied（Linux GNU 经内核报 Device or resource busy，本文件选 Git Bash 的实测）。
+     这些在调用删除前拦截，避免把 "."、".."、根或空路径交给会删节点的接口。
+   - -p：先删操作数本身；成功后对操作数做 strip trailing slashes，再反复取最右
+     斜杠并把前面连续的额外斜杠一并退掉，得到字面的上一级，删除并继续；直到没有
+     斜杠。不折叠 "."、".."（因此 a/./b 会依次删 b、a/.，在 a/. 处报 Invalid；
+     ./a/b 会删 b、./a，再在 "." 处报 Invalid）。会尝试到根 "/"，在失败处停止。
+     某一层失败即停止该操作数的父目录链；其它操作数照常继续。
+   - --ignore-fail-on-non-empty 的精确范围（GNU 8.32 src/rmdir.c）：
+     * ENOTEMPTY 与 EEXIST 总是忽略。
+     * EACCES/EPERM/EROFS/EBUSY 只有在该目录确实非空时忽略（GNU 用 is_empty_dir
+       区分）；空目录上的 EACCES 仍报。obr.sys.status 没有 EROFS 的独立号码，
+       EPERM 与 EACCES 都收成 -1；这里对 -1 和 EBUSY 用列目录判断非空。
+     * ENOENT、ENOTDIR 等其它错误从不忽略。
+     * 顶层操作数失败被忽略时，GNU 直接 continue，不再进入 -p 的父目录链。
+     * -p 的父目录失败被忽略时悄悄停止该链，不算失败，不继续更上级，但下一个
+       操作数照常处理。
+   - -v 在每次尝试删除之前向标准输出写 rmdir: removing directory, '路径'；
+     失败的尝试也已经写过。顶层操作数打印它原始的字面路径（保留尾斜杠和重复
+     斜杠）；-p 的每个父目录各打印一行，直到停止处（包括失败的父目录）。
+     多个操作数各打印各的。stdout 缓冲，stderr 无缓冲；退出前 flush stdout，
+     写失败写 rmdir: write error 并退出 1。
+   路径上限：只有公共 fs ABI 的 8192 八位组窗口（argv 总字节数同限）；不设额外的
+   深度、名字长度或父目录层数上限。字符串是合法 Unicode 标量序列，非法 UTF-8
+   字节文件名不在 Obr 字符串能力内。
+   本文件公开的选项字面量："-p" "--parents" "-v" "--verbose"
+   "--ignore-fail-on-non-empty" "--path" "--help" "--version"。 */
 #VERSION 2
 #DYN
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.text.text;
+import obr.env.env;
+import obr.fs.info;
+import obr.fs.ops;
+import obr.fs.directory;
+import obr.sys.status;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
-deRfun writeErr(long home, string text): void {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + room;
-  }
+/* 标准错误直接写；失败不影响后续错误上报。 */
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun sayText(long home, string text): long {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote < 0L) {
-      return 1L;
-    }
-    if (wrote > 0L) {
-      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
-        return 1L;
-      }
-    }
-    at = at + room;
-  }
-  return 0L;
+/* 标准输出追加文本；写缓冲失败由 stop 的 flush 统一报 write error。 */
+deRfun sayText(string text): long {
+  return obr::stdout::text(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+/* 退出前先刷标准输出；GNU close_stdout 失败时报告 write error。 */
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L) {
+    obr::stderr::write("rmdir: write error\n");
+    code = 1L;
+  }
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun optionError(long home, string text): int {
-  writeErr(home, "rmdir: " + text + "\nTry 'rmdir --help' for more information.\n");
-  return stop(home, 1L);
+/* 选项错误：先写具体原因，再写 GNU 的 Try 行，退出 1。 */
+deRfun optionError(string text): int {
+  writeErr("rmdir: " + text + "\nTry 'rmdir --help' for more information.\n");
+  return stop(1L);
 }
 
+/* GNU 8.32 的 --help 原文（Git Bash 实测，逐字节相同）。帮助不列已弃用的 --path。 */
 deRfun helpText(): string {
   return "Usage: rmdir [OPTION]... DIRECTORY...\nRemove the DIRECTORY(ies), if they are empty.\n\n      --ignore-fail-on-non-empty\n                  ignore each failure that is solely because a directory\n                    is non-empty\n  -p, --parents   remove DIRECTORY and its ancestors; e.g., 'rmdir -p a/b/c' is\n                    similar to 'rmdir a/b/c a/b a'\n  -v, --verbose   output a diagnostic for every directory processed\n      --help     display this help and exit\n      --version  output version information and exit\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/rmdir>\nor available locally via: info '(coreutils) rmdir invocation'\n";
 }
 
+/* GNU 8.32 的 --version 原文。 */
 deRfun versionText(): string {
   return "rmdir (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by David MacKenzie.\n";
 }
 
-deRfun reason(long status): string {
-  if (status == -1L || status == 1L || status == -13L) { return "Permission denied"; }
-  if (status == 2L || status == -2L) { return "No such file or directory"; }
-  if (status == 3L || status == -3L || status == -20L) { return "Not a directory"; }
-  if (status == 4L || status == -4L || status == -21L) { return "Is a directory"; }
-  if (status == 6L || status == 7L || status == -36L) { return "File name too long"; }
-  if (status == 11L || status == -17L) { return "File exists"; }
-  if (status == 12L || status == -39L) { return "Directory not empty"; }
-  if (status == 13L || status == -22L) { return "Invalid argument"; }
-  if (status == 5L || status == 8L || status == -5L || status == -6L || status == -8L) { return "Input/output error"; }
-  if (status == 14L || status == -14L) { return "Bad address"; }
-  if (status == 16L || status == -16L) { return "Device or resource busy"; }
-  if (status == -28L) { return "No space left on device"; }
-  if (status == -38L) { return "Function not implemented"; }
-  if (status == -9L) { return "Bad file descriptor"; }
-  return "Unknown error";
-}
-
-deRfun complain(long home, string path, long status): void {
-  writeErr(home, "rmdir: failed to remove '" + path + "': " + reason(status) + "\n");
-}
-
-deRfun plantPath(long home, string path): long {
-  long span = obr::text::span(path);
-  if (span < 0L || span > 8192L) {
-    return 6L;
-  }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 6L;
-  }
+/* GNU file_type() 在 shell 双引号回退里认作“不需要引号”的标量。 */
+deRfun compat(long c, long index, long total): long {
+  if (c == 39L) { return 1L; }
+  if (c == 32L) { return 1L; }
+  if (c >= 48L && c <= 57L) { return 1L; }
+  if (c >= 65L && c <= 90L) { return 1L; }
+  if (c >= 97L && c <= 122L) { return 1L; }
+  if (c == 37L || c == 43L || c == 44L || c == 45L || c == 46L || c == 47L) { return 1L; }
+  if (c == 58L || c == 93L || c == 95L) { return 1L; }
+  if (c == 35L && index == 0L) { return 1L; }
+  if (c == 126L && index == 0L) { return 1L; }
+  if ((c == 123L || c == 125L) && total == 1L) { return 1L; }
+  if (c >= 128L) { return 1L; }
   return 0L;
 }
 
-deRfun isDirKind(long kind): long {
-  if (kind == 2L || kind == 4L || kind == 6L) {
+deRfun isControl(long c): long {
+  if (c < 32L || c == 127L) {
     return 1L;
   }
   return 0L;
 }
 
-deRfun allSlash(string path): long {
-  int count = length(path);
-  if (count < 1) {
-    return 0L;
+deRfun octalDigit(long value): string {
+  string digits = "01234567";
+  return digits.sub((int)value, 1);
+}
+
+/* GNU shell_escape 对控制字符的 $'...' 转义体。 */
+deRfun escapeBody(long c): string {
+  if (c == 7L) { return "a"; }
+  if (c == 8L) { return "b"; }
+  if (c == 12L) { return "f"; }
+  if (c == 10L) { return "n"; }
+  if (c == 13L) { return "r"; }
+  if (c == 9L) { return "t"; }
+  if (c == 11L) { return "v"; }
+  return octalDigit((c / 64L) % 8L) + octalDigit((c / 8L) % 8L) + octalDigit(c % 8L);
+}
+
+/* GNU quoteaf：shell_escape_always_quoting_style。
+   纯兼容且含单引号时用双引号；否则走单引号，遇控制字符切到 $'...'，
+   遇单引号写 '\''。 */
+deRfun quote(string text): string {
+  int n = length(text);
+  long apostrophe = 0L;
+  long allCompat = 1L;
+  int i = 0;
+  while (i < n) {
+    long c = (long)text[i];
+    if (c == 39L) {
+      apostrophe = 1L;
+    } else if (compat(c, (long)i, (long)n) == 0L) {
+      allCompat = 0L;
+    }
+    i = i + 1;
   }
+  if (apostrophe == 1L && allCompat == 1L) {
+    return "\"" + text + "\"";
+  }
+  string out = "'";
+  long pending = 0L;
+  i = 0;
+  while (i < n) {
+    long c = (long)text[i];
+    if (isControl(c) == 1L) {
+      if (pending == 0L) {
+        out = out + "'$'";
+        pending = 1L;
+      }
+      out = out + "\\" + escapeBody(c);
+    } else if (c == 39L) {
+      out = out + "'\\''";
+      pending = 0L;
+    } else {
+      if (pending == 1L) {
+        out = out + "''";
+        pending = 0L;
+      }
+      out = out + text.sub(i, 1);
+    }
+    i = i + 1;
+  }
+  out = out + "'";
+  return out;
+}
+
+/* 顶层失败文案；GNU 这里统称 failed to remove，不区分是否目录。 */
+deRfun complainTop(string path, long status): void {
+  writeErr("rmdir: failed to remove " + quote(path) + ": " + obr::status::reason(status) + "\n");
+}
+
+/* -p 的父目录失败文案；GNU 用 failed to remove directory。 */
+deRfun complainDir(string path, long status): void {
+  writeErr("rmdir: failed to remove directory " + quote(path) + ": " + obr::status::reason(status) + "\n");
+}
+
+/* -v 行；GNU prog_fprintf 先写程序名和 ": "，内容后换行。 */
+deRfun verboseLine(string path): void {
+  sayText("rmdir: removing directory, " + quote(path) + "\n");
+}
+
+/* 全斜杠判定：看去掉尾斜杠后剩下的部分是否仍全是斜杠。 */
+deRfun allSlashBefore(string path, int end): long {
   int index = 0;
-  while (index < count) {
+  while (index < end) {
     if (path[index] != '/') {
       return 0L;
     }
@@ -127,6 +217,101 @@ deRfun allSlash(string path): long {
   return 1L;
 }
 
+/* 删除前的安全拦截，返回非 0 即要报告的错误码。
+   顺序保持 GNU/内核的实测：空串 ENOENT、全斜杠为根、末段 "." EINVAL、
+   末段 ".." ENOTEMPTY。尾斜杠先退掉再判断末段。 */
+deRfun specialStatus(string path): long {
+  int count = length(path);
+  if (count < 1) {
+    return (long)obr::status::Status::Missing;
+  }
+  int end = count;
+  while (end > 1 && path[end - 1] == '/') {
+    end = end - 1;
+  }
+  if (allSlashBefore(path, end) == 1L) {
+    return (long)obr::status::Status::Denied;
+  }
+  int slash = -1;
+  int index = 0;
+  while (index < end) {
+    if (path[index] == '/') {
+      slash = index;
+    }
+    index = index + 1;
+  }
+  int start = slash + 1;
+  int leaf = end - start;
+  if (leaf == 1 && path[start] == '.') {
+    return (long)obr::status::Status::Invalid;
+  }
+  if (leaf == 2 && path[start] == '.' && path[start + 1] == '.') {
+    return (long)obr::status::Status::NotEmpty;
+  }
+  return 0L;
+}
+
+/* 目录是否确实非空：给 --ignore-fail-on-non-empty 的 EACCES/EBUSY 判定用。
+   过滤 "."/".." 以防后端列目录把它们也算进来；列目录失败按“无法确定非空”
+   处理，和 GNU is_empty_dir 打开/读取失败时不忽略一致。 */
+deRfun directoryHasEntry(string path): long {
+  try {
+    list[string] names = obr::directory::names(path);
+    int count = length(names);
+    int index = 0;
+    while (index < count) {
+      string name = names[index];
+      if (name != "." && name != "..") {
+        return 1L;
+      }
+      index = index + 1;
+    }
+  } catch (fail bad) {
+    return 0L;
+  }
+  return 0L;
+}
+
+/* GNU 8.32 ignorable_failure：
+   ENOTEMPTY/EEXIST 直接忽略；EACCES/EPERM/EROFS/EBUSY 仅在目录非空时忽略。
+   状态库把 EACCES 与 EPERM 合并为 -1，没有 EROFS 号码，所以只判 -1 与 EBUSY。 */
+deRfun ignorable(long status, string path): long {
+  if (status == (long)obr::status::Status::NotEmpty
+      || status == (long)obr::status::Status::Exists) {
+    return 1L;
+  }
+  if (status == (long)obr::status::Status::Denied
+      || status == (long)obr::status::Status::Busy) {
+    return directoryHasEntry(path);
+  }
+  return 0L;
+}
+
+/* 尝试删除一层目录。返回 0 成功，否则返回要报告的错误码。
+   先 stat 确认是目录，避免对文件调用会一并删文件的 ops.remove；
+   ZerOS 没有符号链接，Kind 也没有对应项。 */
+deRfun removeOnce(string path): long {
+  long guard = specialStatus(path);
+  if (guard != 0L) {
+    return guard;
+  }
+  try {
+    obr::info::Info found = obr::info::stat(path);
+    if (found.kind != obr::info::Kind::Directory) {
+      return (long)obr::status::Status::NotDirectory;
+    }
+  } catch (fail bad) {
+    return bad.code;
+  }
+  try {
+    obr::ops::remove(path);
+  } catch (fail bad) {
+    return bad.code;
+  }
+  return 0L;
+}
+
+/* 去掉尾斜杠，至少留下一个字符（根保留一个斜杠）。对应 GNU strip_trailing_slashes。 */
 deRfun trimEnd(string path): string {
   int count = length(path);
   int end = count;
@@ -139,6 +324,7 @@ deRfun trimEnd(string path): string {
   return path.sub(0, end);
 }
 
+/* 最右斜杠下标；没有返回 -1。 */
 deRfun lastSlash(string path): int {
   int count = length(path);
   int index = 0;
@@ -152,183 +338,133 @@ deRfun lastSlash(string path): int {
   return slash;
 }
 
-deRfun finalDot(string path): long {
-  string trimmed = trimEnd(path);
-  int count = length(trimmed);
-  int slash = lastSlash(trimmed);
-  int start = slash + 1;
-  string leaf = trimmed.sub(start, count - start);
-  if (leaf == ".") {
-    return 1L;
-  }
-  if (leaf == "..") {
-    return 2L;
-  }
-  return 0L;
-}
-
-/* 按字面削掉最后一段；根和没有上一级时交回空串。 */
-deRfun parentOf(string path): string {
-  string trimmed = trimEnd(path);
-  int slash = lastSlash(trimmed);
-  if (slash <= 0) {
-    return "";
-  }
-  int parent = slash;
-  while (parent > 1 && trimmed[parent - 1] == '/') {
-    parent = parent - 1;
-  }
-  if (parent < 1) {
-    return "";
-  }
-  string up = trimmed.sub(0, parent);
-  if (allSlash(up) == 1L) {
-    return "";
-  }
-  return up;
-}
-
-/* 返回 0 成功，1 失败，2 非空但被忽略。 */
-deRfun removeOne(long home, string path, long verbose, long ignore): long {
-  if (verbose == 1L) {
-    if (sayText(home, "rmdir: removing directory, '" + path + "'\n") != 0L) {
-      writeErr(home, "rmdir: write error\n");
-      return 1L;
+/* GNU remove_parents：从操作数字面量反复取上一级并尝试删除。
+   返回 1 表示这条链没有非忽略失败；0 表示有非忽略失败（已报错）。
+   失败即停；被忽略的失败悄悄停，不算失败。 */
+deRfun removeParents(string dir, long verbose, long ignore): long {
+  string current = trimEnd(dir);
+  while (1L) {
+    int slash = lastSlash(current);
+    if (slash < 0) {
+      break;
     }
-  }
-  int plen = length(path);
-  if (plen < 1) {
-    complain(home, path, 2L);
-    return 1L;
-  }
-  long span = obr::text::span(path);
-  if (span < 0L || span > 8192L) {
-    complain(home, path, 6L);
-    return 1L;
-  }
-  if (allSlash(path) == 1L) {
-    complain(home, path, 16L);
-    return 1L;
-  }
-  long dotKind = finalDot(path);
-  if (dotKind == 1L) {
-    complain(home, path, 13L);
-    return 1L;
-  }
-  if (dotKind == 2L) {
-    complain(home, path, 12L);
-    return 1L;
-  }
-  long planted = plantPath(home, path);
-  if (planted != 0L) {
-    complain(home, path, planted);
-    return 1L;
-  }
-  long state = obr::proc::stat(home);
-  if (state != 0L) {
-    complain(home, path, state);
-    return 1L;
-  }
-  long kind = obr::proc::slot(home, 128L);
-  if (isDirKind(kind) == 0L) {
-    complain(home, path, 3L);
-    return 1L;
-  }
-  planted = plantPath(home, path);
-  if (planted != 0L) {
-    complain(home, path, planted);
-    return 1L;
-  }
-  long status = obr::proc::unlink(home);
-  if (status == 0L) {
-    return 0L;
-  }
-  if (status == 12L || status == -39L) {
-    if (ignore == 1L) {
-      return 2L;
+    int cut = slash;
+    while (cut > 0 && current[cut] == '/') {
+      cut = cut - 1;
     }
-    complain(home, path, 12L);
-    return 1L;
+    string parent = current.sub(0, cut + 1);
+    if (verbose == 1L) {
+      verboseLine(parent);
+    }
+    long status = removeOnce(parent);
+    if (status != 0L) {
+      if (ignore == 1L && ignorable(status, parent) == 1L) {
+        return 1L;
+      }
+      complainDir(parent, status);
+      return 0L;
+    }
+    current = parent;
   }
-  complain(home, path, status);
   return 1L;
 }
 
-deRfun removeOperand(long home, string path, long parents, long verbose, long ignore): long {
-  string current = path;
-  while (1L) {
-    long status = removeOne(home, current, verbose, ignore);
-    if (status == 1L) {
-      return 1L;
+/* 长选项前缀匹配。返回 1 parents/path、2 verbose、3 ignore-fail、4 help、5 version；
+   0 无匹配，-1 有多个不同结果的匹配（GNU getopt_long 的歧义规则：
+   映射到同一选项的 path/parents 不算歧义）。空名字匹配所有长选项，故为歧义。 */
+deRfun noteMatch(string name, string full, long which, ref long code, ref long ambiguous): void {
+  int n = length(name);
+  if (n <= length(full) && full.sub(0, n) == name) {
+    if (code == 0L) {
+      code = which;
+    } else if (code != which) {
+      ambiguous = 1L;
     }
-    if (status == 2L || parents == 0L) {
-      return 0L;
-    }
-    string up = parentOf(current);
-    if (length(up) < 1) {
-      return 0L;
-    }
-    current = up;
   }
-  return 0L;
 }
 
-/* 1=parents 2=verbose 3=ignore-fail-on-non-empty 4=help 5=version */
 deRfun longMatch(string name): long {
-  if (name == "parents") { return 1L; }
-  if (name == "verbose") { return 2L; }
-  if (name == "ignore-fail-on-non-empty") { return 3L; }
-  if (name == "help") { return 4L; }
-  if (name == "version") { return 5L; }
-  int nlen = length(name);
-  long hits = 0L;
   long code = 0L;
-  if (nlen > 0) {
-    if (nlen < 8 && "parents".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
-    if (nlen < 8 && "verbose".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
-    if (nlen < 24 && "ignore-fail-on-non-empty".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
-    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 4L; }
-    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 5L; }
+  long ambiguous = 0L;
+  noteMatch(name, "ignore-fail-on-non-empty", 3L, code, ambiguous);
+  noteMatch(name, "path", 1L, code, ambiguous);
+  noteMatch(name, "parents", 1L, code, ambiguous);
+  noteMatch(name, "verbose", 2L, code, ambiguous);
+  noteMatch(name, "help", 4L, code, ambiguous);
+  noteMatch(name, "version", 5L, code, ambiguous);
+  if (ambiguous == 1L) {
+    return -1L;
   }
-  if (hits == 1L) { return code; }
-  if (hits > 1L) { return -1L; }
-  return 0L;
+  return code;
+}
+
+/* POSIXLY_CORRECT 一旦发布（值任意，含空串）就按 POSIX 模式：第一个非选项起
+   不再识别选项。GNU getopt 在 POSIXLY_CORRECT 未发布时默认置换。 */
+deRfun posixMode(): long {
+  long posix = 0L;
+  try {
+    string value = obr::env::get("POSIXLY_CORRECT");
+    posix = 1L;
+  } catch (fail missing) {
+    posix = 0L;
+  }
+  return posix;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long parents = 0L;
   long verbose = 0L;
   long ignore = 0L;
+  long ended = 0L;
+  long posix = posixMode();
   int count = length(args);
   int index = 1;
-  long ended = 0L;
   list[string] ops = new list[string]();
   while (index < count) {
     string item = args[index];
-    if (ended == 0L && item == "--") {
+    if (ended == 1L) {
+      ops.push(item);
+      index = index + 1;
+      continue;
+    }
+    if (item == "--") {
       ended = 1L;
       index = index + 1;
-    } else if (ended == 0L && length(item) > 2 && item[0] == '-' && item[1] == '-') {
-      int eq = -1;
-      int pos = 2;
-      while (pos < length(item)) {
-        if (item[pos] == '=' && eq < 0) { eq = pos; }
-        pos = pos + 1;
-      }
-      string name = item.sub(2, (eq >= 0) ? eq - 2 : length(item) - 2);
-      long which = longMatch(name);
-      if (which == 4L || which == 5L || which == 1L || which == 2L || which == 3L) {
+      continue;
+    }
+    if (length(item) > 1 && item[0] == '-') {
+      if (length(item) > 2 && item[1] == '-') {
+        string body = item.sub(2, length(item) - 2);
+        int eq = -1;
+        int pos = 0;
+        while (pos < length(body)) {
+          if (body[pos] == '=') {
+            eq = pos;
+            break;
+          }
+          pos = pos + 1;
+        }
+        string name = body;
         if (eq >= 0) {
-          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+          name = body.sub(0, eq);
+        }
+        long which = longMatch(name);
+        if (which < 0L) {
+          return optionError("ambiguous option -- " + name);
+        }
+        if (which == 0L) {
+          return optionError("unknown option -- " + body);
+        }
+        if (eq >= 0) {
+          return optionError("option doesn't take an argument -- " + name);
         }
         if (which == 4L) {
-          sayText(home, helpText());
-          return stop(home, 0L);
+          sayText(helpText());
+          return stop(0L);
         }
         if (which == 5L) {
-          sayText(home, versionText());
-          return stop(home, 0L);
+          sayText(versionText());
+          return stop(0L);
         }
         if (which == 1L) {
           parents = 1L;
@@ -337,46 +473,62 @@ deRfun main(array[string] args): int {
         } else {
           ignore = 1L;
         }
-      } else if (which < 0L) {
-        return optionError(home, "option '--" + name + "' is ambiguous");
       } else {
-        return optionError(home, "unrecognized option '--" + name + "'");
-      }
-      index = index + 1;
-    } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
-      int pos = 1;
-      while (pos < length(item)) {
-        char ch = item[pos];
-        if (ch == 'p') {
-          parents = 1L;
-        } else if (ch == 'v') {
-          verbose = 1L;
-        } else {
-          return optionError(home, "invalid option -- '" + (char)ch + "'");
+        int pos = 1;
+        while (pos < length(item)) {
+          char ch = item[pos];
+          if (ch == 'p') {
+            parents = 1L;
+          } else if (ch == 'v') {
+            verbose = 1L;
+          } else {
+            return optionError("unknown option -- " + ch);
+          }
+          pos = pos + 1;
         }
-        pos = pos + 1;
       }
       index = index + 1;
-    } else {
-      ops.push(item);
-      index = index + 1;
+      continue;
     }
+    if (posix == 1L) {
+      while (index < count) {
+        ops.push(args[index]);
+        index = index + 1;
+      }
+      break;
+    }
+    ops.push(item);
+    index = index + 1;
   }
-  int total = length(ops);
-  if (total < 1) {
-    writeErr(home, "rmdir: missing operand\nTry 'rmdir --help' for more information.\n");
-    return stop(home, 1L);
+  if (length(ops) < 1) {
+    return optionError("missing operand");
   }
   long failed = 0L;
   int cursor = 0;
+  int total = length(ops);
   while (cursor < total) {
-    if (removeOperand(home, ops[cursor], parents, verbose, ignore) != 0L) {
+    string dir = ops[cursor];
+    if (verbose == 1L) {
+      verboseLine(dir);
+    }
+    long status = removeOnce(dir);
+    if (status != 0L) {
+      /* 顶层被忽略时 GNU 直接 continue，不进入 -p 的父目录链。 */
+      if (ignore == 1L && ignorable(status, dir) == 1L) {
+        cursor = cursor + 1;
+        continue;
+      }
+      complainTop(dir, status);
       failed = 1L;
+    } else if (parents == 1L) {
+      if (removeParents(dir, verbose, ignore) == 0L) {
+        failed = 1L;
+      }
     }
     cursor = cursor + 1;
   }
   if (failed != 0L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

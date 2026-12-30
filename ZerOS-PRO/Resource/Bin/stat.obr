@@ -1,10 +1,10 @@
-/* stat。按路径读元数据：种类、长度、权限、属主、设备、inode、链接和时间，
-   以及安全上下文标签。时间是从 Unix 纪元起的毫秒，原样写出。
-   失败通过 obr.sys.status 的 reason() 写标准错误；不直接接触窗口或旧 home API。
-   没有路径写 stat: missing operand。 -h 和 --help 把用法写到标准输出，退出 0。 */
+/* stat。-c 每个文件追加换行。--printf 处理反斜杠转义，由格式串决定分隔符。
+   文件系统提供毫秒时间，%X、%Y、%Z 返回纪元秒，日期按 UTC 展示。 */
 #VERSION 2
 #DYN
 import obr.fs.info;
+import obr.env.cli;
+import obr.time.calendar;
 import obr.proc.exit;
 import obr.sys.status;
 import obr.sys.stdout;
@@ -14,14 +14,14 @@ import obr.text.num;
 const long ExitOk = 0L;
 const long ExitFailure = 1L;
 
-deRfun kindName(obr::info::Kind kind): string {
+deRfun kindName(obr::info::Kind kind, long size): string {
   if (kind == obr::info::Kind::Directory) {
     return "directory";
   }
   if (kind == obr::info::Kind::Device) {
     return "device";
   }
-  return "file";
+  return size == 0L ? "regular empty file" : "regular file";
 }
 
 deRfun octal(long mode): string {
@@ -33,6 +33,101 @@ deRfun octal(long mode): string {
     place = place / 8L;
   }
   return out;
+}
+
+deRfun permissions(obr::info::Info info): string {
+  string result = "-";
+  if (info.kind == obr::info::Kind::Directory) { result = "d"; }
+  if (info.kind == obr::info::Kind::Device) { result = "c"; }
+  long bit = 256L;
+  long special = 2048L;
+  while (bit > 0L) {
+    result = result + ((long)(info.mode & bit) != 0L ? "r" : "-");
+    result = result + ((long)(info.mode & (bit / 2L)) != 0L ? "w" : "-");
+    boolean exec = (long)(info.mode & (bit / 4L)) != 0L;
+    if ((long)(info.mode & special) == 0L) {
+      result = result + (exec ? "x" : "-");
+    } else if (special == 512L) {
+      result = result + (exec ? "t" : "T");
+    } else {
+      result = result + (exec ? "s" : "S");
+    }
+    bit = bit / 8L;
+    special = special / 2L;
+  }
+  return result;
+}
+
+deRfun seconds(long stamp): string {
+  long value = stamp / 1000L;
+  if (stamp % 1000L < 0L) { value = value - 1L; }
+  return obr::num::text(value);
+}
+
+deRfun timestamp(long stamp): string {
+  try {
+    string iso = obr::calendar::formatIsoMillis(obr::calendar::fromEpochMilliseconds(stamp));
+    return iso.sub(0, 10) + " " + iso.sub(11, 12) + "000000 +0000";
+  } catch (fail unsupported) {
+    return seconds(stamp);
+  }
+}
+
+deRfun field(char code, string path, obr::info::Info info): string {
+  if (code == '%') { return "%"; }
+  if (code == 'n') { return path; }
+  if (code == 'N') { return "'" + path + "'"; }
+  if (code == 's') { return obr::num::text(info.size); }
+  if (code == 'a') {
+    string mode = octal(info.mode);
+    int start = 0;
+    while (start < 3 && mode[start] == '0') { start = start + 1; }
+    return mode.sub(start, 4 - start);
+  }
+  if (code == 'A') { return permissions(info); }
+  if (code == 'F') { return kindName(info.kind, info.size); }
+  if (code == 'i') { return obr::num::text(info.ino); }
+  if (code == 'd') { return obr::num::text(info.dev); }
+  if (code == 'h') { return obr::num::text(info.nlink); }
+  if (code == 'u') { return obr::num::text(info.uid); }
+  if (code == 'g') { return obr::num::text(info.gid); }
+  if (code == 'C') { return info.context; }
+  if (code == 'X') { return seconds(info.access); }
+  if (code == 'Y') { return seconds(info.modify); }
+  if (code == 'Z') { return seconds(info.change); }
+  if (code == 'x') { return timestamp(info.access); }
+  if (code == 'y') { return timestamp(info.modify); }
+  if (code == 'z') { return timestamp(info.change); }
+  if (code == 'w') { return "-"; }
+  if (code == 'W') { return "0"; }
+  return "?";
+}
+
+deRfun formatted(string format, boolean escape, string path, obr::info::Info info): long {
+  int i = 0;
+  string body = "";
+  while (i < length(format)) {
+    char c = format[i];
+    i = i + 1;
+    if (c == '%' && i < length(format)) {
+      body = body + field(format[i], path, info);
+      i = i + 1;
+    } else if (escape && (long)c == 92L && i < length(format)) {
+      char e = format[i];
+      i = i + 1;
+      if (e == 'n') { body = body + "\n"; }
+      else if (e == 't') { body = body + "\t"; }
+      else if (e == 'r') { body = body + "\r"; }
+      else if (e == '0') {
+        if (obr::stdout::text(body) != 0L || obr::stdout::byte(0L) != 0L) { return 1L; }
+        body = "";
+      } else { body = body + e; }
+    } else {
+      body = body + c;
+    }
+  }
+  if (!escape) { body = body + "\n"; }
+  return obr::stdout::text(body);
 }
 
 deRfun stop(long code): int {
@@ -51,25 +146,30 @@ deRfun fail(string text): long {
   return ExitFailure;
 }
 
-deRfun one(string path): long {
+deRfun one(string path, boolean custom, boolean escape, string format): long {
   obr::info::Info found;
   try {
     found = obr::info::stat(path);
   } catch (fail bad) {
     long code = bad.code;
-    return fail(path + ": " + obr::status::reason(code));
+    return fail("cannot stat '" + path + "': " + obr::status::reason(code));
   }
-  string body = "File: " + path + "\n";
-  body = body + "Size: " + obr::num::text(found.size) + "\n";
-  body = body + "Type: " + kindName(found.kind) + "\n";
-  body = body + "Mode: " + octal(found.mode) + "\n";
-  body = body + "Device: " + obr::num::text(found.dev) + "\n";
-  body = body + "Inode: " + obr::num::text(found.ino) + "\n";
+  if (custom) {
+    if (formatted(format, escape, path, found) != 0L) { return fail("write error"); }
+    return ExitOk;
+  }
+  string body = "  File: " + path + "\n";
+  body = body + "  Size: " + obr::num::text(found.size) + "\t" + kindName(found.kind, found.size) + "\n";
+  body = body + "Device: " + obr::num::text(found.dev) + "\t";
+  body = body + "Inode: " + obr::num::text(found.ino) + "\t";
   body = body + "Links: " + obr::num::text(found.nlink) + "\n";
-  body = body + "Access: " + obr::num::text(found.access) + "\n";
-  body = body + "Modify: " + obr::num::text(found.modify) + "\n";
-  body = body + "Change: " + obr::num::text(found.change) + "\n";
-  body = body + "Context: " + found.context + "\n";
+  body = body + "Access: (" + octal(found.mode) + "/" + permissions(found) + ")\tUid: " + obr::num::text(found.uid) + "\tGid: " + obr::num::text(found.gid) + "\n";
+  if (found.context != "") {
+    body = body + "Context: " + found.context + "\n";
+  }
+  body = body + "Access: " + timestamp(found.access) + "\n";
+  body = body + "Modify: " + timestamp(found.modify) + "\n";
+  body = body + "Change: " + timestamp(found.change) + "\n";
   if (obr::stdout::text(body) != 0L) {
     return fail("write error");
   }
@@ -77,24 +177,51 @@ deRfun one(string path): long {
 }
 
 deRfun main(array[string] args): int {
-  int count = length(args);
-  if (count < 2) {
-    obr::stderr::write("stat: missing operand\n");
-    return stop(ExitFailure);
-  }
   int index = 1;
-  long failed = ExitOk;
-  while (index < count) {
-    string item = args[index];
-    if (item == "-h" || item == "--help") {
-      if (obr::stdout::text("usage: stat [-h|--help] file...\n") != 0L) {
+  int pos = 0;
+  boolean custom = false;
+  boolean escape = false;
+  string format = "";
+  list[string] paths = new list[string]();
+  while (index < length(args)) {
+    obr::cli::Option option = obr::cli::nextOption(args, index, pos, "c");
+    string item = option.name;
+    if (item == "") {
+      paths.push(option.value);
+    } else if (item == "--") {
+      continue;
+    } else if (item == "-c" || item == "--format" || item == "--printf") {
+      if (!obr::cli::takeValue(args, index, option)) {
+        obr::stderr::write(obr::cli::missingValue("stat", item));
         return stop(ExitFailure);
       }
+      custom = true;
+      escape = item == "--printf";
+      format = option.value;
+    } else if (option.attached) {
+      obr::stderr::write(obr::cli::unexpectedValue("stat", item));
+      return stop(ExitFailure);
+    } else if (item == "--help") {
+      obr::stdout::text("Usage: stat [OPTION]... FILE...\n  -c, --format=FORMAT    print FORMAT followed by a newline\n      --printf=FORMAT    interpret escapes without adding a newline\n  -L, --dereference\n  Fields: %n %N %s %a %A %F %i %d %h %u %g %C %x %X %y %Y %z %Z %w %W %%\n");
       return stop(ExitOk);
+    } else if (item == "--version") {
+      obr::stdout::text("stat (GNU coreutils) 8.32\n");
+      return stop(ExitOk);
+    } else if (item == "-L" || item == "--dereference") {
+      continue;
+    } else {
+      obr::stderr::write(obr::cli::badOption("stat", item));
+      return stop(ExitFailure);
     }
-    if (one(item) != ExitOk) {
-      failed = ExitFailure;
-    }
+  }
+  if (length(paths) == 0) {
+    obr::stderr::write(obr::cli::optionError("stat", "missing operand"));
+    return stop(ExitFailure);
+  }
+  long failed = ExitOk;
+  index = 0;
+  while (index < length(paths)) {
+    if (one(paths[index], custom, escape, format) != ExitOk) { failed = ExitFailure; }
     index = index + 1;
   }
   return stop(failed);

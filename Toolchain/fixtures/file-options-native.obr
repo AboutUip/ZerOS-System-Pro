@@ -1,0 +1,124 @@
+/* Removal calls are recorded in order. No test can access the host filesystem. */
+const long Removed = 134217728L;
+deRfun obr::proc::home(): long { return 0L; }
+deRfun obr::text::span(string text): long { return (long)length(text); }
+deRfun obr::print::text(long home, string text): long { return 0L; }
+deRfun err(long home, string text): void { }
+deRfun stop(long home, long code): int { return (int)code; }
+deRfun fail(long home, string message): int { return 1; }
+deRfun usage(long home): int { return 0; }
+deRfun ask(long home, string prompt, ref long offset): long { return 0L; }
+
+@Fails deRfun obr::item::look(string path): obr::item::Item {
+  obr::item::Item info;
+  if (path == "dir" || path == "/dir") {
+    info.kind = obr::item::Kind::Directory;
+  } else if (path == "dir/a" || path == "/dir/a" || path == "-f") {
+    info.kind = obr::item::Kind::File;
+  } else {
+    throw fail.of(obr::item::Status::Missing);
+  }
+  return info;
+}
+@Fails deRfun obr::dir::names(string path): list[string] {
+  list[string] children = new list[string]();
+  children.push("a");
+  return children;
+}
+@Fails deRfun obr::item::remove(string path): void {
+  long id = 9L;
+  if (path == "dir/a") { id = 1L; }
+  if (path == "dir") { id = 2L; }
+  if (path == "-f") { id = 3L; }
+  memory::store64(memory::load64(Removed) * 10L + id, Removed);
+}
+
+deRfun main(): int {
+  array[string] args = new array[string](6);
+  args[0] = "cp";
+  args[1] = "-vrtout";
+  args[2] = "--target-directory=dest";
+  args[3] = "-t";
+  args[4] = "-literal";
+  args[5] = "--target-directory=";
+  int index = 1;
+  int pos = 0;
+  obr::cli::Option opt = obr::cli::nextOption(args, index, pos, "t");
+  if (opt.name != "-v" || opt.attached || index != 1) { return 1; }
+  opt = obr::cli::nextOption(args, index, pos, "t");
+  if (opt.name != "-r") { return 2; }
+  opt = obr::cli::nextOption(args, index, pos, "t");
+  if (opt.name != "-t" || !opt.attached || opt.value != "out" || index != 2) { return 3; }
+  opt = obr::cli::nextOption(args, index, pos, "t");
+  if (opt.name != "--target-directory" || opt.value != "dest") { return 4; }
+  opt = obr::cli::nextOption(args, index, pos, "t");
+  if (!obr::cli::takeValue(args, index, opt) || opt.value != "-literal") { return 5; }
+  opt = obr::cli::nextOption(args, index, pos, "t");
+  if (!opt.attached || opt.value != "" || index != 6) { return 6; }
+
+  args[0] = "rm";
+  args[1] = "dir";
+  args[2] = "-rfv";
+  args[3] = "missing";
+  args[4] = "--";
+  args[5] = "-f";
+  if (runRm(args) != 0 || memory::load64(Removed) != 123L) { return 7; }
+  memory::store64(0L, Removed);
+  args[3] = "--invalid";
+  if (runRm(args) != 1 || memory::load64(Removed) != 0L) { return 8; }
+  args[3] = "--interactive=always";
+  if (runRm(args) != 0 || memory::load64(Removed) != 0L) { return 9; }
+  if (refuse("/") != 1L || refuse("//") != 1L || refuse("dir/../") != 1L || refuse("./.") != 1L) { return 10; }
+
+  string full = "";
+  if (resolve(0L, "/dir", 1L, "missing", 0L, 1L, false, full) != 0L || full != "/dir/missing") { return 11; }
+  if (resolve(0L, "/dir", 1L, "missing", 2L, 1L, false, full) != 1L) { return 12; }
+  if (resolve(0L, "/dir", 1L, "missing/../a", 0L, 1L, false, full) != 1L) { return 13; }
+  if (resolve(0L, "/dir", 1L, "missing/../a", 1L, 1L, false, full) != 0L || full != "/dir/a") { return 14; }
+  if (resolve(0L, "/", 1L, "/dir/a/", 0L, 1L, false, full) != 1L) { return 15; }
+  if (relativize("/dir/a", "/other") != "../dir/a" || under("/dir2", "/dir") != 0L) { return 16; }
+  long stamp = 0L;
+  if (packDate("@123.456789", 0L, &stamp) != 1L || stamp != 123456L) { return 17; }
+  if (packDate("2024-02-29T12:34:56.700Z", 0L, &stamp) != 1L || stamp != 1709210096700L) { return 18; }
+  if (packDate("2023-02-29", 0L, &stamp) != 0L || packDate("@-1x", 0L, &stamp) != 0L) { return 19; }
+  if (packTime("202401010000.00", 0L, &stamp) != 1L || stamp != 1704067200000L) { return 20; }
+  obr::info::Info info;
+  info.kind = obr::info::Kind::File;
+  info.mode = 420L;
+  info.modify = stamp;
+  if (field('a', "a", info) != "644" || field('A', "a", info) != "-rw-r--r--") { return 21; }
+  if (field('Y', "a", info) != "1704067200" || field('y', "a", info) != "2024-01-01 00:00:00.000000000 +0000") { return 22; }
+  info.kind = obr::info::Kind::Directory;
+  info.mode = 1023L;
+  if (permissions(info) != "drwxrwxrwt" || field('F', "a", info) != "directory") { return 23; }
+  if (applyMode(493L, 0L, "-x") != 420L || applyMode(420L, 0L, "u+x,g+w") != 500L) { return 24; }
+  if (applyMode(420L, 1L, "a+X") != 493L || applyMode(420L, 0L, "a+X") != 420L) { return 25; }
+  if (applyMode(0L, 0L, "0755") != 493L || applyMode(0L, 0L, "0899") >= 0L) { return 26; }
+
+  long shape = 0L;
+  long shaped = 0L;
+  long dots = 0L;
+  long descendMode = 0L;
+  long mark = 0L;
+  long reverse = 0L;
+  long sortKey = 0L;
+  long unsorted = 0L;
+  long inode = 0L;
+  long unit = 1024L;
+  long quote = 0L;
+  long timeSelect = 0L;
+  long showBlocks = 0L;
+  long omitOwner = 0L;
+  long omitGroup = 0L;
+  long human = 0L;
+  string flags = "laAdRUSh";
+  index = 0;
+  while (index < length(flags)) {
+    if (setFlag((long)flags[index], &shape, &shaped, &dots, &descendMode, &mark, &reverse, &sortKey,
+        &unsorted, &inode, &unit, &quote, &timeSelect, &showBlocks, &omitOwner, &omitGroup, &human) != 1L) { return 27; }
+    index = index + 1;
+  }
+  if (shape != 1L || dots != 1L || descendMode != 2L || unsorted != 0L || sortKey != 1L || human != 1L) { return 28; }
+  if (shortName("--human-readable") != "-h" || shortName("--all") != "-a") { return 29; }
+  return 0;
+}

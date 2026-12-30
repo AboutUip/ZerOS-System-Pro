@@ -3,7 +3,7 @@
  *
  * Verifies the union of real guest build targets (236), the full Resource/Bin
  * source tree (214 sources + 2 non-source files), 198 top-level commands,
- * 1399 option literals, 176 historical help samples, per-artifact metadata
+ * 1529 option literals, 176 historical help samples, per-artifact metadata
  * (caller/link/options/output/status/boundaries/positive/negative), the L02
  * direct-4096L sweep, stale detection and negative validator mutations.
  */
@@ -39,8 +39,8 @@ assert.equal(s.nonSourceFiles, 2);
 assert.equal(s.buildTargets, 236);
 assert.equal(s.commandsBuilt, 198);
 assert.equal(s.commandsWithCorpus, 198);
-assert.equal(s.commandsWithOptions, 193);
-assert.equal(s.commandOptions, 1399);
+assert.equal(s.commandsWithOptions, 196);
+assert.equal(s.commandOptions, 1529);
 assert.equal(s.historicalHelpSamples, 176);
 assert.equal(s.historicalHelpMatched, 176);
 assert.deepEqual(s.historicalHelpRemoved, []);
@@ -163,4 +163,4 @@ try {
   fs.writeFileSync(path.join(repo, mdRel), originalMarkdown, "utf8");
 }
 
-console.log(`command-inventory: 216 Bin files = 214 sources (206 obr + 8 mr) + 2 non-source; 236 build targets; 198 commands / 1399 options / 198 corpus; 176 historical help samples matched (22 new); L02 214-source sweep direct4096=0; 10 negative mutations rejected`);
+console.log(`command-inventory: 216 Bin files = 214 sources (206 obr + 8 mr) + 2 non-source; 236 build targets; 198 commands / 1529 options / 198 corpus; 176 historical help samples matched (22 new); L02 214-source sweep direct4096=0; 10 negative mutations rejected`);

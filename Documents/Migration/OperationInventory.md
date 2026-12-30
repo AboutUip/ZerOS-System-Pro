@@ -19,7 +19,7 @@
 | platform devices | 1 |
 | protocol endpoints | 20 |
 | commands | 198 |
-| command option literals | 1399 |
+| command option literals | 1529 |
 | build targets | 236 |
 | build source files | 373 |
 
@@ -235,7 +235,7 @@
 - 活动库/驱动文件：560 个（含 `Compiler/ObrCompiler/lib/obr` 与 `Driver` 的 `.mr/.obr`，全部 guest-combination）。
 - legacy userland 副本：62 个，全部不在构建目标源集合中。
 - 平台设备：1 个（来自 `MachineSpec.json`）；协议端点：20 个。
-- 命令：198 个（全部绑定 `ztrace-corpus.json`），选项字面量：1399 个，逐项列于 JSON。
+- 命令：198 个（全部绑定 `ztrace-corpus.json`），选项字面量：1529 个，逐项列于 JSON。
 
 | 协议 | 登记消费者 | 源码 ID 引用 | 构建源消费者 |
 | --- | ---: | ---: | ---: |

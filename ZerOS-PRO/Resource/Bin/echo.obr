@@ -1,224 +1,426 @@
-/* echo：按 GNU coreutils /bin/echo 的规则输出参数。
-   单独一项 --help / --version 打印用法/版本；与其它参数同现时按普通参数打印。
-   开头连续的、只含 n/e/E 组成的短选项簇被识别（如 -ne、-nE、-nn），
-   遇到第一个不是这种选项的词就停止解析；-- 不是选项结束标记，而是普通参数。
-   -n 去掉末尾换行；-e 解释反斜杠转义；-E 关闭转义（默认）；同一簇里后写的 e/E 生效。
-   -e 通过共享 obr.text.escape 解析：\\ \a \b \c \e \E \f \n \r \t \v \0NNN \xHH \uHHHH \UHHHHHHHH
-   以及 GNU echo 支持的 \NNN（1..3 位八进制）。\c 立刻停止所有后续输出并抑制末尾换行。
-   未知转义保留反斜杠和原字符；非法 Unicode 标量或截断的 Unicode 转义输出 '?'，不写非法 UTF-8。
-   参数之间一个空格，默认末尾换行。*/
+/* echo：按 GNU coreutils 8.32 的实测行为校准（不是普通 getopt）。
+   规格来源：GNU coreutils 8.32 src/echo.c 与 Git Bash /usr/bin/echo.exe（8.32，LC_ALL=C）
+   的逐字节实测。文件头旧注释里的 \u/\U、帮助文本等不符合实测，已按实测改正。
+
+   1. 选项与 help/version：
+   - GNU echo 自己手工解析，不调用 getopt。只有「allow_options 为真且恰好一个参数」时，
+     才把精确的 --help / --version 当作帮助/版本；前缀（--hel、--h）不认，和其它参数
+     同现时按普通字符串输出。
+   - allow_options：POSIXLY_CORRECT 未设置时为真；已设置（值任意，包括空串）时为假，
+     唯一例外是第一个参数恰好是 "-n"（此时仍按原规则解析开头的选项簇）。因此
+     POSIXLY_CORRECT 下单独的 --help/--version 也是普通字符串。
+   - 开头连续的选项词：以 '-' 开头、后面至少一个字符、且后面所有字符都属于 n/e/E。
+     单独的 `-`、`--`、`--foo`、`-x`、`-n-` 都不是选项，遇到即停止解析，该词及其后
+     全是字符串（"--" 不是结束标记，也不被吞掉）。
+   - 簇内从左到右处理：n 去掉末尾换行；e 打开转义；E 关闭转义；后写的 e/E 覆盖先写的。
+     可重复。选项词全部用完后没有字符串时，-n 没有输出，否则只输出换行。
+   - POSIXLY_CORRECT 设置（含空值）时，输出阶段强制解释反斜杠转义：即使没有 -e、即使
+     出现 -E、即使选项解析被禁用（例如单独的 -e 只是字符串）也解释。第一个参数恰为
+     "-n" 时选项仍照常解析，但 \c 之外 e/E 对是否解释转义不再有影响。
+   - 程序名：帮助正文的 Usage 两行使用 argv[0] 原样（POSIX 主机）；版本正文固定
+     "echo (GNU coreutils) 8.32"；写错误诊断前缀也用 argv[0]。Windows 的 MSYS 参考构建
+     会由 set_program_name 去掉结尾大小写不敏感的 ".exe"，本实现不跟随该平台特例。
+
+   2. 输出语义：
+   - 参数之间恰一个空格（空参数也参与，因此空参数会留下空格）；默认末尾换行，-n 抑制。
+   - 普通模式按原字节写参数。Obr 的 string 是合法 UTF-8 标量，main 的 argv 也是平台
+     给的合法 UTF-8，按 UTF-8 重新编码后对合法输入与原字节一致；argv 本身不能含 NUL，
+     但 -e 的转义可以输出 NUL 字节。
+   - 转义（实测 GNU 8.32，仅这些）：\\ \a \b \c \e \f \n \r \t \v、\xHH（1 到 2 位
+     十六进制，无十六进制位则保留 \x）、\0NNN（0 后最多再 3 位八进制，\0 单独是 NUL）、
+     \NNN（首位 1..7，最多 3 位八进制）。八进制值可到 511，按 unsigned char 截断低 8 位。
+     未知转义保留反斜杠和原字符；字符串末尾孤立反斜杠按字面输出。\c 立刻停止所有后续
+     输出（含后续参数、空格和末尾换行），退出码仍是 0（除非写错误）。没有 \E、\u、\U：
+     它们按未知转义输出反斜杠加字符，后面的字母/数字是普通字节。
+   - -e 与 -E 反复出现时按顺序取最后一次 e/E；-n 重复无额外效果；非选项参数先出现会
+     结束选项解析，后面的 -n/-e 都是字符串。
+
+   3. 缓冲、写失败与退出：
+   - 输出先放进 65536 字节的堆缓冲（与 GNU stdio 的块大小不同，见「已知差异」），满或
+     退出时写到描述符 1，允许短写并续写；描述符 1 的写偏移从 0 起累加。结束时先冲刷
+     缓冲、再关闭描述符 1，完全照 GNU atexit(close_stdout) 的收尾对象：冲刷或关闭失败
+     都写 "argv[0]: write error: <原因>" 并退出 1。细节同 GNU close_stream：没有任何
+     待写字节、之前也没有写失败时，关闭描述符 1 得到 EBADF 不算错误（例如输出为空的
+     -n 或 \c 在 1>&- 下仍退出 0）；其它关闭失败照报。若中途已经写过失败但退出冲刷/
+     关闭成功，按 GNU 的 ferror 语义仍写一行不带原因的 "write error" 并退出 1。
+   - 正常结束（含 \c 提前停止）退出 0；选项不是错误，不会因为 --foo 等报诊断；echo 不
+     读标准输入，也不访问文件系统。
+   - 已知差异：本实现用 65536 字节显式缓冲；GNU 用 stdio 缓冲（大小随库与目标类型，
+     常见 4096/8192，终端时可能行缓冲）。最终字节、退出码与写失败时的消息一致，但写
+     失败发生在处理中还是退出时、以及注入部分写时已提交的前缀可能不同。Obr 无法发出
+     信号，断管（EPIPE）在这里变成 "write error: Broken pipe" 退出 1，而 GNU 通常被
+     SIGPIPE 终止（状态 141）。POSIXLY_CORRECT 的值若不是合法 UTF-8，Obr 环境库取不到
+     该名字，按未设置处理；GNU 只看 getenv 非空。Obr main 限制参数总字节 8192、个数
+     128，GNU 没有这个限制；本文件在平台参数块能表达的范围内对齐。
+   - 旧公共库 obr.text.escape 同时为 printf 支持 \u/\U/\E，与 GNU echo 8.32 不同；本文件
+     自带按 GNU echo 规则解析的字节级代码，没有改共享库。stdout 不用 obr.sys.stdout，
+     因为该公共库把所有底层写失败归一为 Io，拿不到 GNU 文案需要的真实原因码；本文件
+     用 obr.fs.stream::writeFrom 直接写描述符 1，用 obr.env.env 读 POSIXLY_CORRECT。
+   本文件公开的选项字面量："-n" "-e" "-E" "--help" "--version"。 */
 #VERSION 2
 #DYN
 import memory;
+import obr.env.env;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.status;
 import obr.text.text;
-import obr.text.escape;
 
-deRfun writeErr(long home, string text): void {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + room;
+/* 输出缓冲容量（八位组）。实测参数总长上限 8192，所以本文件的输出通常一次冲刷完成。 */
+const long EchoOutCap = 65536L;
+/* 单个参数的 UTF-8 暂存区；参数总字节上限 8192，留足余量。 */
+const long EchoArgCap = 16384L;
+
+/* 输出与暂存缓冲以及冲刷进度。outOff 是已成功写到描述符 1 的总字节数；
+   outDone 是当前缓冲里已经写走的前缀长度（短写或失败后续写用），不需要搬动缓冲。 */
+struct EchoState {
+  long outBuf;
+  long argBuf;
+  long outUsed;
+  long outDone;
+  long outOff;
+  long outCap;
+  long failed;
+}
+
+/* 1. 诊断与环境。 */
+
+/* POSIXLY_CORRECT 只要发布就生效，值可以是空串；取不到表示未设置。 */
+deRfun echoPosix(): long {
+  try {
+    string present = obr::env::get("POSIXLY_CORRECT")?;
+    return 1L;
+  } catch (fail bad) {
+    return 0L;
   }
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return (int)code;
+/* 诊断写标准错误；写诊断失败只能尽力而为，不改变主退出码。 */
+deRfun echoErr(string text): void {
+  obr::stream::writeText(obr::stream::StandardErr, text);
 }
 
-deRfun emitText(long home, string text): long {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+/* GNU error (EXIT_FAILURE, errno, "write error")：有负状态时附原因，否则只有正文。 */
+deRfun echoReport(long code, string program): void {
+  if (code < 0L) {
+    echoErr(program + ": write error: " + obr::status::reason(code) + "\n");
+  } else {
+    echoErr(program + ": write error\n");
+  }
+}
+
+/* 2. 输出缓冲。 */
+
+/* 把缓冲里尚未写走的部分全部写到描述符 1。允许底层短写并续写；失败时保留
+   outDone，退出前再冲刷可以从没写走的字节继续，而不重复已经提交的前缀。 */
+deRfun echoFlush(EchoState* st): long {
+  long done = st.outDone;
+  while (done < st.outUsed) {
+    long chunk = st.outUsed - done;
+    long wrote = obr::stream::writeFrom(obr::stream::StandardOut, st.outOff,
+      st.outBuf + done * 8L, chunk);
     if (wrote < 0L) {
-      return 1L;
+      st.outDone = done;
+      return wrote;
     }
-    if (wrote > 0L) {
-      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
-        return 1L;
-      }
+    if (wrote < 1L || wrote > chunk) {
+      st.outDone = done;
+      return -5L;
     }
-    at = at + room;
+    done = done + wrote;
+    st.outOff = st.outOff + wrote;
   }
+  st.outDone = 0L;
+  st.outUsed = 0L;
   return 0L;
 }
 
-deRfun emitByte(long home, long value): long {
-  if (obr::print::byte(home, value & 255L) != 0L) {
+/* 3. 字节与转义。 */
+
+deRfun echoOctet(long addr, long index): long {
+  long value = memory::loadOctet(addr + index * 8L);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+/* 一个八位组追加到输出缓冲；满时先冲刷。一旦失败，后续字节不再写（GNU 的流已带
+   错误标志，最终由退出收尾统一报告）。 */
+deRfun echoPut(EchoState* st, long octet): long {
+  if (st.failed != 0L) {
+    return st.failed;
+  }
+  if (st.outUsed >= st.outCap) {
+    long status = echoFlush(st);
+    if (status < 0L) {
+      st.failed = status;
+      return status;
+    }
+  }
+  long unit = octet;
+  if (unit < 0L) {
+    unit = unit + 256L;
+  }
+  if (unit > 255L) {
+    unit = unit % 256L;
+  }
+  memory::storeOctet(unit, st.outBuf + st.outUsed * 8L);
+  st.outUsed = st.outUsed + 1L;
+  return 0L;
+}
+
+deRfun echoHexDigit(long ch): long {
+  if (ch >= 48L && ch <= 57L) { return ch - 48L; }
+  if (ch >= 65L && ch <= 70L) { return ch - 55L; }
+  if (ch >= 97L && ch <= 102L) { return ch - 87L; }
+  return -1L;
+}
+
+deRfun echoOctal(long ch): long {
+  if (ch >= 48L && ch <= 55L) {
     return 1L;
   }
   return 0L;
 }
 
-/* 返回 1 表示遇到 \c 停止。 */
-deRfun escapeWord(long home, string word, long* stopped): long {
-  long addr = obr::proc::bytes(home);
-  long count = obr::text::encode(addr, 262144L, word);
-  if (count < 0L) {
-    return 2L;
-  }
-  long scratch = addr + 9000L * 8L;
-  long pos = 0L;
-  while (pos < count) {
-    long kind = EscKindChar;
-    long value = 0L;
-    long next = pos;
-    obr::escape::parse(addr, count, pos, &kind, &value, &next);
-    if (next <= pos) {
-      next = pos + 1L;
-    }
-    pos = next;
-    if (kind == EscKindChar) {
-      if (emitByte(home, value) != 0L) { return 2L; }
-    } else if (kind == EscKindByte) {
-      if (emitByte(home, value) != 0L) { return 2L; }
-    } else if (kind == EscKindScalar) {
-      long bytes = obr::escape::encode(scratch, value);
-      long index = 0L;
-      while (index < bytes) {
-        if (obr::print::byte(home, memory::loadOctet(scratch + index * 8L)) != 0L) {
-          return 2L;
+/* 按 GNU echo 8.32 的 C 分支把一个已编码的参数逐字节写出。interpret 为 1 时按
+   GNU 的转义集合解析（没有 \u/\U/\E）。*stopped 置 1 表示遇到 \c：立即返回，
+   后续参数、空格和换行都不再处理。 */
+deRfun echoWord(EchoState* st, long addr, long count, long interpret, long* stopped): void {
+  long at = 0L;
+  while (at < count && st.failed == 0L && *stopped == 0L) {
+    long c = echoOctet(addr, at);
+    at = at + 1L;
+    if (interpret != 0L && c == 92L && at < count) {
+      long e = echoOctet(addr, at);
+      at = at + 1L;
+      if (e == 97L) {
+        c = 7L;
+      } else if (e == 98L) {
+        c = 8L;
+      } else if (e == 99L) {
+        *stopped = 1L;
+        return;
+      } else if (e == 101L) {
+        c = 27L;
+      } else if (e == 102L) {
+        c = 12L;
+      } else if (e == 110L) {
+        c = 10L;
+      } else if (e == 114L) {
+        c = 13L;
+      } else if (e == 116L) {
+        c = 9L;
+      } else if (e == 118L) {
+        c = 11L;
+      } else if (e == 120L) {
+        /* GNU：至少一位十六进制才算 \x；没有时按未知转义输出 \x，不吞后续字符。 */
+        long value = 0L;
+        long digits = 0L;
+        while (digits < 2L && at < count) {
+          long h = echoHexDigit(echoOctet(addr, at));
+          if (h < 0L) {
+            break;
+          }
+          value = value * 16L + h;
+          digits = digits + 1L;
+          at = at + 1L;
         }
-        index = index + 1L;
+        if (digits == 0L) {
+          echoPut(st, 92L);
+          echoPut(st, 120L);
+          continue;
+        }
+        c = value;
+      } else if (e >= 48L && e <= 55L) {
+        /* \NNN：首位 1..7，总共最多 3 位；\0 后可再最多 3 位八进制。
+           值按 GNU 的 unsigned char 截断，低 8 位由 echoPut 处理。 */
+        long value = e - 48L;
+        if (e == 48L) {
+          value = 0L;
+          if (at < count && echoOctal(echoOctet(addr, at)) == 1L) {
+            value = echoOctet(addr, at) - 48L;
+            at = at + 1L;
+          }
+        }
+        long used = 0L;
+        while (used < 2L && at < count && echoOctal(echoOctet(addr, at)) == 1L) {
+          value = value * 8L + (echoOctet(addr, at) - 48L);
+          at = at + 1L;
+          used = used + 1L;
+        }
+        c = value;
+      } else if (e == 92L) {
+        c = 92L;
+      } else {
+        /* 未知转义保留反斜杠和这个字符。 */
+        echoPut(st, 92L);
+        c = e;
       }
-    } else if (kind == EscKindStop) {
-      *stopped = 1L;
-      return 0L;
-    } else if (kind == EscKindBackslash) {
-      if (emitByte(home, 92L) != 0L) { return 2L; }
-    } else if (kind == EscKindUnknown) {
-      if (emitByte(home, 92L) != 0L) { return 2L; }
-      if (emitByte(home, value) != 0L) { return 2L; }
-    } else {
-      /* EscKindInvalid：代理项、超范围标量、截断转义都不写非法 UTF-8。 */
-      if (emitByte(home, 63L) != 0L) { return 2L; }
+    }
+    echoPut(st, c);
+  }
+}
+
+/* 把一段字符串（帮助/版本正文）按 UTF-8 编码后写出；返回 st.failed。 */
+deRfun echoText(EchoState* st, string text): long {
+  long count = obr::text::encode(st.argBuf, EchoArgCap, text);
+  if (count < 0L) {
+    return -22L;
+  }
+  long index = 0L;
+  while (index < count && st.failed == 0L) {
+    echoPut(st, echoOctet(st.argBuf, index));
+    index = index + 1L;
+  }
+  return st.failed;
+}
+
+/* 4. 退出收尾。GNU atexit(close_stdout)：先冲刷再关描述符 1，任一失败都按写错误
+   报告；正常结束或 \c 停止之后也走这里，所以退出码由收尾决定。 */
+deRfun echoFinish(EchoState* st, long code, string program): int {
+  long flushed = echoFlush(st);
+  long closed = obr::stream::close(obr::stream::StandardOut);
+  long status = 0L;
+  if (flushed < 0L) {
+    status = flushed;
+  } else if (closed < 0L) {
+    /* GNU close_stream：没有待写字节、也没有先前写失败时，fclose 得到 EBADF 不算错
+       （1>&- 且输出为空，例如 -n 或只有 \c）。其它关闭失败照报。 */
+    if (!(closed == -9L && st.failed == 0L)) {
+      status = closed;
     }
   }
-  return 0L;
+  if (status < 0L) {
+    echoReport(status, program);
+    code = 1L;
+  } else if (st.failed != 0L) {
+    /* 中途失败过、退出时又成功：GNU close_stream 清掉 errno，只写不带原因的正文。 */
+    echoReport(0L, program);
+    code = 1L;
+  }
+  obr::exit::once(code);
+  return (int)code;
 }
 
-deRfun helpText(): string {
-  return "Usage: echo [SHORT-OPTION]... [STRING]...\n  or:  echo LONG-OPTION\nEcho the STRING(s) to standard output.\n\n  -n             do not output the trailing newline\n  -e             enable interpretation of backslash escapes\n  -E             disable interpretation of backslash escapes (default)\n      --help     display this help and exit\n      --version  output version information and exit\n\nIf -e is in effect, the following sequences are recognized:\n\n  \\\\      backslash\n  \\a      alert (BEL)\n  \\b      backspace\n  \\c      produce no further output\n  \\e      escape\n  \\E      escape\n  \\f      form feed\n  \\n      new line\n  \\r      carriage return\n  \\t      horizontal tab\n  \\v      vertical tab\n  \\0NNN   byte with octal value NNN (1 to 3 digits)\n  \\xHH    byte with hexadecimal value HH (1 to 2 digits)\n  \\uHHHH  Unicode scalar value (1 to 4 hex digits)\n  \\UHHHHHHHH Unicode scalar value (1 to 8 hex digits)\n\nNOTE: your shell may have its own version of echo, which usually supersedes\nthe version described here.  Please refer to your shell's documentation\nfor details about the options it supports.\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/echo>\nor available locally via: info '(coreutils) echo invocation'\n";
+/* 5. 帮助与版本。正文与 GNU coreutils 8.32 的 --help/--version 实测逐字节一致。 */
+deRfun echoHelp(string program): string {
+  return "Usage: " + program + " [SHORT-OPTION]... [STRING]...\n  or:  " + program + " LONG-OPTION\nEcho the STRING(s) to standard output.\n\n  -n             do not output the trailing newline\n  -e             enable interpretation of backslash escapes\n  -E             disable interpretation of backslash escapes (default)\n      --help     display this help and exit\n      --version  output version information and exit\n\nIf -e is in effect, the following sequences are recognized:\n\n  \\\\      backslash\n  \\a      alert (BEL)\n  \\b      backspace\n  \\c      produce no further output\n  \\e      escape\n  \\f      form feed\n  \\n      new line\n  \\r      carriage return\n  \\t      horizontal tab\n  \\v      vertical tab\n  \\0NNN   byte with octal value NNN (1 to 3 digits)\n  \\xHH    byte with hexadecimal value HH (1 to 2 digits)\n\nNOTE: your shell may have its own version of echo, which usually supersedes\nthe version described here.  Please refer to your shell's documentation\nfor details about the options it supports.\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/echo>\nor available locally via: info '(coreutils) echo invocation'\n";
 }
 
-deRfun versionText(): string {
+deRfun echoVersion(): string {
   return "echo (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Brian Fox and Chet Ramey.\n";
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int total = length(args);
-  if (total == 2) {
+  string program = "";
+  if (total > 0) {
+    program = args[0];
+  }
+  long posix = echoPosix();
+
+  /* GNU：allow_options = !POSIXLY_CORRECT || (argc > 1 && argv[1] == "-n")。 */
+  long allow = 0L;
+  if (posix == 0L) {
+    allow = 1L;
+  } else if (total > 1 && args[1] == "-n") {
+    allow = 1L;
+  }
+
+  /* 缓冲先于任何输出就位。 */
+  long storage = obr::mem::alloc((EchoOutCap + EchoArgCap) * 8L);
+  if (storage == 0L) {
+    echoErr(program + ": memory exhausted\n");
+    obr::exit::once(1L);
+    return 1;
+  }
+  EchoState st;
+  st.outBuf = storage;
+  st.argBuf = storage + EchoOutCap * 8L;
+  st.outUsed = 0L;
+  st.outDone = 0L;
+  st.outOff = 0L;
+  st.outCap = EchoOutCap;
+  st.failed = 0L;
+
+  /* 只有 allow_options 且恰好一个参数时才识别精确的 --help / --version。 */
+  if (allow == 1L && total == 2) {
     if (args[1] == "--help") {
-      if (emitText(home, helpText()) != 0L) {
-        writeErr(home, "echo: write error\n");
-        return stop(home, 1L);
-      }
-      return stop(home, 0L);
+      echoText(&st, echoHelp(program));
+      return echoFinish(&st, 0L, program);
     }
     if (args[1] == "--version") {
-      if (emitText(home, versionText()) != 0L) {
-        writeErr(home, "echo: write error\n");
-        return stop(home, 1L);
-      }
-      return stop(home, 0L);
+      echoText(&st, echoVersion());
+      return echoFinish(&st, 0L, program);
     }
   }
+
   int index = 1;
-  long options = 1L;
-  long noNewline = 0L;
-  long interpret = 0L;
-  while (index < total && options == 1L) {
-    string word = args[index];
-    int n = length(word);
-    if (n >= 2 && word[0] == '-') {
-      int pos = 1;
+  long displayReturn = 1L;
+  long doV9 = 0L;
+
+  /* 开头连续的、只含 n/e/E 的选项词；遇到第一个不是这种词的参数就停。 */
+  if (allow == 1L) {
+    while (index < total) {
+      string word = args[index];
+      int n = length(word);
+      if (n < 2 || word[0] != '-') {
+        break;
+      }
+      int probe = 1;
       long allKnown = 1L;
-      while (pos < n) {
-        char ch = word[pos];
+      while (probe < n) {
+        char ch = word[probe];
         if (ch != 'n' && ch != 'e' && ch != 'E') {
           allKnown = 0L;
+          break;
         }
-        pos = pos + 1;
+        probe = probe + 1;
       }
-      if (allKnown == 1L) {
-        pos = 1;
-        while (pos < n) {
-          char ch = word[pos];
-          if (ch == 'n') {
-            noNewline = 1L;
-          } else if (ch == 'e') {
-            interpret = 1L;
-          } else if (ch == 'E') {
-            interpret = 0L;
-          }
-          pos = pos + 1;
-        }
-        index = index + 1;
-        if (index >= total) {
-          options = 2L;
-        }
-      } else {
-        options = 2L;
+      if (allKnown == 0L) {
+        break;
       }
-    } else {
-      options = 2L;
+      probe = 1;
+      while (probe < n) {
+        char ch = word[probe];
+        if (ch == 'n') {
+          displayReturn = 0L;
+        } else if (ch == 'e') {
+          doV9 = 1L;
+        } else if (ch == 'E') {
+          doV9 = 0L;
+        }
+        probe = probe + 1;
+      }
+      index = index + 1;
     }
   }
+
+  /* POSIXLY_CORRECT 存在时强制解释转义，无视 -E 与是否解析到 -e。 */
+  long interpret = 0L;
+  if (doV9 == 1L || posix == 1L) {
+    interpret = 1L;
+  }
+
   long stopped = 0L;
-  long failed = 0L;
   long first = 1L;
-  while (index < total && stopped == 0L) {
+  while (index < total && stopped == 0L && st.failed == 0L) {
     if (first == 0L) {
-      if (emitByte(home, 32L) != 0L) {
-        failed = 1L;
-        stopped = 1L;
-      }
+      echoPut(&st, 32L);
     }
     first = 0L;
-    if (stopped == 0L) {
-      string word = args[index];
-      if (interpret == 1L) {
-        long status = escapeWord(home, word, &stopped);
-        if (status == 2L) {
-          failed = 1L;
-          stopped = 1L;
-        }
-      } else if (emitText(home, word) != 0L) {
-        failed = 1L;
-        stopped = 1L;
-      }
+    string word = args[index];
+    long count = obr::text::encode(st.argBuf, EchoArgCap, word);
+    if (count > 0L) {
+      echoWord(&st, st.argBuf, count, interpret, &stopped);
     }
     index = index + 1;
   }
-  if (failed != 0L) {
-    writeErr(home, "echo: write error\n");
-    return stop(home, 1L);
+  if (displayReturn == 1L && stopped == 0L && st.failed == 0L) {
+    echoPut(&st, 10L);
   }
-  if (noNewline == 0L && stopped == 0L) {
-    if (emitByte(home, 10L) != 0L) {
-      writeErr(home, "echo: write error\n");
-      return stop(home, 1L);
-    }
-  }
-  return stop(home, 0L);
+  return echoFinish(&st, 0L, program);
 }

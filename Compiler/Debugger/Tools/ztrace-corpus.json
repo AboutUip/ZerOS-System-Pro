@@ -724,7 +724,7 @@
     },
     {
       "name": "stat",
-      "command": "stat -h",
+      "command": "stat -c %s /temp/test/test.txt",
       "exit": 0
     },
     {

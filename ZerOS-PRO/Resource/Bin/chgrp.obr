@@ -1,21 +1,9 @@
-/* POSIX chgrp。形式是 chgrp [-R] [-H|-L|-P] [-v] [-c] [-f] [--from uid:gid] [--reference file] [--] group file...
-   main 收 array[string]。下标 0 是程序名。一项一个参数，短旗标不粘成一串，不认等号取值。
-   值是下一项。单独一项 -- 之后都是操作数。
-   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
-   不认识的旗标写 chgrp: invalid option，然后 obr::exit::once(1)。
-   补上的旗标：-v 每改一个就写一行，-c 只在组号真的变了才写，-f 不写诊断。
-   --reference 的下一项是路径，组号取这次 stat 槽 384。--from 的下一项是十进制 uid:gid，空的一侧不限制。
-   做不到，不假装：没有符号链接。-H、-L、-P 收下，不改变目录怎么走。
-   POSIX 的 -h 是不跟随链接，这里 -h 是帮助。没有用户名和组名数据库，组号只认十进制。
-   obr.stat.stgid 和 obr.stat.acct 读到的字是 0，不是这次 chown 的号，所以不用它们。
-   obr.fs.own、obr.fs.dir、obr.fs.item 把路径收成 256 个八位组的 C 字符串，
-   这条命令的路径可以到 8192，所以改组、列目录仍走 obr.proc.proc。
-   没有 group 或没有文件，而且也没有 --reference：chgrp: missing operand，退出 1。
-   group 非法：chgrp: invalid group，退出 1。某一项失败继续后面的文件，最终退出 1。
-   标准输出用 obr.sys.print 的 text。诊断写描述符 2。退出只用 obr.proc.exit 的 once。 */
+/* chgrp。先收集全部路径，避免无效选项出现之前已经修改文件。
+   以数字识别属主和属组。客机无符号链接，-H、-L、-P 不改变遍历。 */
 #VERSION 2
 #DYN
 import obr.fs.fd;
+import obr.env.cli;
 import obr.proc.exit;
 import obr.proc.proc;
 import obr.sys.oct;
@@ -35,7 +23,6 @@ struct ChgrpOpt {
   long fromUid;
   long fromHasGid;
   long fromGid;
-  long symPick;
 }
 
 deRfun show(string text): void {
@@ -53,27 +40,7 @@ deRfun complain(string text): void {
 
 deRfun stop(long code): int {
   obr::exit::once(code);
-  return 0;
-}
-
-deRfun takeAt(array[string] args, long index): string {
-  long n = length(args);
-  if (index < 0L || index >= n) {
-    return "";
-  }
-  return args[index];
-}
-
-deRfun isOpt(string item): long {
-  int n = length(item);
-  if (n < 2) {
-    return 0L;
-  }
-  long bit = item[0];
-  if (bit == 45L) {
-    return 1L;
-  }
-  return 0L;
+  return (int)code;
 }
 
 deRfun note(long quiet, string prefix, string path, string suffix): void {
@@ -241,7 +208,8 @@ deRfun walkPath(ChgrpOpt opt, list[string] seen, string path, long depth): long 
       note(opt.quiet, "chgrp: ", path, ": cannot change group\n");
       failed = 1L;
     } else if (opt.verbose == 1L || (opt.changes == 1L && gidNow != opt.gid)) {
-      show("chgrp: group of " + path + " changed to " + obr::num::text(opt.gid) + "\n");
+      string change = gidNow == opt.gid ? " retained as " : " changed from " + obr::num::text(gidNow) + " to ";
+      show("group of '" + path + "'" + change + obr::num::text(opt.gid) + "\n");
     }
   }
   if (opt.recursive != 1L || dirKind(kind) != 1L) {
@@ -308,7 +276,6 @@ deRfun main(array[string] args): int {
   long verbose = 0L;
   long changes = 0L;
   long quiet = 0L;
-  long symPick = 80L;
   long hasRef = 0L;
   string refPath = "";
   long fromOn = 0L;
@@ -316,71 +283,71 @@ deRfun main(array[string] args): int {
   long fromUid = 0L;
   long fromHasGid = 0L;
   long fromGid = 0L;
-  long index = 1L;
-  long count = length(args);
-  long ended = 0L;
-  while (index < count && ended == 0L) {
-    string item = takeAt(args, index);
-    if (item == "--") {
-      index = index + 1L;
-      ended = 1L;
-    } else if (item == "-h" || item == "--help") {
-      show("usage: chgrp [-h|--help] [-R] [-H|-L|-P] [-v] [-c] [-f] [--from uid:gid] [--] group file...\n");
-      show("usage: chgrp [-h|--help] [-R] [-H|-L|-P] [-v] [-c] [-f] [--from uid:gid] [--reference file] [--] file...\n");
-      return stop(0L);
-    } else if (item == "-R") {
-      recursive = 1L;
-      index = index + 1L;
-    } else if (item == "-H") {
-      symPick = 72L;
-      index = index + 1L;
-    } else if (item == "-L") {
-      symPick = 76L;
-      index = index + 1L;
-    } else if (item == "-P") {
-      symPick = 80L;
-      index = index + 1L;
-    } else if (item == "-v") {
-      verbose = 1L;
-      index = index + 1L;
-    } else if (item == "-c") {
-      changes = 1L;
-      index = index + 1L;
-    } else if (item == "-f") {
-      quiet = 1L;
-      index = index + 1L;
+  int next = 1;
+  int pos = 0;
+  list[string] ops = new list[string]();
+  while (next < length(args)) {
+    obr::cli::Option option = obr::cli::nextOption(args, next, pos, "");
+    string item = option.name;
+    if (item == "") {
+      ops.push(option.value);
+    } else if (item == "--") {
+      continue;
     } else if (item == "--reference") {
-      index = index + 1L;
-      if (index >= count) {
-        complain("chgrp: missing operand\n");
+      if (!obr::cli::takeValue(args, next, option)) {
+        complain(obr::cli::missingValue("chgrp", item));
         return stop(1L);
       }
-      refPath = takeAt(args, index);
+      refPath = option.value;
       hasRef = 1L;
-      index = index + 1L;
     } else if (item == "--from") {
-      index = index + 1L;
-      if (index >= count) {
-        complain("chgrp: missing operand\n");
+      if (!obr::cli::takeValue(args, next, option)) {
+        complain(obr::cli::missingValue("chgrp", item));
         return stop(1L);
       }
-      long parsed = parseFrom(takeAt(args, index), &fromHasUid, &fromUid, &fromHasGid, &fromGid);
-      if (parsed == 1L) {
-        complain("chgrp: invalid user\n");
-        return stop(1L);
-      }
-      if (parsed == 2L) {
-        complain("chgrp: invalid group\n");
+      long parsed = parseFrom(option.value, &fromHasUid, &fromUid, &fromHasGid, &fromGid);
+      if (parsed != 0L) {
+        complain("chgrp: invalid " + (parsed == 1L ? "user" : "group") + ": '" + option.value + "'\n");
         return stop(1L);
       }
       fromOn = 1L;
-      index = index + 1L;
-    } else if (isOpt(item) == 1L) {
-      complain("chgrp: invalid option\n");
+    } else if (option.attached) {
+      complain(obr::cli::unexpectedValue("chgrp", item));
       return stop(1L);
+    } else if (item == "--help") {
+      show("Usage: chgrp [OPTION]... GROUP FILE...\n  or:  chgrp [OPTION]... --reference=RFILE FILE...\n");
+      show("  -R, --recursive    -v, --verbose    -c, --changes    -f, --silent, --quiet\n  -h, --no-dereference    --dereference    -H, -L, -P    --from=UID:GID\n");
+      return stop(0L);
+    } else if (item == "--version") {
+      show("chgrp (GNU coreutils) 8.32\n");
+      return stop(0L);
+    } else if (item == "-R" || item == "--recursive") {
+      recursive = 1L;
+    } else if (item == "-v" || item == "--verbose") {
+      verbose = 1L;
+      changes = 0L;
+    } else if (item == "-c" || item == "--changes") {
+      changes = 1L;
+      verbose = 0L;
+    } else if (item == "-f" || item == "--silent" || item == "--quiet") {
+      quiet = 1L;
+    } else if (item == "-h" || item == "--no-dereference" || item == "--dereference"
+        || item == "-H" || item == "-L" || item == "-P") {
+      continue;
     } else {
-      ended = 1L;
+      complain(obr::cli::badOption("chgrp", item));
+      return stop(1L);
     }
+  }
+  int count = length(ops);
+  int index = 0;
+  if (count == 0) {
+    complain(obr::cli::optionError("chgrp", "missing operand"));
+    return stop(1L);
+  }
+  if (hasRef == 0L && count == 1) {
+    complain(obr::cli::optionError("chgrp", "missing operand after '" + ops[0] + "'"));
+    return stop(1L);
   }
   long gid = 0L;
   if (hasRef == 1L) {
@@ -391,20 +358,12 @@ deRfun main(array[string] args): int {
       return stop(1L);
     }
   } else {
-    if (index >= count) {
-      complain("chgrp: missing operand\n");
-      return stop(1L);
-    }
-    gid = onlyDigits(takeAt(args, index));
-    index = index + 1L;
+    gid = onlyDigits(ops[index]);
+    index = index + 1;
     if (gid < 0L) {
       complain("chgrp: invalid group\n");
       return stop(1L);
     }
-  }
-  if (index >= count) {
-    complain("chgrp: missing operand\n");
-    return stop(1L);
   }
   ChgrpOpt opt;
   opt.gid = gid;
@@ -417,14 +376,13 @@ deRfun main(array[string] args): int {
   opt.fromUid = fromUid;
   opt.fromHasGid = fromHasGid;
   opt.fromGid = fromGid;
-  opt.symPick = symPick;
   list[string] seen = new list[string]();
   long failed = 0L;
   while (index < count) {
-    if (walkPath(opt, seen, takeAt(args, index), 1L) != 0L) {
+    if (walkPath(opt, seen, ops[index], 1L) != 0L) {
       failed = 1L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   if (failed != 0L) {
     return stop(1L);
