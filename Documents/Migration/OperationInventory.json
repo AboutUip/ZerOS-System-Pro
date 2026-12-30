@@ -6483,6 +6483,7 @@
         "dispatchAfterSyscall",
         "dispatchApplyPendingStop",
         "dispatchAttend",
+        "dispatchAttentionPending",
         "dispatchBlockWindow",
         "dispatchBreak",
         "dispatchCoreForget",
@@ -6495,9 +6496,11 @@
         "dispatchMigrateActive",
         "dispatchMigrationPending",
         "dispatchNoteBatch",
+        "dispatchNoteHostAttention",
         "dispatchParkNote",
         "dispatchPendingHandled",
         "dispatchResetStats",
+        "dispatchResumeYielded",
         "dispatchSchedMeters",
         "dispatchSchedReset",
         "dispatchSchedSlice",
@@ -6579,7 +6582,7 @@
       "sourceHashes": {
         "ZerOS-PRO/Kernel/Sys/syscall.mr": "95da47118bf242ba95a5284bc563792514c05797d61912735064fada3e8a1af9",
         "ZerOS-PRO/Kernel/Sys/syscall.obr": "27937c885d4c00c9987ccf098bbbd6c05c4898a8b30a837c08c370d68b2f8478",
-        "ZerOS-PRO/Kernel/Sys/dispatch.obr": "ca70cffaf90da5d91640b0c3b4b8dd53343c72cd692dd38c22611e728488ff53"
+        "ZerOS-PRO/Kernel/Sys/dispatch.obr": "54f3fcc0416a11f592dd4b96421dc874bc1db40e11f6d42b106e4827c3523f6d"
       }
     },
     {
@@ -13673,7 +13676,7 @@
           "main",
           "saveHandover"
         ],
-        "sourceSha256": "5ccd31c846bdb0e081d627b923b2cef7d2e5b9fd7f74872f6abcf6056bef146c",
+        "sourceSha256": "086713f255fcf8c0f343d7b68a5b7032400fb7004119c9d8c5e87e8409dff699",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKP2.KPOperation.read",
@@ -13692,7 +13695,7 @@
           "saveHandover",
           "validUtf8"
         ],
-        "sourceSha256": "ab422f2488f1a0ad39f7109c71e84adac025d16f12536c0e246098ea6bc3b7d0",
+        "sourceSha256": "eead45a6c3235c57eb1c3ada2b4894683f201d6601fd78aa59a583e38ee61d9c",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKP2.KPOperation.read",
@@ -13709,7 +13712,7 @@
           "pointerFrameOk",
           "saveHandover"
         ],
-        "sourceSha256": "2b1ad80675dd4262b718a2ca0d83d16df8caf0642f58dec481a0eafb465fc97a",
+        "sourceSha256": "4baaf466eec70af4ba15a0edf775afb84bb4aaea57e773da3b2195ecf176ac92",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKP2.KPOperation.read",
