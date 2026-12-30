@@ -8,6 +8,7 @@
  * words for publish/consume ordering.
  */
 import { ZerOS as LayoutRoot } from "../Config/InputWireLayout";
+import { ZerOS as DeviceBusLayoutRoot } from "../../DeviceBus/Config/DeviceBusLayout";
 import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
 import { ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 
@@ -15,12 +16,21 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Input {
       const Layout = LayoutRoot.Hardware.Input;
-      const BaseBit = Layout.InputRingBaseBit;
-      const EndBit = Layout.InputRingEndBit;
+      /* 共享页现在覆盖旧输入环 + DeviceBus；输入环函数仍可按全页范围访问，
+         旧输入环自身的基址/头布局/偏移常量完全没有变化。 */
+      const BaseBit = Layout.SharedPageBaseBit;
+      const EndBit = Layout.SharedPageEndBit;
       const PageBytes = Layout.InputRingPageBytes;
       const KeyboardBaseOffset = Layout.InputKeyboardBaseOffsetBytes;
       const PointerBaseOffset = Layout.InputPointerBaseOffsetBytes;
       const HeaderBytes = 128;
+      const DeviceBusBaseOffset = Layout.DeviceBusBaseOffsetBytes;
+      const DeviceBusEndOffset = DeviceBusBaseOffset + Layout.DeviceBusBytes;
+      const DeviceBusSlotTableBytes = 16 * 512;
+      const DeviceBusMailboxConfig = DeviceBusLayoutRoot.Hardware.DeviceBus;
+      const DeviceBusMailboxStride = DeviceBusMailboxConfig.DeviceBusMailboxByte.SlotStride;
+      const DeviceBusMailboxHeaderBytes = DeviceBusMailboxConfig.DeviceBusMailboxByte.HeaderBytes;
+      const DeviceBusMailboxSecondRing = DeviceBusMailboxConfig.DeviceBusMailboxByte.SecondRing;
       const KeyboardConsumerOffset = KeyboardBaseOffset + Layout.InputHeaderOffset.Consumer;
       const perfMark = PerfProbeRoot.Hardware.Diagnostics.perfMark;
       const perfCounter = PerfProbeRoot.Hardware.Diagnostics.perfCounter;
@@ -125,12 +135,44 @@ export namespace ZerOS {
           || (offset >= PointerBaseOffset && offset < PointerBaseOffset + HeaderBytes);
       }
 
+      /** DeviceBus 元数据/邮箱环头与旧输入环环头走同一套共享内存原子访问。 */
+      function deviceBusAtomicOctet(offset: number): boolean {
+        if (offset < DeviceBusBaseOffset || offset >= DeviceBusEndOffset) {
+          return false;
+        }
+        const local = offset - DeviceBusBaseOffset;
+        if (local < 128) {
+          return true;
+        }
+        if (local >= 128 && local < 128 + DeviceBusSlotTableBytes) {
+          return true;
+        }
+        if (local >= DeviceBusMailboxConfig.DeviceBusMailboxByte.Base) {
+          const rel = local - DeviceBusMailboxConfig.DeviceBusMailboxByte.Base;
+          const slot = Math.floor(rel / DeviceBusMailboxStride);
+          if (slot < 16) {
+            const within = rel - slot * DeviceBusMailboxStride;
+            if (within < DeviceBusMailboxHeaderBytes) {
+              return true;
+            }
+            if (within >= DeviceBusMailboxSecondRing && within < DeviceBusMailboxSecondRing + DeviceBusMailboxHeaderBytes) {
+              return true;
+            }
+          }
+        }
+        return false;
+      }
+
+      function atomicOctet(offset: number): boolean {
+        return headerOctet(offset) || deviceBusAtomicOctet(offset);
+      }
+
       export function inputRingReadByteAt(bit: number): number | null {
         const offset = (bit - BaseBit) / 8;
         if (!Number.isInteger(offset) || offset < 0 || offset >= (EndBit - BaseBit) / 8) {
           return null;
         }
-        if (headerOctet(offset)) {
+        if (atomicOctet(offset)) {
           const word = Atomics.load(ringAtoms, offset >>> 3);
           const shift = BigInt((offset & 7) * 8);
           return Number((word >> shift) & 0xffn);
@@ -143,7 +185,7 @@ export namespace ZerOS {
         if (!Number.isInteger(offset) || offset < 0 || offset >= (EndBit - BaseBit) / 8) {
           return false;
         }
-        if (headerOctet(offset)) {
+        if (atomicOctet(offset)) {
           const index = offset >>> 3;
           const shift = BigInt((offset & 7) * 8);
           const mask = 0xffn << shift;
@@ -173,7 +215,7 @@ export namespace ZerOS {
         if (!Number.isInteger(offset) || offset < 0 || offset + count > total) {
           return null;
         }
-        if (count === 8 && offset % 8 === 0 && headerOctet(offset)) {
+        if (count === 8 && offset % 8 === 0 && atomicOctet(offset)) {
           return BigInt.asUintN(64, Atomics.load(ringAtoms, offset >>> 3));
         }
         if (count === 8) {
@@ -200,7 +242,7 @@ export namespace ZerOS {
         if (!Number.isInteger(offset) || offset < 0 || offset + count > total) {
           return false;
         }
-        if (count === 8 && offset % 8 === 0 && headerOctet(offset)) {
+        if (count === 8 && offset % 8 === 0 && atomicOctet(offset)) {
           const previous = Atomics.load(ringAtoms, offset >>> 3);
           const next = BigInt.asIntN(64, value);
           Atomics.store(ringAtoms, offset >>> 3, next);

@@ -9,9 +9,12 @@
  * bits apart like every other Obr memory address.
  */
 
+import { ZerOS as DeviceBusLayoutRoot } from "../../DeviceBus/Config/DeviceBusLayout";
+
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Input {
+      const DeviceBusLayout = DeviceBusLayoutRoot.Hardware.DeviceBus;
       /* 输入环位于监督核槽尾的空闲窗口（WindowLimit 之后、AP 引导记录之前），
          不再落进动态控制台区；G3-R 回滚扩容曾因此覆盖键盘环头并让输入永久失效。 */
       export const InputRingBaseBit = 676000000;
@@ -33,8 +36,20 @@ export namespace ZerOS {
       export const InputPointerEndBit = InputPointerEventsBaseBit + InputPointerSlots * InputPointerStrideBits;
 
       export const InputRingEndBit = InputPointerEndBit;
-      /** Rounded up to an 8-byte boundary for BigInt64Array views. */
-      export const InputRingPageBytes = 3584000;
+
+      /* DeviceBus v1 紧接旧输入环之后，和旧输入环共用同一块共享监督内存页。
+         旧输入环的基址/偏移/布局保持不变；DeviceBusBaseBit 恰好等于 InputRingEndBit。 */
+      export const DeviceBusBaseBit = DeviceBusLayout.DeviceBusBaseBit;
+      export const DeviceBusBaseBits = DeviceBusLayout.DeviceBusBaseBits;
+      export const DeviceBusBitLength = DeviceBusLayout.DeviceBusBitLength;
+      export const DeviceBusEndBit = DeviceBusLayout.DeviceBusEndBit;
+      export const DeviceBusBytes = DeviceBusLayout.DeviceBusBytes;
+      export const SharedPageBaseBit = InputRingBaseBit;
+      export const SharedPageEndBit = DeviceBusEndBit;
+      /** 整个共享监督页（旧输入环 + DeviceBus）的字节数，8 字节对齐。 */
+      export const InputRingPageBytes = (SharedPageEndBit - InputRingBaseBit) / 8;
+      /** DeviceBus 区在共享页内的字节偏移。 */
+      export const DeviceBusBaseOffsetBytes = (DeviceBusBaseBit - InputRingBaseBit) / 8;
 
       export const InputMagicKeyboard = 0x32504b5an;
       export const InputMagicPointer = 0x3250505an;
