@@ -606,6 +606,7 @@ export namespace ZerOS {
           return;
         }
         if (kind === "attention") {
+          RuntimeRoot.Hardware.Cpu.noteHostAttention();
           /* 滚轮不进键盘环。只叫醒让出的话，监督核正停在 take 上就看不见，画面要等下一次回车。 */
           RuntimeRoot.Hardware.Cpu.pokeFirmwareYield();
           RuntimeRoot.Hardware.Cpu.releaseGateWait();
@@ -622,6 +623,7 @@ export namespace ZerOS {
           return;
         }
         if (kind === "ring") {
+          RuntimeRoot.Hardware.Cpu.noteHostAttention();
           RuntimeRoot.Hardware.Cpu.noteKeyRing();
           /* 键盘和 svc 都可以结束监督核的等待。只唤醒 yield 会漏掉刚停在 latch 的核。 */
           RuntimeRoot.Hardware.Cpu.releaseGateWait();

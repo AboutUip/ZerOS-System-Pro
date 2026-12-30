@@ -661,6 +661,13 @@ export namespace ZerOS {
       const HostTimerIntervalMs = 10;
       /** 监督核 timer 周期注入。只投给驻留监督核；测试或沙盒自建的 gate 仍按显式调用走。 */
       const hostTimer = { enabled: true, fire: 0, lost: 0, lateMax: 0 };
+      /* Host/device activity sequence. Incremented when the board reports a
+         host input or DeviceBus event; the kernel uses it to wake parked
+         driver cores once per event without busy-polling. */
+      let hostAttentionEpoch = 0n;
+      export function noteHostAttention(): void {
+        hostAttentionEpoch += 1n;
+      }
       function hostTimerGate(ordinal: number): boolean {
         return hostTimer.enabled
           && gateOrdinal !== null
@@ -990,6 +997,9 @@ export namespace ZerOS {
             words[1] = Math.floor(Math.random() * 4294967296) >>> 0;
           }
           return (BigInt(words[1] ?? 0) << 32n) | BigInt(words[0] ?? 0);
+        }
+        if (field === 21) {
+          return hostAttentionEpoch;
         }
         fail("unknown CPU field");
       }
@@ -9285,6 +9295,11 @@ export namespace ZerOS {
           requireOrdinal(ordinal).Executed += 1;
           return value;
         }
+        if (seatNumber === 1 && fieldNumber === 21 && indexNumber === 0) {
+          const value = queryCpu(21, 0);
+          requireOrdinal(ordinal).Executed += 1;
+          return value;
+        }
         if (seatNumber === 1 && fieldNumber >= 5 && fieldNumber <= 19) {
           const live = queryCpu(fieldNumber, indexNumber);
           requireOrdinal(ordinal).Executed += 1;
@@ -11909,6 +11924,11 @@ export namespace ZerOS {
             }
             if (seatNumber === 1 && fieldNumber === 20 && indexNumber === 0) {
               const value = queryCpu(20, 0);
+              mounted.Executed += 1;
+              return value;
+            }
+            if (seatNumber === 1 && fieldNumber === 21 && indexNumber === 0) {
+              const value = queryCpu(21, 0);
               mounted.Executed += 1;
               return value;
             }

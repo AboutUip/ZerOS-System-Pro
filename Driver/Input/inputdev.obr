@@ -91,13 +91,7 @@ deRfun main(): int {
         obr::os::dwell(1L);
         continue;
       }
-      idle = idle + 1L;
-      if (idle >= 64L) {
-        obr::os::dwell(1L);
-        idle = 0L;
-      } else {
-        obr::os::yield();
-      }
+      obr::os::yield();
       continue;
     }
     if (got == 0L) {
@@ -121,13 +115,7 @@ deRfun main(): int {
       continue;
     }
     if (sent < 0L) {
-      idle = idle + 1L;
-      if (idle >= 64L) {
-        obr::os::dwell(1L);
-        idle = 0L;
-      } else {
-        obr::os::yield();
-      }
+      obr::os::yield();
     }
   }
   return 0;

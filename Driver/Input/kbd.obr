@@ -268,22 +268,10 @@ deRfun main(): int {
       }
     } else if (got == 0L) {
       obr::os::yield();
-    } else if (got == -11L) {
-      idle = idle + 1L;
-      if (idle >= 64L) {
-        obr::os::dwell(1L);
-        idle = 0L;
-      } else {
-        obr::os::yield();
-      }
     } else {
-      idle = idle + 1L;
-      if (idle >= 64L) {
-        obr::os::dwell(1L);
-        idle = 0L;
-      } else {
-        obr::os::yield();
-      }
+      /* Event-driven idle: park until the kernel observes new host/DeviceBus
+         activity and reschedules this core (with a 10 ms timer fallback). */
+      obr::os::yield();
     }
   }
   return 0;

@@ -30,9 +30,9 @@ const long DrvMetaMax = 32L;
 const long DrvInstanceMax = 32L;
 const long DrvHandoverMax = 16L;
 const long DrvRetryMax = 3L;
-/* 非阻塞状态机：1 tick 重启退避；SIGTERM 后给 20 tick（10ms 定时器约 200ms）
-   让 svc(19) 驱动观察信号并导出 handover，随后 SIGKILL。 */
-const long DrvStopTimeout = 20L;
+/* 非阻塞状态机：1 tick 重启退避；SIGTERM 后给 2 tick 让 svc(19) 驱动
+   观察信号并导出 handover，随后 SIGKILL（正常退出由停止路径即时调度并回收）。 */
+const long DrvStopTimeout = 2L;
 const long DrvKillTimeout = 2L;
 const long DrvRestartDelay = 1L;
 const long DrvHealthyTime = 20L;
@@ -576,6 +576,19 @@ deRfun drvSuppressPid(long pid): void {
   }
 }
 
+/* SIGTERM 后立即唤醒停在 yield 上的驱动核心，让它执行 svc(19) 导出 handover。 */
+deRfun drvWakeStopped(long pid): void {
+  if (pid < 1L) { return; }
+  long core = procCore(pid);
+  if (core < 4L || core >= MachineCoreCount || procCoreSchedulable(core) != 1L) {
+    return;
+  }
+  if (query(1L, 5L, core) == 0L && query(1L, 11L, core) == 1L
+      && query(1L, 13L, core) == 0L) {
+    obr::os::schedule(core);
+  }
+}
+
 /* 受监督实例退出：有活槽则按次数退避重启，超过 DrvRetryMax 后留在失败态占槽隔离。 */
 deRfun drvManagedExit(DrvInstance inst): void {
   if (deviceBusSlotLive(inst.slotIndex, inst.generation) == 0L) {
@@ -896,6 +909,7 @@ deRfun drvManageLoad(long caller, long home, long useCurrent, long killOld, long
       /* Let svc(19) drivers observe SIGTERM and export handover before exiting. */
       procSignalIgnore(oldPid, 15L, 2L);
       procSignal(oldPid, 15L);
+      drvWakeStopped(oldPid);
       return 12L;
     }
     procSignal(oldPid, 9L);
@@ -943,6 +957,7 @@ deRfun drvManageRollback(long caller, long home, long force): long {
       /* Let svc(19) drivers observe SIGTERM and export handover before exiting. */
       procSignalIgnore(oldPid, 15L, 2L);
       procSignal(oldPid, 15L);
+      drvWakeStopped(oldPid);
       return 12L;
     }
     procSignal(oldPid, 9L);
@@ -1004,6 +1019,7 @@ deRfun drvManage(long caller, long home): long {
     drvSuppressPid(pid);
     procSignalIgnore(pid, 15L, 2L);
     procSignal(pid, 15L);
+    drvWakeStopped(pid);
     return 0L;
   }
   if (op == 9L) {
@@ -1168,6 +1184,7 @@ deRfun drvStopInstance(long index): void {
     inst.stopSignal = 1L;
     procSignalIgnore(inst.pid, 15L, 2L);
     procSignal(inst.pid, 15L);
+    drvWakeStopped(inst.pid);
   } else {
     deviceBusRevokePid(inst.pid);
     inputHubDropPid(inst.pid);

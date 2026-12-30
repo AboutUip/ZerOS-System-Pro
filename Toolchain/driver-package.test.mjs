@@ -851,19 +851,19 @@ deRfun main(): int {
   assert.equal(mailboxView.getBigUint64(h2g.producer, true) - mailboxView.getBigUint64(h2g.consumer, true), 96n, "stale read does not consume");
 
   const sourceDwells = [];
-  let backoffLoops = 0;
+  let parkYields = 0;
   for (const rel of ["Compiler/ObrCompiler/lib/obr/drv.obr", ...Object.values(driverSources)]) {
     const text = fs.readFileSync(path.join(repo, rel), "utf8");
     for (const match of text.matchAll(/\bdwell\s*\(\s*(\d+)L\s*\)/g)) sourceDwells.push(Number(match[1]));
-    for (const match of text.matchAll(/\bidle\s*>=\s*(\d+)L/g)) {
-      assert.ok(Number(match[1]) >= 64, `${rel} idle backoff threshold is not a tight spin`);
-      backoffLoops += 1;
+    assert.equal(/\bidle\s*>=\s*\d+L/.test(text), false, `${rel} must not spin-yield before idling`);
+    if (!rel.endsWith("drv.obr")) {
+      parkYields += (text.match(/obr::os::yield\(\)/g) ?? []).length;
     }
     const retry = /\bcurrentSlot\s*\(/.test(text) || /\bcurrentBinding\s*\(/.test(text);
     assert.ok(retry || rel.endsWith("drv.obr"), `${rel} queries binding before use`);
   }
   assert.ok(sourceDwells.every((value) => value <= 1), "driver stack has no coarse >1ms dwell polling");
-  assert.ok(backoffLoops >= 5, "drivers use yield + short 1ms idle backoff");
+  assert.ok(parkYields >= 8, "drivers park on yield/event wake instead of idle busy-polling");
 
   console.log(
     `driver-package ok: 3 drvmeta entries, obr.drv compiled (zbin+legacy), kbd/mouse/inputdev .zo kind=3, `

@@ -31,4 +31,4 @@ DeviceBus 邮箱是原始字节流环，单次 `recv` 最多 4096 字节，不�
 
 ## 性能约定
 
-驱动主循环不调用 100 ms 级 dwell：有数据时立即处理；连续空闲轮转先 `yield`，累计若干次空轮询后才 `dwell(1L)` 让出核，避免忙等烧 CPU。启动等待使用 `dwell(1L)` 重试（`obr.drv::window` 的窗口查询重试也是 1 ms）。`Toolchain/driver-package.test.mjs` 包含与 DeviceBus mailbox 布局一致的延迟模型与静态轮询约束检查，用于毫秒级预算回归；`Toolchain/driver-host-bus.test.mjs` 覆盖主机侧 p50/p95/p99/max 阈值（数据路径 p99 ≤ 1 ms，热插拔/回退/重启控制面 p99 ≤ 5 ms），端到端口径见架构文档。
+驱动主循环不调用 100 ms 级 dwell，也不做纯忙等，也不依赖定时器轮询：有数据时立即处理；空闲时调用 `yield` 停驻核心，由宿主输入/DeviceBus 活动通知（CPU 查询字段 21 的主机注意力序号）唤醒内核重新调度。启动绑定窗口的重试仍使用 `dwell(1L)`（`obr.drv::window` 的窗口查询重试也是 1 ms）。`Toolchain/driver-package.test.mjs` 包含与 DeviceBus mailbox 布局一致的延迟模型与静态空闲约束检查，用于毫秒级预算回归；`Toolchain/driver-host-bus.test.mjs` 覆盖主机侧 p50/p95/p99/max 阈值（数据路径 p99 ≤ 1 ms，热插拔/回退/重启控制面 p99 ≤ 5 ms），端到端口径见架构文档。

@@ -10,12 +10,23 @@
 import { ZerOS as BusRoot } from "../../DeviceBus/Host/DeviceBusPage";
 import { type ZerOS as BusTypesRoot } from "../../DeviceBus/Host/DeviceBusPage";
 import { ZerOS as VirtualInputRoot } from "../../DeviceBus/Host/DefaultVirtualInput";
+import { ZerOS as CpuSeatRoot } from "./CpuSeat";
 
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Motherboard {
       const Bus = BusRoot.Hardware.DeviceBus;
       const VirtualInput = VirtualInputRoot.Hardware.DeviceBus;
+      const notifyCpuAttention = CpuSeatRoot.Hardware.Motherboard.notifyCpuAttention;
+
+      function wakeDeviceBusGuest(): void {
+        notifyCpuAttention();
+      }
+
+      /** Generic wake for host writes into any DeviceBus mailbox. */
+      export function notifyDeviceBusHostActivity(): void {
+        wakeDeviceBusGuest();
+      }
 
       export type ExpansionDeviceDescriptor = BusTypesRoot.Hardware.DeviceBus.DeviceBusDeviceDescriptor;
       export type ExpansionDeviceResult = BusTypesRoot.Hardware.DeviceBus.DeviceBusMutationResult;
@@ -33,7 +44,9 @@ export namespace ZerOS {
         descriptor: ExpansionDeviceDescriptor,
       ): ExpansionDeviceResult {
         Bus.initializeDeviceBus();
-        return Bus.insertDevice(slotId, descriptor);
+        const result = Bus.insertDevice(slotId, descriptor);
+        if (result.ok) wakeDeviceBusGuest();
+        return result;
       }
 
       /** 更新指定 slot 设备，generation/hotplugSeq 自动递增并清空旧邮箱。 */
@@ -42,7 +55,9 @@ export namespace ZerOS {
         descriptor: ExpansionDeviceDescriptor,
       ): ExpansionDeviceResult {
         Bus.initializeDeviceBus();
-        return Bus.updateDevice(slotId, descriptor);
+        const result = Bus.updateDevice(slotId, descriptor);
+        if (result.ok) wakeDeviceBusGuest();
+        return result;
       }
 
       /** 更换指定 slot 设备（空则插入，占用则换代更新）。 */
@@ -51,19 +66,25 @@ export namespace ZerOS {
         descriptor: ExpansionDeviceDescriptor,
       ): ExpansionDeviceResult {
         Bus.initializeDeviceBus();
-        return Bus.replaceDevice(slotId, descriptor);
+        const result = Bus.replaceDevice(slotId, descriptor);
+        if (result.ok) wakeDeviceBusGuest();
+        return result;
       }
 
       /** 运行期移除设备，等待中的默认输入帧不会再投递到新代次。 */
       export function removeExpansionDeviceSlot(slotId: number): ExpansionDeviceResult {
         Bus.initializeDeviceBus();
-        return Bus.removeDevice(slotId);
+        const result = Bus.removeDevice(slotId);
+        if (result.ok) wakeDeviceBusGuest();
+        return result;
       }
 
       /** 选第一个空 slot 热插拔设备。 */
       export function hotplugExpansionDevice(descriptor: ExpansionDeviceDescriptor): ExpansionDeviceResult {
         Bus.initializeDeviceBus();
-        return Bus.hotplugDevice(descriptor);
+        const result = Bus.hotplugDevice(descriptor);
+        if (result.ok) wakeDeviceBusGuest();
+        return result;
       }
 
       export function expansionDeviceSlot(slotId: number): ExpansionDeviceSlot | null {

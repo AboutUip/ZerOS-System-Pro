@@ -15,6 +15,7 @@
 - `drvman` 不包含设备专用匹配代码：它只读取 `/drivers/drivers.index` 与 `.drvmeta`，按元数据中的 `class`/`vendor`/`device`/`protocol` 通配规则匹配 DeviceBus slot 描述。
 - 旧服务 46/55/56/57 只作为兼容入口保留在 `drvman`/`dispatch`，旧 `--legacy` 构建后端保持冻结语义。协议登记表、ZBIN 格式/ABI 不因驱动子系统改动。
 - `kbd`/`mouse`/`inputdev` 已不再依赖已撤销的旧输入状态服务 58/59/62/64/72/83。
+- 驱动空闲时以 `yield` 停驻核心，不进行纯忙等，也不依赖定时器轮询驱动；宿主输入、DeviceBus 热插拔或 mailbox 写入会把 CPU 查询字段 21（主机注意力序号）递增并唤醒监督核。监督核给用户核记下待处理标记 `dispatchNoteHostAttention()`，由 `dispatchResumeYielded()` 重新调度已让出的核心；事件落在运行中核的 `recv` 之后、`yield` 之前时保留标记，等该核让出并唤醒监督核后再补调度一次。输入驱动不再有累计 `yield` 后 `dwell(1)` 的自旋退避。
 
 ## 2. DeviceBus v1 共享布局
 

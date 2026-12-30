@@ -392,19 +392,50 @@ deRfun dispatchYield(long core, long pid, long result): void {
   dispatchStepScheduler(core, pid, tid, result, 1L, 0L, 1L);
 }
 
-/* 旧 ABI（--legacy）用户任务用裸 yield 指令让出核时，核心会以“已让出”停住，
-   不经过服务 16。监督循环必须把这些仍属于活进程的核重新排上，否则驱动轮询
-   循环会在第一次空闲让出后永久停住。 */
-deRfun dispatchResumeYielded(): void {
-  long core = 0L;
+deRfun dispatchAttentionPending(): array[long] {
+  static array[long] pending = new array[long](MachineCoreCount);
+  return pending;
+}
+
+/* 宿主输入/DeviceBus 活动到达：给用户核记下待处理的唤醒标记。 */
+deRfun dispatchNoteHostAttention(): void {
+  array[long] pending = dispatchAttentionPending();
+  long core = 3L;
   while (core < MachineCoreCount) {
     if (procCoreSchedulable(core) == 1L) {
-      long pid = procByCore(core);
-      if (pid > 0L && procState(pid) == 1L && procLoaded(pid) != 0L
-          && query(1L, 5L, core) == 0L && query(1L, 11L, core) == 1L
-          && query(1L, 13L, core) == 0L
-          && dispatchCoreStates()[core].stoppedPid != pid) {
-        obr::os::schedule(core);
+      pending[(int)core] = 1L;
+    }
+    core = core + 1L;
+  }
+}
+
+/* 旧 ABI（--legacy）用户任务用裸 yield 指令让出核时，核心会以“已让出”停住，
+   不经过服务 16。监督循环把有注意力标记且已经让出的核重新排上；正在运行的核
+   保留标记，等它让出时 park/releaseGateWait 唤醒监督核后再补调度一次，避免
+   输入落在 recv 之后、yield 之前而丢失。 */
+deRfun dispatchResumeYielded(): void {
+  array[long] pending = dispatchAttentionPending();
+  long core = 3L;
+  while (core < MachineCoreCount) {
+    if (pending[(int)core] != 0L) {
+      if (procCoreSchedulable(core) != 1L) {
+        pending[(int)core] = 0L;
+      } else {
+        long pid = procByCore(core);
+        if (pid <= 0L || procState(pid) != 1L || procLoaded(pid) == 0L) {
+          pending[(int)core] = 0L;
+        } else {
+          long state = query(1L, 5L, core);
+          long stop = query(1L, 11L, core);
+          long busy = query(1L, 13L, core);
+          if (state == 0L && stop == 1L && busy == 0L
+              && dispatchCoreStates()[core].stoppedPid != pid) {
+            obr::os::schedule(core);
+            pending[(int)core] = 0L;
+          } else if (state == 0L && stop == 2L) {
+            pending[(int)core] = 0L;
+          }
+        }
       }
     }
     core = core + 1L;
@@ -1097,9 +1128,15 @@ deRfun dispatchLoop(): void {
   long value = 0L;
   long firstPrompt = 1L;
   long idleLoops = 0L;
+  long hostAttention = query(1L, 21L, 0L);
   array[long] owners = procCoreOwners();
   while (1) {
     consoleSyncFocus();
+    long attention = query(1L, 21L, 0L);
+    if (attention != hostAttention) {
+      hostAttention = attention;
+      dispatchNoteHostAttention();
+    }
     dispatchResumeYielded();
     dispatchBreak();
     drvManagerPump();
