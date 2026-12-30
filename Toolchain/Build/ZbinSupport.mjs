@@ -23,6 +23,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { hashFile, sha256 } from "./Cache.mjs";
+import { validateDriverMetaBytes } from "./Plan.mjs";
 import {
   ZBIN_CACHE_SCHEMA,
   ZBIN_FORMAT_IDENTITY,
@@ -70,7 +71,6 @@ export const DEFAULT_SIBLING_IMPLEMENTATIONS = Object.freeze([
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const defaultRepoRoot = path.resolve(here, "../..");
-const driverMetaSchemaLine = "obr-driver-meta 1";
 let codecCache = null;
 const requireFromHere = createRequire(import.meta.url);
 
@@ -707,10 +707,16 @@ export function atomicWriteFileSync(filePath, data) {
 
 function normalizeArtifactList(artifacts) {
   if (!Array.isArray(artifacts) || artifacts.length === 0) throw new Error("ZBIN artifact bundle is empty");
+  const seen = new Set();
   return artifacts.map((artifact, index) => {
     if (artifact === null || typeof artifact !== "object") throw new Error(`ZBIN artifact[${index}] is invalid`);
     const name = String(artifact.name ?? "");
     if (name.length === 0) throw new Error(`ZBIN artifact[${index}] requires a name`);
+    if (seen.has(name)) throw new Error(`ZBIN artifact bundle has duplicate artifact ${name}`);
+    seen.add(name);
+    if (name.includes("\u0000") || name.includes("..") || name.startsWith("/")) {
+      throw new Error(`ZBIN artifact ${name} has an invalid name`);
+    }
     const data = artifact.data ?? artifact.bytes;
     if (data === undefined) throw new Error(`ZBIN artifact ${name} requires data`);
     return { name, data: Buffer.from(data) };
@@ -729,33 +735,43 @@ export function validateZbinArtifactBundle({
   requireDriverMeta = false,
 } = {}) {
   const list = normalizeArtifactList(artifacts);
-  const byName = new Map(list.map((artifact) => [artifact.name, artifact.data]));
-  const isSidecar = (name) => name.endsWith(".debug") || name.endsWith(".obrmeta") || name.endsWith(".drvmeta");
-  let primary;
+  const sidecarSuffixes = [".debug", ".obrmeta", ".drvmeta"];
+  const suffixOf = (name) => sidecarSuffixes.find((suffix) => name.endsWith(suffix)) ?? null;
+  let primaryArtifact;
   if (primaryName !== null && primaryName !== undefined) {
-    primary = byName.get(String(primaryName));
-    if (!primary) throw new Error(`ZBIN artifact bundle missing primary ${primaryName}`);
+    const want = String(primaryName);
+    primaryArtifact = list.find((artifact) => artifact.name === want);
+    if (!primaryArtifact) throw new Error(`ZBIN artifact bundle missing primary ${want}`);
+    for (const artifact of list) {
+      if (artifact.name === want) continue;
+      const suffix = suffixOf(artifact.name);
+      if (suffix === null || artifact.name !== `${want}${suffix}`) {
+        throw new Error(`ZBIN artifact bundle contains unknown sidecar or artifact ${artifact.name}`);
+      }
+    }
   } else {
-    const candidates = list.filter((artifact) => !isSidecar(artifact.name));
+    const candidates = list.filter((artifact) => suffixOf(artifact.name) === null);
     if (candidates.length !== 1) throw new Error("ZBIN artifact bundle primary artifact is ambiguous");
-    primary = candidates[0].data;
+    primaryArtifact = candidates[0];
+    for (const artifact of list) {
+      if (artifact === primaryArtifact) continue;
+      const suffix = suffixOf(artifact.name);
+      if (suffix === null || artifact.name !== `${primaryArtifact.name}${suffix}`) {
+        throw new Error(`ZBIN artifact bundle sidecar ${artifact.name} does not belong to primary ${primaryArtifact.name}`);
+      }
+    }
   }
   const view = loadZbinView();
-  const image = view.parseZbin(primary);
+  const image = view.parseZbin(primaryArtifact.data);
   if (expectedKind !== null && expectedKind !== undefined && image.kindName !== expectedKind) {
     throw new Error(`ZBIN artifact kind mismatch: expected ${expectedKind}, got ${image.kindName}`);
   }
-  const debugEntry = list.find((artifact) => artifact.name.endsWith(".debug"));
+  const debugEntry = list.find((artifact) => artifact.name === `${primaryArtifact.name}.debug`);
   if (requireDebug && !debugEntry) throw new Error("ZBIN artifact bundle missing debug sidecar");
   if (debugEntry) view.validateZbinDebug(debugEntry.data, image);
-  const driverMeta = list.find((artifact) => artifact.name.endsWith(".drvmeta"));
+  const driverMeta = list.find((artifact) => artifact.name === `${primaryArtifact.name}.drvmeta`);
   if (requireDriverMeta && !driverMeta) throw new Error("ZBIN artifact bundle missing driver metadata sidecar");
-  if (driverMeta) {
-    const text = driverMeta.data.toString("utf8");
-    if (!text.startsWith(`${driverMetaSchemaLine}\n`)) {
-      throw new Error("ZBIN driver metadata sidecar has invalid schema marker");
-    }
-  }
+  if (driverMeta) validateDriverMetaBytes(driverMeta.data, "ZBIN driver metadata sidecar");
   return {
     primaryName: primaryName ?? null,
     image,
@@ -784,6 +800,7 @@ export function writeZbinArtifactBundle({
   outputPath,
   primaryName,
   removeAbsentDebug = true,
+  removeAbsentDriverMeta = true,
 } = {}) {
   const list = normalizeArtifactList(artifacts);
   const names = new Set(list.map((artifact) => artifact.name));
@@ -798,6 +815,9 @@ export function writeZbinArtifactBundle({
   }
   if (removeAbsentDebug && !names.has(`${primaryName}.debug`)) {
     fs.rmSync(`${outputPath}.debug`, { force: true });
+  }
+  if (removeAbsentDriverMeta && !names.has(`${primaryName}.drvmeta`)) {
+    fs.rmSync(`${outputPath}.drvmeta`, { force: true });
   }
 }
 

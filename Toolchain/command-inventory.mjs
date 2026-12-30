@@ -75,7 +75,7 @@ function callerFor(kind, name) {
     case "kernel": return "ZerOS-PRO/Boot/Load.obr -> kernel/start";
     case "system-image": return "kernel/start -> init/session/display/idle/drv-pulse";
     case "shared-library": return "dynamic loader bindlib / static link helper";
-    case "driver": return "kernel loader / flat driver dispatch";
+    case "driver": return "kernel drvman /drivers/drivers.index metadata match -> ZBIN kind=3 loader (legacy flat spawn service 46 fallback)";
     case "temporary-check-fixture": return "Toolchain check fixture (not installed)";
     default: return "build pipeline";
   }
@@ -84,6 +84,12 @@ function callerFor(kind, name) {
 function linkModeFor(target, kind) {
   if (kind === "temporary-check-fixture") return "compile-only check fixture (no link/install)";
   const flags = target.linkFlags ?? [];
+  if (kind === "driver" || target.driver === true) {
+    const zbin = "-zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback)";
+    return target.driverMeta !== undefined && target.driverMeta !== null
+      ? `${zbin}; emits <output>.drvmeta + /drivers/drivers.index`
+      : zbin;
+  }
   if (flags.includes("-shared")) return "shared library: -shared -slot 0";
   if (flags.includes("-flat")) return "flat driver: -pie -slot 0 -flat";
   if (target.id === "kernel") return "kernel image: -slot 2";

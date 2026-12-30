@@ -22,7 +22,7 @@
 |   removed | 0 |
 |   new since historical | 22 |
 | source-only Bin files (headers etc) | 11 |
-| build-only source files outside Bin | 170 |
+| build-only source files outside Bin | 173 |
 | L02 scanned Bin sources | 214 |
 | L02 direct 4096L I/O hits | 0 |
 
@@ -53,23 +53,23 @@ target 类型：app=6，command=198，driver=17，kernel=1，shared-library=8，
 | `lib/obr.sys.io` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/obr.sys.io` | build/load | build-gate + probe | load/build reject gate |
 | `lib/nic` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/nic` | build/load | build-gate + probe | load/build reject gate |
 | `lib/time` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/time` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/nic-v1` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/nic-v1.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/flat-v1` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/flat-v1.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/flatloop` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/flatloop.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/handover` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/handover.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/holdover` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/holdover.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/inputdev` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/inputdev.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/kbd` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/kbd.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/mouse` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/mouse.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/gpu` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/gpu.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/gpuflat` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/gpuflat.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/flatwrite` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/flatwrite.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/plaina` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/plaina.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/plainb` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/plainb.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/plainc` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/plainc.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/bad` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/bad.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/depbad` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/depbad.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/capbad` | driver | flat driver: -pie -slot 0 -flat | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/capbad.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/nic-v1` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/nic-v1.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/flat-v1` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/flat-v1.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/flatloop` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/flatloop.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/handover` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/handover.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/holdover` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/holdover.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/inputdev` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback); emits <output>.drvmeta + /drivers/drivers.index | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/inputdev.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/kbd` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback); emits <output>.drvmeta + /drivers/drivers.index | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/kbd.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/mouse` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback); emits <output>.drvmeta + /drivers/drivers.index | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/mouse.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/gpu` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/gpu.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/gpuflat` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/gpuflat.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/flatwrite` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/flatwrite.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/plaina` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/plaina.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/plainb` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/plainb.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/plainc` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/plainc.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/bad` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/bad.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/depbad` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/depbad.zo` | build/load | build-gate + probe | load/build reject gate |
+| `drivers/capbad` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/capbad.zo` | build/load | build-gate + probe | load/build reject gate |
 | `bin/admin` | command | relocatable program/driver: -pie -slot 0 | 15 | `ZerOS-PRO/Hardware/Nas/Root/bin/admin` | exit 0 | corpus: `admin -n -i/temp/test/c.c /temp/test/perf/s.cc` | `admin --definitely-invalid-option` -> nonzero |
 | `bin/apply` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/apply` | exit 0 | corpus: `apply echo "q dd" > /temp/test/perf/excmds` | `apply --definitely-invalid-option` -> nonzero |
 | `bin/ar` | command | relocatable program/driver: -pie -slot 0 | 12 | `ZerOS-PRO/Hardware/Nas/Root/bin/ar` | exit 0 | corpus: `ar -t /temp/test/lib.a` | `ar --definitely-invalid-option` -> nonzero |
@@ -273,7 +273,7 @@ target 类型：app=6，command=198，driver=17，kernel=1，shared-library=8，
 
 - 旧 176 项帮助样本全部仍为当前命令；新增 22 条：`crash`, `display`, `fdisk`, `free`, `groupadd`, `groupdel`, `groupmod`, `hostsh`, `lsblk`, `lscpu`, `lsof`, `mount`, `passwd`, `service`, `stat`, `su`, `syslog`, `trapuser`, `umount`, `useradd`, `userdel`, `usermod`。
 - L02 扫描全部 214 份 Bin 源：使用 `obr::proc::ioOctets()` 的源 54 个，直接 I/O 固定 `4096L` 命中 0；语义 4096 出现 93 个文件（uudecode/uuencode/lex/tee 事实），dd 记录块长保留为命令选项边界。
-- 源树并集：仅存在于源树未直接进入 target sources 的 Bin 文件 11 个（.mr 头等）；仅存在于构建目标、不在 Bin 源树的源文件 170 个（kernel/app/system/lib/driver）。
+- 源树并集：仅存在于源树未直接进入 target sources 的 Bin 文件 11 个（.mr 头等）；仅存在于构建目标、不在 Bin 源树的源文件 173 个（kernel/app/system/lib/driver）。
 
 ## 复现
 

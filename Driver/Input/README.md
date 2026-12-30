@@ -25,10 +25,10 @@ DeviceBus 邮箱是原始字节流环，单次 `recv` 最多 4096 字节，不�
 - `/drivers/kbd.zo.drvmeta`
 - `/drivers/mouse.zo.drvmeta`
 - `/drivers/inputdev.zo.drvmeta`
-- `/drivers/drivers.index`（每行一个相对 `/drivers` 的 `.drvmeta` 文件名，排序，LF 结尾）
+- `/drivers/drivers.index`（每行一个相对 `/drivers` 的 `.drvmeta` 文件名，去重排序，LF-only 结尾）
 
-`drvmeta` 首行固定 `obr-driver-meta 1`，每个 `match` 行按 token `key=value` 匹配（支持 `*` 通配），多行 OR。`build-guest --full --jobs 4` 与 `--zbin` 缓存路径都会写出这些文件；`.zo.drvmeta` 也作为 ZBIN 缓存侧车保存。
+`drvmeta` 首行固定 `obr-driver-meta 1`，每个 `match` 行按 token `key=value` 匹配（支持 `*` 通配），多行 OR。`build-guest` 的 ZBIN `--full`/增量、legacy 全量/增量以及 `--serial` 路径都会写出这些文件；`.zo.drvmeta` 也作为 ZBIN 缓存 artifact sidecar 保存并受严格 schema 校验（重复/缺失/未知 sidecar 拒绝），缓存 key 覆盖 `driverMeta`、源码/头摘要与相关编译选项。清单生成只读取当前非临时 driver 目标，校验 sidecar 与目标元数据一致并清理旧 `.drvmeta`；临时 `*-check` 输出不写 sidecar、不进索引；构建只写目标 Root/输出目录，不改 `Resource/Bin`。完整架构见 [`Documents/Architecture/Driver-Subsystem.md`](../../Documents/Architecture/Driver-Subsystem.md)。
 
 ## 性能约定
 
-驱动主循环不调用 100 ms 级 dwell：有数据时立即处理；连续空闲轮转先 `yield`，累计若干次空轮询后才 `dwell(1L)` 让出核，避免忙等烧 CPU。启动等待使用 `dwell(1L)` 重试（`obr.drv::window` 的窗口查询重试也是 1 ms）。`Toolchain/driver-package.test.mjs` 包含与 DeviceBus mailbox 布局一致的延迟模型与静态轮询约束检查，用于毫秒级预算回归。
+驱动主循环不调用 100 ms 级 dwell：有数据时立即处理；连续空闲轮转先 `yield`，累计若干次空轮询后才 `dwell(1L)` 让出核，避免忙等烧 CPU。启动等待使用 `dwell(1L)` 重试（`obr.drv::window` 的窗口查询重试也是 1 ms）。`Toolchain/driver-package.test.mjs` 包含与 DeviceBus mailbox 布局一致的延迟模型与静态轮询约束检查，用于毫秒级预算回归；`Toolchain/driver-host-bus.test.mjs` 覆盖主机侧 p50/p95/p99/max 阈值（数据路径 p99 ≤ 1 ms，热插拔/回退/重启控制面 p99 ≤ 5 ms），端到端口径见架构文档。
