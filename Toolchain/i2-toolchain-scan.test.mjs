@@ -374,8 +374,6 @@ const reviewedDuplicateTargets = new Map([
   ["env.obr", "shell env module vs /bin/env command"],
   ["expand.obr", "shell expand module vs /bin/expand command"],
   ["time.obr", "/lib/time driver vs /bin/time wrapper"],
-  ["gpuflat.obr", "flat GPU driver fixture vs /bin/gpuflat trigger"],
-  ["flatwrite.obr", "flat write driver fixture vs /bin/flatwrite trigger"],
 ]);
 const duplicateGroups = [];
 for (const [base, files] of [...duplicateTargetSources.entries()].sort(([a], [b]) => a.localeCompare(b))) {

@@ -65,6 +65,7 @@ const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "public-stdlib-guest-"
 const rootDir = path.join(work, "Root");
 const rootBin = path.join(rootDir, "bin");
 const rootTemp = path.join(rootDir, "temp");
+const rootTmp = path.join(rootDir, "tmp");
 const keepWork = process.env.PUBLIC_STDLIB_GUEST_KEEP === "1";
 const evidence = {
   ok: false,
@@ -266,6 +267,7 @@ try {
   }
   fs.mkdirSync(rootBin, { recursive: true });
   fs.mkdirSync(rootTemp, { recursive: true });
+  fs.mkdirSync(rootTmp, { recursive: true });
 
   const coreBuild = compileFixture(
     "core",
@@ -302,7 +304,7 @@ try {
     fs.mkdirSync(path.join(hostBin, "sub"), { recursive: true });
 
     /* A headless shell without the login gate; the service manager owns the console. */
-    fs.rmSync(path.join(rootTemp, "boot.log"), { force: true });
+    fs.rmSync(path.join(rootTmp, "boot.log"), { force: true });
     fs.writeFileSync(path.join(rootDir, "etc", "init.conf"), [
       "# public-stdlib-guest headless probe",
       "[console-shell]",
@@ -480,7 +482,7 @@ parentPort.postMessage({ kind: "ready" });
   try { evidence.faults = evidence.faults ?? session?.faults?.() ?? null; } catch { /* closed */ }
   try { evidence.lastFault = session?.lastFault?.() ?? null; } catch { /* closed */ }
   try { evidence.nasDiagnostics = session?.nasDiagnostics?.() ?? null; } catch { /* closed */ }
-  try { evidence.bootLog = await session?.readNasFile?.("/temp/boot.log") ?? null; } catch { /* closed */ }
+  try { evidence.bootLog = await session?.readNasFile?.("/tmp/boot.log") ?? null; } catch { /* closed */ }
   if (keepWork) evidence.workDir = work;
   process.stderr.write(`${evidence.error}\n`);
   process.stdout.write(`${JSON.stringify(evidence, null, 2)}\n`);

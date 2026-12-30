@@ -109,6 +109,7 @@ enum Zxd2Witness: long {
 }
 
 deRfun zxd2Init(): long;
+deRfun zxd2DiagInit(): long;
 deRfun zxd2Done(): long;
 deRfun zxd2Status(): long;
 deRfun zxd2Ready(): long;

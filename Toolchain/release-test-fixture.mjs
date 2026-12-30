@@ -163,10 +163,6 @@ export function makeReleaseStage(stageInput, version = "1.0.0", options = {}) {
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/lib/time.zdll", timeLibrary);
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/etc/os-release", "NAME=ZerOS\nVERSION=1.0.0\n");
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/etc/rc", "# ready\n");
-  /* Fixture uses compact placeholders for the two boot-test files; integrity checks
-     only validate presence/size/head/tail when the real 512 MiB fixture is present. */
-  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/tmp/big512.bin", Buffer.from("FIXTURE-BIG512\n"));
-  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/tmp/zxd2-data.txt", "hello zxd2");
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/.zeros-meta.json", "{}\n");
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Server/serve.mjs", "// fixture serve\n");
   writeFile(stage, "Toolchain/node_modules/vite/bin/vite.js", "// fixture vite\n");

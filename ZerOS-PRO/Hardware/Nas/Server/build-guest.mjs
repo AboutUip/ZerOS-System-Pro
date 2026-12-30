@@ -8,6 +8,7 @@
  * Driver/Nic/niclib 编成 /lib/nic.zdll；Driver/Time/time 编成 /lib/time.zdll；
  * Driver/Nic/niccore 链接进内核。离线时区数据库由 provision.mjs 安装。
  * Resource/App 的每个子目录是一个程序：带 main 的那份是入口，目录树里其余 .obr 都链进去。
+ * 正式 `/drivers` 只安装产品驱动；`Driver/Test` 夹具不进入正式客根（旧遗留产物会在构建时清理）。
  * 本机红测/诊断程序放在本地工作区（ZEROS_DEV_ROOT，不随仓库交付），默认不参与标准构建；
  * 需要时用本地工作区的 App/build.mjs 按名字单独编进 /app。
  * sh 的客路径仍是 /os/sh。其它程序写成 /app/目录名。*-check.obr 只在宿主编过，不装进客根。
@@ -28,6 +29,7 @@ import {
   guestTargets,
   kernelZbinArgs,
   materializeTemporary,
+  validateDriverMetaBytes,
 } from "../../../../Toolchain/Build/Plan.mjs";
 import { cacheKey, commitCache, defaultCacheDir, hashFile, pruneCache, readCache, sha256 } from "../../../../Toolchain/Build/Cache.mjs";
 import { clearLinkCache, linkKey, readLinkCache, writeLinkCache } from "../../../../Toolchain/Build/LinkCache.mjs";
@@ -55,8 +57,20 @@ const board = path.resolve(product, "Hardware/Motherboard");
 const nicDriver = path.resolve(repo, "Driver/Nic");
 const inputDriver = path.resolve(repo, "Driver/Input");
 const gpuDriver = path.resolve(repo, "Driver/Gpu");
-const testDriver = path.resolve(repo, "Driver/Test");
 const timeDriver = path.resolve(repo, "Driver/Time");
+const resourceBin = path.resolve(product, "Resource/Bin");
+
+function isInside(parent, candidate) {
+  const rel = path.relative(path.resolve(parent), path.resolve(candidate));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/* 构建产物和清单只允许写到目标 Root/自定义输出目录，禁止覆盖只读源树 Resource/Bin。 */
+function assertOutputPathAllowed(filePath, what) {
+  if (isInside(resourceBin, filePath)) {
+    throw new Error(`${what} 拒绝写入源文件目录 Resource/Bin: ${filePath}`);
+  }
+}
 
 function parseOptions(argv) {
   const options = {
@@ -173,6 +187,7 @@ function run(args) {
 }
 
 function compile(sources, output, extra) {
+  assertOutputPathAllowed(output, "legacy build output");
   fs.mkdirSync(path.dirname(output), { recursive: true });
   try {
     run([...sources, "--legacy", ...extra, "-o", output]);
@@ -293,50 +308,93 @@ function finalizeTarget(target, output) {
   if (target.chmod !== undefined && fs.existsSync(output)) fs.chmodSync(output, target.chmod);
 }
 
-/* Write one `/drivers/<name>.zo.drvmeta` next to the compiled driver image. */
+/* Write one `/drivers/<name>.zo.drvmeta` next to the compiled driver image;
+   non-driver targets remove any stale sidecar left at the same output path. */
 function writeDriverMetaSidecar(target, outputPath) {
-  if (!target || target.driverMeta === undefined || target.driverMeta === null) return null;
   if (typeof outputPath !== "string" || outputPath.length === 0) return null;
   const metaPath = `${outputPath}.drvmeta`;
+  assertOutputPathAllowed(metaPath, "driver metadata");
+  if (!target || target.driverMeta === undefined || target.driverMeta === null) {
+    fs.rmSync(metaPath, { force: true });
+    return null;
+  }
   fs.mkdirSync(path.dirname(metaPath), { recursive: true });
   fs.writeFileSync(metaPath, formatDriverMeta(target.driverMeta), "utf8");
   if (target.chmod !== undefined) fs.chmodSync(metaPath, 0o644);
   return metaPath;
 }
 
-/* Regenerate `/drivers/drivers.index` for each output directory that owns drvmeta files. */
+/* Regenerate `/drivers/drivers.index` from the current non-temporary driver
+   targets only. Stale `.drvmeta` files in managed output directories are
+   removed, expected sidecars must exist and match the target's metadata, and
+   temporary build outputs are never indexed. */
 function writeDriversIndexes(targets) {
-  const directories = new Set();
+  const expectedByDir = new Map();
   for (const target of targets) {
     if (!target || target.driverMeta === undefined || target.driverMeta === null) continue;
     if (target.temporary === true) continue;
-    const metaPath = typeof target.driverMetaOutput === "string"
-      ? target.driverMetaOutput
-      : (typeof target.output === "string" && target.output.length > 0 ? `${target.output}.drvmeta` : null);
-    if (metaPath === null) continue;
-    directories.add(path.dirname(metaPath));
+    if (typeof target.output !== "string" || target.output.length === 0) {
+      throw new Error(`driver target ${target.id ?? "?"} has driverMeta but no output path`);
+    }
+    const canonical = formatDriverMeta(target.driverMeta);
+    const metaPath = `${target.output}.drvmeta`;
+    assertOutputPathAllowed(metaPath, "driver metadata index");
+    const directory = path.resolve(path.dirname(metaPath));
+    const name = path.basename(metaPath);
+    let expected = expectedByDir.get(directory);
+    if (!expected) {
+      expected = new Map();
+      expectedByDir.set(directory, expected);
+    }
+    if (expected.has(name)) {
+      throw new Error(`duplicate driver metadata output ${name} in ${directory}`);
+    }
+    expected.set(name, { metaPath, canonical, target });
   }
-  for (const directory of directories) {
-    if (!fs.existsSync(directory)) continue;
-    const names = fs.readdirSync(directory, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith(".drvmeta"))
-      .map((entry) => entry.name);
+  for (const [directory, expected] of expectedByDir) {
+    if (!fs.existsSync(directory)) {
+      throw new Error(`driver output directory missing: ${directory}`);
+    }
+    const names = [];
+    for (const [name, entry] of expected) {
+      if (!fs.existsSync(entry.metaPath)) {
+        throw new Error(`missing driver metadata sidecar ${entry.metaPath}`);
+      }
+      const bytes = fs.readFileSync(entry.metaPath);
+      validateDriverMetaBytes(bytes, `driver metadata ${name}`);
+      if (!bytes.equals(Buffer.from(entry.canonical, "utf8"))) {
+        throw new Error(`driver metadata sidecar ${entry.metaPath} does not match target ${entry.target.id ?? name}`);
+      }
+      names.push(name);
+    }
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".drvmeta")) continue;
+      if (!expected.has(entry.name)) {
+        fs.rmSync(path.join(directory, entry.name), { force: true });
+      }
+    }
     const indexPath = path.join(directory, "drivers.index");
+    assertOutputPathAllowed(indexPath, "drivers index");
     fs.writeFileSync(indexPath, formatDriversIndex(names), "utf8");
   }
+}
+
+function isDriverTarget(target) {
+  return target.driver === true
+    || (target.driverMeta !== undefined && target.driverMeta !== null);
 }
 
 function zbinCompileFlags(target) {
   return [
     "-zbin",
     ...(target.id === "kernel" ? kernelZbinArgs.slice(1) : []),
-    ...(target.driver === true ? ["-driver"] : []),
+    ...(isDriverTarget(target) ? ["-driver"] : []),
     ...target.flags,
   ];
 }
 
 function zbinTargetKind(target, flags = zbinCompileFlags(target)) {
-  if (target.driver === true || flags.includes("-driver") || flags.includes("--driver")) return "driver";
+  if (isDriverTarget(target) || flags.includes("-driver") || flags.includes("--driver")) return "driver";
   if (target.linkFlags.includes("-shared") || flags.includes("-shared")) return "shared";
   return "executable";
 }
@@ -347,8 +405,9 @@ function compileTargetArgs(target, zbin) {
 }
 
 async function compileTargetToFile(target, output, zbin = true) {
-  fs.mkdirSync(path.dirname(output), { recursive: true });
   const writtenOutput = target.linkFlags.includes("-shared") && !output.endsWith(".zdll") ? `${output}.zdll` : output;
+  assertOutputPathAllowed(writtenOutput, "build output");
+  fs.mkdirSync(path.dirname(writtenOutput), { recursive: true });
   try {
     await runAsync([...compileTargetArgs(target, zbin), "-o", writtenOutput], target.id);
   } catch (error) {
@@ -373,6 +432,20 @@ function removeObsoleteNicArtifacts() {
   ]) {
     fs.rmSync(file, { force: true });
   }
+  /* 历史构建曾把 Driver/Test 夹具装进正式 /drivers；清理旧产物，
+     正式构建只保留产品驱动与带 .drvmeta 清单的驱动。 */
+  for (const name of [
+    "bad", "capbad", "depbad", "flat-v1", "flatloop", "flatwrite",
+    "gpuflat", "handover", "holdover", "plaina", "plainb", "plainc",
+  ]) {
+    fs.rmSync(path.resolve(root, `drivers/${name}.zo`), { force: true });
+  }
+  /* 历史测试/崩溃运行遗留在正式客根的夹具和日志不随产品发布。 */
+  fs.rmSync(path.resolve(root, "test"), { recursive: true, force: true });
+  fs.rmSync(path.resolve(root, "var/log/crash.log"), { force: true });
+  /* ZXD2 完整自检夹具只在诊断启动时按 /boot/diagnostics 生成，正常客根不保留 512 MiB 测试数据。 */
+  fs.rmSync(path.resolve(root, "tmp/big512.bin"), { force: true });
+  fs.rmSync(path.resolve(root, "tmp/zxd2-data.txt"), { force: true });
 }
 
 function runProvision() {
@@ -479,7 +552,7 @@ async function runZbinBuild(options, targets, started, planOverride = null) {
         sources: target.sources,
         options: {
           outputName: primaryName,
-          ...(target.driverMeta !== undefined ? { driverMeta: target.driverMeta } : {}),
+          ...(target.driverMeta !== undefined && target.driverMeta !== null ? { driverMeta: target.driverMeta } : {}),
         },
       });
       const requireDriverMeta = target.driverMeta !== undefined && target.driverMeta !== null;
@@ -495,7 +568,7 @@ async function runZbinBuild(options, targets, started, planOverride = null) {
       if (cached.hit) {
         writeZbinArtifactBundle({ artifacts: cached.artifacts, outputPath: writtenOutput, primaryName });
         finalizeTarget(target, writtenOutput);
-        if (requireDriverMeta) writeDriverMetaSidecar(target, writtenOutput);
+        writeDriverMetaSidecar(target, writtenOutput);
         hits += 1;
         if (options.verbose) process.stdout.write(`hit  ${target.id}\n`);
         return;
@@ -575,7 +648,15 @@ function loadGuestPlanOverride() {
     const output = raw.output === undefined || raw.output === null || raw.output === ""
       ? ""
       : path.resolve(base, String(raw.output));
-    return { ...raw, id, sources, includes, linkFlags, flags, output };
+    const target = { ...raw, id, sources, includes, linkFlags, flags, output };
+    if (target.driverMeta !== undefined && target.driverMeta !== null) {
+      formatDriverMeta(target.driverMeta);
+      if (target.temporary !== true && output.length === 0) {
+        throw new Error(`ZEROS_ZBIN_GUEST_PLAN target ${id} has driverMeta but no output path`);
+      }
+      if (output.length > 0) target.driverMetaOutput = `${output}.drvmeta`;
+    }
+    return target;
   });
   return {
     targets,
@@ -752,7 +833,11 @@ async function runModernBuild(options) {
       /* -c -S 对象只有入口源；obrld 会按清单拉入 impl 源。链接缓存键必须同时含头/清单/impl 摘要，
          否则改实现文件后仍会命中旧产物。 */
       const headerKey = sha256(JSON.stringify(headerKeys));
-      const key = linkKey(objects, [...linkFlags, ...target.includes, `headers:${headerKey}`, `linker:${linkerHash}`], target.id);
+      const keyParts = [...linkFlags, ...target.includes, `headers:${headerKey}`, `linker:${linkerHash}`];
+      if (target.driverMeta !== undefined && target.driverMeta !== null) {
+        keyParts.push(`driverMeta:${sha256(formatDriverMeta(target.driverMeta))}`);
+      }
+      const key = linkKey(objects, keyParts, target.id);
       let linkHit = false;
       if (options.linkCache && !options.force && !options.debugMaps) {
         linkHit = await readLinkCache(options.cacheDir, key, writtenOutput);
@@ -982,36 +1067,14 @@ fs.mkdirSync(zoDir, { recursive: true });
 const zoV1 = path.resolve(zoDir, "nic-v1.zo");
 compile([path.resolve(nicDriver, "niczo.obr")], zoV1, [...userIncludes, "-flat"]);
 fs.chmodSync(zoV1, 0o755);
-compile(
-  [path.resolve(testDriver, "flatmark.obr")],
-  path.resolve(zoDir, "flat-v1.zo"),
-  [...userIncludes, "-flat"],
-);
-fs.chmodSync(path.resolve(zoDir, "flat-v1.zo"), 0o755);
-/* 150 任务运行红测的工作负载：flat yield 循环，跑完即退。 */
-const zoLoop = path.resolve(zoDir, "flatloop.zo");
-compile([path.resolve(testDriver, "flatloop.obr")], zoLoop, [...userIncludes, "-flat"]);
-fs.chmodSync(zoLoop, 0o755);
-compile([path.resolve(testDriver, "handover.obr")], path.resolve(zoDir, "handover.zo"), [...userIncludes, "-flat"]);
-fs.chmodSync(path.resolve(zoDir, "handover.zo"), 0o755);
-compile([path.resolve(testDriver, "holdover.obr")], path.resolve(zoDir, "holdover.zo"), [...userIncludes, "-flat"]);
-fs.chmodSync(path.resolve(zoDir, "holdover.zo"), 0o755);
 compile([path.resolve(inputDriver, "inputdev.obr")], path.resolve(zoDir, "inputdev.zo"), [...userIncludes, "-flat"]);
 fs.chmodSync(path.resolve(zoDir, "inputdev.zo"), 0o755);
 compile([path.resolve(inputDriver, "kbd.obr")], path.resolve(zoDir, "kbd.zo"), [...userIncludes, "-flat"]);
 fs.chmodSync(path.resolve(zoDir, "kbd.zo"), 0o755);
 compile([path.resolve(inputDriver, "mouse.obr")], path.resolve(zoDir, "mouse.zo"), [...userIncludes, "-flat"]);
 compile([path.resolve(gpuDriver, "gpu.obr")], path.resolve(zoDir, "gpu.zo"), [...userIncludes, "-flat"]);
-compile([path.resolve(testDriver, "gpuflat.obr")], path.resolve(zoDir, "gpuflat.zo"), [...userIncludes, "-flat"]);
-compile([path.resolve(testDriver, "flatwrite.obr")], path.resolve(zoDir, "flatwrite.zo"), [...userIncludes, "-flat"]);
-fs.chmodSync(path.resolve(zoDir, "flatwrite.zo"), 0o755);
-fs.chmodSync(path.resolve(zoDir, "gpuflat.zo"), 0o755);
 fs.chmodSync(path.resolve(zoDir, "gpu.zo"), 0o755);
 fs.chmodSync(path.resolve(zoDir, "mouse.zo"), 0o755);
-for (const plain of ["plaina", "plainb", "plainc", "bad", "depbad", "capbad"]) {
-  compile([path.resolve(testDriver, `${plain}.obr`)], path.resolve(zoDir, `${plain}.zo`), [...userIncludes, "-flat"]);
-  fs.chmodSync(path.resolve(zoDir, `${plain}.zo`), 0o755);
-}
 const serialDrivers = guestTargets(repo, { debugMaps }).filter((target) => target.driverMeta !== undefined);
 for (const target of serialDrivers) {
   if (target.output && fs.existsSync(target.output)) writeDriverMetaSidecar(target, target.output);

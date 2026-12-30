@@ -42,8 +42,9 @@ key = `sha256(stableStringify(normalizeZbinCacheInput(input)))`。规范化输�
 - `flags`: 规范化后的全部编译/链接选项（保持顺序；`-I` 路径统一提升进 `options.includes`）
 - `options`: 语言版本（默认 2）、目标类型 `kind`（`executable`/`shared`/`driver`/`object`/`archive`）、
   排序后的 include 路径、`debug`/`shared`/`driver`/`pie`/`flat`/`slot`/`heapBytes`/
-  `bitAddressMemory` 摘要、`outputName`（仅 basename）、缺失头列表；链接 key 还带
-  `compiler` 与 `linker` 两个身份记录。
+  `bitAddressMemory` 摘要、`outputName`（仅 basename）、缺失头列表；driver 目标还包含
+  规范化后的 `driverMeta`（module/version/abi/matches/provides，修改元数据会使 key 失效）；
+  链接 key 还带 `compiler` 与 `linker` 两个身份记录。
 - `sources`: 源文件相对路径 + sha256（保持顺序）
 - `headers`: 每个源导入的传递头/清单/impl/兄弟实现摘要，条目为
   `<sourcePath>::<importName>` + sha256；摘要覆盖 `.mr` 正文、同名 `.manifest`、
@@ -93,7 +94,10 @@ include 顺序、flags 和输出 basename 相同时会得到相同 key，可共�
 ```
 
 manifest 记录 `schema`、`key`、规范化 `input`、`artifacts[{name,bytes,sha256}]`。
-artifact 名只使用主输出 basename 及 `.debug`/`.obrmeta` 侧车名，不写绝对路径。
+artifact 名只使用主输出 basename 及 `.debug`/`.obrmeta`/`.drvmeta` 侧车名，不写绝对路径。
+`.drvmeta` sidecar 按 `obr-driver-meta 1` schema 校验（UTF-8、LF-only、module/version/abi/至少一条
+match/provides），拒绝重复 artifact、缺失必需 sidecar 以及不匹配主输出名的未知 sidecar；命中物化时
+若 bundle 不含 `.drvmeta` 会清除输出路径旁遗留的旧 sidecar。
 
 ## 4. 校验、自愈与裁剪
 
@@ -129,7 +133,9 @@ node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --zbin --incremental --force 
   full 直接编译不读写缓存（保持原行为）；`--force` 在 incremental 下跳过读取、重新
   编译并写回缓存。
 - 产物按主输出 + 可选 `.debug`（`--debug-maps` 的 kernel/sh 等带 `-debug` 目标）+
-  可选 `.obrmeta` 打包进同一条目；命中时原子写回并执行原 chmod/finalize。
+  可选 `.drvmeta`（driver 目标）+ 可选 `.obrmeta` 打包进同一条目；命中时原子写回并执行原
+  chmod/finalize。driver 目标的 `.drvmeta` 缺失/损坏按缓存损坏处理并重建；清单只索引当前
+  非临时 driver 目标，校验 sidecar 与目标元数据一致并清理目录内遗留旧 `.drvmeta`。
 - 命中/损坏/缺失自动重建；输出摘要保持
   `guest ok mode=zbin-cache targets=... hits=... misses=... [corrupt=n] jobs=... ms=...`。
 - `--verify` 保留 kernel 全量对比验证（`verify kernel ok sha256=...`）。

@@ -63,7 +63,7 @@ import {
   encodeRemoteCompletion,
   monotonicNanoseconds,
 } from "../../Motherboard/Slot/Expansion/zxd2-wire.mjs";
-import { seedDebug, seedDisplay } from "./provision.mjs";
+import { seedDebug, seedDisplay, seedZxd2FixtureIfDiagnostic } from "./provision.mjs";
 
 const Host = "127.0.0.1";
 const Port = 8765;
@@ -1059,6 +1059,7 @@ function attach(store, request, socket) {
  * 正式启动固定 8765，与插头里的 ServiceUrl 相同。
  */
 export function startServer(root, port) {
+  seedZxd2FixtureIfDiagnostic(root);
   const store = createStore(root);
   const sockets = new Set();
   const connections = new Set();
@@ -1144,6 +1145,11 @@ if (isDirectRun()) {
     seedDebug();
   } catch (error) {
     process.stderr.write(`seedDebug: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+  try {
+    seedZxd2FixtureIfDiagnostic(root);
+  } catch (error) {
+    process.stderr.write(`seedZxd2Fixture: ${error instanceof Error ? error.message : String(error)}\n`);
   }
   void startServer(root, Port).then((started) => {
     process.stdout.write(`ZNP2 NAS ws://${Host}:${String(started.port)}/fs\n${root}\n`);

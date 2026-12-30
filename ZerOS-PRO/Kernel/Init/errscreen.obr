@@ -152,7 +152,7 @@ deRfun errorScreenShow(long mode, long code): long {
   } else {
     y = errorAscii(margin, y, size, "font: not ready ascii-only", ErrorInk, &lines);
   }
-  y = errorAscii(margin, y, size, "log: /temp/boot.log", ErrorInk, &lines);
+  y = errorAscii(margin, y, size, "log: /tmp/boot.log", ErrorInk, &lines);
 
   if (face > 0L) {
     string cjk = "系统启动失败 请检查日志";

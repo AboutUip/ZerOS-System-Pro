@@ -67,6 +67,16 @@ try {
   assert.ok(extraDir.problems.some((item) => item.includes("extra directory extra-dir")));
   fs.rmSync(path.join(stage, "extra-dir"), { recursive: true, force: true });
 
+  /* Diagnostic-only ZXD2 fixtures must not leak into a normal release. */
+  const zxd2Fixture = path.join(stage, "ZerOS-PRO/Hardware/Nas/Root/tmp/big512.bin");
+  fs.mkdirSync(path.dirname(zxd2Fixture), { recursive: true });
+  fs.writeFileSync(zxd2Fixture, "diagnostic-only\n");
+  const leakedFixture = verifyStage(stage);
+  assert.equal(leakedFixture.ok, false);
+  assert.ok(leakedFixture.problems.some((item) => item.includes("diagnostic-only ZXD2 fixture")), leakedFixture.problems.join("; "));
+  fs.rmSync(zxd2Fixture, { force: true });
+  fs.rmSync(path.dirname(zxd2Fixture), { recursive: true, force: true });
+
   /* Relocation/dependency integrity: a missing export breaks the closure. */
   const nicPath = path.join(stage, "ZerOS-PRO/Hardware/Nas/Root/lib/nic.zdll");
   const nicOriginal = fs.readFileSync(nicPath);

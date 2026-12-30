@@ -14,6 +14,7 @@ const long RecvChunk = 4096L;
 const long StageBytes = RecvChunk + FrameBytes;
 const long HandoverLen = 8L;
 const long ExitSignal = 15L;
+const long SafeMax = 9007199254740991L;
 
 deRfun dropBinding(long endpoint, long handle): void {
   if (endpoint > 0L) {
@@ -33,10 +34,12 @@ deRfun pointerFrameOk(long stage): long {
   long output = memory::load64(stage + 24L * 8L);
   long epoch = memory::load64(stage + 32L * 8L);
   long buttons = memory::load64(stage + 88L * 8L);
-  if (sequence <= 0L || time < 0L) { return 0L; }
+  if (sequence <= 0L || sequence > SafeMax) { return 0L; }
+  if (time < 0L || time > SafeMax) { return 0L; }
   if (pointer < 1L || pointer > 32L) { return 0L; }
-  if (output <= 0L || epoch <= 0L) { return 0L; }
-  if (buttons < 0L) { return 0L; }
+  if (output <= 0L || output > SafeMax) { return 0L; }
+  if (epoch <= 0L || epoch > SafeMax) { return 0L; }
+  if (buttons < 0L || buttons > SafeMax) { return 0L; }
   return 1L;
 }
 

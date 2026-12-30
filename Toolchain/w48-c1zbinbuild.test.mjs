@@ -7,8 +7,8 @@
  *   output;
  * - user-defined `halt(long)` function names not being captured by the
  *   zero-argument `halt` intrinsic (the remaining shipped bin targets that
- *   failed the first 236-target ZBIN build);
- * - build-guest/build-kernel --zbin dry-run plan reporting all 236 guest
+ *   failed the first 224-target ZBIN build);
+ * - build-guest/build-kernel --zbin dry-run plan reporting all 224 guest
  *   targets in zbin-full mode and the ZBIN kernel output path.
  */
 import assert from "node:assert/strict";
@@ -128,7 +128,7 @@ try {
     { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(guestDefaultPlan.status, 0, guestDefaultPlan.stderr || guestDefaultPlan.stdout);
-  assert.match(guestDefaultPlan.stdout, /^mode=full jobs=\d+ targets=236/m);
+  assert.match(guestDefaultPlan.stdout, /^mode=full jobs=\d+ targets=224/m);
   assert.match(guestDefaultPlan.stdout, /^zbin: kernel -> .*kernel[\\/]start sources=\d+$/m);
   assert.match(guestDefaultPlan.stdout, /^full: kernel\/init -> /m);
   const guestLegacyPlan = spawnSync(
@@ -137,7 +137,7 @@ try {
     { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(guestLegacyPlan.status, 0, guestLegacyPlan.stderr || guestLegacyPlan.stdout);
-  assert.match(guestLegacyPlan.stdout, /^mode=full jobs=\d+ targets=236/m);
+  assert.match(guestLegacyPlan.stdout, /^mode=full jobs=\d+ targets=224/m);
   assert.match(guestLegacyPlan.stdout, /^zbin: kernel -> .*kernel[\\/]start sources=\d+$/m);
   const kernelDefaultPlan = spawnSync(
     process.execPath,
@@ -159,8 +159,10 @@ try {
     { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(guestPlan.status, 0, guestPlan.stderr || guestPlan.stdout);
-  assert.match(guestPlan.stdout, /^mode=zbin-full jobs=\d+ targets=236/m);
-  assert.match(guestPlan.stdout, /zbin: drivers\/flat-v1 ->/);
+  assert.match(guestPlan.stdout, /^mode=zbin-full jobs=\d+ targets=224/m);
+  assert.match(guestPlan.stdout, /zbin: drivers\/kbd ->/);
+  assert.doesNotMatch(guestPlan.stdout, /drivers\/flat-v1/);
+  assert.doesNotMatch(guestPlan.stdout, /drivers\/gpuflat/);
   const kernelPlan = spawnSync(
     process.execPath,
     [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs"), "--zbin", "--dry-run"],

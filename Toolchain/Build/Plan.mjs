@@ -22,8 +22,11 @@ export function formatDriverMeta(meta) {
     throw new Error("driver metadata must be an object");
   }
   const moduleName = metaToken(meta.module, "module");
+  if (moduleName.length > 64) {
+    throw new Error("driver metadata module must be at most 64 bytes");
+  }
   const version = String(meta.version ?? "1.0.0");
-  if (!/^\d+\.\d+\.\d+$/.test(version)) {
+  if (!/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(version)) {
     throw new Error(`driver metadata version must be x.y.z, got ${version}`);
   }
   const abi = Number(meta.abi ?? 1);
@@ -56,11 +59,110 @@ export function formatDriverMeta(meta) {
   return `${lines.join("\n")}\n`;
 }
 
+/**
+ * Validate the on-disk `.drvmeta` contract accepted by drvman:
+ * `obr-driver-meta 1` marker, single-token module/version/abi lines, one or
+ * more `match` lines with `class=` plus optional protocol/vendor/device
+ * tokens, optional `provides` lines, strict UTF-8 and LF-only endings.
+ */
+export function validateDriverMetaText(text, what = "driver metadata") {
+  if (typeof text !== "string") throw new Error(`${what} must be UTF-8 text`);
+  if (text.includes("\r")) throw new Error(`${what} must use LF line endings`);
+  if (text.includes("\u0000")) throw new Error(`${what} must not contain NUL`);
+  if (!text.endsWith("\n")) throw new Error(`${what} must end with LF`);
+  const lines = text.slice(0, -1).split("\n");
+  if (lines.length === 0 || lines[0] !== driverMetaSchema) {
+    throw new Error(`${what} has invalid schema marker`);
+  }
+  const parsed = { module: null, version: null, abi: null, matches: [], provides: [] };
+  let haveModule = false;
+  let haveVersion = false;
+  let haveAbi = false;
+  const tokenOk = (value) => value.length > 0 && !/[\s\u0000-\u001f\u007f]/.test(value);
+  for (let index = 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line.length === 0) throw new Error(`${what} contains an empty line`);
+    const space = line.indexOf(" ");
+    if (space <= 0 || space >= line.length - 1) {
+      throw new Error(`${what} line ${index + 1} must be "key value"`);
+    }
+    const key = line.slice(0, space);
+    const rawValue = line.slice(space + 1);
+    if (rawValue.length === 0) throw new Error(`${what} line ${index + 1} has an empty value`);
+    if (key === "module") {
+      if (haveModule || !tokenOk(rawValue) || rawValue.length > 64) {
+        throw new Error(`${what} has invalid or duplicate module`);
+      }
+      parsed.module = rawValue;
+      haveModule = true;
+    } else if (key === "version") {
+      if (haveVersion || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(rawValue)) {
+        throw new Error(`${what} has invalid or duplicate version`);
+      }
+      parsed.version = rawValue;
+      haveVersion = true;
+    } else if (key === "abi") {
+      if (haveAbi || !/^\d+$/.test(rawValue) || Number(rawValue) !== 1) {
+        throw new Error(`${what} has invalid or duplicate abi (must be 1)`);
+      }
+      parsed.abi = 1;
+      haveAbi = true;
+    } else if (key === "match") {
+      const spec = rawValue.trim();
+      if (spec.length === 0) throw new Error(`${what} has an empty match line`);
+      const tokens = spec.split(/\s+/);
+      const seenKeys = new Set();
+      let hasClass = false;
+      for (const token of tokens) {
+        const eq = token.indexOf("=");
+        if (eq <= 0 || eq >= token.length - 1) {
+          throw new Error(`${what} has malformed match token ${JSON.stringify(token)}`);
+        }
+        const field = token.slice(0, eq);
+        const value = token.slice(eq + 1);
+        if (!["class", "protocol", "vendor", "device"].includes(field)) {
+          throw new Error(`${what} has unknown match field ${JSON.stringify(field)}`);
+        }
+        if (seenKeys.has(field) || !tokenOk(value)) {
+          throw new Error(`${what} has duplicate or invalid match value for ${field}`);
+        }
+        seenKeys.add(field);
+        if (field === "class") hasClass = true;
+      }
+      if (!hasClass) throw new Error(`${what} match line requires class=...`);
+      parsed.matches.push(spec);
+    } else if (key === "provides") {
+      if (!tokenOk(rawValue)) throw new Error(`${what} has invalid provides token`);
+      parsed.provides.push(rawValue);
+    } else {
+      throw new Error(`${what} has unknown key ${JSON.stringify(key)}`);
+    }
+  }
+  if (!haveModule || !haveVersion || !haveAbi || parsed.matches.length === 0) {
+    throw new Error(`${what} requires module, version, abi and at least one match`);
+  }
+  return parsed;
+}
+
+export function validateDriverMetaBytes(bytes, what = "driver metadata") {
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error(`${what} is not valid UTF-8`);
+  }
+  return validateDriverMetaText(text, what);
+}
+
 export function formatDriversIndex(names) {
   const unique = [...new Set((Array.isArray(names) ? names : []).map((name) => String(name)))];
   for (const name of unique) {
-    if (name.length === 0 || name.includes("/") || name.includes("\\") || name.includes("\u0000")) {
+    if (name.length === 0 || name.includes("/") || name.includes("\\") || name.includes("\u0000")
+        || name === "." || name === "..") {
       throw new Error(`drivers index entry must be a relative filename, got ${JSON.stringify(name)}`);
+    }
+    if (!name.endsWith(".drvmeta")) {
+      throw new Error(`drivers index entry must name a .drvmeta file, got ${JSON.stringify(name)}`);
     }
   }
   unique.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
@@ -459,12 +561,10 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     make(id, sources, path.join(p.root, id), dirs, ["-shared", "-slot", "0"]);
   }
 
+  /* 只把正式产品驱动装进客根 /drivers；Driver/Test 的加载/失败/handover 夹具
+     不进入正式构建计划，需要时由测试在临时 Root 中单独编译。 */
   const driverTargets = [
     ["nic-v1", path.join(p.nic, "niczo.obr"), path.join(p.root, "drivers/nic-v1.zo")],
-    ["flat-v1", path.join(repoRoot, "Driver/Test/flatmark.obr"), path.join(p.root, "drivers/flat-v1.zo")],
-    ["flatloop", path.join(repoRoot, "Driver/Test/flatloop.obr"), path.join(p.root, "drivers/flatloop.zo")],
-    ["handover", path.join(repoRoot, "Driver/Test/handover.obr"), path.join(p.root, "drivers/handover.zo")],
-    ["holdover", path.join(repoRoot, "Driver/Test/holdover.obr"), path.join(p.root, "drivers/holdover.zo")],
     ["inputdev", path.join(repoRoot, "Driver/Input/inputdev.obr"), path.join(p.root, "drivers/inputdev.zo"), {
       driverMeta: {
         module: "inputdev",
@@ -493,12 +593,7 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
       },
     }],
     ["gpu", path.join(repoRoot, "Driver/Gpu/gpu.obr"), path.join(p.root, "drivers/gpu.zo")],
-    ["gpuflat", path.join(repoRoot, "Driver/Test/gpuflat.obr"), path.join(p.root, "drivers/gpuflat.zo")],
-    ["flatwrite", path.join(repoRoot, "Driver/Test/flatwrite.obr"), path.join(p.root, "drivers/flatwrite.zo")],
   ];
-  for (const name of ["plaina", "plainb", "plainc", "bad", "depbad", "capbad"]) {
-    driverTargets.push([name, path.join(repoRoot, "Driver/Test", `${name}.obr`), path.join(p.root, "drivers", `${name}.zo`)]);
-  }
   for (const [id, source, output, extra = {}] of driverTargets) {
     const meta = { chmod: 0o755, driver: true, ...extra };
     if (meta.driverMeta !== undefined) {

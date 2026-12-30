@@ -223,31 +223,16 @@ function buildOnce(options, label) {
   const nicExe = path.join(workspace, "ZerOS-PRO", "Hardware", "Nic", "Server", "target", "x86_64-pc-windows-gnu", "release", "zeros-nic.exe");
   const nicInput = { bytes: fs.statSync(nicExe).size, sha256: sha256File(nicExe) };
   const bigFile = path.join(workspace, "ZerOS-PRO", "Hardware", "Nas", "Root", "tmp", "big512.bin");
-  const bigStat = fs.existsSync(bigFile) ? fs.statSync(bigFile) : null;
-  let fixtureOk = false;
-  if (bigStat !== null && bigStat.size === 536870912) {
-    const bfd = fs.openSync(bigFile, "r");
-    try {
-      const head = Buffer.alloc(4);
-      const tail = Buffer.alloc(4);
-      fs.readSync(bfd, head, 0, 4, 0);
-      fs.readSync(bfd, tail, 0, 4, 536870912 - 4);
-      fixtureOk = head.readUInt32LE(0) === 0x12345678 && tail.readUInt32LE(0) === 0x9abcdef0;
-    } finally {
-      fs.closeSync(bfd);
-    }
+  const zxd2DataFile = path.join(workspace, "ZerOS-PRO", "Hardware", "Nas", "Root", "tmp", "zxd2-data.txt");
+  if (fs.existsSync(bigFile) || fs.existsSync(zxd2DataFile)) {
+    throw new Error(`${label}: clean root must not contain diagnostic-only ZXD2 fixtures`);
   }
-  if (!fixtureOk) throw new Error(`${label}: clean root missing valid /tmp/big512.bin boot fixture`);
   const etcRc = path.join(workspace, "ZerOS-PRO", "Hardware", "Nas", "Root", "etc", "rc");
   if (!fs.existsSync(etcRc) || fs.readFileSync(etcRc, "utf8").trim().length === 0) {
     throw new Error(`${label}: clean root missing /etc/rc`);
   }
   const bootFixture = {
-    big512Bytes: 536870912,
-    big512Head: "0x12345678",
-    big512Tail: "0x9abcdef0",
-    big512Sha256: sha256File(bigFile),
-    zxd2DataBytes: fs.statSync(path.join(workspace, "ZerOS-PRO", "Hardware", "Nas", "Root", "tmp", "zxd2-data.txt")).size,
+    diagnosticFixturesAbsent: true,
     rcSha256: sha256File(etcRc),
   };
   const verifyLine = steps.guest.output.split(/\r?\n/).find((line) => line.startsWith("verify kernel ok"));

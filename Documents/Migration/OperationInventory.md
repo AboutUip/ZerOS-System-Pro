@@ -11,19 +11,19 @@
 | withdrawn protocols | 21 |
 | new registered operations | 248 |
 | legacy SyscallNo entries | 92 |
-| legacy kernel services | 50 |
-| legacy unimplemented service call sites | 50 |
+| legacy kernel services | 56 |
+| legacy unimplemented service call sites | 22 |
 | boot/fault paths | 12 |
-| active library/driver files | 560 |
+| active library/driver files | 562 |
 | legacy userland copies | 62 |
 | platform devices | 1 |
 | protocol endpoints | 20 |
 | commands | 198 |
 | command option literals | 1399 |
-| build targets | 236 |
-| build source files | 373 |
+| build targets | 224 |
+| build source files | 364 |
 
-处置分布：new-operation=109，guest-combination=885，explicit-cancel=72；missingCapabilities=0。
+处置分布：new-operation=109，guest-combination=893，explicit-cancel=44；missingCapabilities=0。
 
 ## 已撤销旧协议（explicit-cancel + productSignoff）
 
@@ -196,6 +196,10 @@
 | 43 | guest-combination | `ZNC2.NCOperation.rx` | 网卡客核的五个服务号，逻辑在 `nicGuest`。 |
 | 44 | guest-combination | `ZNC2.NCOperation.stats` | 网卡客核的五个服务号，逻辑在 `nicGuest`。 |
 | 45 | guest-combination | `ZNC2.NCOperation.txQueue` | 网卡客核的五个服务号，逻辑在 `nicGuest`。 |
+| 46 | guest-combination | `ZKABI2.KABIOperation.spawn`, `ZKABI2.KABIOperation.bindlib`, `ZKABI2.KABIOperation.device` | 驱动管理旧入口：按调用者路径装入并派生 flat 驱动（`drvSpawnFlat`），返回 pid/core/origin；兼容保留。 |
+| 55 | guest-combination | `ZKABI2.KABIOperation.signal`, `ZKABI2.KABIOperation.spawn`, `ZVHP2.VHPOperation.revoke` | 驱动管理旧入口：按路径重启驱动（`drvRestartDriver`），撤销旧 pid 的 DeviceBus/InputHub 资源后重新派生。 |
+| 56 | guest-combination | `ZKABI2.KABIOperation.spawn`, `ZKABI2.KABIOperation.signal`, `ZKABI2.KABIOperation.enumerate`, `ZVHP2.VHPOperation.enumerate` | 驱动管理旧入口：`drvManage` 加载、停止、列出、查询/回滚当前驱动，保留旧 op 1..12 语义。 |
+| 57 | guest-combination | `ZKABI2.KABIOperation.device`, `ZKABI2.KABIOperation.spawn` | 驱动管理旧入口：按驱动路径分槽的 handover 读写/清除（`drvHandover`），并镜像默认槽兼容旧读取。 |
 | 65 | guest-combination | `ZKABI2.KABIOperation.limits`, `ZKABI2.KABIOperation.map` | 取得本进程窗口起点。 |
 | 78 | new-operation | `ZKABI2.KABIOperation.read` | 直接读入用户缓冲、从用户缓冲直接写出，不经过固定共享窗。 |
 | 79 | new-operation | `ZKABI2.KABIOperation.write` | 直接读入用户缓冲、从用户缓冲直接写出，不经过固定共享窗。 |
@@ -212,6 +216,8 @@
 | 167 | guest-combination | `ZKABI2.KABIOperation.stat`, `ZKABI2.KABIOperation.budget` | NAS 空间、syslog 审计文本、打开文件列表。 |
 | 168 | new-operation | `ZKABI2.KABIOperation.audit` | NAS 空间、syslog 审计文本、打开文件列表。 |
 | 169 | guest-combination | `ZKABI2.KABIOperation.enumerate`, `ZKABI2.KABIOperation.statfd` | NAS 空间、syslog 审计文本、打开文件列表。 |
+| 170 | guest-combination | `ZVHP2.VHPOperation.enumerate`, `ZVHP2.VHPOperation.describe`, `ZVHP2.VHPOperation.bind`, `ZVHP2.VHPOperation.revoke`, `ZXD2.XDOperation.poll`, `ZXD2.XDOperation.wait` | DeviceBus v1：通用槽表查询、mailbox 认领/释放/当前绑定与 H2G/G2H 环收发。 |
+| 171 | guest-combination | `ZKP2.KPOperation.read`, `ZKP2.KPOperation.snapshot`, `ZPP2.PPOperation.read`, `ZPP2.PPOperation.snapshot` | InputHub：按 mailbox claim 接入输入端点，校验并排队 ZKP2/ZPP2 帧，控制旧输入环抑制/回退。 |
 
 ## 引导/故障路径
 
@@ -232,7 +238,7 @@
 
 ## 库、设备、命令选项与消费者
 
-- 活动库/驱动文件：560 个（含 `Compiler/ObrCompiler/lib/obr` 与 `Driver` 的 `.mr/.obr`，全部 guest-combination）。
+- 活动库/驱动文件：562 个（含 `Compiler/ObrCompiler/lib/obr` 与 `Driver` 的 `.mr/.obr`，全部 guest-combination）。
 - legacy userland 副本：62 个，全部不在构建目标源集合中。
 - 平台设备：1 个（来自 `MachineSpec.json`）；协议端点：20 个。
 - 命令：198 个（全部绑定 `ztrace-corpus.json`），选项字面量：1399 个，逐项列于 JSON。
@@ -244,10 +250,10 @@
 | `ZCP3` | 1 | 76 | 1 |
 | `ZGP2` | 1 | 22 | 2 |
 | `ZDP2` | 1 | 8 | 0 |
-| `ZKP2` | 2 | 20 | 2 |
-| `ZPP2` | 2 | 21 | 2 |
+| `ZKP2` | 2 | 25 | 4 |
+| `ZPP2` | 2 | 26 | 4 |
 | `ZXP2` | 1 | 6 | 0 |
-| `ZXD2` | 1 | 36 | 4 |
+| `ZXD2` | 1 | 37 | 4 |
 | `ZSP2` | 1 | 6 | 0 |
 | `ZNP2` | 1 | 20 | 2 |
 | `ZNC2` | 1 | 27 | 0 |
@@ -260,7 +266,7 @@
 | `ZPMM2` | 1 | 4 | 0 |
 | `ZCLK2` | 1 | 10 | 0 |
 
-构建守卫：旧协议 ID 命中=0，legacy userland 副本进入构建=0；旧服务调用点（显式取消）50 处单列于 JSON 并由 `i2-toolchain-scan` 持续追踪。
+构建守卫：旧协议 ID 命中=0，legacy userland 副本进入构建=0；旧服务调用点（显式取消）22 处单列于 JSON 并由 `i2-toolchain-scan` 持续追踪。
 
 ## 复现
 

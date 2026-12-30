@@ -340,6 +340,10 @@ function buildInventory(root) {
     43: { disposition: "guest-combination", composedOf: [op("ZNC2", "NCOperation", "rx")], note: "网卡客服务由 ZNC2 rx 组合" },
     44: { disposition: "guest-combination", composedOf: [op("ZNC2", "NCOperation", "stats")], note: "网卡客服务由 ZNC2 stats 组合" },
     45: { disposition: "guest-combination", composedOf: [op("ZNC2", "NCOperation", "txQueue")], note: "网卡客服务由 ZNC2 队列操作组合" },
+    46: { disposition: "guest-combination", composedOf: [k("spawn"), k("bindlib"), k("device")], note: "旧驱动管理入口 drvSpawnFlat：装入 flat 驱动并派生任务，由通用进程/动态绑定/设备操作组合" },
+    55: { disposition: "guest-combination", composedOf: [k("signal"), k("spawn"), op("ZVHP2", "VHPOperation", "revoke")], note: "旧驱动管理入口 drvRestartDriver：撤销旧驱动资源并重新派生" },
+    56: { disposition: "guest-combination", composedOf: [k("spawn"), k("signal"), k("enumerate"), op("ZVHP2", "VHPOperation", "enumerate")], note: "旧驱动管理入口 drvManage：加载/停止/列出/回滚当前驱动" },
+    57: { disposition: "guest-combination", composedOf: [k("device"), k("spawn")], note: "旧驱动 handover 状态交接按驱动路径分槽并镜像默认槽" },
     65: { disposition: "guest-combination", composedOf: [k("limits"), k("map")], note: "窗口起点由限额/映射契约组合" },
     78: { disposition: "new-operation", newOperations: [k("read")] },
     79: { disposition: "new-operation", newOperations: [k("write")] },
@@ -356,6 +360,8 @@ function buildInventory(root) {
     167: { disposition: "guest-combination", composedOf: [k("stat"), k("budget")], note: "卷空间查询由 stat/预算组合" },
     168: { disposition: "new-operation", newOperations: [k("audit")] },
     169: { disposition: "guest-combination", composedOf: [k("enumerate"), k("statfd")], note: "打开文件列表由枚举/描述符快照组合" },
+    170: { disposition: "guest-combination", composedOf: [op("ZVHP2", "VHPOperation", "enumerate"), op("ZVHP2", "VHPOperation", "describe"), op("ZVHP2", "VHPOperation", "bind"), op("ZVHP2", "VHPOperation", "revoke"), op("ZXD2", "XDOperation", "poll"), op("ZXD2", "XDOperation", "wait")], note: "DeviceBus 服务 170：通用槽枚举/描述、mailbox 绑定/撤销与 H2G/G2H 环收发" },
+    171: { disposition: "guest-combination", composedOf: [op("ZKP2", "KPOperation", "read"), op("ZKP2", "KPOperation", "snapshot"), op("ZPP2", "PPOperation", "read"), op("ZPP2", "PPOperation", "snapshot")], note: "InputHub 服务 171：接入端点、校验并排队标准 ZKP2/ZPP2 帧，控制旧输入环回退" },
   };
   for (const number of serviceRows.keys()) {
     if (!(String(number) in serviceMap)) throw new Error(`legacy kernel service ${number} is not classified`);

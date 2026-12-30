@@ -753,7 +753,7 @@ deRfun loaderReadString(string path, long* size): long {
   return 0L;
 }
 
-/* 真实容量回归：/temp/l59large 为 16 MiB 的确定性模式文件，超过旧监督核槽尾 16,316,416 B，
+/* 真实容量回归：/tmp/l59large 为 16 MiB 的确定性模式文件，超过旧监督核槽尾 16,316,416 B，
    也越过旧 NAS 目录窗起点 15,087,432 B。读入专用暂存后核对跨旧边界样本，再查一次 NAS 仍可用。 */
 deRfun loaderStageByte(long base, long offset): long {
   return memory::loadOctet(base + offset * 8L) & 255L;
@@ -762,7 +762,7 @@ deRfun loaderStageByte(long base, long offset): long {
 deRfun loaderStageCheck(): long {
   long expected = MachineImageStageOctets / 4L;
   long size = 0L;
-  long status = loaderReadString("/temp/l59large", &size);
+  long status = loaderReadString("/tmp/l59large", &size);
   if (status != 0L) {
     return status > 0L ? 0L - status : status;
   }
@@ -787,7 +787,7 @@ deRfun loaderStageCheck(): long {
   }
   long kind = 0L;
   long seen = 0L;
-  if (obr::nas::stat("/temp/l59large", &kind, &seen) != 0L || kind != 1L || seen != expected) {
+  if (obr::nas::stat("/tmp/l59large", &kind, &seen) != 0L || kind != 1L || seen != expected) {
     return -107L;
   }
   return 0L;
@@ -838,6 +838,7 @@ deRfun loaderPrepareDriverBase(long core, long size, long origin, long span, lon
     return 0L;
   }
   status = dynbindAfterAt(core, size, base);
+  if (status != 0L) { procUnbound(core); }
   loaderStageBusy(2L);
   return status;
 }
@@ -867,6 +868,7 @@ deRfun loaderPrepareBase(long core, long size, long origin, long span, long base
   }
   /* ZPB1 的导入还指着 halt 桩。进入 main 之前按模块名接上 /lib。ZZAP 在这里直接返回 0。 */
   status = dynbindAfterAt(core, size, base);
+  if (status != 0L) { procUnbound(core); }
   loaderStageBusy(2L);
   return status;
 }

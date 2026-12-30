@@ -148,78 +148,6 @@ function removeDirWithRetries(dir) {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 125 });
 }
 
-/* The ZXD2 kernel selftest transfers /tmp/big512.bin (head/tail sentinels and
- * 0x5a fill). The active main workspace Root may have this generated fixture
- * cleaned out by another build, so restore the deterministic fixture in the
- * temp Root copy only (same layout as Nas/Server/provision.mjs). */
-function ensureTempZxd2Fixture(rootDir) {
-  const tmpDir = path.join(rootDir, "tmp");
-  fs.mkdirSync(tmpDir, { recursive: true });
-  const bigPath = path.join(tmpDir, "big512.bin");
-  const size = 536870912;
-  const headValue = 0x12345678;
-  const tailValue = 0x9abcdef0;
-  let valid = false;
-  try {
-    if (fs.statSync(bigPath).size === size) {
-      const fd = fs.openSync(bigPath, "r");
-      const head = Buffer.alloc(4);
-      const tail = Buffer.alloc(4);
-      try {
-        fs.readSync(fd, head, 0, 4, 0);
-        fs.readSync(fd, tail, 0, 4, size - 4);
-      } finally {
-        fs.closeSync(fd);
-      }
-      valid = head.readUInt32LE(0) === headValue && tail.readUInt32LE(0) === tailValue;
-    }
-  } catch {
-    valid = false;
-  }
-  if (!valid) {
-    const fd = fs.openSync(bigPath, "w");
-    try {
-      const chunk = Buffer.alloc(1024 * 1024, 0x5a);
-      for (let index = 0; index < size / chunk.length; index += 1) {
-        fs.writeSync(fd, chunk, 0, chunk.length, index * chunk.length);
-      }
-      const head = Buffer.alloc(4);
-      const tail = Buffer.alloc(4);
-      head.writeUInt32LE(headValue, 0);
-      tail.writeUInt32LE(tailValue, 0);
-      fs.writeSync(fd, head, 0, 4, 0);
-      fs.writeSync(fd, tail, 0, 4, size - 4);
-    } finally {
-      fs.closeSync(fd);
-    }
-  }
-  fs.writeFileSync(path.join(tmpDir, "zxd2-data.txt"), "hello zxd2", "utf8");
-  const metaPath = path.join(rootDir, ".zeros-meta.json");
-  if (fs.existsSync(metaPath)) {
-    const metadata = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    const tmpCtx = "system_u:object_r:tmp_t:s0";
-    const defaults = {
-      "/tmp": { mode: 511, uid: 0, gid: 0, context: tmpCtx, defaultContext: tmpCtx },
-      "/tmp/big512.bin": { ino: 6783, dev: 2, context: tmpCtx, defaultContext: tmpCtx, xattrs: {}, generation: 1, mode: 438, uid: 0, gid: 0 },
-      "/tmp/zxd2-data.txt": { mode: 384, uid: 0, gid: 0, context: tmpCtx },
-    };
-    let changed = false;
-    for (const [key, value] of Object.entries(defaults)) {
-      if (metadata[key] === undefined) {
-        metadata[key] = value;
-        changed = true;
-      }
-    }
-    if (changed) {
-      const ordered = {};
-      for (const key of Object.keys(metadata).sort((left, right) => left.localeCompare(right, "en"))) {
-        ordered[key] = metadata[key];
-      }
-      fs.writeFileSync(metaPath, `${JSON.stringify(ordered)}\n`, "utf8");
-    }
-  }
-}
-
 async function registerTempBinMeta(rootDir, guestPath) {
   const metaPath = path.join(rootDir, ".zeros-meta.json");
   const metadata = JSON.parse(fs.readFileSync(metaPath, "utf8"));
@@ -331,8 +259,7 @@ async function buildWork() {
   try {
     console.log("[driver-e2e] copying product Root into temp work tree...");
     fs.cpSync(productRoot, rootDir, { recursive: true });
-    ensureTempZxd2Fixture(rootDir);
-    fs.rmSync(path.join(rootDir, "temp", "boot.log"), { force: true });
+    fs.rmSync(path.join(rootDir, "tmp", "boot.log"), { force: true });
     fs.writeFileSync(
       path.join(rootDir, "etc", "init.conf"),
       [
@@ -829,7 +756,7 @@ async function runParent() {
   try {
     for (const scenario of ["main", "fallback", "failure"]) {
       prepareScenarioDrivers(work, buildResult.baselineDrivers, scenario);
-      fs.rmSync(path.join(work, "Root", "temp", "boot.log"), { force: true });
+      fs.rmSync(path.join(work, "Root", "tmp", "boot.log"), { force: true });
       const port = await getFreePort();
       console.log(`[driver-e2e] booting scenario=${scenario} on isolated NAS port ${port}...`);
       const payload = spawnChild(work, scenario, port);
@@ -1699,7 +1626,7 @@ async function runChild() {
         const grid = await session.readGridText();
         let bootLog = null;
         try {
-          bootLog = await session.readNasFile("/temp/boot.log");
+          bootLog = await session.readNasFile("/tmp/boot.log");
         } catch {}
         debug = {
           gridTail: grid.text.slice(-4000),

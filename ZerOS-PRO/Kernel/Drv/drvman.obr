@@ -35,6 +35,8 @@ const long DrvRetryMax = 3L;
 const long DrvStopTimeout = 20L;
 const long DrvKillTimeout = 2L;
 const long DrvRestartDelay = 1L;
+const long DrvHealthyTime = 20L;
+const long DrvMailboxResource = 1L;
 const long DrvListMax = 8192L;
 
 class DrvMeta {
@@ -58,6 +60,7 @@ class DrvInstance {
   long core;
   long retries;
   long started;
+  long startedAt;
   long restartAt;
   long stopAt;
   long stopSignal;
@@ -464,6 +467,10 @@ deRfun drvIndexLoad(): long {
 }
 
 deRfun drvMetaHitsSlot(DrvMeta m, long slot): long {
+  if (slot < 0L || slot >= DeviceBusMaxSlots) { return 0L; }
+  if (deviceBusSlotState(slot) != 1L) { return 0L; }
+  long mask = deviceBusSlotResourceMask(slot);
+  if ((long)(mask & DrvMailboxResource) == 0L) { return 0L; }
   string lines = m.matches;
   int total = length(lines);
   int at = 0;
@@ -488,6 +495,7 @@ deRfun drvInstanceClear(DrvInstance inst): void {
   inst.core = 0L;
   inst.retries = 0L;
   inst.started = 0L;
+  inst.startedAt = 0L;
   inst.restartAt = 0L;
   inst.stopAt = 0L;
   inst.stopSignal = 0L;
@@ -550,6 +558,68 @@ deRfun drvLiveCount(): long {
     index = index + 1L;
   }
   return count;
+}
+
+/* 手动停止/重启旧 pid 前，把仍受监督的实例标成持久停止，避免退出后被自动拉起成双实例。 */
+deRfun drvSuppressPid(long pid): void {
+  if (pid < 1L) { return; }
+  array[DrvInstance] table = drvInstances();
+  long index = 0L;
+  while (index < DrvInstanceMax) {
+    DrvInstance inst = table[(int)index];
+    if (inst.used == 1L && inst.managed == 1L && inst.pid == pid && inst.state == 1L) {
+      inst.state = 3L;
+      inst.failed = 1L;
+      inst.restartAt = 0L;
+    }
+    index = index + 1L;
+  }
+}
+
+/* 受监督实例退出：有活槽则按次数退避重启，超过 DrvRetryMax 后留在失败态占槽隔离。 */
+deRfun drvManagedExit(DrvInstance inst): void {
+  if (deviceBusSlotLive(inst.slotIndex, inst.generation) == 0L) {
+    inst.used = 0L;
+    inst.state = 0L;
+    return;
+  }
+  inst.retries = inst.retries + 1L;
+  if (inst.retries > DrvRetryMax) {
+    inst.state = 3L;
+    inst.failed = 1L;
+    inst.restartAt = 0L;
+  } else {
+    inst.state = 0L;
+    inst.restartAt = schedClock() + DrvRestartDelay * inst.retries;
+  }
+}
+
+/* 进程退出即时通知：撤掉 pid 名下的 claim/绑定/输入端点，并处理驱动实例。
+   立即回收可避免 pid 被新进程复用后旧句柄/端点被误认为仍属于旧驱动。 */
+deRfun drvProcessExit(long pid): void {
+  if (pid < 1L) { return; }
+  deviceBusRevokePid(pid);
+  inputHubDropPid(pid);
+  array[DrvInstance] table = drvInstances();
+  long index = 0L;
+  while (index < DrvInstanceMax) {
+    DrvInstance inst = table[(int)index];
+    if (inst.used == 1L && inst.pid == pid) {
+      inst.pid = 0L;
+      inst.core = 0L;
+      if (inst.state == 2L) {
+        inst.used = 0L;
+      } else if (inst.state == 3L) {
+        inst.started = 0L;
+        inst.startedAt = 0L;
+      } else if (inst.state == 1L && inst.managed == 1L) {
+        drvManagedExit(inst);
+      } else {
+        inst.used = 0L;
+      }
+    }
+    index = index + 1L;
+  }
 }
 
 deRfun drvRegisterInstance(string path, long managed, long slot, long generation,
@@ -765,6 +835,7 @@ deRfun drvRestartDriver(long caller, long home): long {
   if (length(path) < 1) { return -22L; }
   long oldPid = memory::load64(home + 128L);
   if (oldPid > 1L && procState(oldPid) == 1L) {
+    drvSuppressPid(oldPid);
     procSignal(oldPid, 9L);
     deviceBusRevokePid(oldPid);
     inputHubDropPid(oldPid);
@@ -820,6 +891,7 @@ deRfun drvManageLoad(long caller, long home, long useCurrent, long killOld, long
   if (length(path) < 1) { return -22L; }
   long oldPid = memory::load64(home + 128L);
   if (killOld == 1L && oldPid > 1L && procState(oldPid) == 1L) {
+    drvSuppressPid(oldPid);
     if (force == 0L) {
       /* Let svc(19) drivers observe SIGTERM and export handover before exiting. */
       procSignalIgnore(oldPid, 15L, 2L);
@@ -866,6 +938,7 @@ deRfun drvManageRollback(long caller, long home, long force): long {
   if (drvCopyCountedOut(caller, home, path) < 0L) { return -14L; }
   long oldPid = memory::load64(home + 128L);
   if (oldPid > 1L && procState(oldPid) == 1L) {
+    drvSuppressPid(oldPid);
     if (force == 0L) {
       /* Let svc(19) drivers observe SIGTERM and export handover before exiting. */
       procSignalIgnore(oldPid, 15L, 2L);
@@ -907,7 +980,7 @@ deRfun drvManageRollback(long caller, long home, long force): long {
 }
 
 deRfun drvManage(long caller, long home): long {
-  if (procUserAccessOk(caller, home / 8L, 256L) == 0L) { return -14L; }
+  if (procUserAccessOk(caller, home / 8L, 272L) == 0L) { return -14L; }
   long op = memory::load64(home + 64L);
   long pid = memory::load64(home + 128L);
   long force = memory::load64(home + 2048L);
@@ -920,6 +993,7 @@ deRfun drvManage(long caller, long home): long {
   }
   if (op == 2L) {
     if (pid < 2L || procState(pid) != 1L) { return -2L; }
+    drvSuppressPid(pid);
     procSignal(pid, 9L);
     deviceBusRevokePid(pid);
     inputHubDropPid(pid);
@@ -927,6 +1001,7 @@ deRfun drvManage(long caller, long home): long {
   }
   if (op == 8L) {
     if (pid < 2L || procState(pid) != 1L) { return -2L; }
+    drvSuppressPid(pid);
     procSignalIgnore(pid, 15L, 2L);
     procSignal(pid, 15L);
     return 0L;
@@ -961,8 +1036,15 @@ deRfun drvManage(long caller, long home): long {
 deRfun drvHandoverKey(long pid): string {
   long index = drvFindPidInstance(pid);
   if (index >= 0L) {
-    string path = drvInstances()[(int)index].path;
-    if (length(path) > 0) { return path; }
+    DrvInstance inst = drvInstances()[(int)index];
+    if (length(inst.path) > 0) {
+      /* 受管驱动绑定设备槽：路径加 slot/generation 隔离同路径多实例与新代设备。 */
+      if (inst.managed == 1L && inst.slotIndex >= 0L && inst.generation != -1L) {
+        return inst.path + "#" + drvIntText(inst.slotIndex)
+            + "#" + drvIntText(inst.generation);
+      }
+      return inst.path;
+    }
   }
   return "";
 }
@@ -986,7 +1068,14 @@ deRfun drvHandoverFind(string key, long create): long {
     }
     index = index + 1L;
   }
-  return -1L;
+  /* 表满时轮换淘汰最旧槽位，避免多次换代/多实例把 handover 永久堵死。 */
+  static var[long] evict = 0L;
+  long victim = evict % DrvHandoverMax;
+  evict = victim + 1L;
+  table[(int)victim].used = 1L;
+  table[(int)victim].key = key;
+  table[(int)victim].length = 0L;
+  return victim;
 }
 
 deRfun drvHandoverWrite(string key, long home, long len): long {
@@ -1045,6 +1134,16 @@ deRfun drvHandover(long caller, long home): long {
     return 0L;
   }
   if (op == 2L) {
+    long entry = drvHandoverFind(key, 0L);
+    long count = 0L;
+    if (entry >= 0L) {
+      count = drvHandoverEntries()[(int)entry].length;
+      if (count < 0L || count > 256L) { count = 0L; }
+    }
+    if (count > 0L
+        && procUserAccessOk(caller, (home + 131072L) / 8L, count) == 0L) {
+      return 2L;
+    }
     return drvHandoverRead(key, home);
   }
   if (op == 3L) {
@@ -1077,6 +1176,7 @@ deRfun drvStopInstance(long index): void {
 }
 
 deRfun drvPumpRunningExits(): void {
+  long now = schedClock();
   array[DrvInstance] table = drvInstances();
   long index = 0L;
   while (index < DrvInstanceMax) {
@@ -1090,28 +1190,25 @@ deRfun drvPumpRunningExits(): void {
       }
       inst.pid = 0L;
       inst.core = 0L;
-      inst.state = 0L;
       if (inst.managed == 1L) {
-        long live = 0L;
-        if (inst.slotIndex >= 0L
-            && deviceBusSlotLive(inst.slotIndex, inst.generation) == 1L) {
-          live = 1L;
-        }
-        if (live == 0L) {
-          inst.used = 0L;
-        } else {
-          inst.retries = inst.retries + 1L;
-          if (inst.retries > DrvRetryMax) {
-            inst.state = 3L;
-            inst.failed = 1L;
-          } else {
-            inst.restartAt = schedClock() + DrvRestartDelay * inst.retries;
-            inst.state = 0L;
-          }
-        }
+        drvManagedExit(inst);
       } else {
+        inst.state = 0L;
         inst.used = 0L;
       }
+    } else if (inst.used == 1L && inst.state == 3L && inst.pid > 0L
+               && procState(inst.pid) != 1L) {
+      deviceBusRevokePid(inst.pid);
+      inputHubDropPid(inst.pid);
+      inst.pid = 0L;
+      inst.core = 0L;
+      inst.started = 0L;
+      inst.startedAt = 0L;
+    } else if (inst.used == 1L && inst.state == 1L && inst.pid > 0L
+               && procState(inst.pid) == 1L && inst.retries != 0L
+               && now - inst.startedAt >= DrvHealthyTime) {
+      inst.retries = 0L;
+      inst.startedAt = now;
     }
     index = index + 1L;
   }
@@ -1198,7 +1295,8 @@ deRfun drvReconcileSlots(): void {
       } else if (inst.state == 2L) {
         /* 同代次但正在停止（例如人工停止请求）：保持等待退出。 */
       }
-    } else if (slotState == 1L) {
+    } else if (slotState == 1L
+               && (long)(deviceBusSlotResourceMask(slot) & DrvMailboxResource) != 0L) {
       long chosen = -1L;
       long metaIndex = 0L;
       while (metaIndex < DrvMetaMax) {
@@ -1209,7 +1307,8 @@ deRfun drvReconcileSlots(): void {
         }
         metaIndex = metaIndex + 1L;
       }
-      if (chosen >= 0L) {
+      if (chosen >= 0L && deviceBusSlotLive(slot, generation) == 1L
+          && (long)(deviceBusSlotResourceMask(slot) & DrvMailboxResource) != 0L) {
         long freeIndex = drvFindFreeInstance();
         if (freeIndex >= 0L) {
           DrvMeta m = metas[(int)chosen];
@@ -1224,6 +1323,7 @@ deRfun drvReconcileSlots(): void {
           inst.core = 0L;
           inst.retries = 0L;
           inst.started = 0L;
+          inst.startedAt = 0L;
           inst.restartAt = 0L;
           inst.path = m.path;
           inst.metaName = m.metaName;
@@ -1259,10 +1359,8 @@ deRfun drvPumpStarts(): void {
           inst.core = core;
           inst.state = 1L;
           inst.failed = 0L;
-          if (inst.started == 1L) {
-            inst.retries = inst.retries + 1L;
-          }
           inst.started = 1L;
+          inst.startedAt = now;
           inst.restartAt = 0L;
           drvManagerState().lastPid = pid;
           obr::os::schedule(core);
@@ -1271,6 +1369,7 @@ deRfun drvPumpStarts(): void {
           inst.retries = inst.retries + 1L;
           if (inst.retries > DrvRetryMax) {
             inst.state = 3L;
+            inst.restartAt = 0L;
           } else {
             inst.restartAt = now + DrvRestartDelay * inst.retries;
           }
@@ -1294,8 +1393,8 @@ deRfun drvManagerPump(): void {
   }
   state.lastSlotCount = deviceBusSlotCount();
   drvPumpRunningExits();
-  drvReconcileSlots();
   drvPumpStopping();
+  drvReconcileSlots();
   drvPumpStarts();
 }
 

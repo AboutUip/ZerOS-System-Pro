@@ -4,8 +4,8 @@
 
 在 `Toolchain` 执行 `npm run interactive`，然后单独运行 NAS 服务和 `npm run dev`。
 装入的内核是 `kernel/start`。
-`/boot/diagnostics` 为一字节二进制 1 时执行额外的 CPU 映像回归和内核 ABI、进程、映射、基准自检。
-引导状态写到客机 `/temp/boot.log`。检查真实界面时必须读画布和命令输出，不能以探针代替。
+`/boot/diagnostics` 为一字节二进制 1 时执行额外的 CPU 映像回归、ZXD2 完整自检（含 512 MiB 文件读取）和内核 ABI、进程、映射、基准自检；此时才需要 `/tmp/big512.bin` 与 `/tmp/zxd2-data.txt` 夹具。正常构建与正常启动不生成这两个文件，ZXD2 只做硬件/队列基本初始化。
+引导状态写到客机 `/tmp/boot.log`。检查真实界面时必须读画布和命令输出，不能以探针代替。
 
 ## 客机服务
 `Sys/dispatch.obr` 接收保持位，`Exec/guestsvc.obr` 处理文件和窗口服务。
@@ -36,10 +36,16 @@
 | 9、34 | 读目录项、批量目录项。 |
 | 10、11、31 | 客根 mkdir、unlink、utime，经 nasfd 落到 NAS。 |
 | 41、42、43、44、45 | 网卡客核的五个服务号，逻辑在 `nicGuest`。 |
+| 46 | 驱动管理旧入口：按调用者路径装入并派生 flat 驱动（`drvSpawnFlat`），返回 pid/core/origin；兼容保留。 |
+| 55 | 驱动管理旧入口：按路径重启驱动（`drvRestartDriver`），撤销旧 pid 的 DeviceBus/InputHub 资源后重新派生。 |
+| 56 | 驱动管理旧入口：`drvManage` 加载、停止、列出、查询/回滚当前驱动，保留旧 op 1..12 语义。 |
+| 57 | 驱动管理旧入口：按驱动路径分槽的 handover 读写/清除（`drvHandover`），并镜像默认槽兼容旧读取。 |
 | 88、92、93 | 按 uid/gid 派生、带口令切换身份、查询能否 sudo。 |
 | 91 | 读取控制台下一整行。 |
 | 156 | 总页数和空闲页写到字节区开头两个字。 |
 | 167、168、169 | NAS 空间、syslog 审计文本、打开文件列表。 |
+| 170 | DeviceBus v1：通用槽表查询、mailbox 认领/释放/当前绑定与 H2G/G2H 环收发。 |
+| 171 | InputHub：按 mailbox claim 接入输入端点，校验并排队 ZKP2/ZPP2 帧，控制旧输入环抑制/回退。 |
 
 ## 系统调用授权边界
 `Sys/syscall.obr` 的 `syscallPolicyClass` / `syscallPolicyError` 是用户 `svc(16)` 进入内核前的统一授权清单，分支内不再散落 PID/euid 判断：
