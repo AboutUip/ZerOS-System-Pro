@@ -14,6 +14,7 @@
  * sh 的客路径仍是 /os/sh。其它程序写成 /app/目录名。*-check.obr 只在宿主编过，不装进客根。
  * 不写 .zap。编完再跑 provision.mjs，已有的 /boot/display 和 /boot/debug 不覆盖。
  * 默认走旧 ZPB1/ZNB1/ZLO1 客程序构建（现有 Obr 用户态仍使用位地址/KABI 兼容 ABI）；--zbin 选择 ZBIN/ZCP3 并行客程序构建。
+ * 默认非内核目标（含 `/drivers` 输入驱动）走 legacy，产出可运行的 ZPB1 `.zo`；`--zbin` 的 `-driver` kind=3 驱动当前仅做编译/打包/缓存校验（ZBIN 客运行时 ABI 不支持旧位地址 home 与 57/170/171 服务），不是可运行产品路径。
  * 默认不生成 .debug；需要 B2 源行映射时显式加 --debug-maps。
  * 普通构建会删除旧的 kernel/start.debug 和 os/sh.debug，避免用旧表错误归属源行。
  */

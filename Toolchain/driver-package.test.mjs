@@ -6,9 +6,16 @@
  *   match class/protocol fields, sorting and LF-only `/drivers/drivers.index`);
  * - `obr.drv` module compile (current ZCP3/ZBIN and legacy backends) and the
  *   exported high-level API surface;
- * - kbd/mouse/inputdev compile to kind=3 `.zo` driver images with the current
- *   obrc, use obr.drv, avoid the retired 58/59/62/64/72/83 input services and
- *   avoid coarse 100 ms dwell polling in their main loops;
+ * - kbd/mouse/inputdev compile to ZBIN kind=3 `.zo` driver images for the
+ *   packaging/cache path and to legacy ZPB1 `.zo` images for the product-default
+ *   runtime path; both use obr.drv, avoid the retired 58/59/62/64/72/83 input
+ *   services and avoid coarse 100 ms dwell polling in their main loops;
+ *   Current ZBIN guest runtime is byte-addressed with 96 B ZKABI2 svc envelopes
+ *   and does not map the legacy bit-address home window or bridge legacy KABI
+ *   services 57/170/171, so `--zbin` kind=3 driver output is compile/packaging-
+ *   validated only; product boot uses the legacy ZPB1 drivers;
+ * - product-default `build-guest --dry-run` keeps drivers on the legacy full
+ *   path while `--zbin --dry-run` selects the kind=3 ZBIN packaging path;
  * - a mailbox-layout latency model (host publish -> DeviceBus H2G ring ->
  *   driver reassembly/validation -> input hub queue) for millisecond budget
  *   evidence, including generation-change rebind detection.
@@ -82,6 +89,8 @@ function compileDriver(source, output, { zbin = true, extra = [] } = {}) {
     assert.equal(bytes.subarray(0, 4).toString("ascii"), "ZBIN", `${path.basename(output)} must be ZBIN`);
     assert.equal(bytes.readUInt16LE(4), 1, `${path.basename(output)} ZBIN version`);
     assert.equal(bytes.readUInt16LE(6), 3, `${path.basename(output)} must be kind=3 driver`);
+  } else {
+    assert.equal(bytes.subarray(0, 4).toString("ascii"), "ZPB1", `${path.basename(output)} product runtime driver must be legacy ZPB1`);
   }
   return bytes;
 }
@@ -294,7 +303,7 @@ deRfun main(): int {
   compileDriver(apiFixture, path.join(work, "drv-api-legacy.zo"), { zbin: false });
 
   /* ---------------------------------------------------------------------- */
-  /* 3. kbd/mouse/inputdev as real .zo drivers.                             */
+  /* 3. kbd/mouse/inputdev packaging (ZBIN kind=3) + runtime (legacy ZPB1). */
   /* ---------------------------------------------------------------------- */
   const driverSources = {
     kbd: "Driver/Input/kbd.obr",
@@ -317,7 +326,8 @@ deRfun main(): int {
     const zbytes = compileDriver(sourcePath, path.join(work, `${name}.zo`), { zbin: true });
     driverZbinBytes.set(name, zbytes);
     assert.equal(zbinView.parseZbin(zbytes).kindName, "driver", `${name}.zo kind`);
-    compileDriver(sourcePath, path.join(work, `${name}-legacy.zo`), { zbin: false });
+    const legacyBytes = compileDriver(sourcePath, path.join(work, `${name}-legacy.zo`), { zbin: false });
+    assert.equal(legacyBytes.subarray(0, 4).toString("ascii"), "ZPB1", `${name} product-default runtime driver is legacy ZPB1`);
   }
 
   /* 3a. Artifact bundle sidecar validation (schema/duplicates/missing/unknown). */
@@ -483,6 +493,50 @@ deRfun main(): int {
     return files.sort().join("\n");
   };
   const binBefore = binSnapshot();
+  /* Product-default build keeps drivers on legacy ZPB1; explicit --zbin selects
+     the ZBIN kind=3 packaging path. Neither check writes build outputs. */
+  {
+    const planEnv = { ...process.env, ZEROS_ZBIN_GUEST_PLAN: "" };
+    const defaultPlan = spawnSync(process.execPath, [buildGuest, "--dry-run"], {
+      cwd: work,
+      env: planEnv,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 120000,
+    });
+    assert.equal(
+      defaultPlan.status,
+      0,
+      `build-guest default dry-run failed (${defaultPlan.status}):\n${defaultPlan.stdout}\n${defaultPlan.stderr}`,
+    );
+    for (const driver of ["kbd", "mouse", "inputdev"]) {
+      assert.match(
+        defaultPlan.stdout,
+        new RegExp(`^full: drivers/${driver} -> `, "m"),
+        `product default keeps drivers/${driver} on the legacy runtime backend`,
+      );
+      assert.doesNotMatch(defaultPlan.stdout, new RegExp(`^zbin(?:-cache)?: drivers/${driver} -> `, "m"));
+    }
+    const zbinPlan = spawnSync(process.execPath, [buildGuest, "--zbin", "--dry-run"], {
+      cwd: work,
+      env: planEnv,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 120000,
+    });
+    assert.equal(
+      zbinPlan.status,
+      0,
+      `build-guest --zbin dry-run failed (${zbinPlan.status}):\n${zbinPlan.stdout}\n${zbinPlan.stderr}`,
+    );
+    for (const driver of ["kbd", "mouse", "inputdev"]) {
+      assert.match(
+        zbinPlan.stdout,
+        new RegExp(`^zbin: drivers/${driver} -> `, "m"),
+        `--zbin selects the kind=3 packaging path for drivers/${driver}`,
+      );
+    }
+  }
   {
     const outDir = path.join(work, "build-zbin", "drivers");
     const planPath = path.join(work, "plan-zbin.json");
@@ -866,7 +920,7 @@ deRfun main(): int {
   assert.ok(backoffLoops >= 5, "drivers use yield + short 1ms idle backoff");
 
   console.log(
-    `driver-package ok: 3 drvmeta entries, obr.drv compiled (zbin+legacy), kbd/mouse/inputdev .zo kind=3, `
+    `driver-package ok: 3 drvmeta entries, obr.drv compiled (zbin+legacy), kbd/mouse/inputdev ZBIN kind=3 packaging + legacy ZPB1 runtime, `
     + `streaming reassembly + stale generation checked, no dwell>1ms, `
     + `mailbox path model p50=${p50.toFixed(4)}ms p99=${p99.toFixed(4)}ms max=${max.toFixed(4)}ms over ${frames} frames`,
   );

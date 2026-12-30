@@ -6,7 +6,11 @@
 - `mouse.obr`：匹配 `class=input.pointer protocol=ZPP2`（输入枢纽 kind=2）。
 - `inputdev.obr`：合成虚拟设备测试驱动，匹配 `class=input.synthetic protocol=TEST`，把 mailbox H2G 数据原样回写 G2H，并保留 24 字节 handover（frame/x/y）。
 
-三个驱动都只通过 `obr.drv` 调用服务 170（DeviceBus）与 171（inputHub），窗口偏移为 `+64 op`、`+128/+192/+256/+320` 参数，字节区起点 `home + 131072`（位地址，每字节隔 8 位）。驱动启动先查 `currentBinding`，当前任务还没有绑定/认领时按驱动清单的 class/protocol 调用 `findSlot` 发现槽（兼容驱动管理器尚未登记绑定的启动窗口），随后 `claim` mailbox、`inputAttach` 输入端点。
+三个驱动都只通过 `obr.drv` 调用服务 170（DeviceBus）与 171（inputHub），窗口偏移为 `+64 op`、`+128/+192/+256/+320` 参数，字节区起点 `home + 131072`（位地址，每字节隔 8 位）。驱动启动先查 `currentBinding`，当前任务还没有绑定/认领时按驱动清单的 class/protocol 调用 `findSlot` 发现槽（兼容驱动管理器尚未登记绑定的启动窗口），随后 `claim` mailbox、`inputAttach` 输入端点。三个驱动都只走 `obr.drv` 服务封装，不直接访问固定地址 MMIO/DeviceBus。
+
+## 构建/运行形态（产品默认 vs `--zbin` 打包）
+
+当前产品默认 `build-guest.mjs`（不传 `--zbin`/`--serial`）用 legacy 后端把这三个驱动编成 ZPB1 `.zo`，与 shipped 位地址/KABI 用户态一致，由 `drvman`/`loaderInstallDriver` 作为旧 flat 驱动装载运行。编译器/打包链支持 `-zbin -driver`（以及 `build-guest --zbin`）产出 ZBIN `kind=3` 驱动映像并校验 `.drvmeta`/`drivers.index`/缓存 sidecar；但这条 ZBIN `kind=3` 路径目前只做编译与打包验证，不是可运行产品路径：驱动源码和 `obr.drv` 使用 legacy 位地址 home 窗口与 KABI 服务号（57/170/171 等），而 ZBIN 客运行时是字节地址 + 96 B ZKABI2 信封 `svc`，既不映射旧位地址 home 窗，也未桥接这些旧服务；`--bit-address-memory` 只改内存助手步长/内联，不改变 `svc` ABI 或客地址空间。在 ZBIN 驱动运行时完成 ZKABI2 迁移前，不要用 `--zbin` 产物替换可运行客根驱动。
 
 ## 流式组帧
 
@@ -27,7 +31,7 @@ DeviceBus 邮箱是原始字节流环，单次 `recv` 最多 4096 字节，不�
 - `/drivers/inputdev.zo.drvmeta`
 - `/drivers/drivers.index`（每行一个相对 `/drivers` 的 `.drvmeta` 文件名，去重排序，LF-only 结尾）
 
-`drvmeta` 首行固定 `obr-driver-meta 1`，每个 `match` 行按 token `key=value` 匹配（支持 `*` 通配），多行 OR。`build-guest` 的 ZBIN `--full`/增量、legacy 全量/增量以及 `--serial` 路径都会写出这些文件；`.zo.drvmeta` 也作为 ZBIN 缓存 artifact sidecar 保存并受严格 schema 校验（重复/缺失/未知 sidecar 拒绝），缓存 key 覆盖 `driverMeta`、源码/头摘要与相关编译选项。清单生成只读取当前非临时 driver 目标，校验 sidecar 与目标元数据一致并清理旧 `.drvmeta`；临时 `*-check` 输出不写 sidecar、不进索引；构建只写目标 Root/输出目录，不改 `Resource/Bin`。完整架构见 [`Documents/Architecture/Driver-Subsystem.md`](../../Documents/Architecture/Driver-Subsystem.md)。
+`drvmeta` 首行固定 `obr-driver-meta 1`，每个 `match` 行按 token `key=value` 匹配（支持 `*` 通配），多行 OR。`build-guest` 产品默认/legacy 路径把驱动编成可运行的 ZPB1 映像并写出这些文件；显式 `--zbin`（全量/增量）则把 driver 目标编成 ZBIN `kind=3`（当前仅打包/格式验证）也写出同样的 sidecar；`.zo.drvmeta` 作为 ZBIN 缓存 artifact sidecar 保存并受严格 schema 校验（重复/缺失/未知 sidecar 拒绝），缓存 key 覆盖 `driverMeta`、源码/头摘要与相关编译选项。清单生成只读取当前非临时 driver 目标，校验 sidecar 与目标元数据一致并清理旧 `.drvmeta`；临时 `*-check` 输出不写 sidecar、不进索引；构建只写目标 Root/输出目录，不改 `Resource/Bin`。完整架构见 [`Documents/Architecture/Driver-Subsystem.md`](../../Documents/Architecture/Driver-Subsystem.md)。
 
 ## 性能约定
 

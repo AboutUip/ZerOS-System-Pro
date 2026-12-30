@@ -562,7 +562,9 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
   }
 
   /* 只把正式产品驱动装进客根 /drivers；Driver/Test 的加载/失败/handover 夹具
-     不进入正式构建计划，需要时由测试在临时 Root 中单独编译。 */
+     不进入正式构建计划，需要时由测试在临时 Root 中单独编译。
+     产品默认 build-guest（legacy）把这些目标编成 ZPB1 运行时 `.zo`；
+     `--zbin` 路径追加 -driver 编成 ZBIN kind=3（当前仅编译/打包/缓存校验）。 */
   const driverTargets = [
     ["nic-v1", path.join(p.nic, "niczo.obr"), path.join(p.root, "drivers/nic-v1.zo")],
     ["inputdev", path.join(repoRoot, "Driver/Input/inputdev.obr"), path.join(p.root, "drivers/inputdev.zo"), {
