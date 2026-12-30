@@ -838,6 +838,7 @@ deRfun loaderPrepareDriverBase(long core, long size, long origin, long span, lon
     return 0L;
   }
   status = dynbindAfterAt(core, size, base);
+  if (status != 0L) { procUnbound(core); }
   loaderStageBusy(2L);
   return status;
 }
@@ -867,6 +868,7 @@ deRfun loaderPrepareBase(long core, long size, long origin, long span, long base
   }
   /* ZPB1 的导入还指着 halt 桩。进入 main 之前按模块名接上 /lib。ZZAP 在这里直接返回 0。 */
   status = dynbindAfterAt(core, size, base);
+  if (status != 0L) { procUnbound(core); }
   loaderStageBusy(2L);
   return status;
 }

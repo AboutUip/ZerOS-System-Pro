@@ -16,6 +16,7 @@ const long RecvChunk = 4096L;
 const long StageBytes = MaxFrameBytes + RecvChunk;
 const long HandoverLen = 32L;
 const long ExitSignal = 15L;
+const long SafeMax = 9007199254740991L;
 
 deRfun dropBinding(long endpoint, long handle): void {
   if (endpoint > 0L) {
@@ -72,7 +73,9 @@ deRfun frameLength(long stage, long used): long {
   long action = memory::load64(stage + 32L * 8L);
   long modifiers = memory::load64(stage + 40L * 8L);
   long textLength = memory::load64(stage + 48L * 8L);
-  if (sequence <= 0L || time < 0L || seat <= 0L) { return -1L; }
+  if (sequence <= 0L || sequence > SafeMax) { return -1L; }
+  if (time < 0L || time > SafeMax) { return -1L; }
+  if (seat <= 0L || seat > SafeMax) { return -1L; }
   if (key < 0L || key > 65535L) { return -1L; }
   if (action < 1L || action > 6L) { return -1L; }
   if (modifiers < 0L || modifiers > 15L) { return -1L; }
