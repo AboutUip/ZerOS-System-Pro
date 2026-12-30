@@ -28,6 +28,9 @@ std::string formatZcp3ArchiveDebugSidecar(const std::vector<Zcp3ArchiveDebugMemb
 void writeZcp3ArchiveDebugSidecar(const std::string& path, const std::vector<Zcp3ArchiveDebugMember>& members);
 std::vector<Zcp3ArchiveDebugMember> parseZcp3ArchiveDebugSidecar(const std::string& path);
 
+/** Write already-compiled ZBIN bytes and optional debug sidecar (staged CLI reuse). */
+void writeZcp3UnitArtifacts(const Zcp3UnitResult& result, const std::string& output, bool debug);
+
 /** CLI helper: emit a ZBIN executable/driver/shared image or kind=4 object (+ sidecar). */
 int writeZcp3CompiledUnit(Unit& unit, const std::string& output, bool compileOnly, bool shared, bool debug,
                           bool guestPanic = false, bool driver = false,

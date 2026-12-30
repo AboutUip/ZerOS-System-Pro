@@ -18,6 +18,10 @@ set(OBR_CORE_SOURCES
   src/parse/ParserExpr.cpp
   src/module/Resolve.cpp
   src/module/Version.cpp
+  src/support/Support.cpp
+  src/support/ErrorCatalog.cpp
+  src/support/Cli.cpp
+  src/lint/Linter.cpp
   src/Sema.cpp
   src/sema/CheckerCore.cpp
   src/sema/CheckerScope.cpp

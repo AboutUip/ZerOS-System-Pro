@@ -1,5 +1,15 @@
 # Obr 编译器
 
+## 产品化 CLI / 诊断 / Lint
+
+编译器对外接口已通过独立支持/缓冲层（`src/support/`）产品化，旧后端与旧参数保持兼容：
+
+- [docs/CLI.md](docs/CLI.md)：正式调用语法（EBNF）、全部选项/别名/冲突/退出码、stdout/stderr/文件契约与示例。
+- [docs/Diagnostics.md](docs/Diagnostics.md)：人类兼容诊断、`--diagnostic-format=json` 诊断 schema、`--progress`/`--log-level`/`--timings` schema、稳定错误码表与 `--explain` 查询。
+- [docs/Lint.md](docs/Lint.md)：`--lint`/`--check` 模式、退出码与 `LINT001`–`LINT004` 规则。
+
+机器可读查询：`obrc --capabilities`、`obrc --print-options`、`obrc --version`、`obrc --list-rules`、`obrc --explain CODE`；帮助：`obrc --help`。
+
 ## 源码布局
 
 编译器按独立子项目管理：类声明进头文件，实现按任务域分文件，单一职责、单一任务一文件（组）。

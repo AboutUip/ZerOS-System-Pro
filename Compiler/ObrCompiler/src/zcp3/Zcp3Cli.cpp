@@ -36,6 +36,14 @@ bool existsFile(const std::string& path) {
 
 }  // namespace
 
+void writeZcp3UnitArtifacts(const Zcp3UnitResult& result, const std::string& output, bool debug) {
+  writeBinaryFile(output, result.bytes);
+  if (debug) {
+    const ZbinDebugMap map = buildZbinDebugMap(result.image, result.spec.module.codeSites, 0);
+    writeZbinDebugSidecar(output + ".debug", result.image, map);
+  }
+}
+
 int writeZcp3CompiledUnit(Unit& unit, const std::string& output, bool compileOnly, bool shared, bool debug,
                           bool guestPanic, bool driver, uint64_t heapBytes, bool bitMemory) {
   if (driver && (compileOnly || shared)) {
@@ -45,11 +53,7 @@ int writeZcp3CompiledUnit(Unit& unit, const std::string& output, bool compileOnl
       : (shared ? ZbinKind::Shared : (driver ? ZbinKind::Driver : ZbinKind::Executable));
   const uint64_t stackBytes = (kind == ZbinKind::Executable || kind == ZbinKind::Driver) ? 65536u : 0u;
   const Zcp3UnitResult result = compileZcp3Unit(unit, kind, stackBytes, guestPanic, heapBytes, bitMemory);
-  writeBinaryFile(output, result.bytes);
-  if (debug) {
-    const ZbinDebugMap map = buildZbinDebugMap(result.image, result.spec.module.codeSites, 0);
-    writeZbinDebugSidecar(output + ".debug", result.image, map);
-  }
+  writeZcp3UnitArtifacts(result, output, debug);
   return 0;
 }
 
