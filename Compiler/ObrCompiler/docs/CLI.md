@@ -58,7 +58,7 @@ query            = "--help" | "-h" | "--version" | "-V"
 | `driver` | `-driver` / `--driver` | 驱动映像（仅 ZBIN/ZCP3，kind=3） | 不能与 `-c`/`-shared` 同用。 |
 | `lint` | `--lint` / `--check` | 不产出文件 | 只做 parse/resolve/sema + 保守 lint；详见 [Lint.md](Lint.md)。 |
 
-`--mode` 与旧模式开关混用但表达同一模式（例如 `--mode=object -c`）允许；表达不同模式（例如 `--mode=shared -c`）报 `CLI004`。`--mode=lint` 不能与 `-o/--output`、`-c`、`-shared`、`-driver`、`-S`、`-zap`、`-pie`、`-flat`、`--guest-panic`、`--bit-address-memory`、`--heap-bytes`、`-const-base`、`-static-base` 或非零 `-slot` 同用。
+`--mode` 与旧模式开关混用但表达同一模式（例如 `--mode=object -c`）允许；表达不同模式（例如 `--mode=shared -c`）报 `CLI004`。`--mode=lint` 不能与 `-o/--output`、`-c`、`-shared`、`-driver`、`-S`、`-zap`、`-pie`、`-flat`、`--guest-panic`、`--bit-address-memory`、`--zcp3-opt`、`--no-zcp3-opt`、`--heap-bytes`、`-const-base`、`-static-base` 或非零 `-slot` 同用。
 
 ## 3. 后端（`--backend` 与兼容旧开关）
 
@@ -114,6 +114,10 @@ query            = "--help" | "-h" | "--version" | "-V"
 | `--guest-panic`, `-guest-panic` | — | ZBIN 完整编译启用 guest panic 路径；仅完整可执行/动态库编译可用。 |
 | `--heap-bytes` | 十进制整数 | ZBIN 堆大小，须为 4096 倍数且在 `1048576..536870912`，默认 `1048576`。 |
 | `--bit-address-memory` | — | ZBIN 系统映像按机器位地址内存语义编译。 |
+| `--zcp3-opt`, `-zcp3-opt` | — | 启用 ZCP3 可达性函数剪枝与局部指令优化（默认开启；幂等）。 |
+| `--no-zcp3-opt`, `-no-zcp3-opt`, `--no-opt`, `-no-opt` | — | 关闭 ZCP3 可达性与指令优化，恢复优化前代码形状，用于 A/B 对拍与排障；`--legacy` 下与上述显式优化开关一样报错。 |
+
+ZCP3 优化默认对可执行/驱动/共享映像做可达性剪枝与指令级优化；`-c` 对象为兼容旧 `keepAll_` 保留全部可发射函数，但仍执行指令级优化。设计、安全边界与实测见 [Zcp3Optimization.md](Zcp3Optimization.md)。
 
 ### 4.4 诊断、进度、日志与颜色
 
@@ -197,6 +201,9 @@ diagnostics: human, json (schema obr-diagnostics v1)
 ```powershell
 # 默认 ZCP3/ZBIN 编译；长选项与 = 形式
 obrc app.obr -I include --output=build/app.zbin
+
+# 关闭 ZCP3 优化做 A/B 对照
+obrc app.obr --no-zcp3-opt -o build/app-noopt.zbin
 
 # 对象 + 分离编译头
 obrc --mode=object module.obr --include=include --output=build/module.zlo

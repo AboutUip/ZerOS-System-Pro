@@ -40,6 +40,8 @@ struct Options {
   bool zbinRequested = false;
   bool legacy = false;
   bool guestPanic = false;
+  bool zcp3Opt = true;
+  bool zcp3OptExplicit = false;
   int constBase = 0;
   int staticBase = 0;
   bool constBaseSet = false;

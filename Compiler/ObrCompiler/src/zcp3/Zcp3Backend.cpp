@@ -16,11 +16,21 @@ namespace obr {
 namespace zcp3 {
 
 Generator::Generator(Unit& unit, ZbinKind kind, uint64_t stackBytes, bool guestPanic, uint64_t heapBytes,
-                     bool bitMemory)
+                     bool bitMemory, bool optimize)
     : unit_(unit), kind_(kind), stackBytes_(stackBytes), heapBytes_(heapBytes), bitMemory_(bitMemory),
-      guestPanic_(guestPanic) {}
+      guestPanic_(guestPanic), optimize_(optimize) {}
+
+bool Generator::functionLive(int index) const {
+  if (index < 0 || static_cast<std::size_t>(index) >= liveFunctions_.size()) return true;
+  return liveFunctions_[static_cast<std::size_t>(index)] != 0;
+}
 
 Zcp3UnitResult Generator::run() {
+  if (optimize_) {
+    liveFunctions_ = computeReachableFunctions(unit_, kind_);
+  } else {
+    liveFunctions_.assign(unit_.functions.size(), 1);
+  }
   buildSymbols();
   int mainIndex = -1;
   for (std::size_t index = 0; index < unit_.functions.size(); index += 1) {
@@ -66,10 +76,14 @@ Zcp3UnitResult Generator::run() {
   for (std::size_t index = 0; index < unit_.functions.size(); index += 1) {
     Function& fn = unit_.functions[index];
     if (fn.imported || !fn.opcode.empty() || isPlatformSkippedFunction(fn)) continue;
+    if (!functionLive(static_cast<int>(index))) continue;
     emitFunction(fn, functionSymbol(static_cast<int>(index)));
   }
   emitHelpers();
   finalizeData();
+  if (optimize_) {
+    optimizeZcp3Code(code_, sites_, branches_, labels_, pendingRelocs_, symbols_, noMemoryOptRanges_);
+  }
   resolveBranches();
   ZbinProgramSpec spec;
   spec.kind = kind_;
@@ -134,12 +148,12 @@ Zcp3UnitResult Generator::run() {
 }  // namespace zcp3
 
 Zcp3UnitResult compileZcp3Unit(Unit& unit, ZbinKind kind, uint64_t stackBytes, bool guestPanic,
-                               uint64_t heapBytes, bool bitMemory) {
+                               uint64_t heapBytes, bool bitMemory, bool optimize) {
   if (heapBytes < zcp3::Generator::kDefaultHeapBytes || heapBytes > zcp3::Generator::kMaxHeapBytes
       || heapBytes % 4096u != 0u) {
     fail("heap-bytes must be a 4096-byte multiple in 1048576..536870912");
   }
-  zcp3::Generator generator(unit, kind, stackBytes, guestPanic, heapBytes, bitMemory);
+  zcp3::Generator generator(unit, kind, stackBytes, guestPanic, heapBytes, bitMemory, optimize);
   return generator.run();
 }
 

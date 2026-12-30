@@ -93,6 +93,7 @@ set(OBR_CORE_SOURCES
   src/zcp3/Zcp3Platform.cpp
   src/zcp3/Zcp3Fixed.cpp
   src/zcp3/Zcp3Vector.cpp
+  src/zcp3/Zcp3Optimizer.cpp
 )
 
 add_executable(obrc src/obrc.cpp ${OBR_CORE_SOURCES})

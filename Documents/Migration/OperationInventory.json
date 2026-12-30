@@ -29448,6 +29448,7 @@
         "Compiler/ObrCompiler/src/zcp3/Zcp3Backend.hpp",
         "Compiler/ObrCompiler/src/zcp3/Zcp3Cli.cpp",
         "Compiler/ObrCompiler/src/zcp3/Zcp3Expr.cpp",
+        "Compiler/ObrCompiler/src/zcp3/Zcp3Optimizer.hpp",
         "Compiler/ObrCompiler/src/zcp3/Zcp3Pointer.cpp",
         "Compiler/ObrCompiler/src/zcp3/Zcp3Stmt.cpp",
         "Compiler/ObrCompiler/src/zcp3/Zcp3Util.cpp",

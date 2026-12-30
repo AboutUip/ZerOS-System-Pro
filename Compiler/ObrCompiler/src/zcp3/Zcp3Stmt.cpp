@@ -140,6 +140,7 @@ void Generator::buildSymbols() {
       fail(fn.origin + ":" + std::to_string(fn.line) + ": " + fn.name +
            ": ZCP3 backend: duplicate symbol name " + name);
     }
+    if (!functionLive(static_cast<int>(index))) continue;
     bool exported = false;
     if (kind_ == ZbinKind::Object) {
       exported = fn.exported || fn.name == "main" || (fn.separateExport && !fn.isPrivate);
@@ -304,6 +305,7 @@ void Generator::emitFunction(Function& function, std::size_t symbolIndex) {
   blockFrameGuardConsts_.clear();
   const std::size_t end = code_.size();
   if (end <= start) failAt("function emitted no instructions");
+  if (functionMayUseVolatile(function)) noMemoryOptRanges_.emplace_back(start, end);
   symbols_[symbolIndex].offset = static_cast<uint64_t>(start) * kZcp3InstructionBytes;
   symbols_[symbolIndex].size = static_cast<uint64_t>(end - start) * kZcp3InstructionBytes;
   currentFn_ = nullptr;

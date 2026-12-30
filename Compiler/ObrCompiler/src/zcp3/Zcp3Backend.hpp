@@ -13,7 +13,7 @@ namespace obr {
 Zcp3UnitResult compileZcp3Unit(Unit& unit, ZbinKind kind, uint64_t stackBytes = 0,
                                bool guestPanic = false,
                                uint64_t heapBytes = zcp3::Generator::kDefaultHeapBytes,
-                               bool bitMemory = false);
+                               bool bitMemory = false, bool optimize = true);
 
 /** Parse an `obr-zbin-debug 1` sidecar emitted by this backend. */
 std::vector<Zcp3DebugSiteRecord> parseZcp3DebugSidecar(const std::string& path);
@@ -35,7 +35,7 @@ void writeZcp3UnitArtifacts(const Zcp3UnitResult& result, const std::string& out
 int writeZcp3CompiledUnit(Unit& unit, const std::string& output, bool compileOnly, bool shared, bool debug,
                           bool guestPanic = false, bool driver = false,
                           uint64_t heapBytes = zcp3::Generator::kDefaultHeapBytes,
-                          bool bitMemory = false);
+                          bool bitMemory = false, bool optimize = true);
 
 /** CLI helper: link ZBIN objects/archives for `obrld -zbin` (+ merged sidecar). */
 int linkZbinCli(const std::vector<std::string>& inputs, const std::string& output,

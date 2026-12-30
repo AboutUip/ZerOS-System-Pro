@@ -2021,7 +2021,7 @@ bool Generator::inlineEligibility(int index) {
   if (fn.imported || !fn.opcode.empty() || fn.body.empty() || fn.asyncFun || fn.fails ||
       fn.destruct || fn.deferFrame || fn.dtorFrame || !fn.owner.empty() || fn.isClosure ||
       fn.name == "main" || aggregateType(fn.ret) || !supportedType(fn.ret, fn.retName) ||
-      fn.words > 24) {
+      fn.words > 24 || functionMayUseVolatile(fn)) {
     ok = false;
   }
   if (ok) {

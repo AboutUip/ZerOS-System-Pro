@@ -288,7 +288,7 @@ try {
   /* ---------------------------------------------------------------------- */
   writeUtf8("dup-a.obr", "deRfun helper(long x): long { return x + 1L; }\ndeRfun main(): int { return helper(1L) == 2L ? 0 : 1; }\n");
   writeUtf8("dup-b.obr", "deRfun helper(long x): long { return x + 2L; }\n");
-  run(obrc, ["dup-a.obr", "dup-b.obr", "-zbin", "-o", "dup.zbin"]);
+  run(obrc, ["dup-a.obr", "dup-b.obr", "-zbin", "--no-zcp3-opt", "-o", "dup.zbin"]);
   const dupImage = zbinView.parseZbin(readBytes("dup.zbin"));
   const helperSymbols = dupImage.symbols.filter((symbol) => symbol.name.startsWith("helper")).map((symbol) => symbol.name);
   assert.ok(helperSymbols.length >= 2 && new Set(helperSymbols).size === helperSymbols.length, `same-signature helpers need unique symbols: ${helperSymbols.join(",")}`);

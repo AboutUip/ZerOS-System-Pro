@@ -291,6 +291,9 @@ int main(int argc, char** argv) {
     if ((options.heapBytesSet || options.bitMemory) && !zbin) {
       obr::fail("--heap-bytes/--bit-address-memory 只用于 ZBIN/ZCP3（去掉 --legacy）");
     }
+    if (options.zcp3OptExplicit && !zbin) {
+      obr::fail("--zcp3-opt/--no-zcp3-opt 只用于 ZBIN/ZCP3（去掉 --legacy）");
+    }
     if (zbin) {
       if (driver && (compileOnly || shared)) obr::fail("-zbin -driver cannot be combined with -c or -shared");
       if (sourceOnly) obr::fail("-S / --source-object 只属于旧 ZLO1 对象；ZBIN 不支持（用 --legacy）");
@@ -529,7 +532,7 @@ int main(int argc, char** argv) {
       {
         obr::support::StageScope lowerStage(session, obr::support::Stage::Lower);
         result = obr::compileZcp3Unit(unit, kind, stackBytes, options.guestPanic, options.heapBytes,
-                                      options.bitMemory);
+                                      options.bitMemory, options.zcp3Opt);
         session.log(obr::support::LogLevel::Debug,
                     "lowered ZCP3 code: " + std::to_string(result.bytes.size()) + " byte(s)");
         lowerStage.ok();

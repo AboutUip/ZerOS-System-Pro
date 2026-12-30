@@ -13,13 +13,13 @@ struct Descriptor { long base; long count; }
 struct QueueOut { long w0; long w1; long w2; long w3; long w4; long w5; long w6; long w7; }
 struct WaitTable { long b0; long q0; long b1; long q1; }
 struct Envelope { long e0; long e1; long e2; long e3; long e4; long e5; long e6; long e7; long e8; long e9; long e10; long e11; }
-deRfun trapSetProbe(long entry, long stackTop): void {
+export deRfun trapSetProbe(long entry, long stackTop): void {
   obr::zcp3::trapSet(entry, stackTop);
 }
-deRfun trapReturnProbe(long frame): void {
+export deRfun trapReturnProbe(long frame): void {
   obr::zcp3::trapReturn(frame);
 }
-deRfun haltProbe(): void {
+export deRfun haltProbe(): void {
   obr::zcp3::halt();
 }
 

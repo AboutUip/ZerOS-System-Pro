@@ -3,6 +3,7 @@
 #include "../Ast.hpp"
 #include "../image/Debug.hpp"
 #include "../image/ZbinEmitter.hpp"
+#include "Zcp3Optimizer.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -115,7 +116,8 @@ inline constexpr uint8_t kZeroReg = 32;
 class Generator {
  public:
   Generator(Unit& unit, ZbinKind kind, uint64_t stackBytes, bool guestPanic = false,
-            uint64_t heapBytes = kDefaultHeapBytes, bool bitMemory = false);
+            uint64_t heapBytes = kDefaultHeapBytes, bool bitMemory = false,
+            bool optimize = true);
   Zcp3UnitResult run();
 
   static constexpr uint64_t kDefaultHeapBytes = 1048576u;  // 1 MiB zero-fill heap in DATA
@@ -124,20 +126,6 @@ class Generator {
   static constexpr uint64_t kCompareFastScalars = 16777216u;
 
  private:
-  struct BranchFixup {
-    std::size_t instruction = 0;
-    int label = 0;
-  };
-  struct LabelInfo {
-    std::size_t instruction = 0;
-    bool bound = false;
-  };
-  struct PendingReloc {
-    ZbinSectionType section = ZbinSectionType::Code;
-    uint64_t offset = 0;
-    std::size_t symbol = 0;
-    int64_t addend = 0;
-  };
   struct LoopTarget {
     int breakLabel = 0;
     int continueLabel = 0;
@@ -180,7 +168,10 @@ class Generator {
   uint64_t heapBytes_ = kDefaultHeapBytes;
   bool bitMemory_ = false;
   bool guestPanic_ = false;
+  bool optimize_ = true;
   bool blockLowerDisabled_ = false;
+  std::vector<char> liveFunctions_;
+  std::vector<std::pair<std::size_t, std::size_t>> noMemoryOptRanges_;
   std::string currentCtorBase_;
   std::vector<std::size_t> rawPanicBytesSymbols_;
   std::map<int, std::size_t> rawPanicByString_;
@@ -257,6 +248,7 @@ class Generator {
   [[noreturn]] void failAt(const std::string& message) const;
   void setSiteLine(int line);
   std::string symbolNameFor(const Function& function) const;
+  bool functionLive(int index) const;
   void buildSymbols();
   void emitFunction(Function& function, std::size_t symbolIndex);
   void emitHelpers();

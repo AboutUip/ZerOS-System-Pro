@@ -427,7 +427,7 @@ for (const info of registry) {
   const sourceName = `${name}.obr`;
   writeUtf8(sourceName, snippets[name]);
   const outName = `${name}.zbin`;
-  run(obrc, [sourceName, "-zbin", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", outName]);
+  run(obrc, [sourceName, "-zbin", "-debug", "-I", libInclude, "-I", memoryInclude, "--no-zcp3-opt", "-o", outName]);
   const imageBytes = fs.readFileSync(path.join(work, outName));
   const image = zbinView.parseZbin(imageBytes);
   const codeIndex = image.sections.findIndex((section) => section.name === "CODE");

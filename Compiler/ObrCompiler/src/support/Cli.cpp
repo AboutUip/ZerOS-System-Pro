@@ -49,6 +49,8 @@ const std::vector<OptionSpec>& optionSpecs() {
       {"source-object", {"--source-object", "-S"}, OptionKind::Flag, "", false, {}, "", "仅配合 -c 写源码/头/符号对象，跳过代码生成（旧 ZLO1）"},
       {"no-block-lower", {"--no-block-lower", "-no-block-lower"}, OptionKind::Flag, "", false, {}, "", "旧后端标量降级开关"},
       {"guest-panic", {"--guest-panic", "-guest-panic"}, OptionKind::Flag, "", false, {}, "", "ZBIN 完整编译启用 guest panic 路径"},
+      {"zcp3-opt", {"--zcp3-opt", "-zcp3-opt"}, OptionKind::Flag, "", false, {}, "", "启用 ZCP3 可达性剪枝与指令级优化（默认开启）"},
+      {"no-zcp3-opt", {"--no-zcp3-opt", "-no-zcp3-opt", "--no-opt", "-no-opt"}, OptionKind::Flag, "", false, {}, "", "关闭 ZCP3 可达性剪枝与指令级优化（A/B 对拍与排障）"},
       {"heap-bytes", {"--heap-bytes"}, OptionKind::Value, "BYTES", false, {}, "1048576", "ZBIN 堆大小（4096 倍数，1048576..536870912）"},
       {"bit-address-memory", {"--bit-address-memory"}, OptionKind::Flag, "", false, {}, "", "ZBIN 系统映像按机器位地址内存语义编译"},
       {"slot", {"--slot", "-slot"}, OptionKind::Value, "0..15", false, {}, "0", "旧后端核心槽（0..kMaxCompilerSlot）；ZCP3 接受为兼容无操作"},
@@ -324,6 +326,13 @@ ParseResult parse(int argc, char** argv) {
     else if (id == "source-object") options.sourceOnly = true;
     else if (id == "no-block-lower") options.blockLower = false;
     else if (id == "guest-panic") options.guestPanic = true;
+    else if (id == "zcp3-opt") {
+      options.zcp3Opt = true;
+      options.zcp3OptExplicit = true;
+    } else if (id == "no-zcp3-opt") {
+      options.zcp3Opt = false;
+      options.zcp3OptExplicit = true;
+    }
     else if (id == "bit-address-memory") options.bitMemory = true;
     else if (id == "lint") options.lint = true;
     else if (id == "deny-warnings") options.denyWarnings = true;
@@ -466,6 +475,7 @@ ParseResult parse(int argc, char** argv) {
     if (options.flat) conflicts.push_back("-flat/--flat");
     if (options.guestPanic) conflicts.push_back("--guest-panic");
     if (options.bitMemory) conflicts.push_back("--bit-address-memory");
+    if (options.zcp3OptExplicit) conflicts.push_back("--zcp3-opt/--no-zcp3-opt");
     if (options.heapBytesSet) conflicts.push_back("--heap-bytes");
     if (options.constBaseSet) conflicts.push_back("-const-base");
     if (options.staticBase != 0) conflicts.push_back("-static-base");
@@ -507,7 +517,7 @@ std::string helpText() {
   out << "\n后端选择:\n";
   out << "  --backend=auto|zcp3|legacy   别名：-zbin/-zcp3 选择 ZCP3；--legacy/-legacy 选择旧后端\n";
   out << "  --legacy 专用布局/兼容选项：-slot N、-pie、-flat、-S/--source-object、-zap、-const-base N、-static-base N\n";
-  out << "  ZCP3 选项：--guest-panic、--heap-bytes N、--bit-address-memory、--module-name/version/abi\n";
+  out << "  ZCP3 选项：--guest-panic、--heap-bytes N、--bit-address-memory、--zcp3-opt/--no-zcp3-opt、--module-name/version/abi\n";
   out << "\n通用选项:\n";
   out << "  -o FILE / --output[=]FILE        输出路径（重复时最后一个生效）\n";
   out << "  -I DIR  / --include[=]DIR        头文件搜索目录（可重复，按给出顺序累积）\n";
