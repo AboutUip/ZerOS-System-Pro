@@ -6060,7 +6060,7 @@
       ],
       "sourceHashes": {
         "ZerOS-PRO/Boot/Load.obr": "97f0e238f20d90b603e2d7ad4c3c3e0f4361c027867ef625ec87f5b0769c8a26",
-        "ZerOS-PRO/Kernel/Exec/loader.obr": "c73df74c2dfd0655ac7a594a13f7c4e43b0219939521601b1b32c103681f5e4b",
+        "ZerOS-PRO/Kernel/Exec/loader.obr": "cbf732c86ddf91f008f54498bde24c5aaf4b158d4a7862463ba3c00561470114",
         "ZerOS-PRO/Kernel/Exec/dynbind.obr": "2ccc00c085b57299138ca17453f2ecdecaa52d60643caaa1c8e4be4554c282da",
         "ZerOS-PRO/Kernel/Exec/spawn.obr": "564ba57c4aef11e214cfd8e4229ee105bfe1ff5b22c2848a3e5c60aee6dde403"
       }

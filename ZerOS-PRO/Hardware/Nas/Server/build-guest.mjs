@@ -440,6 +440,9 @@ function removeObsoleteNicArtifacts() {
   ]) {
     fs.rmSync(path.resolve(root, `drivers/${name}.zo`), { force: true });
   }
+  /* 历史测试/崩溃运行遗留在正式客根的夹具和日志不随产品发布。 */
+  fs.rmSync(path.resolve(root, "test"), { recursive: true, force: true });
+  fs.rmSync(path.resolve(root, "var/log/crash.log"), { force: true });
 }
 
 function runProvision() {
