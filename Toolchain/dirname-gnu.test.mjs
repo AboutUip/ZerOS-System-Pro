@@ -19,7 +19,6 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -35,7 +34,8 @@ const target = guestTargets(repo).find((item) => item.id === "bin/dirname");
 assert.ok(target, "Plan.mjs 里必须有 bin/dirname");
 const dirnameSource = path.join(repo, "ZerOS-PRO/Resource/Bin/dirname.obr");
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "dirname-gnu-"));
+fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
+const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "dirname-gnu-"));
 process.on("exit", () => {
   try { fs.rmSync(work, { recursive: true, force: true }); } catch { /* 退出阶段尽力而为 */ }
 });

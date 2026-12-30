@@ -43,7 +43,6 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -58,7 +57,8 @@ const { guestTargets } = await import("./Build/Plan.mjs");
 const target = guestTargets(repo).find((item) => item.id === "bin/basename");
 assert.ok(target, "Plan.mjs 里必须有 bin/basename");
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "basename-gnu-"));
+fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
+const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "basename-gnu-"));
 /* 断言失败时也清掉临时沙箱；成功路径末尾还有一次显式删除。 */
 process.on("exit", () => {
   try {

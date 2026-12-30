@@ -38,7 +38,6 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -53,7 +52,8 @@ const { guestTargets } = await import("./Build/Plan.mjs");
 const target = guestTargets(repo).find((item) => item.id === "bin/echo");
 assert.ok(target, "Plan.mjs 里必须有 bin/echo");
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "echo-gnu-"));
+fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
+const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "echo-gnu-"));
 process.on("exit", () => {
   try {
     fs.rmSync(work, { recursive: true, force: true });

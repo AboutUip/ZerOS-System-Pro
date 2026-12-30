@@ -40,7 +40,6 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -55,7 +54,8 @@ const { guestTargets } = await import("./Build/Plan.mjs");
 const target = guestTargets(repo).find((item) => item.id === "bin/rmdir");
 assert.ok(target, "Plan.mjs 里必须有 bin/rmdir");
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "rmdir-gnu-"));
+fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
+const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "rmdir-gnu-"));
 function loosen(root) {
   let st;
   try { st = fs.lstatSync(root); } catch { return; }

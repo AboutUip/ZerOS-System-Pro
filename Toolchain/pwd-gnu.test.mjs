@@ -55,7 +55,6 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -70,7 +69,8 @@ const { guestTargets } = await import("./Build/Plan.mjs");
 const target = guestTargets(repo).find((item) => item.id === "bin/pwd");
 assert.ok(target, "Plan.mjs 里必须有 bin/pwd");
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "pwd-gnu-"));
+fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
+const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "pwd-gnu-"));
 function removeTree(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
