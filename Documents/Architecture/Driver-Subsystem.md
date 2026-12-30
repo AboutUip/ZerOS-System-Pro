@@ -11,7 +11,7 @@
 ## 1. 分层与通用性约束
 
 - **内核不解析硬件专用协议**：DeviceBus 只提供通用槽描述、资源掩码和原始字节环；InputHub 只识别标准线格式帧类型（kind 1 = 键盘 ZKP2，kind 2 = 指针 ZPP2）并做通用范围/UTF-8 校验。它不知道某个具体键盘/鼠标/合成设备的厂商协议细节。
-- 设备驱动是独立 `.zo` 映像（ZBIN `kind=3`，`-driver` 角色），通过 `obr.drv` 的服务封装完成槽发现、mailbox 认领、输入端点接入和状态交接；驱动不直接写共享页固定地址。
+- 设备驱动是独立 `.zo` 映像，通过 `obr.drv` 的服务封装完成槽发现、mailbox 认领、输入端点接入和状态交接；驱动不直接写共享页固定地址。当前产品默认 `build-guest`（legacy 后端）把三个输入驱动编成 ZPB1 `.zo` 并由 `loaderInstallDriver` 作为旧 flat 驱动装载运行；编译器/打包链同时支持 `-zbin -driver` 产出 ZBIN `kind=3` 驱动映像（`--zbin` 全量/增量构建、`.drvmeta` 索引与缓存 bundle 校验），但该 `kind=3` 路径当前只用于编译/打包/格式验证：`Driver/Input` 源码和 `obr.drv` 按位地址 home 窗与 legacy KABI 服务号书写，而 ZBIN 客运行时采用字节地址与 96 B ZKABI2 信封 `svc`，不映射旧位地址 home 窗，也未桥接旧服务 57/170/171 等；`--bit-address-memory` 只影响内存助手步长/内联，不改变 `svc` ABI 或客地址空间映射，因此在保持 ZBIN 格式/ABI 与硬件协议登记表不变的前提下，ZBIN `kind=3` 输入驱动不能直接在当前产品运行时执行。
 - `drvman` 不包含设备专用匹配代码：它只读取 `/drivers/drivers.index` 与 `.drvmeta`，按元数据中的 `class`/`vendor`/`device`/`protocol` 通配规则匹配 DeviceBus slot 描述。
 - 旧服务 46/55/56/57 只作为兼容入口保留在 `drvman`/`dispatch`，旧 `--legacy` 构建后端保持冻结语义。协议登记表、ZBIN 格式/ABI 不因驱动子系统改动。
 - `kbd`/`mouse`/`inputdev` 已不再依赖已撤销的旧输入状态服务 58/59/62/64/72/83。
@@ -148,6 +148,7 @@ provides input
 ### 4.2 构建路径与缓存
 
 - 目标清单：`Plan.guestTargets` 为 `kbd`/`mouse`/`inputdev` 设置 `driver:true`、`driverMeta` 与 `driverMetaOutput=<output>.drvmeta`；输出目录为客根 `ZerOS-PRO/Hardware/Nas/Root/drivers`（或自定义计划的目标输出目录）。构建只读 `Resource/Bin` 源文件，拒绝把任何构建/清单文件写进 `Resource/Bin`。
+- 产品默认（不传 `--zbin`/`--serial`）对非内核目标走 `--legacy`，因此 `/drivers/*.zo` 运行时驱动是 legacy ZPB1；只有显式 `--zbin`（全量或增量）才给 driver 目标追加 `-driver` 产出 ZBIN `kind=3`。当前 ZBIN `kind=3` 驱动用于编译/打包/缓存/provision 校验，不用于可运行客根；需要运行输入驱动时保持产品默认 legacy 构建。`--serial` 同样走 legacy 串行路径。
 - 正式 `/drivers` 只安装产品驱动：`nic-v1.zo`、`inputdev.zo`、`kbd.zo`、`mouse.zo`、`gpu.zo`（其中带 `driverMeta` 的输入驱动附 `.drvmeta` 并进入 `drivers.index`）。`Driver/Test/*.obr` 是加载/失败隔离/handover/flat 兼容测试夹具，不进入默认 `guestTargets`、不写入正式 `Root/drivers`；需要它们的测试应在临时 Root 中单独编译。`build-guest` 会清理历史构建遗留在 `Root/drivers` 的这些夹具文件。
 - `build-guest` 全量/ZBIN `--full`、非 ZBIN legacy 全量、legacy/ZBIN 增量命中与非命中、`--serial` 均产出 `.drvmeta` 与索引；临时 `*-check`/`temporary` 目标只写系统临时目录且不进入索引。
 - ZBIN 增量构建把主输出及 `.drvmeta`/`.debug`/`.obrmeta` 作为同一 artifact bundle 存入 `.cache/zbin`。缓存 key 覆盖 ZBIN 格式身份、编译器/链接器身份、目标 id/kind、全部编译/链接 flags（含 `-driver`、`-flat`、`-debug` 等）、include 路径、源文件与传递头/清单/impl 摘要，以及 `options.driverMeta` 和输出 basename；修改 `driverMeta` 或源码/编译选项都会换 key。
@@ -172,7 +173,7 @@ provides input
 - 停止宽限：先发 SIGTERM（15），`DrvStopTimeout=2ms` 后 SIGKILL（9）并撤销旧 pid 的 DeviceBus claim/InputHub endpoint，再等 `DrvKillTimeout=2ms` 持续 SIGKILL 直到进程回收。
 - 进程退出由 `serviceProcessExit` 调用 `drvProcessExit(pid)` 即时撤销该 pid 的 claim/绑定/输入端点并同步实例状态，避免 pid 复用后旧句柄/端点复活；手动 stop/term/restart/load/rollback 会先标记受管实例为持久停止，避免退出后自动重生。
 - 运行中退出且槽仍 live 时，按 `DrvRestartDelay=1ms * retries` 退避重启，最多 `DrvRetryMax=3` 次重试；健康运行满 20 ms（`DrvHealthyTime`）后清零重试计数；超过上限进入 `failed` 并保持占槽隔离，不再自动拉起。槽移除/代次变化则直接释放实例。
-- 启动时 `drvSpawnExec` 从核心 4..15 选择可调度核，经 `loaderInstallDriver` 装载（ZBIN kind=3 或旧 flat 驱动），设置窗口/根能力/空 cwd/umask，登记实例后调度；实例表上限 32。
+- 启动时 `drvSpawnExec` 从核心 4..15 选择可调度核，经 `loaderInstallDriver` 装载（格式上接受 ZBIN kind=3 或旧 PIE/flat 驱动；当前产品默认 `/drivers` 使用 legacy ZPB1 输入驱动，ZBIN kind=3 驱动路径仍受上述 ZKABI2/字节地址运行时限制），设置窗口/根能力/空 cwd/umask，登记实例后调度；实例表上限 32。
 
 ### 5.3 handover 服务 57
 

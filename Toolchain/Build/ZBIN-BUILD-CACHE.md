@@ -136,6 +136,9 @@ node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --zbin --incremental --force 
   可选 `.drvmeta`（driver 目标）+ 可选 `.obrmeta` 打包进同一条目；命中时原子写回并执行原
   chmod/finalize。driver 目标的 `.drvmeta` 缺失/损坏按缓存损坏处理并重建；清单只索引当前
   非临时 driver 目标，校验 sidecar 与目标元数据一致并清理目录内遗留旧 `.drvmeta`。
+  `build-guest --zbin` 的 driver 目标产出 ZBIN kind=3 仅用于编译/打包/缓存校验；当前产品
+  默认仍以 legacy 后端生成可运行 ZPB1 `.zo` 驱动（ZBIN 客运行时不支持旧位地址 home 与
+  57/170/171 服务）。
 - 命中/损坏/缺失自动重建；输出摘要保持
   `guest ok mode=zbin-cache targets=... hits=... misses=... [corrupt=n] jobs=... ms=...`。
 - `--verify` 保留 kernel 全量对比验证（`verify kernel ok sha256=...`）。
