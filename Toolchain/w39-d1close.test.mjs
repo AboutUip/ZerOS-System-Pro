@@ -74,12 +74,13 @@ for (const needle of ["nameLength <= 0L", "imagecheckUtf8(", "== 47L", "imageche
 }
 
 /* 3. Library attach ordering: preflight all required modules before staging/attach. */
-const dynStart = dynbind.indexOf("deRfun dynbindZbinAt(");
-const dynEnd = dynbind.indexOf("deRfun dynbindAfter(", dynStart);
+const dynStart = dynbind.indexOf("deRfun dynbindZbinRole(");
+const dynEnd = dynbind.indexOf("deRfun dynbindZbinAt(", dynStart);
 const dynBody = dynbind.slice(dynStart, dynEnd);
 const preflight = dynBody.indexOf("dynCheckZbin(size, base, strAt, strSize, symAt, symSize, dynEntry(size, index))");
 const firstAttach = dynBody.indexOf("dynReadZbin(size, core, base");
 assert.ok(dynbind.includes("deRfun dynCheckZbin("));
+assert.ok(dynbind.includes("return dynbindZbinRole(core, size, base, ImagecheckRoleExec);"), "dynbindZbinAt delegates to shared ZBIN role binder");
 assert.ok(preflight >= 0 && firstAttach > preflight, "dynbind preflights every required library before staging any");
 const sysStart = systemLoader.indexOf("deRfun bindZbinLibs(");
 const sysEnd = systemLoader.indexOf("/* 读已经装上的那份映像", sysStart);

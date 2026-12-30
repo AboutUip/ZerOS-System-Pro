@@ -37,10 +37,12 @@ const lib = path.join(repo, "Compiler/ObrCompiler/lib");
 const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 const boardDir = path.join(repo, "ZerOS-PRO/Hardware/Motherboard");
 const preservedWork = process.env.ZEROS_E2E_PRESERVED_WORK
-  ?? "D:/Project/Algorithm/ZerOS-System-Pro/dev/Debug/ZAP-Rewrite/20261226-w60-final-closeout/scaling/nonblocking/work";
+  ? path.resolve(repo, process.env.ZEROS_E2E_PRESERVED_WORK)
+  : path.join(repo, "dev/Debug/ZAP-Rewrite/20261226-w60-final-closeout/scaling/nonblocking/work");
 const srcBuild = path.join(preservedWork, "headless");
 const productRoot = process.env.ZEROS_E2E_PRODUCT_ROOT
-  ?? "D:/Project/Algorithm/ZerOS-System-Pro/ZerOS-PRO/Hardware/Nas/Root";
+  ? path.resolve(repo, process.env.ZEROS_E2E_PRODUCT_ROOT)
+  : path.join(repo, "ZerOS-PRO/Hardware/Nas/Root");
 const RESULT_PREFIX = "##ZEROS_DRIVER_E2E_RESULT##";
 const DRIVER_NAMES = ["kbd", "mouse", "inputdev"];
 /* Full legacy shell/console glyph UX is reported with a p99<=50 ms sanity ceiling
@@ -566,11 +568,11 @@ function acceptBoardMessage(data: any): void {
         case "hostSend": result = page.deviceBusHostSend(record.slot, new Uint8Array(record.bytes)); if (result && result.ok) Seat.Hardware.Motherboard.notifyDeviceBusHostActivity(); break;
         case "hostSendPartial": result = page.deviceBusHostSendPartial(record.slot, new Uint8Array(record.bytes)); if (result && result.ok) Seat.Hardware.Motherboard.notifyDeviceBusHostActivity(); break;
         case "hostReceive": result = page.deviceBusHostReceive(record.slot, record.maxBytes); break;
-        case "insert": result = page.insertDevice(record.slot, record.descriptor); break;
-        case "update": result = page.updateDevice(record.slot, record.descriptor); break;
-        case "replace": result = page.replaceDevice(record.slot, record.descriptor); break;
-        case "remove": result = page.removeDevice(record.slot); break;
-        case "hotplug": result = page.hotplugDevice(record.descriptor); break;
+        case "insert": result = Seat.Hardware.Motherboard.insertDevice(record.slot, record.descriptor); break;
+        case "update": result = Seat.Hardware.Motherboard.updateDevice(record.slot, record.descriptor); break;
+        case "replace": result = Seat.Hardware.Motherboard.replaceDevice(record.slot, record.descriptor); break;
+        case "remove": result = Seat.Hardware.Motherboard.removeDevice(record.slot); break;
+        case "hotplug": result = Seat.Hardware.Motherboard.hotplugDevice(record.descriptor); break;
         case "bootDeviceBus": result = Seat.Hardware.Motherboard.bootDeviceBus(); break;
         default: throw new Error("unknown e2e-devicebus op " + String(record.op));
       }
@@ -1352,6 +1354,14 @@ async function scenarioMain(session, req) {
     (state) => state.len === 24 && state.frame > 0,
     "24-byte handover state saved on replace SIGTERM",
   );
+  /* Advance the replacement generation's in-memory frame counter well past the
+     predecessor's saved value so the later term/remove handover payloads are
+     distinguishable even when a fresh generation happens to land on the same
+     small frame number. */
+  for (let index = 0; index < 16; index += 1) {
+    const warm = new TextEncoder().encode(`handover-warm-${index}`);
+    await sendEcho(session, req, 2, warm, `inputdev pre-term echo ${index}`);
+  }
 
   const listForTerm = await runCommand(session, "drv list h2");
   const termLine = driverLine(listForTerm.out, "inputdev.zo");

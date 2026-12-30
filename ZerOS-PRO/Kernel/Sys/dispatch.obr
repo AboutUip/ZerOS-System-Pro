@@ -828,6 +828,20 @@ deRfun dispatchSignalPump(): long {
         }
       }
     }
+    /* 驱动在 yield 停驻时收到 handled 信号（SIGTERM/SIGINT 等）：该核已经停住且没有
+       系统调用等待需要打断，必须重新排上，让用户态执行 svc(19) 取信号并导出 handover。
+       如果发信号瞬间驱动还在运行，drvWakeStopped 可能看不到已停状态，由这里补唤醒。 */
+    if (stopped == 0L && state.parked == 0L && stopKind == 1L) {
+      long pending = procSignalPending(pid);
+      if (pending != 0L
+          && dispatchPendingHandled(pid, procSignalMask(pid), pending) != 0L
+          && query(1L, 5L, core) == 0L
+          && query(1L, 11L, core) == 1L
+          && query(1L, 13L, core) == 0L) {
+        obr::os::schedule(core);
+        acted = 1L;
+      }
+    }
     core = core + 1L;
   }
   return acted;

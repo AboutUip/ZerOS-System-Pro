@@ -189,6 +189,71 @@ function patchHostNasBridge(text) {
   ].join("\n"));
   return { text: out, patched: true };
 }
+/* Current kernels observe host attention through CPU query field 21 so idle
+   drivers wake on input without timer polling.  The preserved headless host
+   bundle predates that field; patch a temporary copy so this stdlib probe can
+   still boot the current product kernel. */
+function patchHostCpuAttention(text) {
+  if (text.includes("field === 21")) {
+    return { text, patched: false };
+  }
+  const failSite = '        fail("unknown CPU field");';
+  if (!text.includes(failSite)) {
+    return null;
+  }
+  let out = text.replace(
+    failSite,
+    '        if (field === 21) {\n          return 0n;\n        }\n        fail("unknown CPU field");',
+  );
+  const guestSite = `        if (field === 20 && index === 0) {
+          return true;
+        }`;
+  if (!out.includes(guestSite)) {
+    return null;
+  }
+  out = out.replace(
+    guestSite,
+    `${guestSite}
+        if (field === 21 && index === 0) {
+          return true;
+        }`,
+  );
+  const nativeSite = `        if (seatNumber === 1 && fieldNumber === 20 && indexNumber === 0) {
+          const value = queryCpu(20, 0);
+          requireOrdinal(ordinal).Executed += 1;
+          return value;
+        }`;
+  if (!out.includes(nativeSite)) {
+    return null;
+  }
+  out = out.replace(
+    nativeSite,
+    `${nativeSite}
+        if (seatNumber === 1 && fieldNumber === 21 && indexNumber === 0) {
+          const value = queryCpu(21, 0);
+          requireOrdinal(ordinal).Executed += 1;
+          return value;
+        }`,
+  );
+  const zcp3Site = `            if (seatNumber === 1 && fieldNumber === 20 && indexNumber === 0) {
+              const value = queryCpu(20, 0);
+              mounted.Executed += 1;
+              return value;
+            }`;
+  if (!out.includes(zcp3Site)) {
+    return null;
+  }
+  out = out.replace(
+    zcp3Site,
+    `${zcp3Site}
+            if (seatNumber === 1 && fieldNumber === 21 && indexNumber === 0) {
+              const value = queryCpu(21, 0);
+              mounted.Executed += 1;
+              return value;
+            }`,
+  );
+  return { text: out, patched: true };
+}
 function buildCurrentBootAssets(outBuild, rebuildKernel) {
   if (rebuildKernel) {
     const kernel = kernelTarget(repo);
@@ -334,7 +399,8 @@ try {
 
     const outBuild = path.join(work, "headless");
     fs.mkdirSync(outBuild, { recursive: true });
-    const patchedHostFiles = [];
+    const patchedNasFiles = [];
+    const patchedCpuFiles = [];
     for (const name of fs.readdirSync(srcBuild)) {
       const from = path.join(srcBuild, name);
       if (!fs.statSync(from).isFile()) continue;
@@ -347,16 +413,29 @@ try {
           const patched = patchHostNasBridge(text);
           assert.ok(patched !== null, `cannot locate preserved NAS host bridge in ${name}`);
           text = patched.text;
-          if (patched.patched) patchedHostFiles.push(name);
+          if (patched.patched) patchedNasFiles.push(name);
+        }
+        if (name === "CpuDispatch.mjs") {
+          const patched = patchHostCpuAttention(text);
+          assert.ok(patched !== null, "cannot locate preserved CPU query field handler in CpuDispatch.mjs");
+          text = patched.text;
+          if (patched.patched) patchedCpuFiles.push(name);
         }
         fs.writeFileSync(to, text);
       } else {
         fs.copyFileSync(from, to);
       }
     }
-    evidence.hostNasBridgePatched = patchedHostFiles.length > 0;
-    if (patchedHostFiles.length > 0) {
-      evidence.runtimeLimitation = `preserved headless host bundle predates ZNP2 statx/xattr verbs; patched temporary host copy (${patchedHostFiles.join(", ")})`;
+    evidence.hostNasBridgePatched = patchedNasFiles.length > 0;
+    const limitations = [];
+    if (patchedNasFiles.length > 0) {
+      limitations.push(`predates ZNP2 statx/xattr verbs (${patchedNasFiles.join(", ")})`);
+    }
+    if (patchedCpuFiles.length > 0) {
+      limitations.push(`predates CPU query field 21 (${patchedCpuFiles.join(", ")})`);
+    }
+    if (limitations.length > 0) {
+      evidence.runtimeLimitation = `preserved headless host bundle ${limitations.join(" and ")}; patched temporary host copy`;
     }
     buildCurrentBootAssets(outBuild, rebuildKernel);
 
