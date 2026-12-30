@@ -405,8 +405,8 @@ export namespace ZerOS {
       const smpLockWriteByte = SmpLockRoot.Hardware.Cpu.smpLockWriteByte;
       const smpLockView = SmpLockRoot.Hardware.Cpu.smpLockView;
       const smpLockIndex = SmpLockRoot.Hardware.Cpu.smpLockIndex;
-      const InputRingBaseBitBig = BigInt(InputLayoutRoot.Hardware.Input.InputRingBaseBit);
-      const InputRingEndBitBig = BigInt(InputLayoutRoot.Hardware.Input.InputRingEndBit);
+      const InputRingBaseBitBig = BigInt(InputLayoutRoot.Hardware.Input.SharedPageBaseBit);
+      const InputRingEndBitBig = BigInt(InputLayoutRoot.Hardware.Input.SharedPageEndBit);
       const inputRingReadWide = InputRingRoot.Hardware.Input.inputRingReadWide;
       const inputRingWriteWide = InputRingRoot.Hardware.Input.inputRingWriteWide;
       const inputRingReadSpan = InputRingRoot.Hardware.Input.inputRingReadSpan;
@@ -6822,6 +6822,7 @@ export namespace ZerOS {
         return write ? MemoryOpcodeStore64 : MemoryOpcodeLoad64;
       }
 
+      /* 共享监督页 = 旧输入环 + 紧随其后的 DeviceBus v1；位段内访问走 InputRingPage。 */
       function machineInputRingIntersects(address: bigint, endBit: bigint): boolean {
         return address < InputRingEndBitBig && endBit > InputRingBaseBitBig;
       }

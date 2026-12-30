@@ -27,6 +27,7 @@ import { ZerOS as DebugMapRoot } from "../../Debug/Host/DebugMap";
 import { ZerOS as DebugRunRoot } from "../../Debug/Host/DebugRun";
 import { ZerOS as BoardRuntimeRoot } from "../Bootstrap/BoardRuntime";
 import { ZerOS as CpuSeatRoot } from "../Seat/CpuSeat";
+import { ZerOS as DeviceBusSeatRoot } from "../Seat/DeviceBusSeat";
 import { ZerOS as GpuSeatRoot } from "../Seat/GpuSeat";
 import { ZerOS as MemoryLinkRoot } from "./MemoryLink";
 import { ZerOS as MailboxRoot } from "./Mailbox";
@@ -73,10 +74,17 @@ export namespace ZerOS {
       let keyboardPublisher: InputWirePublisherType | null = null;
       let pointerPublisher: InputWirePublisherType | null = null;
       let inputFlushTimer: ReturnType<typeof setTimeout> | null = null;
+      let virtualFlushTimer: ReturnType<typeof setTimeout> | null = null;
+      const VirtualFlushDelayMs = 1;
       const noteHostKeyAttention = MetricPageRoot.Hardware.Motherboard.raiseKeyAttention;
       const notifyKeyRing = CpuSeatRoot.Hardware.Motherboard.notifyCpuRing;
       const notifyInputAttention = CpuSeatRoot.Hardware.Motherboard.notifyCpuAttention;
       const noteHostForegroundBreak = CpuSeatRoot.Hardware.Motherboard.noteForegroundBreak;
+      const bootDeviceBus = DeviceBusSeatRoot.Hardware.Motherboard.bootDeviceBus;
+      const publishVirtualKeyboardFrame = DeviceBusSeatRoot.Hardware.Motherboard.publishVirtualKeyboardFrame;
+      const publishVirtualPointerFrame = DeviceBusSeatRoot.Hardware.Motherboard.publishVirtualPointerFrame;
+      const flushVirtualInputFrames = DeviceBusSeatRoot.Hardware.Motherboard.flushVirtualInputFrames;
+      const pendingVirtualInputBytes = DeviceBusSeatRoot.Hardware.Motherboard.pendingVirtualInputBytes;
 
       function wakeBoardInput(): void {
         noteHostKeyAttention(true);
@@ -100,6 +108,7 @@ export namespace ZerOS {
 
       function ensureInputPublishers(): void {
         initializeInputRings();
+        bootDeviceBus();
         keyboardPublisher ??= new InputWirePublisher("keyboard", { onPushed: onKeyboardWirePushed });
         pointerPublisher ??= new InputWirePublisher("pointer", { onPushed: onPointerWirePushed });
       }
@@ -114,6 +123,21 @@ export namespace ZerOS {
         }, 20);
       }
 
+      /* DeviceBus 大帧分片只在环满时等下一次重试；正常 <4 KiB 帧是立即写入，
+         不经过这条 1 ms 定时器。禁止 100 ms 级粗轮询进入主路径。 */
+      function scheduleVirtualFlush(): void {
+        if (virtualFlushTimer !== null) {
+          return;
+        }
+        virtualFlushTimer = setTimeout((): void => {
+          virtualFlushTimer = null;
+          flushVirtualInputFrames();
+          if (pendingVirtualInputBytes() > 0) {
+            scheduleVirtualFlush();
+          }
+        }, VirtualFlushDelayMs);
+      }
+
       function flushInputPublishers(): void {
         let pending = 0;
         if (keyboardPublisher !== null) {
@@ -123,6 +147,10 @@ export namespace ZerOS {
         if (pointerPublisher !== null) {
           pointerPublisher.flush();
           pending += pointerPublisher.pendingCount;
+        }
+        flushVirtualInputFrames();
+        if (pendingVirtualInputBytes() > 0) {
+          scheduleVirtualFlush();
         }
         if (pending > 0) {
           scheduleInputFlush();
@@ -143,8 +171,12 @@ export namespace ZerOS {
         perfCounter(PerfProbeKind.HostKey);
         ensureInputPublishers();
         keyboardPublisher?.push(bytes);
+        publishVirtualKeyboardFrame(bytes);
         if ((keyboardPublisher?.pendingCount ?? 0) > 0) {
           scheduleInputFlush();
+        }
+        if (pendingVirtualInputBytes() > 0) {
+          scheduleVirtualFlush();
         }
       }
 
@@ -156,8 +188,12 @@ export namespace ZerOS {
         }
         ensureInputPublishers();
         pointerPublisher?.push(bytes);
+        publishVirtualPointerFrame(bytes);
         if ((pointerPublisher?.pendingCount ?? 0) > 0) {
           scheduleInputFlush();
+        }
+        if (pendingVirtualInputBytes() > 0) {
+          scheduleVirtualFlush();
         }
       }
       /* 12288 是固件设置页的页目录，不是鼠标环。往这里 writeSpan 会改掉页起点，

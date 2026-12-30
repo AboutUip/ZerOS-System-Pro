@@ -563,10 +563,10 @@ export namespace ZerOS {
       const ChannelDirectionRead = 0;
 
       /**
-       * ZKP2/ZPP2 输入环不在主存阵列里，而在 InputRingPage 的独立共享页上。
-       * 解释执行的固件（Bios）访存会经主板的内存通道；这里把落在输入环位段的
-       * 读写直接送到共享页，原生内核则由 NativeCore 走同一份字节。宽度与主存
-       * 通道一致：16/32/64 位读按有符号扩展回寄存器。
+       * ZKP2/ZPP2 输入环和后续 DeviceBus v1 不在主存阵列里，而在 InputRingPage
+       * 的独立共享页上。解释执行的固件（Bios）访存会经主板的内存通道；这里把
+       * 落在共享页位段的读写直接送到共享页，原生内核则由 NativeCore 走同一份字节。
+       * 宽度与主存通道一致：16/32/64 位读按有符号扩展回寄存器。
        */
       function inputRingMemory(
         opcode: number,

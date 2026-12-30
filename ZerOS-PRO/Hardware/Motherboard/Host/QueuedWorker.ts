@@ -106,7 +106,7 @@ export namespace ZerOS {
        */
       export function openBoardWorker(): Worker {
         /* 查询用来躲开上一次主板线程的模块缓存。改了座位上的搬运或指标页布局就要把数字加一。 */
-        const moduleUrl = `${resolveModuleUrl("./BoardDispatch.ts")}?board=140`;
+        const moduleUrl = `${resolveModuleUrl("./BoardDispatch.ts")}?board=141`;
         return openQueued(
           moduleUrl,
           "mod.ZerOS.Hardware.Motherboard.acceptBoardMessage",
@@ -132,7 +132,7 @@ export namespace ZerOS {
       /** 打开 CPU 主体线程。核心 Worker 另开，不在这里创建。 */
       export function openCpuWorker(): Worker {
         /* 查询只用来躲开浏览器对上一次核心图的缓存。改了 CpuDispatch 的依赖就要把数字加一。 */
-        const moduleUrl = `${resolveModuleUrl("../../Cpu/Host/CpuDispatch.ts")}?cpu=244`;
+        const moduleUrl = `${resolveModuleUrl("../../Cpu/Host/CpuDispatch.ts")}?cpu=245`;
         return openQueued(
           moduleUrl,
           "mod.ZerOS.Hardware.Cpu.acceptCpuMessage",
@@ -144,7 +144,7 @@ export namespace ZerOS {
       /** 打开一个核心线程。主板每挂载一个核心调用一次。 */
       export function openCoreWorker(ordinal: number): Worker {
         /* 和 CPU 主体一样，查询用来躲开上一次核心线程的模块缓存。 */
-        const moduleUrl = `${resolveModuleUrl("../../Cpu/Host/CoreDispatch.ts")}?core=81`;
+        const moduleUrl = `${resolveModuleUrl("../../Cpu/Host/CoreDispatch.ts")}?core=82`;
         return openQueued(
           moduleUrl,
           "mod.ZerOS.Hardware.Cpu.acceptCoreMessage",

@@ -305,8 +305,9 @@ export namespace ZerOS {
       const smpLockWriteByte = SmpLockRoot.Hardware.Cpu.smpLockWriteByte;
       const smpLockBaseBit = SmpLockRoot.Hardware.Cpu.SmpLockBaseBit;
       const smpLockLimitBit = smpLockBaseBit + SmpLockRoot.Hardware.Cpu.SmpLockBitLength;
-      const inputRingBaseNumber = InputLayoutRoot.Hardware.Input.InputRingBaseBit;
-      const inputRingEndNumber = InputLayoutRoot.Hardware.Input.InputRingEndBit;
+      /* 共享监督页 = 旧输入环 + 紧随其后的 DeviceBus v1，两者都由 InputRingPage 承载。 */
+      const inputRingBaseNumber = InputLayoutRoot.Hardware.Input.SharedPageBaseBit;
+      const inputRingEndNumber = InputLayoutRoot.Hardware.Input.SharedPageEndBit;
       const inputRingBaseBit = BigInt(inputRingBaseNumber);
       const inputRingEndBit = BigInt(inputRingEndNumber);
       const inputRingContainsBit = InputRingRoot.Hardware.Input.inputRingContainsBit;

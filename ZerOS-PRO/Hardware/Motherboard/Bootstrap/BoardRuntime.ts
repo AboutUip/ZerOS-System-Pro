@@ -35,6 +35,7 @@ import { ZerOS as BoardSelfCheckRoot } from "../Test/BoardSelfCheck";
 import { ZerOS as ClockRoot } from "../../Clock/Bootstrap/HostClock";
 import { ZerOS as BootTraceRoot } from "../../Debug/Host/BootTrace";
 import { ZerOS as NasRoot } from "../../Nas/Bootstrap/NasRuntime";
+import { ZerOS as DeviceBusSeatRoot } from "../Seat/DeviceBusSeat";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -67,6 +68,8 @@ export namespace ZerOS {
            内存坐稳之后再开另两条。CPU 的挂载检查不访存；所有座位成功前既不装固件，也不发布可执行的主板。 */
         await MemorySeatRoot.Hardware.Motherboard.seatMemory();
         markBoot("memory");
+        /* DeviceBus 和默认虚拟输入设备必须在 CPU 线程拿到共享页之前就位。 */
+        DeviceBusSeatRoot.Hardware.Motherboard.bootDeviceBus();
         await Promise.all([
           GpuSeatRoot.Hardware.Motherboard.seatGpu().then((): void => { markBoot("gpu"); }),
           CpuSeatRoot.Hardware.Motherboard.seatCpu().then((): void => { markBoot("cpu"); }),

@@ -27,6 +27,7 @@ import { ZerOS as ShellRoot } from "../../Shell/ActiveProvider/Provider";
 import { ZerOS as ShellConfigRoot } from "../../Shell/Config/ShellConfig";
 import { ZerOS as ConfigRoot } from "../Config/ExpansionConfig";
 import { ZerOS as PortRoot } from "../Slot/Expansion/ExpansionPort";
+import { ZerOS as DeviceBusSeatRoot } from "./DeviceBusSeat";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -44,6 +45,7 @@ export namespace ZerOS {
       const ActiveNasProvider = NasRoot.Hardware.Nas.ActiveNasProvider;
       const ShellPort = ShellConfigRoot.Hardware.Shell.ShellConfig.OfficialPort;
       const ActiveShellProvider = ShellRoot.Hardware.Shell.ActiveShellProvider;
+      const bootDeviceBus = DeviceBusSeatRoot.Hardware.Motherboard.bootDeviceBus;
       const seatPrefix = "[ZerOS.Hardware.Motherboard.ExpansionSeat]";
 
       /**
@@ -51,6 +53,8 @@ export namespace ZerOS {
        * 没有 Bind 的口保持为空，不视为失败。
        */
       export function bootExpansionPorts(): void {
+        /* 动态设备总线独立于旧 provider 目录；默认虚拟键盘/指针坐通用 DeviceBus slot。 */
+        bootDeviceBus();
         /* 键盘/指针走 ZKP2/ZPP2 共享输入环，不再绑定旧扩展口 provider；口 0/1 保持空置。 */
         /*
          * 沙盒（口 1，ZSP2）暂时不绑定，口 1 让给网卡（ZNC2）。
