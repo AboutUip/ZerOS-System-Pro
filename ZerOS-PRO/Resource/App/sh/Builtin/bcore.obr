@@ -402,7 +402,7 @@ deRfun goAdvance(long* argIx, long* charIx, long* optind): void {
 }
 
 
-/* getopts 的纯解析核心。argv 是参数表（步长 640：+0 长度，+64 文字），argc 是条数。
+/* getopts 的纯解析核心。argv 是参数表（步长 128：+0 长度，+64 文字位址），argc 是条数。
    光标 *argIx（1 起）、*charIx 和 *optind 由调用方持久保存，getopts 每次调用接着上回。
    nameAt 写选项字母、'?' 或 ':'；OPTARG 写在 optArgAt，*optArgLen 为 -1 表示不设置。
    返回 0 取到选项（含出错），1 遇到选项末尾，2 非法选项，3 缺参数。2 和 3 时 *bad 是字母。 */
@@ -423,18 +423,19 @@ deRfun bcGetopts(long argv, long argc, long optStr, long optLen,
       goName(nameAt, nameLen, 63L);
       return 1L;
     }
-    long arg = argv + (*argIx - 1L) * 640L;
-    long argLen = (memory::load64(arg));
+    long slot = argv + (*argIx - 1L) * 128L;
+    long argLen = memory::load64(slot);
+    long arg = memory::load64(slot + 64L);
     if (*charIx <= 0L) {
       *charIx = 1L;
     }
     if (*charIx == 1L) {
-      if (argLen < 2L || bcU8(arg + 64L) != 45L) {
+      if (argLen < 2L || bcU8(arg) != 45L) {
         *optind = *argIx;
         goName(nameAt, nameLen, 63L);
         return 1L;
       }
-      if (argLen == 2L && bcU8(arg + 72L) == 45L) {
+      if (argLen == 2L && bcU8(arg + 8L) == 45L) {
         goAdvance(argIx, charIx, optind);
         goName(nameAt, nameLen, 63L);
         return 1L;
@@ -444,29 +445,19 @@ deRfun bcGetopts(long argv, long argc, long optStr, long optLen,
       goAdvance(argIx, charIx, optind);
       continue;
     }
-    long letter = bcU8(arg + 64L + *charIx * 8L);
+    long letter = bcU8(arg + *charIx * 8L);
     *charIx = *charIx + 1L;
     long kind = bcOptFind(optStr, optLen, letter);
     if (kind == 2L) {
       if (*charIx < argLen) {
-        long at = 0L;
-        while (*charIx < argLen) {
-          memory::storeOctet(bcU8(arg + 64L + *charIx * 8L), (optArgAt + at * 8L) + (0L) * 8L);
-          at = at + 1L;
-          *charIx = *charIx + 1L;
-        }
-        *optArgLen = at;
+        *optArgLen = argLen - *charIx;
+        memory::move(optArgAt, arg + *charIx * 8L, *optArgLen);
         goAdvance(argIx, charIx, optind);
       } else if (*argIx < argc) {
         goAdvance(argIx, charIx, optind);
-        long next = argv + (*argIx - 1L) * 640L;
-        long nextLen = (memory::load64(next));
-        long at = 0L;
-        while (at < nextLen && at < 64L) {
-          memory::storeOctet(bcU8(next + 64L + at * 8L), (optArgAt + at * 8L) + (0L) * 8L);
-          at = at + 1L;
-        }
-        *optArgLen = at;
+        long next = argv + (*argIx - 1L) * 128L;
+        *optArgLen = memory::load64(next);
+        if (*optArgLen > 0L) { memory::move(optArgAt, memory::load64(next + 64L), *optArgLen); }
         goAdvance(argIx, charIx, optind);
       } else {
         *optind = argc + 1L;

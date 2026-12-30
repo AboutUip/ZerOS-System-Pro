@@ -7,8 +7,6 @@ deRfun joinAt(long work): long;
 deRfun pidAt(long work, long index): long;
 deRfun pipeReadAt(long work, long index): long;
 deRfun pipeWriteAt(long work, long index): long;
-deRfun compNameAt(long work): long;
-deRfun compCommonAt(long work): long;
 deRfun putText(long addr, long at, string text): long;
 deRfun plantRaw(long home, long addr, long count): void;
 deRfun hasSlash(long addr, long count): long;

@@ -27,13 +27,15 @@ deRfun boGetopts(long home, long bs, long state, long work, long out, long env, 
   long count = bsPosCount(bs);
   if (argc > command + 3L) {
     count = argc - command - 3L;
-    if (count > 16L) {
+    if (count > 128L) {
       sayErr(home, "sh: getopts: too many arguments\n");
       return 2L;
     }
     long index = 0L;
     while (index < count) {
-      bsOptArgvPut(bs, index, cmdArgAt(cmd, command + 3L + index), cmdArgLen(cmd, command + 3L + index));
+      if (bsOptArgvPut(bs, index, cmdArgAt(cmd, command + 3L + index), cmdArgLen(cmd, command + 3L + index)) != 0L) {
+        sayErr(home, "sh: getopts: argument list too long\n"); return 2L;
+      }
       index = index + 1L;
     }
     argvBase = bsOptArgvBase(bs);

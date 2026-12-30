@@ -26,7 +26,7 @@ deRfun address(Vim* v, string s, ref int pos, int base): int {
     int n = last(v) + 1;
     for (int i = 0; i < n; i++) {
       row = (row + step + n) % n;
-      if (matchFrom(v, v.doc.lines[row], pat, 0) >= 0) { break; }
+      if (matchFrom(v, rowAt(v.doc, row), pat, 0) >= 0) { break; }
       if (i + 1 == n) { return -2; }
     }
   }
@@ -52,7 +52,7 @@ deRfun sortRows(Vim* v, int a, int b, boolean reverse, string flags): void {
   int n = b - a + 1;
   array[string] data = new array[string](n);
   array[string] work = new array[string](n);
-  for (int i = 0; i < n; i++) { data[i] = v.doc.lines[a + i]; }
+  for (int i = 0; i < n; i++) { data[i] = rowAt(v.doc, a + i); }
   boolean fold = has(flags, 105);
   boolean numeric = has(flags, 110);
   for (int step = 1; step < n; step *= 2) {
@@ -74,7 +74,7 @@ deRfun sortRows(Vim* v, int a, int b, boolean reverse, string flags): void {
   int at = a;
   for (int i = 0; i < n; i++) {
     string s = data[reverse ? n - i - 1 : i];
-    if (at > a && has(flags, 117) && v.doc.lines[at - 1] == s) { continue; }
+    if (at > a && has(flags, 117) && rowAt(v.doc, at - 1) == s) { continue; }
     putLine(v, at, s);
     at++;
   }
@@ -116,8 +116,8 @@ deRfun collectMatches(Vim* v, string args): void {
   }
   for (Document* d in targets) {
     if (d.closed) { continue; }
-    for (int y = 0; y < length(d.lines); y++) {
-      int x = matchFrom(v, d.lines[y], pattern, 0);
+    for (int y = 0; y < lineCount(d); y++) {
+      int x = matchFrom(v, rowAt(d, y), pattern, 0);
       if (x >= 0) {
         Hit h;
         h.doc = d; h.y = y; h.x = x;
@@ -129,7 +129,7 @@ deRfun collectMatches(Vim* v, string args): void {
 }
 deRfun writeAll(Vim* v, boolean force): boolean {
   for (Document* d in v.docs) {
-    if (!d.closed && dirty(d) && !writeDoc(v, d, d.path, 0, length(d.lines) - 1, force, false)) { return false; }
+    if (!d.closed && dirty(d) && !writeDoc(v, d, d.path, 0, lineCount(d) - 1, force, false)) { return false; }
   }
   return true;
 }
@@ -153,7 +153,7 @@ deRfun exCommand(Vim* v, string s): void {
   boolean range = pos > begin;
   if (a < -1 || b > last(v) || b < a) { problem(v, "E16: Invalid range"); return; }
   while (white(code(s, pos))) { pos++; }
-  if (pos == length(s)) { remember(v); locate(v, high(0, b), first(v.doc.lines[high(0, b)])); return; }
+  if (pos == length(s)) { remember(v); locate(v, high(0, b), first(rowAt(v.doc, high(0, b)))); return; }
   int start = pos;
   while (word(code(s, pos)) && !digit(code(s, pos))) { pos++; }
   if (start == pos) { pos++; }
@@ -163,6 +163,9 @@ deRfun exCommand(Vim* v, string s): void {
   while (white(code(s, pos))) { pos++; }
   string args = tail(s, pos);
   if (a < 0 && cmd != "r" && cmd != "read") { problem(v, "E16: Invalid range"); return; }
+  if (cmd == "!") { shellFilter(v, force ? "!" : args, a, b, range, range); return; }
+  if ((cmd == "r" || cmd == "read") && code(args, 0) == 33) { shellFilter(v, trim(tail(args, 1)), a, b, false, true); return; }
+  if ((cmd == "w" || cmd == "write") && code(args, 0) == 33) { shellFilter(v, trim(tail(args, 1)), range ? a : 0, range ? b : last(v), true, false); return; }
   switch (cmd) {
     case "q": case "quit": case "close": case "clo": closeView(v, force, false);
     case "qa": case "qall": case "quitall": closeView(v, force, true);
@@ -175,17 +178,27 @@ deRfun exCommand(Vim* v, string s): void {
       string path = args == "" || args == "%" ? v.doc.path : absolute(v, args);
       boolean always = cmd == "w" || cmd == "write" || cmd == "wq" || saveAs || args != "";
       if (always || dirty(v.doc)) {
+        Document* original = v.doc;
+        vimEvent(v, "BufWritePre");
+        if (v.error || v.quit || v.doc != original) { return; }
         if (!writeDoc(v, v.doc, path, range ? a : 0, range ? b : last(v), force, append)) { return; }
         if (saveAs && path != v.doc.path) {
           Document* fresh = readDoc(v, path, false);
           if (fresh == null) { return; }
+          removeRecovery(v, v.doc);
           v.doc.path = path; v.doc.size = fresh.size; v.doc.stamp = fresh.stamp; v.doc.saved = v.doc.head;
+          v.doc.inode = fresh.inode; v.doc.device = fresh.device;
+          releaseSource(fresh);
+          checkRecovery(v, v.doc);
         }
+        vimEvent(v, "BufWritePost");
+        if (v.error || v.quit || v.doc != original) { return; }
       }
       if (cmd == "wq" || cmd == "x" || cmd == "xit" || cmd == "exit") { closeView(v, false, false); }
     case "wa": case "wall": case "wqa": case "wqall": case "xa":
       if (writeAll(v, force) && cmd != "wa" && cmd != "wall") { closeView(v, false, true); }
-    case "e": case "edit": openDoc(v, args, force);
+    case "e": case "edit":
+      if (openDoc(v, args, force)) { vimEvent(v, v.doc.size < 0L ? "BufNewFile" : "BufReadPost"); vimEvent(v, "BufEnter"); }
     case "enew":
       if (dirty(v.doc) && !force && !v.opt.hidden) { problem(v, "E37: No write since last change"); return; }
       Document* empty = readDoc(v, "", true);
@@ -195,13 +208,24 @@ deRfun exCommand(Vim* v, string s): void {
       if (source == null) { return; }
       if (cmd == "r" || cmd == "read") {
         int at = b + 1;
-        for (string text in source.lines) { addLine(v, at, text); at++; }
-        locate(v, b + 1, 0);
+        list[string] lines = new list[string]();
+        for (int j = 0; !source.emptyFile && j < lineCount(source); j++) {
+          lines.push(rowAt(source, j));
+          if (source.readFailed) { releaseSource(source); problem(v, "E513: Read failed"); return; }
+        }
+        for (string s in lines) { addLine(v, at, s); at++; }
+        if (length(lines) != 0) { locate(v, b + 1, 0); }
       } else {
-        for (string text in source.lines) { execute(v, text); if (v.quit || v.error || v.mode == Confirm) { break; } }
+        vimSource(v, source);
       }
+      releaseSource(source);
     case "file": case "f":
-      if (args != "") { v.doc.path = absolute(v, args); v.doc.size = -1L; v.doc.saved = -1; }
+      if (args != "" && absolute(v, args) != v.doc.path) {
+        removeRecovery(v, v.doc);
+        v.doc.path = absolute(v, args); v.doc.size = -1L; v.doc.saved = -1;
+        v.doc.recoveryPath = ""; v.doc.recoveryConflict = false;
+        checkRecovery(v, v.doc);
+      }
       tell(v, label(v.doc) + " " + number(last(v) + 1) + "L");
     case "ls": case "buffers": case "files":
       string names = "";
@@ -242,25 +266,22 @@ deRfun exCommand(Vim* v, string s): void {
         focus(v, keep);
         if (v.error) { break; }
       }
-    case "set": case "setlocal": case "se": options(v, args);
+    case "set": case "setlocal": case "setl": case "se": options(v, args, cmd == "setlocal" || cmd == "setl");
+    case "res": case "resize": case "vert": case "vertical":
+      boolean wide = cmd == "vert" || cmd == "vertical";
+      if (wide) {
+        int space = indexOf(args, 32, 0);
+        if (space < 0 || (part(args, 0, space) != "resize" && part(args, 0, space) != "res")) { problem(v, "E474: Expected resize"); return; }
+        args = trim(tail(args, space + 1));
+      }
+      boolean relative = code(args, 0) == 45 || code(args, 0) == 43;
+      int value = decimal(args, relative ? 1 : 0);
+      resizeView(v, wide, code(args, 0) == 45 ? -value : value, relative);
     case "syntax": case "syn": v.opt.syntax = args != "off";
     case "diffthis": v.opt.diff = true;
     case "diffoff": v.opt.diff = false;
-    case "diffget": case "diffput":
-      for (View* w in v.views) {
-        if (w.tab == v.win.tab && w.doc != v.doc) {
-          View* original = v.win;
-          Document* from = w.doc;
-          if (cmd == "diffput") { from = v.doc; focus(v, w); }
-          for (int row = a; row <= b && row < length(from.lines); row++) {
-            if (row <= last(v)) { putLine(v, row, from.lines[row]); }
-            else { addLine(v, last(v) + 1, from.lines[row]); }
-          }
-          focus(v, original);
-          return;
-        }
-      }
-      problem(v, "E100: No other buffer in diff mode");
+    case "diffget": case "diffput": case "diffg": case "diffpu": transferDiff(v, a, b, cmd == "diffput" || cmd == "diffpu");
+    case "diffupdate": v.diffA = null; updateDiff(v);
     case "noh": case "nohlsearch": v.opt.highlight = false;
     case "s": case "substitute": case "&": substitute(v, a, b, args);
     case "g": case "global": case "v": case "vglobal":
@@ -281,7 +302,7 @@ deRfun exCommand(Vim* v, string s): void {
       boolean move = cmd == "m" || cmd == "move";
       if (at == 0 || dest < -1 || dest > last(v) || (move && dest >= a && dest <= b)) { problem(v, "E16: Invalid range"); return; }
       list[string] block = new list[string]();
-      for (int row = a; row <= b; row++) { block.push(v.doc.lines[row]); }
+      for (int row = a; row <= b; row++) { block.push(rowAt(v.doc, row)); }
       if (move) {
         if (dest == a - 1) { return; }
         cutLines(v, a, b);
@@ -297,23 +318,30 @@ deRfun exCommand(Vim* v, string s): void {
       travel(v, dir, high(1, decimal(args, 0)));
     case "norm": case "normal":
       string keys = decodeKeys(args);
+      boolean priorMaps = v.allowMaps;
+      v.allowMaps = !force;
       for (int row = a; row <= b && row <= last(v); row++) {
         if (range) { locate(v, row, 0); }
         play(v, keys, 1);
         if (v.mode != Normal) { feedKey(v, 27); }
         if (v.error || v.quit) { break; }
       }
-    case "map": case "nmap": case "nnoremap": case "imap": case "inoremap": case "unmap": case "nunmap": case "iunmap":
+      v.allowMaps = priorMaps;
+    case "map": case "nmap": case "nnoremap": case "noremap": case "imap": case "inoremap": case "unmap": case "nunmap": case "iunmap":
       int space = indexOf(args, 32, 0);
-      string lhs = decodeKeys(space < 0 ? args : part(args, 0, space));
+      string left = space < 0 ? args : part(args, 0, space);
+      if (part(left, 0, 8) == "<Leader>" || part(left, 0, 8) == "<leader>") { left = v.leader + tail(left, 8); }
+      string lhs = decodeKeys(left);
       if (length(lhs) == 0) { problem(v, "E471: Argument required"); return; }
       map[string,string] bindings = code(cmd, 0) == 105 ? v.imappings : v.mappings;
-      if (cmd == "unmap" || cmd == "nunmap" || cmd == "iunmap") { bindings.remove(lhs); }
+      string tag = (code(cmd, 0) == 105 ? "i" : "n") + lhs;
+      if (cmd == "unmap" || cmd == "nunmap" || cmd == "iunmap") { bindings.remove(lhs); v.remap.remove(tag); }
       else if (space >= 0) {
         boolean known = false;
         for (string seq in v.sequences) { if (seq == lhs) { known = true; break; } }
         if (!known) { v.sequences.push(lhs); }
         bindings[lhs] = decodeKeys(tail(args, space + 1));
+        v.remap[tag] = cmd == "map" || cmd == "nmap" || cmd == "imap" ? 1 : 0;
       } else if (bindings.has(lhs)) { tell(v, bindings[lhs]); }
       else { problem(v, "E31: No such mapping"); }
     case "reg": case "registers": case "display":
@@ -339,7 +367,8 @@ deRfun exCommand(Vim* v, string s): void {
     case "ta": case "tag": tagJump(v, args);
     case "pop": tagBack(v);
     case "help": case "h": helpPage(v, args);
-    default: problem(v, "E492: Not an editor command: " + cmd);
+    case "stop": case "sus": case "suspend": suspendEditor(v);
+    default: vimStatement(v, cmd, args, force);
   }
 }
 /* global 与 normal 自己消费命令尾；替换的两段中可以有 |，也可用它做分隔符。
@@ -351,6 +380,12 @@ deRfun commandEnd(string text, int start): int {
   int name = i;
   while (word(code(text, i))) { i++; }
   string cmd = part(text, name, i);
+  if (code(text, i) == 33 && i == name) { return length(text); }
+  if (cmd == "w" || cmd == "write" || cmd == "r" || cmd == "read") {
+    int bang = i;
+    while (white(code(text, bang))) { bang++; }
+    if (bang > i && code(text, bang) == 33) { return length(text); }
+  }
   if (cmd == "g" || cmd == "v" || cmd == "global" || cmd == "vglobal" || cmd == "normal" || cmd == "norm") { return length(text); }
   if (cmd == "s" || cmd == "substitute") {
     int sep = code(text, i);

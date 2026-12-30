@@ -146,9 +146,9 @@ deRfun gridInfo(long home): long;
 deRfun gridRead(long home, long row, long col, long count, long dest): long;
 /* 服务 75。起点行 +128、列 +192、格数 +256、源地址 +320；每格两字（标量、属性），实际格数回 +384。 */
 deRfun gridWrite(long home, long row, long col, long count, long src): long;
-/* 服务 76。操作在 +128：0 读，1 设；读时行 +192、列 +256 回写，设时夹进屏幕。 */
+/* 服务 76。操作在 +128：0 读，1/3 定位并显示，2 定位并隐藏；越界返回 -22。 */
 deRfun gridCursor(long home, long op, long row, long col): long;
-/* 服务 77。操作在 +128：0 上滚，1 下滚，2 清屏；行数在 +192。 */
+/* 服务 77。操作在 +128：0 上滚，1 下滚，2 清屏，3 进入备用屏，4 恢复主屏；行数在 +192。 */
 deRfun gridScroll(long home, long op, long count): long;
 /* 服务 2。返回块地址。 */
 deRfun alloc(long home, long size): long;

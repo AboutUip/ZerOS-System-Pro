@@ -17,6 +17,11 @@ import draw;
 import Run.run;
 import bcmd;
 import memory;
+import work;
+import script;
+import obr.fs.ops;
+import obr.text.text;
+import obr.proc.id;
 
 
 deRfun bcEchoHelp(long at, long len): long {
@@ -357,7 +362,7 @@ deRfun bcPwd(long home, long bs, long state, long work, long out, long env, long
 }
 
 
-/* fc：只做 -l 列历史（可带起止号）。要起编辑器的形态明确报不支持。 */
+/* fc：列表、按序号重放或把上一条命令放到独占的临时目录供编辑。 */
 deRfun bcFc(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
   long at = command + 1L;
   long first = 0L;
@@ -389,13 +394,11 @@ deRfun bcFc(long home, long bs, long state, long work, long out, long env, long 
       long number = index + 1L;
       if (first == 0L || (number >= first && number <= last)) {
         long got = 0L;
-        if (obr::line::editHist(state, index, paintAt(work), &got) == 0L) {
-          if (number >= 10L) {
-            sayByte(home, work, 48L + number / 10L);
-          }
-          sayByte(home, work, 48L + number % 10L);
+        long bytes = obr::line::historyEntry(state, index, &got);
+        if (bytes != 0L) {
+          saySpan(home, work, paintAt(work), bcPutDec(paintAt(work), number));
           say(home, work, "\t");
-          saySpan(home, work, paintAt(work), got);
+          saySpan(home, work, bytes, got);
           say(home, work, "\n");
         }
       }
@@ -403,6 +406,45 @@ deRfun bcFc(long home, long bs, long state, long work, long out, long env, long 
     }
     return 0L;
   }
-  sayErr(home, "sh: fc: only -l is supported\n");
-  return 1L;
+  Script* sh = (Script*)surface(work).script;
+  if (sh == null || sh.depth > 1) { sayErr(home, "sh: fc: unavailable here\n"); return 1L; }
+  string editor = shellValue(sh, "FCEDIT");
+  if (editor == "") { editor = shellValue(sh, "EDITOR"); }
+  if (editor == "") { editor = "vim"; }
+  long valid = 0L;
+  if (at < cmdArgc(cmd) && bcText(cmdArgAt(cmd, at), cmdArgLen(cmd, at), "-e") == 1L) {
+    at++;
+    if (at >= cmdArgc(cmd)) { sayErr(home, "sh: fc: editor required\n"); return 2L; }
+    editor = obr::text::decode(cmdArgAt(cmd, at), cmdArgLen(cmd, at), &valid); at++;
+  } else if (at < cmdArgc(cmd) && bcText(cmdArgAt(cmd, at), cmdArgLen(cmd, at), "-s") == 1L) { editor = "-"; at++; }
+  long count = obr::line::editHistCount(state);
+  long selected = count - 1L;
+  if (at < cmdArgc(cmd)) {
+    if (at + 1L != cmdArgc(cmd) || bcDec(cmdArgAt(cmd, at), cmdArgLen(cmd, at), &selected) != 0L) {
+      sayErr(home, "sh: fc: expected history number\n"); return 2L;
+    }
+  }
+  long n = 0L;
+  long src = obr::line::historyEntry(state, selected - 1L, &n);
+  if (n <= 0L || selected >= count) { sayErr(home, "sh: fc: no such history entry\n"); return 1L; }
+  string source = obr::text::decode(src, n, &valid);
+  if (editor != "-") {
+    string dir = "/tmp/.fc-" + shellNumber(obr::id::pid());
+    string file = dir + "/command";
+    try { obr::ops::makeDirectoryMode(dir, 448L); } catch (fail err) { sayErr(home, "sh: fc: cannot reserve temporary directory\n"); return 1L; }
+    long code = 1L;
+    if (obr::text::put(obr::proc::path(home), file) == 0L && obr::proc::open(home, 1L) == 0L) {
+      long fd = obr::proc::slot(home, 192L);
+      boolean ok = obr::proc::writeFrom(home, fd, 0L, src, n) == 0L && obr::proc::slot(home, 320L) == n;
+      if (obr::proc::close(home, fd) == 0L && ok) {
+        code = scriptRun(sh, editor + " " + file);
+        if (code == 0L) { source = scriptRead(sh, file, false); if (sh.failed) { code = 1L; } }
+      }
+    }
+    try { obr::ops::remove(file); obr::ops::remove(dir); } catch (fail err) { sayErr(home, "sh: fc: temporary cleanup failed\n"); }
+    if (code != 0L) { return code; }
+  }
+  long code = scriptRun(sh, source);
+  *leaving = sh.leaving;
+  return code;
 }

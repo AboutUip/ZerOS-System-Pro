@@ -2,6 +2,7 @@
    不写 import run：和 obr.proc.run 的 run.mr 撞名。
    带后台标记的列表派生外部命令后立刻返回。jobs、fg、bg 在 bjob。 */
 deRfun argHome(long home): long;
+deRfun packArgs(long home, long work, long out, long cmd, long begin): long;
 deRfun absorbLine(long home, long state, long out, long index, long* tooBig): long;
 /* 按 PATH 或斜杠找可执行文件，写进 destAt(work)，返回长度。bs 里的 hash 表先查。 */
 deRfun resolve(long home, long bs, long work, long env, long name, long nameLen): long;
@@ -9,6 +10,4 @@ deRfun resolve(long home, long bs, long work, long env, long name, long nameLen)
 deRfun runText(long home, long bs, long state, long work, long env, long envTmp, long text, long textLen, long status, long* leaving): long;
 /* 派生或执行一条已经拆好的命令。useAlias 为 0 时不做别名展开（command、exec 用）。 */
 deRfun runWord(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving, long useAlias): long;
-/* 文本和引号暂存共用一块。 */
-deRfun runScratch(long home, long work): long;
 deRfun runParsed(long home, long bs, long state, long work, long out, long env, long envTmp, long previous, long body, long* leaving): long;

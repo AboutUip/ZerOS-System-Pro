@@ -1,3 +1,4 @@
 deRfun bytesEq(long addr, long count, string text): long;
 deRfun builtinId(long addr, long count): long;
+deRfun builtinNames(): string;
 deRfun builtinSpecial(long id): long;

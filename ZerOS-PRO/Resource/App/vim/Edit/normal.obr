@@ -17,8 +17,8 @@ deRfun applyMotion(Vim* v, int y, int x, int kind): void {
       r.endX = (forward ? v.win.x : x) + (kind == 2 ? 1 : 0);
       if (kind == 1 && r.endX == 0 && r.endY > r.y) {
         r.endY -= 1;
-        r.endX = length(v.doc.lines[r.endY]);
-        if (r.x <= first(v.doc.lines[r.y])) { r.kind = VisualLine; }
+        r.endX = length(rowAt(v.doc, r.endY));
+        if (r.x <= first(rowAt(v.doc, r.y))) { r.kind = VisualLine; }
       }
     }
     locate(v, y, x);
@@ -67,7 +67,7 @@ deRfun prefixKey(Vim* v, int key): void {
     if (key >= 128 || v.doc.marks[key] == 0) { problem(v, "E20: Mark not set"); }
     else {
       int row = clamp(v.doc.marks[key] - 1, 0, last(v));
-      int col = prefix == 39 ? first(v.doc.lines[row]) : v.doc.columns[key];
+      int col = prefix == 39 ? first(rowAt(v.doc, row)) : v.doc.columns[key];
       remember(v);
       locate(v, row, col);
       applyMotion(v, y, x, prefix == 39 ? 3 : 1);
@@ -108,7 +108,14 @@ deRfun prefixKey(Vim* v, int key): void {
     else if (key == 118 || key == 22) { newView(v, true, false); }
     else if (key == 99 || key == 113) { closeView(v, false, false); }
     else if (key == 111) { execute(v, "only"); }
-    else { cycleView(v, has("hkpW", key) ? -1 : 1, false); }
+    else if (has("hjkl", key)) { neighbor(v, key); }
+    else if (has("+-<>", key)) { resizeView(v, key == 60 || key == 62, key == 45 || key == 60 ? -count : count, true); }
+    else if (key == 61) {
+      for (int i = 0; i < length(v.tree); i++) { SplitNode node = v.tree[i]; node.ratio = 500; v.tree[i] = node; }
+    }
+    else { cycleView(v, has("pW", key) ? -1 : 1, false); }
+  } else if (prefix == 91 || prefix == 93) {
+    if (key == 99) { diffJump(v, prefix == 91 ? -1 : 1, count); }
   } else if (prefix == 122) {
     if (key == 122 || key == 46) { v.win.top = high(0, y - v.win.height / 2); }
     if (key == 116 || key == 13) { v.win.top = y; }
@@ -184,7 +191,7 @@ deRfun normalKey(Vim* v, int key): void {
     }
     return;
   }
-  if (has("q@mrZz", key) || key == 23) { v.prefix = key; return; }
+  if (has("q@mrZz[]", key) || key == 23) { v.prefix = key; return; }
   if (key == 118 || key == 86 || key == 22) { visualStart(v, key == 118 ? Visual : (key == 86 ? VisualLine : Block)); return; }
   if (visual) {
     Region r = selection(v);
@@ -207,7 +214,7 @@ deRfun normalKey(Vim* v, int key): void {
       boolean atEnd = r.kind == VisualLine && r.endY == last(v) && !whole;
       operate(v, r, 100);
       pasteText(v, text, shape, atEnd, count);
-      if (whole && shape == VisualLine) { change(v, last(v), v.doc.lines[last(v)], undefined); }
+      if (whole && shape == VisualLine) { change(v, last(v), rowAt(v.doc, last(v)), undefined); }
     } else if (v.mode == Block && (key == 73 || key == 65)) {
       v.blockLast = r.endY;
       v.blockCol = key == 73 ? r.x : r.endX;
@@ -227,7 +234,8 @@ deRfun normalKey(Vim* v, int key): void {
       locate(v, y, x);
       return;
     case 111: case 79:
-      string pad = v.opt.autoindent ? part(line(v), 0, first(line(v))) : "";
+      string pad = v.doc.autoindent || v.doc.smartindent ? part(line(v), 0, first(line(v))) : "";
+      if (v.doc.smartindent && key == 111 && code(line(v), length(line(v)) - 1) == 123) { pad = indent(v, pad, v.doc.shiftwidth); }
       if (key == 111) { y++; }
       addLine(v, y, pad);
       insertMode(v, Insert, count);
@@ -248,15 +256,21 @@ deRfun normalKey(Vim* v, int key): void {
     case 15: case 9: jumpBack(v, key == 15 ? -1 : 1);
     case 29: tagJump(v, "");
     case 20: tagBack(v);
+    case 26: suspendEditor(v);
     case 30: if (v.alternate != null) { switchDoc(v, bufferId(v, v.alternate), false, false); }
     case 5: case 25:
       v.win.top = clamp(v.win.top + (key == 5 ? count : -count), 0, last(v));
       locate(v, clamp(y, v.win.top, v.win.top + high(0, v.win.height - 2)), x);
     case 46:
       string again = v.repeat;
+      if (v.count > 0) {
+        int skip = 0;
+        while (digit(code(again, skip))) { skip++; }
+        again = number(count) + tail(again, skip);
+      }
       resetKeys(v);
       v.replaying = true;
-      play(v, again, count);
+      play(v, again, 1);
       v.replaying = false;
       return;
     case 38: substitute(v, y, y, "");

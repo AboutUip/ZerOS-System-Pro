@@ -40,7 +40,7 @@ deRfun envByteMax(): long {
 
 /* 工作区：目录和上一行列数在 work.obr。旧布局保留在 +0..+65536 位，
    路径相关缓冲追加在 6 个 8192 字节块中（每块 65536 位）：cwd/dest/scratch/paint/join/oldCwd。
-   画面缓冲在 draw，不占用 paintAt。补全前缀在 +60800，公共前缀在 +62848，各 256 个八位组。分配是 458752 位。 */
+   动态编辑画面和候选项独立分配，不占用这些路径。工作区共 458752 位。 */
 deRfun destAt(long work): long {
   return work + 131072L;
 }
@@ -73,16 +73,6 @@ deRfun pipeReadAt(long work, long index): long {
 
 deRfun pipeWriteAt(long work, long index): long {
   return work + 30848L + index * 64L;
-}
-
-
-deRfun compNameAt(long work): long {
-  return work + 60800L;
-}
-
-
-deRfun compCommonAt(long work): long {
-  return work + 62848L;
 }
 
 

@@ -1,0 +1,213 @@
+/* 行片段表。磁盘源只读，编辑的字符串仅追加；光标附近多次插入可以合并。
+   按累计行数二分定位，拆分或合并只移动片段描述符，不搬运文档的后半部分。 */
+import editor;
+import memory;
+import obr.proc.proc;
+import obr.text.text;
+
+const long PageSize = 65536L;
+const int DecodedSlots = 512;
+deRfun pageAddress(ref long element): long { return (long)&element; }
+deRfun releaseSource(Document* d): void {
+  if (d.file > 0L) { obr::proc::close(d.home, d.file); d.file = 0L; }
+}
+deRfun pageAt(Document* d, long offset): boolean {
+  if (offset >= d.pageAt && offset < d.pageAt + d.pageLen) { return true; }
+  if (offset < 0L || offset >= d.originalBytes || d.readFailed) { return false; }
+  long at = offset / PageSize * PageSize;
+  if (at != d.pageAt + d.pageLen && obr::proc::seek(d.home, d.file, at, 0L) != at) { d.readFailed = true; return false; }
+  d.pageAt = at; d.pageLen = 0L;
+  long size = d.originalBytes - at;
+  if (size > PageSize) { size = PageSize; }
+  while (d.pageLen < size) {
+    long remaining = size - d.pageLen;
+    if (obr::proc::readInto(d.home, d.file, at + d.pageLen, d.pageBits + d.pageLen * 8L, remaining) != 0L) { d.readFailed = true; return false; }
+    long got = obr::proc::slot(d.home, 320L);
+    if (got < 1L || got > remaining) { d.readFailed = true; return false; }
+    d.pageLen += got;
+  }
+  return true;
+}
+deRfun originalByte(Document* d, long at): long {
+  if (!pageAt(d, at)) { return -1L; }
+  return memory::loadOctet(d.pageBits + (at - d.pageAt) * 8L) & 255L;
+}
+/* 每个 64 KiB 页保存累计换行数。即使一整页没有换行也保留该页，
+   定位时先二分页面，再用 scan 找页内边界；不会为每个字节分配标量。 */
+deRfun originalOffset(Document* d, int row): long {
+  if (row <= 0) { return d.bom ? 3L : 0L; }
+  if (row >= d.originalRows) { return d.originalBytes; }
+  if (row == d.cachedLine) { return d.cachedOffset; }
+  int left = 0; int right = length(d.blocks) - 1;
+  while (left < right) {
+    int mid = (left + right) / 2;
+    if (d.blocks[mid] >= row) { right = mid; } else { left = mid + 1; }
+  }
+  long offset = (long)left * PageSize;
+  if (!pageAt(d, offset)) { return -1L; }
+  int previous = left == 0 ? 0 : d.blocks[left - 1];
+  long start = 0L;
+  if (d.cachedLine > 0 && row > d.cachedLine && d.cachedOffset >= offset && d.cachedOffset < offset + d.pageLen) {
+    start = d.cachedOffset - offset; previous = d.cachedLine;
+  }
+  long wanted = row - previous;
+  long lo = start + 1L; long hi = d.pageLen;
+  if (wanted == 1L) {
+    long run = memory::span(d.pageBits + start * 8L, hi - start, 11L, 255L);
+    if (run >= 0L && start + run < hi && originalByte(d, offset + start + run) == 10L) { hi = start + run + 1L; lo = hi; }
+  }
+  while (lo < hi) {
+    long mid = (lo + hi) / 2L;
+    long hits = memory::scan(d.pageBits + (lo - 1L) * 8L, mid - lo + 1L, 0L, 0L);
+    if (hits >= wanted) { hi = mid; }
+    else { wanted -= hits; lo = mid + 1L; }
+  }
+  d.cachedOffset = offset + lo;
+  d.cachedLine = row;
+  return d.cachedOffset;
+}
+deRfun indexLarge(Document* d, long home, long fd): boolean {
+  d.file = fd; d.home = home; d.originalBytes = d.size;
+  d.page = new array[long](PageSize / 8L);
+  d.pageBits = pageAddress(d.page[0]);
+  d.blocks = new list[int]();
+  d.decodedRows = new array[int](DecodedSlots);
+  d.decoded = new array[string](DecodedSlots);
+  long rows = 0L;
+  for (long p = 0L; p < d.size; p += PageSize) {
+    if (!pageAt(d, p)) { return false; }
+    if (p == 0L) { d.bom = originalByte(d, 0L) == 239L && originalByte(d, 1L) == 187L && originalByte(d, 2L) == 191L; }
+    rows += memory::scan(d.pageBits, d.pageLen, 0L, 0L);
+    if (rows >= 2147483647L || rows < 0L) { return false; }
+    d.blocks.push((int)rows);
+  }
+  d.eol = originalByte(d, d.size - 1L) == 10L;
+  d.originalEnd = d.eol;
+  d.originalRows = (int)rows + (d.eol ? 0 : 1);
+  if (rows > 0L) { d.crlf = originalByte(d, originalOffset(d, 1) - 2L) == 13L; }
+  d.originalDos = d.crlf;
+  return !d.readFailed;
+}
+deRfun sourceLine(Document* d, int row): string {
+  if (d.file == 0L) { return d.lines[row]; }
+  int slot = row % DecodedSlots;
+  if (d.decodedRows[slot] == row + 1) { return d.decoded[slot]; }
+  long start = originalOffset(d, row);
+  long stop = originalOffset(d, row + 1);
+  if (stop > start && originalByte(d, stop - 1L) == 10L) {
+    stop--;
+    if (stop > start && originalByte(d, stop - 1L) == 13L) { stop--; }
+  }
+  if (start < 0L || stop < start || d.readFailed) { d.readFailed = true; return "[read error]"; }
+  long size = stop - start;
+  long at = start;
+  long buf = obr::proc::bytes(d.home);
+  /* 超长行可以跨任意多个页。只为该次解码临时申请连续字节，和分页来源分开。 */
+  array[long] extended;
+  if (size > obr::proc::ioOctets()) {
+    if (size > 2147483647L) { d.readFailed = true; return "[line too long]"; }
+    /* 与 page 和解码器共用 Obr 堆。不能把服务 2 的另一套 bump 区间交给解码器，
+       解码时分配的标量数组可能覆盖尚未消费的字节。 */
+    extended = new array[long]((size + 7L) / 8L);
+    buf = pageAddress(extended[0]);
+  }
+  while (at < stop) {
+    if (!pageAt(d, at)) { d.readFailed = true; break; }
+    long n = d.pageAt + d.pageLen - at;
+    if (n > stop - at) { n = stop - at; }
+    memory::move(buf + (at - start) * 8L, d.pageBits + (at - d.pageAt) * 8L, n);
+    at += n;
+  }
+  long ok = 0L;
+  string s = d.readFailed ? "" : obr::text::decode(buf, size, &ok);
+  if (d.readFailed) { return "[read error]"; }
+  if (ok == 0L) { d.readFailed = true; return "[invalid UTF-8]"; }
+  d.decodedRows[slot] = row + 1;
+  d.decoded[slot] = s;
+  return s;
+}
+deRfun copyOriginal(Document* d, long fd, long offset, long begin, long end): boolean {
+  if (begin < 0L || end < begin || end > d.originalBytes) { return false; }
+  while (begin < end) {
+    if (!pageAt(d, begin)) { return false; }
+    long n = d.pageAt + d.pageLen - begin;
+    if (n > end - begin) { n = end - begin; }
+    if (obr::proc::writeFrom(d.home, fd, offset, d.pageBits + (begin - d.pageAt) * 8L, n) != 0L) { return false; }
+    long wrote = obr::proc::slot(d.home, 320L);
+    if (wrote < 1L || wrote > n) { return false; }
+    begin += wrote; offset += wrote;
+  }
+  return true;
+}
+deRfun lineCount(Document* d): int {
+  int n = length(d.pieces);
+  if (n > 0) { return d.pieces[n - 1].end; }
+  return d.file == 0L ? length(d.lines) : d.originalRows;
+}
+deRfun findPiece(Document* d, int row): int {
+  int lo = 0; int hi = length(d.pieces);
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    if (row >= d.pieces[mid].end) { lo = mid + 1; } else { hi = mid; }
+  }
+  return lo;
+}
+deRfun rowAt(Document* d, int row): string {
+  if (length(d.pieces) == 0) { return sourceLine(d, row); }
+  Piece p = d.pieces[findPiece(d, row)];
+  int i = p.start + row - p.end + p.count;
+  return p.added ? d.added[i] : sourceLine(d, i);
+}
+deRfun originalSpan(Document* d, int row, out int first): int {
+  first = row;
+  if (length(d.pieces) == 0) { return d.originalRows - row; }
+  Piece p = d.pieces[findPiece(d, row)];
+  if (p.added) { return 0; }
+  first = p.start + row - p.end + p.count;
+  return p.end - row;
+}
+deRfun splitPiece(Document* d, int row): int {
+  int i = findPiece(d, row);
+  list[Piece] pieces = d.pieces;
+  if (i == length(pieces)) { return i; }
+  Piece p = pieces[i];
+  int head = row - p.end + p.count;
+  if (head == 0) { return i; }
+  pieces.push(p);
+  for (int j = length(pieces) - 1; j > i; j--) { pieces[j] = pieces[j - 1]; }
+  Piece right = p;
+  right.start += head; right.count -= head;
+  p.count = head; p.end = row;
+  pieces[i] = p; pieces[i + 1] = right;
+  return i + 1;
+}
+deRfun editRows(Document* d, int row, boolean remove, boolean insert, string value): void {
+  list[Piece] pieces = d.pieces;
+  if (length(pieces) == 0) {
+    Piece initial;
+    initial.count = lineCount(d); initial.end = initial.count; pieces.push(initial);
+  }
+  int i = splitPiece(d, row);
+  if (remove) { splitPiece(d, row + 1); }
+  int delta = (insert ? 1 : 0) - (remove ? 1 : 0);
+  if (delta > 0) {
+    Piece blank; pieces.push(blank);
+    for (int j = length(pieces) - 1; j > i; j--) { pieces[j] = pieces[j - 1]; }
+  } else if (delta < 0) {
+    for (int j = i; j + 1 < length(pieces); j++) { pieces[j] = pieces[j + 1]; }
+    pieces.pop();
+  }
+  if (insert) {
+    Piece item; item.start = length(d.added); item.count = 1; item.end = row + 1; item.added = true;
+    d.added.push(value);
+    pieces[i] = item;
+    if (i > 0 && pieces[i - 1].added && pieces[i - 1].start + pieces[i - 1].count == item.start) {
+      Piece prev = pieces[i - 1]; prev.count++; prev.end++; pieces[i - 1] = prev;
+      for (int j = i; j + 1 < length(pieces); j++) { pieces[j] = pieces[j + 1]; }
+      pieces.pop();
+    } else { i++; }
+  }
+  if (delta != 0) {
+    for (int j = i; j < length(pieces); j++) { Piece p = pieces[j]; p.end += delta; pieces[j] = p; }
+  }
+}

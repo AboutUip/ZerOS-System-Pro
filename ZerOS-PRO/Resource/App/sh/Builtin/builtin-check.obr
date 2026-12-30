@@ -51,7 +51,7 @@ deRfun bsAt(): long {
 }
 
 deRfun blobAt(): long {
-  return 33832960L;
+  return bsAt() + bsSpan();
 }
 
 deRfun plant(long addr, string text): long {
@@ -257,7 +257,7 @@ deRfun fieldCases(): void {
 
 
 deRfun goTable(): long {
-  return blobAt() + 60000L;
+  return bsOptArgvBase(bsAt());
 }
 
 deRfun goOptStr(): long {
@@ -299,9 +299,9 @@ deRfun goArgLen(): long {
 
 deRfun goSetup(string opt, string a0, string a1, string a2): void {
   plant(goOptStr(), opt);
-  obr::oct::le64(goTable(), plant(goTable() + 64L, a0));
-  obr::oct::le64(goTable() + 640L, plant(goTable() + 640L + 64L, a1));
-  obr::oct::le64(goTable() + 1280L, plant(goTable() + 1280L + 64L, a2));
+  bsOptArgvPut(bsAt(), 0L, blobAt(), plant(blobAt(), a0));
+  bsOptArgvPut(bsAt(), 1L, blobAt(), plant(blobAt(), a1));
+  bsOptArgvPut(bsAt(), 2L, blobAt(), plant(blobAt(), a2));
   obr::oct::le64(goArgIx(), 1L);
   obr::oct::le64(goCharIx(), 1L);
   obr::oct::le64(goOptind(), 1L);

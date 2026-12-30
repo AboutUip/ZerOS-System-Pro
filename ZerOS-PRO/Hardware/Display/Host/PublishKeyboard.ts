@@ -228,7 +228,22 @@ export namespace ZerOS {
         window.addEventListener("beforeinput", (event: Event): void => {
           publishInsertedText(event as InputEvent);
         }, true);
+        // 仅消费用户发起的粘贴事件。正文经 TextCommit 到客机；过滤控制序列，
+        // 避免剪贴板中的 ESC 提前退出粘贴模式。普通 Ctrl-V 保留给编辑器的块选择。
+        window.addEventListener("paste", (event: ClipboardEvent): void => {
+          const value = event.clipboardData?.getData("text/plain");
+          if (value === undefined || value.length === 0 || composing) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const text = Array.from(value.replace(/\r\n?/gu, "\n")).filter((c) => {
+            const code = c.codePointAt(0) ?? 0;
+            return code === 9 || code === 10 || (code >= 32 && code !== 127);
+          }).join("");
+          recordTextCommit(`\u001b[200~${text}\u001b[201~`);
+        }, true);
         window.addEventListener("keydown", (event: KeyboardEvent): void => {
+          if ((event.code === "KeyV" && (event.metaKey || (event.ctrlKey && event.shiftKey)))
+            || (event.code === "Insert" && event.shiftKey)) return;
           if (composing) {
             event.preventDefault();
             event.stopPropagation();

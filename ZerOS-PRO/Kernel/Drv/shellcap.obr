@@ -8,7 +8,7 @@ import memory;
 
 deRfun shellCapLane(long lane): long {
   static long current = 1L;
-  if (lane == 1L || lane == 2L) {
+  if (lane >= 1L && lane <= 3L) {
     current = lane;
   }
   return current;
@@ -25,6 +25,7 @@ deRfun shellCapPut(long countAt, long ringAt, long cap, long value): void {
 }
 
 deRfun shellCapByte(long value): void {
+  if (shellCapLane(0L) == 3L) { return; }
   long countAt = 0L;
   long ringAt = 64L;
   long cap = 6144L;

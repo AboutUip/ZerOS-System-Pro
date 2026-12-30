@@ -1,0 +1,79 @@
+/* $((...)) 的整数表达式。按优先级递归下降，错误在命令产生副作用前报告。 */
+import script;
+
+deRfun skipWhite(string s, ref int i): void {
+  while (scriptChar(s, i) == 32 || scriptChar(s, i) == 9) { i++; }
+}
+deRfun precedence(string op): int {
+  if (op == "||") { return 1; }
+  if (op == "&&") { return 2; }
+  if (op == "==" || op == "!=") { return 3; }
+  if (op == "<" || op == "<=" || op == ">" || op == ">=") { return 4; }
+  if (op == "+" || op == "-") { return 5; }
+  if (op == "*" || op == "/" || op == "%") { return 6; }
+  return 0;
+}
+deRfun expression(Script* sh, string s, ref int i, int min, int depth, boolean skip): long {
+  if (depth > 64) { sh.failed = true; return 0L; }
+  skipWhite(s, i);
+  long n = 0L;
+  int c = scriptChar(s, i);
+  if (c == 40) {
+    i++;
+    n = expression(sh, s, i, 1, depth + 1, skip);
+    if (scriptChar(s, i) != 41) { sh.failed = true; return 0L; }
+    i++;
+  } else if (c == 45 || c == 43 || c == 33) {
+    i++;
+    n = expression(sh, s, i, 7, depth + 1, skip);
+    if (c == 45) { n = -n; }
+    if (c == 33) { n = n == 0L ? 1L : 0L; }
+  } else if (c >= 48 && c <= 57) {
+    while (scriptChar(s, i) >= 48 && scriptChar(s, i) <= 57) { n = n * 10L + (long)s[i] - 48L; i++; }
+  } else if (scriptName(c) || c == 36) {
+    if (c == 36) { i++; }
+    int from = i;
+    while (scriptName(scriptChar(s, i))) { i++; }
+    string value = scriptParam(sh, scriptSlice(s, from, i));
+    int start = scriptChar(value, 0) == 45 ? 1 : 0;
+    for (int j = start; j < length(value); j++) {
+      if ((int)value[j] < 48 || (int)value[j] > 57) { sh.failed = true; return 0L; }
+      n = n * 10L + (long)value[j] - 48L;
+    }
+    if (start == 1) { n = -n; }
+  } else { sh.failed = true; return 0L; }
+  while (!sh.failed) {
+    skipWhite(s, i);
+    string op = scriptSlice(s, i, i + 2);
+    if (precedence(op) == 0) { op = scriptSlice(s, i, i + 1); }
+    int p = precedence(op);
+    if (p < min) { break; }
+    i += length(op);
+    boolean ignore = skip || (op == "&&" && n == 0L) || (op == "||" && n != 0L);
+    long right = expression(sh, s, i, p + 1, depth + 1, ignore);
+    if (skip) { continue; }
+    if ((op == "/" || op == "%") && right == 0L) { sh.failed = true; return 0L; }
+    switch (op) {
+      case "+": n += right;
+      case "-": n -= right;
+      case "*": n *= right;
+      case "/": n = n / right;
+      case "%": n = n % right;
+      case "==": n = n == right ? 1L : 0L;
+      case "!=": n = n != right ? 1L : 0L;
+      case "<": n = n < right ? 1L : 0L;
+      case ">": n = n > right ? 1L : 0L;
+      case "<=": n = n <= right ? 1L : 0L;
+      case ">=": n = n >= right ? 1L : 0L;
+      case "&&": n = n != 0L && right != 0L ? 1L : 0L;
+      case "||": n = n != 0L || right != 0L ? 1L : 0L;
+    }
+  }
+  return n;
+}
+deRfun scriptArithmetic(Script* sh, string expr): string {
+  int i = 0;
+  long n = expression(sh, expr, i, 1, 0, false);
+  if (i != length(expr)) { sh.failed = true; }
+  return shellNumber(n);
+}

@@ -887,6 +887,7 @@ compile(
     path.resolve(kernel, "Fs/pipe.obr"),
     path.resolve(kernel, "Fs/dev.obr"),
     path.resolve(kernel, "Fs/console.obr"),
+    path.resolve(kernel, "Fs/congrid.obr"),
     path.resolve(kernel, "Fs/conline.obr"),
     path.resolve(kernel, "Fs/frame.obr"),
     path.resolve(kernel, "Fs/comm.obr"),

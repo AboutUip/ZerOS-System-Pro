@@ -141,6 +141,11 @@ deRfun editBodySet(long state, long value): void {
 
 deRfun editInit(long state): void {
   if (lineStateOk(state) == 1L) {
+    long extra = memory::load64(state + 960L);
+    if (extra != 0L) {
+      lineFree(memory::load64(extra), memory::load64(extra + 64L) * 8L);
+      lineFree(extra, 256L);
+    }
     long count = editHistCount(state);
     long table = memory::load64(state + 704L);
     long index = 0L;
@@ -174,6 +179,9 @@ deRfun editInit(long state): void {
   memory::store64(lineMagic1(), state + 832L);
   memory::store64(lineMagic2(), state + 896L);
   memory::store64(-1L, state + 192L);
+  long extra = lineAlloc(256L);
+  if (extra != 0L) { memory::repeat(extra, 0L, 32L); }
+  memory::store64(extra, state + 960L);
   ensureLine(state, 256L);
 }
 
@@ -191,6 +199,8 @@ deRfun editAt(long state, long index): long {
 
 
 deRfun editClear(long state): void {
+  long extra = memory::load64(state + 960L);
+  if (extra != 0L && memory::load64(extra + 128L) > 1L) { memory::store64(1L, extra + 128L); }
   memory::store64(0L, state);
   memory::store64(0L, state + 64L);
   memory::store64(-1L, state + 192L);
@@ -579,21 +589,34 @@ deRfun rubWord(long state): void {
     at = seqBack(state, at);
   }
   if (at < cur) {
-    editDrop(state, at, cur);
+    cutRange(state, at, cur);
   }
 }
 
 
+/* 剪切缓冲独立于历史暂存；按 UTF-8 边界选取，Ctrl-Y 可重复粘贴。 */
+deRfun cutRange(long state, long from, long to): void {
+  if (from >= to) { return; }
+  long extra = memory::load64(state + 960L);
+  if (extra == 0L) { return; }
+  long n = to - from;
+  long copy = lineAlloc(n * 8L);
+  if (copy == 0L) { return; }
+  memory::move(copy, linePtr(state) + from * 8L, n);
+  lineFree(memory::load64(extra), memory::load64(extra + 64L) * 8L);
+  memory::store64(copy, extra);
+  memory::store64(n, extra + 64L);
+  editDrop(state, from, to);
+}
 deRfun killEnd(long state): void {
-  memory::store64(editCursor(state), state);
-  memory::store64(-1L, state + 192L);
+  cutRange(state, editCursor(state), editLen(state));
 }
 
 
 deRfun killStart(long state): void {
   long cur = editCursor(state);
   if (cur > 0L) {
-    editDrop(state, 0L, cur);
+    cutRange(state, 0L, cur);
   }
 }
 
@@ -644,16 +667,78 @@ deRfun delForward(long state): void {
 }
 
 
-/* 0 继续。1 提交。2 空行上的 Ctrl-D。3 Ctrl-C。4 Ctrl-L。5 制表符，调用方补路径。 */
+deRfun wordStep(long state, long direction): void {
+  long i = editCursor(state);
+  long len = editLen(state);
+  if (direction < 0L) {
+    while (i > 0L && editAt(state, i - 1L) <= 32L) { i--; }
+    while (i > 0L && editAt(state, i - 1L) > 32L) { i = seqBack(state, i); }
+  } else {
+    while (i < len && editAt(state, i) > 32L) { i = seqForward(state, i); }
+    while (i < len && editAt(state, i) <= 32L) { i++; }
+  }
+  memory::store64(i, state + 64L);
+}
+
+/* vi 命令层：Esc 离开插入，i/a/I/A 回插入；方向键仍由 CSI 解码。 */
+deRfun viCommand(long state, long extra, long key): long {
+  long pending = memory::load64(extra + 192L);
+  memory::store64(0L, extra + 192L);
+  if (pending == 100L || pending == 99L) {
+    long before = editCursor(state);
+    if (key == pending) { cutRange(state, 0L, editLen(state)); }
+    if (key == 119L) { wordStep(state, 1L); cutRange(state, before, editCursor(state)); }
+    if (key == 98L) { wordStep(state, -1L); cutRange(state, editCursor(state), before); }
+    if (key == 36L) { killEnd(state); }
+    if (pending == 99L) { memory::store64(1L, extra + 128L); }
+    return 6L;
+  }
+  if (key == 97L || key == 65L || key == 105L || key == 73L) {
+    if (key == 97L) { moveRight(state); }
+    if (key == 65L) { moveEnd(state); }
+    if (key == 73L) { moveHome(state); }
+    memory::store64(1L, extra + 128L);
+  } else if (key == 104L) { moveLeft(state); }
+  else if (key == 108L) { moveRight(state); }
+  else if (key == 107L) { histUp(state); }
+  else if (key == 106L) { histDown(state); }
+  else if (key == 98L || key == 119L) { wordStep(state, key == 98L ? -1L : 1L); }
+  else if (key == 48L || key == 94L) { moveHome(state); }
+  else if (key == 36L) { moveEnd(state); moveLeft(state); }
+  else if (key == 120L) { cutRange(state, editCursor(state), seqForward(state, editCursor(state))); }
+  else if (key == 100L || key == 99L) { memory::store64(key, extra + 192L); }
+  else if (key == 68L) { killEnd(state); }
+  else if (key == 112L || key == 80L) {
+    if (key == 112L) { moveRight(state); }
+    editSplice(state, editCursor(state), 0L, memory::load64(extra), memory::load64(extra + 64L));
+  }
+  return 6L;
+}
+/* 0 继续。1 提交。2 空行上的 Ctrl-D。3 Ctrl-C。4 Ctrl-L。5 补全。6 内容替换。 */
 deRfun editFeed(long state, long unit): long {
   if (unit < 0L) {
     unit = unit + 256L;
   }
   long csi = memory::load64(state + 320L);
+  long extra = memory::load64(state + 960L);
+  long vi = extra != 0L ? memory::load64(extra + 128L) : 0L;
   if (csi == 1L) {
     memory::store64(0L, state + 320L);
     if (unit == 91L) {
       memory::store64(2L, state + 320L);
+    } else if (vi != 0L) {
+      memory::store64(2L, extra + 128L);
+      if (vi == 1L) { moveLeft(state); }
+      if (unit >= 32L) { return viCommand(state, extra, unit); }
+      return editFeed(state, unit);
+    } else if (unit == 98L || unit == 102L) {
+      wordStep(state, unit == 98L ? -1L : 1L);
+    } else if (unit == 100L) {
+      long start = editCursor(state);
+      wordStep(state, 1L);
+      cutRange(state, start, editCursor(state));
+    } else if (unit != 27L) {
+      return editFeed(state, unit);
     }
     return 0L;
   }
@@ -686,6 +771,15 @@ deRfun editFeed(long state, long unit): long {
   if (unit == 27L) {
     memory::store64(1L, state + 320L);
     return 0L;
+  }
+  if (vi == 2L && unit >= 32L && editBody(state) == 0L) { return viCommand(state, extra, unit); }
+  if (unit == 2L) { moveLeft(state); return 0L; }
+  if (unit == 6L) { moveRight(state); return 0L; }
+  if (unit == 16L) { histUp(state); return 6L; }
+  if (unit == 14L) { histDown(state); return 6L; }
+  if (unit == 25L && extra != 0L && memory::load64(extra) != 0L) {
+    editSplice(state, editCursor(state), 0L, memory::load64(extra), memory::load64(extra + 64L));
+    return 6L;
   }
   if (unit == 10L || unit == 13L) {
     if (editBody(state) == 0L) {
@@ -796,5 +890,26 @@ export deRfun obr::line::editHist(long state, long index, long dest, long* count
 
 export deRfun obr::line::editFeed(long state, long unit): long {
   return editFeed(state, unit);
+}
+
+export deRfun obr::line::editVi(long state, long enabled): void {
+  long extra = memory::load64(state + 960L);
+  if (extra == 0L) { return; }
+  memory::store64(enabled == 1L ? 1L : 0L, extra + 128L);
+  memory::store64(0L, extra + 192L);
+}
+export deRfun obr::line::historyEntry(long state, long index, long* size): long {
+  *size = 0L;
+  if (index < 0L || index >= editHistCount(state)) { return 0L; }
+  long p = histSlot(state, index);
+  if (p == 0L) { return 0L; }
+  *size = memory::load64(p);
+  return p + 64L;
+}
+export deRfun obr::line::historyAdd(long state, long from, long size): void {
+  if (size <= 0L || editLen(state) != 0L) { return; }
+  editSplice(state, 0L, 0L, from, size);
+  histRemember(state);
+  editClear(state);
 }
 

@@ -9,7 +9,9 @@ deRfun tagJump(Vim* v, string name): void {
   }
   Document* tags = readDoc(v, absolute(v, "tags"), false);
   if (tags == null) { return; }
-  for (string record in tags.lines) {
+  defer releaseSource(tags);
+  for (int item = 0; item < lineCount(tags); item++) {
+    string record = rowAt(tags, item);
     int tab = indexOf(record, 9, 0);
     if (tab != length(name) || part(record, 0, tab) != name) { continue; }
     int second = indexOf(record, 9, tab + 1);
@@ -35,14 +37,14 @@ deRfun tagJump(Vim* v, string name): void {
       }
       if (end >= length(address)) { continue; }
       string pat = part(address, 1, end);
-      int n = length(target.lines);
+      int n = lineCount(target);
       for (int i = 0; i < n; i++) {
         int y = sep == 47 ? i : n - 1 - i;
-        col = matchFrom(v, target.lines[y], pat, 0);
+        col = matchFrom(v, rowAt(target, y), pat, 0);
         if (col >= 0) { row = y; break; }
       }
     }
-    if (row < 0 || row >= length(target.lines)) { continue; }
+    if (row < 0 || row >= lineCount(target)) { continue; }
     Hit previous;
     previous.doc = v.doc;
     previous.y = v.win.y;

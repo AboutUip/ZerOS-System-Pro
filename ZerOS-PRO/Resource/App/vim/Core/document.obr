@@ -2,8 +2,8 @@
    版本号就是变更下标加一；保存点与当前版本比较，撤销回保存点会自然清掉 [+]。 */
 import editor;
 
-deRfun line(Vim* v): string { return v.doc.lines[v.win.y]; }
-deRfun last(Vim* v): int { return length(v.doc.lines) - 1; }
+deRfun line(Vim* v): string { return rowAt(v.doc, v.win.y); }
+deRfun last(Vim* v): int { return lineCount(v.doc) - 1; }
 deRfun dirty(Document* d): boolean { return d.head != d.saved; }
 deRfun normalize(Vim* v): void {
   v.win.y = clamp(v.win.y, 0, last(v));
@@ -15,7 +15,7 @@ deRfun locate(Vim* v, int y, int x): void {
   v.win.y = y;
   v.win.x = x;
   normalize(v);
-  v.win.goal = column(line(v), v.win.x, v.opt.tabstop);
+  v.win.goal = column(line(v), v.win.x, v.doc.tabstop);
 }
 deRfun beginEdit(Vim* v): void {
   v.group += 1;
@@ -31,32 +31,27 @@ deRfun shiftPositions(Vim* v, int row, int delta): void {
   for (View* w in v.views) {
     if (w.doc == v.doc && w != v.win && w.y >= row) {
       w.y = clamp(w.y + delta, 0, last(v));
-      w.x = clamp(w.x, 0, length(w.doc.lines[w.y]) - 1);
+      w.x = clamp(w.x, 0, length(rowAt(w.doc, w.y)) - 1);
     }
   }
   // 折叠记录按行号索引，结构变动时展开，避免把新插入的内容隐藏。
   if (length(v.doc.folds) > 0) { v.doc.folds = new map[int,int](); }
 }
 deRfun applyLine(Vim* v, int row, string before, string after): void {
-  list[string] data = v.doc.lines;
   // 空串与空引用在布尔上下文中都为假。只用类型明确的空引用表示增删行，
   // 否则首次在空行中输入会额外插入一行，清空已有行又会误删该行。
   string absent = undefined;
-  if (before == absent) {
-    data.push(after);
-    for (int i = length(data) - 1; i > row; i--) { data[i] = data[i - 1]; }
-    data[row] = after;
-    shiftPositions(v, row, 1);
-  } else if (after == absent) {
-    for (int i = row; i + 1 < length(data); i++) { data[i] = data[i + 1]; }
-    data.pop();
-    shiftPositions(v, row, -1);
-  } else { data[row] = after; }
+  editRows(v.doc, row, before != absent, after != absent, after);
+  if (before == absent) { shiftPositions(v, row, 1); }
+  else if (after == absent) { shiftPositions(v, row, -1); }
 }
-deRfun change(Vim* v, int row, string before, string after): void {
-  if (before == after) { return; }
+deRfun recordChange(Vim* v, int row, string before, string after, boolean empty): void {
+  if (before == after && (int)v.doc.emptyFile == (int)empty) { return; }
   Document* d = v.doc;
   Change item;
+  item.emptyBefore = d.emptyFile;
+  item.emptyAfter = empty;
+  d.emptyFile = empty;
   item.before = before;
   item.after = after;
   item.row = row;
@@ -73,12 +68,15 @@ deRfun change(Vim* v, int row, string before, string after): void {
   d.marks[46] = row + 1;
   d.columns[46] = v.win.x;
 }
-deRfun putLine(Vim* v, int row, string s): void { change(v, row, v.doc.lines[row], s); }
+deRfun change(Vim* v, int row, string before, string after): void {
+  if (before != after) { recordChange(v, row, before, after, false); }
+}
+deRfun putLine(Vim* v, int row, string s): void { change(v, row, rowAt(v.doc, row), s); }
 deRfun addLine(Vim* v, int row, string s): void { change(v, row, undefined, s); }
 deRfun cutLines(Vim* v, int a, int b): void {
   for (int i = low(b, last(v)); i >= a; i--) {
-    if (last(v) == 0) { putLine(v, 0, ""); break; }
-    change(v, i, v.doc.lines[i], undefined);
+    if (last(v) == 0) { recordChange(v, 0, rowAt(v.doc, 0), "", true); break; }
+    change(v, i, rowAt(v.doc, i), undefined);
   }
   locate(v, a, 0);
 }
@@ -93,6 +91,7 @@ deRfun restoreVersion(Vim* v, int target): void {
     if (d.head > target) {
       Change back = d.changes[d.head - 1];
       applyLine(v, back.row, back.after, back.before);
+      d.emptyFile = back.emptyBefore;
       y = back.y;
       x = back.x;
       d.child[back.parent] = d.head;
@@ -106,6 +105,7 @@ deRfun restoreVersion(Vim* v, int target): void {
     int next = reverse.pop();
     Change step = d.changes[next - 1];
     applyLine(v, step.row, step.before, step.after);
+    d.emptyFile = step.emptyAfter;
     d.child[d.head] = next;
     d.head = next;
     y = step.row;

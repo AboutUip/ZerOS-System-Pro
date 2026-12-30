@@ -271,6 +271,14 @@ async function buildWork() {
   try {
     console.log("[driver-e2e] copying product Root into temp work tree...");
     fs.cpSync(productRoot, rootDir, { recursive: true });
+    // Never mix a fresh kernel with a pre-upgrade prompt or line-editor ABI.
+    // Profile and history changes are confined to this disposable guest.
+    for (const target of guestTargets(repo).filter(t => ['os/sh', 'lib/obr.text.line'].includes(t.id))) {
+      const output = path.join(rootDir, target.id);
+      runTool(obrc, [...target.sources, '--legacy', ...target.flags, '-o', output], work);
+    }
+    fs.writeFileSync(path.join(rootDir, 'etc', 'shrc'), 'SH_THEME=classic\nunset PS1\nHISTFILE=/dev/null\n');
+    fs.rmSync(path.join(rootDir, 'home', 'root', '.shrc'), { force: true });
     fs.rmSync(path.join(rootDir, "tmp", "boot.log"), { force: true });
     fs.writeFileSync(
       path.join(rootDir, "etc", "init.conf"),
@@ -838,8 +846,10 @@ function mailboxOf(snapshot, slotId) {
   return snapshot.mailboxes.find((entry) => entry.slotId === slotId) ?? null;
 }
 
+// The test boots its own root session at / with the default configuration.
+const promptText = 'root@zeros:/#';
 function findCommandOutput(rows, cmd) {
-  const wanted = `+-# ${cmd}`;
+  const wanted = `${promptText} ${cmd}`;
   let index = -1;
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     if (rows[i] === wanted) {
@@ -850,7 +860,7 @@ function findCommandOutput(rows, cmd) {
   if (index < 0) return null;
   let end = -1;
   for (let i = index + 1; i < rows.length; i += 1) {
-    if (rows[i].startsWith("+--(root@zeros)")) {
+    if (rows[i].startsWith(promptText)) {
       end = i;
       break;
     }
@@ -935,7 +945,7 @@ function parseDriverPid(line, filename) {
 async function waitPrompt(session, timeout = 15000) {
   return await waitFor(async () => {
     const grid = await session.readGridText();
-    return grid.text.endsWith("+-#") ? grid : null;
+    return grid.text.endsWith(promptText) ? grid : null;
   }, "shell prompt", timeout, 10);
 }
 
@@ -1003,7 +1013,7 @@ async function runSeq50(session) {
   session.sendTextCommit("seq 1 50\n");
   await waitFor(async () => {
     const grid = await session.readGridText();
-    return grid.rows.some((row) => row.trim() === "50") && grid.text.endsWith("+-#") ? grid : null;
+    return grid.rows.some((row) => row.trim() === "50") && grid.text.endsWith(promptText) ? grid : null;
   }, "seq 1 50 output and prompt", 15000, 10);
 }
 
@@ -1062,7 +1072,7 @@ async function makePromptRowReader(session) {
   const logical = Math.max(0, probe.rows.length - 1);
   const physical = ((firstRow + logical) % rows + rows) % rows;
   const rowStart = base + 1024n + BigInt(physical * rowBits);
-  const maxCells = Math.min(cols, 16);
+  const maxCells = Math.min(cols, promptText.length + 2);
   const readBytes = 8 + maxCells * 4;
   return async () => {
     const bytes = await session.page.ReadKernel(Number(rowStart), readBytes);
@@ -1092,11 +1102,11 @@ async function measureLatency(session, req, mode, count, warmup) {
     if (mode === "key") {
       const accepted = session.sendKeyDown(4, 0);
       assert.equal(accepted, true, `sample ${i}: keydown 'a' publication rejected`);
-      expected = "+-# a";
+      expected = `${promptText} a`;
     } else if (mode === "commit") {
       const accepted = session.sendTextCommit("b");
       assert.ok(accepted > 0, `sample ${i}: textCommit publication rejected`);
-      expected = "+-# b";
+      expected = `${promptText} b`;
     } else {
       throw new Error(`unknown latency mode ${mode}`);
     }
@@ -1114,7 +1124,7 @@ async function measureLatency(session, req, mode, count, warmup) {
     session.sendKeyUp(42, 0);
     await waitFor(async () => {
       const grid = await session.readGridText();
-      return grid.text.endsWith("+-#") ? grid : null;
+      return grid.text.endsWith(promptText) ? grid : null;
     }, `${mode} latency cleanup ${i}`, 3000, 0);
     await waitMailboxDrained(session, req, 0, 0n, 5000);
   }

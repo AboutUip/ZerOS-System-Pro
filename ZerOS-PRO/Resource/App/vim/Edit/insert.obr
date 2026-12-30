@@ -31,7 +31,10 @@ deRfun splitHere(Vim* v): void {
   int x = v.win.x;
   int y = v.win.y;
   string pad = "";
-  if (v.opt.autoindent && !v.opt.paste) { pad = part(s, 0, low(x, first(s))); }
+  if ((v.doc.autoindent || v.doc.smartindent) && !v.opt.paste) {
+    pad = part(s, 0, low(x, first(s)));
+    if (v.doc.smartindent && code(s, x - 1) == 123) { pad = indent(v, pad, v.doc.shiftwidth); }
+  }
   putLine(v, y, part(s, 0, x));
   addLine(v, y + 1, pad + tail(s, x));
   locate(v, y + 1, length(pad));
@@ -56,7 +59,7 @@ deRfun completeWord(Vim* v, int dir): void {
   int n = last(v) + 1;
   for (int i = 0; i < n; i++) {
     int y = (v.win.y + dir * i + n) % n;
-    string s = v.doc.lines[y];
+    string s = rowAt(v.doc, y);
     int j = 0;
     string candidate = "";
     while (j < length(s)) {
@@ -76,12 +79,12 @@ deRfun insertKey(Vim* v, int key): void {
   if (v.mode == Insert && !v.literal && v.prefix == 0) {
     if (key >= 32 && key != 127 && (key < Up || key > InsKey)) {
       v.pendingText.push((long)key);
-      v.pendingWidth += cellWidth(key, 0, v.opt.tabstop);
+      v.pendingWidth += cellWidth(key, 0, v.doc.tabstop);
       return;
     }
     if ((key == 8 || key == 127) && length(v.pendingText) > 0) {
       int removed = (int)v.pendingText.pop();
-      v.pendingWidth -= cellWidth(removed, 0, v.opt.tabstop);
+      v.pendingWidth -= cellWidth(removed, 0, v.doc.tabstop);
       return;
     }
   }
@@ -101,7 +104,7 @@ deRfun insertKey(Vim* v, int key): void {
     if (v.insertCount > 1) { insertString(v, copies(piece, v.insertCount - 1)); }
     if (v.blockLast > y && piece != "") {
       for (int row = y + 1; row <= low(last(v), v.blockLast); row++) {
-        string rowText = v.doc.lines[row];
+        string rowText = rowAt(v.doc, row);
         putLine(v, row, part(rowText, 0, v.blockCol) + copies(" ", v.blockCol - length(rowText)) + piece + tail(rowText, v.blockCol));
       }
     }
@@ -118,8 +121,8 @@ deRfun insertKey(Vim* v, int key): void {
   if (key == InsKey) { v.mode = v.mode == Insert ? Replace : Insert; return; }
   if (key == 13 || key == 10) { splitHere(v); return; }
   if (key == 9) {
-    if (v.opt.expandtab && !v.opt.paste) {
-      typePiece(v, copies(" ", v.opt.tabstop - column(s, x, v.opt.tabstop) % v.opt.tabstop));
+    if (v.doc.expandtab && !v.opt.paste) {
+      typePiece(v, copies(" ", v.doc.tabstop - column(s, x, v.doc.tabstop) % v.doc.tabstop));
     } else { typePiece(v, "\t"); }
     return;
   }
@@ -140,7 +143,7 @@ deRfun insertKey(Vim* v, int key): void {
       locate(v, y, start);
       for (int i = start; i < x && length(v.inserted) > 0; i++) { v.inserted.pop(); }
     } else if (y > 0) {
-      int before = length(v.doc.lines[y - 1]);
+      int before = length(rowAt(v.doc, y - 1));
       joinLines(v, y - 1, y, false);
       locate(v, y - 1, before);
       if (length(v.inserted) > 0) { v.inserted.pop(); }
@@ -153,7 +156,7 @@ deRfun insertKey(Vim* v, int key): void {
     return;
   }
   if (key == 4 || key == 20) {
-    string next = indent(v, s, key == 4 ? -v.opt.shiftwidth : v.opt.shiftwidth);
+    string next = indent(v, s, key == 4 ? -v.doc.shiftwidth : v.doc.shiftwidth);
     putLine(v, y, next);
     locate(v, y, x + length(next) - length(s));
     return;

@@ -11,6 +11,7 @@ deRfun cmdArgc(long cmd): long;
 deRfun cmdRedir(long cmd): long;
 deRfun cmdRedirLen(long cmd): long;
 deRfun cmdRedirAt(long cmd): long;
+deRfun redirNext(long cmd): long;
 deRfun cmdArgLen(long cmd, long index): long;
 deRfun cmdArgAt(long cmd, long index): long;
 deRfun argFlagAt(long out, long cmdIndex, long argIndex): long;

@@ -170,8 +170,11 @@ export namespace ZerOS {
         perfMark(PerfProbeKind.HostKey, keySeq, key, action, 0);
         perfCounter(PerfProbeKind.HostKey);
         ensureInputPublishers();
-        keyboardPublisher?.push(bytes);
-        publishVirtualKeyboardFrame(bytes);
+        const mirrored = keyboardPublisher?.push(bytes) === true;
+        // 两条传输各自背压。旧环暂时没有信用时，已交给 DeviceBus 的按键仍需唤醒输入核。
+        if (publishVirtualKeyboardFrame(bytes) && !mirrored) {
+          onKeyboardWirePushed(bytes);
+        }
         if ((keyboardPublisher?.pendingCount ?? 0) > 0) {
           scheduleInputFlush();
         }
@@ -187,8 +190,10 @@ export namespace ZerOS {
           return;
         }
         ensureInputPublishers();
-        pointerPublisher?.push(bytes);
-        publishVirtualPointerFrame(bytes);
+        const mirrored = pointerPublisher?.push(bytes) === true;
+        if (publishVirtualPointerFrame(bytes) && !mirrored) {
+          onPointerWirePushed(bytes);
+        }
         if ((pointerPublisher?.pendingCount ?? 0) > 0) {
           scheduleInputFlush();
         }

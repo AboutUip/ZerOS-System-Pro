@@ -1,15 +1,17 @@
 /* 终端主题与显示尺寸。只管显示，不包含用户身份、目录解析或命令。 */
-const long TermPaper = 0x111621L;
-const long TermText = 0xdce6f2L;
+const long TermPaper = 0x000000L;
+const long TermText = 0xe5e5e5L;
 const long TermAccent = 0x59adffL;
-const long TermCursor = 0x81e6eaL;
-const long TermEdge = 24L;
-const long TermTop = 16L;
-const long TermBar = 40L;
+const long TermCursor = 0xffffffL;
+const long TermEdge = 6L;
+const long TermTop = 4L;
+/* 低 48 位是 RGB 前景和背景；该位区分格子属性和流式 SGR 色号。 */
+const long TermDirect = 0x0080000000000000L;
 deRfun termSync(): void;
 deRfun termRows(): long;
 deRfun termCols(): long;
 deRfun termInk(long style): long;
+deRfun termBackground(long style): long;
 deRfun termSurface(long active): void;
 deRfun termRun(long cell, long count, long col, long row, long style): void;
 deRfun termCaret(long col, long row, boolean inside, boolean visible): void;

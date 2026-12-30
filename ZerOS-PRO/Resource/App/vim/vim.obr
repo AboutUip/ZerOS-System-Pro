@@ -1,10 +1,14 @@
 /* /app/vim 的启动与退出。命令行只收集文件和启动命令，实际编辑交给按键状态机。 */
 import editor;
 import obr.proc.proc;
+import obr.env.env;
 
 deRfun prepare(Vim* v): void {
   v.docs = new list[Document*]();
   v.views = new list[View*]();
+  v.tree = new list[SplitNode]();
+  v.unused = new list[int]();
+  v.differences = new list[Difference]();
   v.history = new list[string]();
   v.searches = new list[string]();
   v.registers = new array[string](128);
@@ -15,23 +19,33 @@ deRfun prepare(Vim* v): void {
   v.pendingText = new list[long]();
   v.mappings = new map[string,string]();
   v.imappings = new map[string,string]();
+  v.remap = new map[string,int]();
+  v.completions = new list[string]();
   v.sequences = new list[string]();
   v.mapPrefix = "";
   v.jumps = new list[Hit]();
   v.tags = new list[Hit]();
   v.quickfix = new list[Hit]();
   v.opt.tabstop = 8;
-  v.opt.shiftwidth = 4;
+  v.opt.shiftwidth = 8;
   v.opt.syntax = true;
   v.opt.highlight = true;
-  v.opt.wrap = true;
   v.opt.incsearch = true;
   v.opt.wrapscan = true;
+  v.opt.swapfile = true;
   v.pattern = "";
   v.direction = 1;
   v.repeat = "";
   v.keys = "";
   v.message = "";
+  v.lastShell = "";
+  v.vars = new map[string,string]();
+  v.userCommands = new map[string,string]();
+  v.functions = new map[string,string]();
+  v.parameters = new map[string,string]();
+  v.hooks = new list[AutoCommand]();
+  v.autoGroup = "";
+  v.leader = "\\";
   v.substitute = "";
   v.flags = "";
   v.blockLast = -1;
@@ -42,6 +56,9 @@ deRfun runEditor(Vim* v, array[string] args): int {
   boolean operands = false;
   boolean readonly = false;
   int layout = 0;
+  string rc = "";
+  boolean specified = false;
+  boolean batch = false;
   list[string] commands = new list[string]();
   list[string] files = new list[string]();
   for (int i = 1; i < length(args); i++) {
@@ -53,11 +70,13 @@ deRfun runEditor(Vim* v, array[string] args): int {
     }
     if (!operands && code(arg, 0) == 45) {
       if (arg == "-h" || arg == "--help") {
-        emitText(v.home, 1L, "Usage: /app/vim [-R] [-r] [-o|-O|-p|-d] [-u vimrc] [-t tag] [-c command] [+command] [--] [file ...]\n");
+        emitText(v.home, 1L, "Usage: vim [-R] [-r] [-n] [-es] [-o|-O|-p|-d] [-u vimrc] [-t tag] [-c command] [+command] [--] [file ...]\n");
         return 0;
       }
-      if (arg == "--version") { emitText(v.home, 1L, "ZerOS Vim / Obr 2 (no plugins)\n"); return 0; }
+      if (arg == "--version") { emitText(v.home, 1L, "ZerOS Vim / Obr 2  +diff +multi_byte +windows +cmdline_compl +quickfix -vim9script\n"); return 0; }
       if (arg == "-R") { readonly = true; continue; }
+      if (arg == "-n") { v.opt.swapfile = false; continue; }
+      if (arg == "-es" || arg == "-Es") { batch = true; v.opt.swapfile = false; continue; }
       if (arg == "-r") { commands.push("recover"); continue; }
       if (arg == "-t" && i + 1 < length(args)) { i++; commands.push("tag " + args[i]); continue; }
       if (arg == "-o" || arg == "-O" || arg == "-p" || arg == "-d") {
@@ -68,7 +87,7 @@ deRfun runEditor(Vim* v, array[string] args): int {
       if ((arg == "-c" || arg == "-u") && i + 1 < length(args)) {
         i++;
         if (arg == "-c") { commands.push(args[i]); }
-        else if (args[i] != "NONE") { commands.push("source " + args[i]); }
+        else { specified = true; rc = args[i]; }
         continue;
       }
       emitText(v.home, 2L, "vim: invalid argument: " + arg + "\n");
@@ -76,6 +95,7 @@ deRfun runEditor(Vim* v, array[string] args): int {
     }
     files.push(arg);
   }
+  v.batchMode = batch;
   if (length(files) == 0) { files.push(""); }
   for (string path in files) {
     string name = absolute(v, path);
@@ -96,19 +116,45 @@ deRfun runEditor(Vim* v, array[string] args): int {
     }
     focus(v, v.views[0]);
   }
-  initScreen(v);
-  if (v.screen == 0L) { emitText(v.home, 2L, v.message + "\n"); return 1; }
+  if (!batch) {
+    initScreen(v);
+    if (v.screen == 0L) { emitText(v.home, 2L, v.message + "\n"); return 1; }
+  }
+  if (!specified) {
+    try { rc = obr::env::get("HOME") + "/.vimrc"; } catch (fail ignored) { rc = ""; }
+  }
+  if (rc != "" && rc != "NONE" && rc != "NORC" && (specified || inspectPath(v.home, rc) == 0L)) {
+    beginEdit(v);
+    execute(v, "source " + rc);
+  }
+  for (Document* d in v.docs) { checkRecovery(v, d); }
+  if (!v.error && !v.quit) { vimEvent(v, v.doc.size < 0L ? "BufNewFile" : "BufReadPost"); vimEvent(v, "BufEnter"); }
   for (string command in commands) {
+    if (v.quit || v.error) { break; }
     beginEdit(v);
     execute(v, command);
     if (v.quit || v.error || v.mode == Confirm) { break; }
   }
+  if (batch) {
+    flushTyping(v);
+    if (v.error || v.mode == Confirm) { emitText(v.home, 2L, "vim: " + v.message + "\n"); return 1; }
+    if (!v.quit) { closeView(v, false, true); }
+    if (!v.quit) { emitText(v.home, 2L, "vim: " + v.message + "\n"); return 1; }
+    return 0;
+  }
+  if (!v.error && !v.quit) { vimEvent(v, "VimEnter"); }
   while (!v.quit) {
+    if (v.grid && !syncScreen(v)) { v.failed = true; break; }
     draw(v);
+    if (v.failed) { break; }
     if (!input(v)) { break; }
+    checkpoint(v, false);
   }
   flushTyping(v);
+  if (v.quit) { for (Document* d in v.docs) { removeRecovery(v, d); } }
+  else { checkpoint(v, true); }
   leaveScreen(v);
+  if (v.failed) { emitText(v.home, 2L, "vim: " + (v.error ? v.message : "terminal I/O failed") + "\n"); return 1; }
   if (!v.quit) {
     for (Document* d in v.docs) {
       if (!d.closed && dirty(d)) { emitText(v.home, 2L, "vim: input closed with unsaved changes\n"); return 1; }

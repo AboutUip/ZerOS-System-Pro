@@ -1,6 +1,7 @@
 /* 标量字符串工具。越界读作为行界，不让空行、空命令触发运行时下标失败。 */
 import editor;
 import obr.text.text;
+import obr.text.width;
 
 /* 不混用服务 2 的 bump 和 Obr 堆。array 的元素不会随追加移动；
    ref 取的是元素自己的位地址，保留数组引用到程序退出。 */
@@ -114,11 +115,8 @@ deRfun problem(Vim* v, string message): void { v.message = message; v.error = tr
 /* 制表位从正文起算，不能把左侧行号或横向滚动量算进去。 */
 deRfun cellWidth(int c, int col, int ts): int {
   if (c == 9) { return ts - col % ts; }
-  if ((c >= 4352 && c <= 4447) || (c >= 11904 && c <= 42191)
-      || (c >= 44032 && c <= 55203) || (c >= 63744 && c <= 64255)
-      || (c >= 65281 && c <= 65376) || (c >= 127744 && c <= 129791)
-      || (c >= 131072 && c <= 262141)) { return 2; }
-  return 1;
+  if (c < 128) { return 1; }
+  return (int)obr::width::scalar(c);
 }
 deRfun column(string s, int x, int ts): int {
   int col = 0;

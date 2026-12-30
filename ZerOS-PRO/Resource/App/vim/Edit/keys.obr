@@ -27,6 +27,13 @@ deRfun play(Vim* v, string keys, int count): void {
   }
   v.depth -= 1;
 }
+deRfun mapped(Vim* v, string lhs, string rhs, boolean inserting): void {
+  string tag = (inserting ? "i" : "n") + lhs;
+  boolean prior = v.allowMaps;
+  v.allowMaps = v.remap.has(tag) && v.remap[tag] == 1;
+  play(v, rhs, 1);
+  v.allowMaps = prior;
+}
 /* 普通模式按前缀等待；插入模式的可打印前缀已经回显在 pendingText，
    命中完整序列才撤回前缀，因此映射 jj 不会让单个 j 在屏幕上延迟。 */
 deRfun expandMapping(Vim* v, int key): boolean {
@@ -34,7 +41,7 @@ deRfun expandMapping(Vim* v, int key): boolean {
     string seq = v.mapPrefix + (char)key;
     if (v.mappings.has(seq)) {
       v.mapPrefix = "";
-      play(v, v.mappings[seq], 1);
+      mapped(v, seq, v.mappings[seq], false);
       return true;
     }
     for (string lhs in v.sequences) {
@@ -45,7 +52,10 @@ deRfun expandMapping(Vim* v, int key): boolean {
     }
     if (v.mapPrefix != "") {
       v.mapPrefix = "";
+      boolean prior = v.allowMaps;
+      v.allowMaps = false;
       play(v, seq, 1);
+      v.allowMaps = prior;
       return true;
     }
   }
@@ -62,10 +72,10 @@ deRfun expandMapping(Vim* v, int key): boolean {
     if (best > 0) {
       for (int i = 1; i < best; i++) {
         int c = (int)v.pendingText.pop();
-        v.pendingWidth -= cellWidth(c, 0, v.opt.tabstop);
+        v.pendingWidth -= cellWidth(c, 0, v.doc.tabstop);
         v.insertKeys.pop();
       }
-      play(v, v.imappings[match], 1);
+      mapped(v, match, v.imappings[match], true);
       return true;
     }
   }
@@ -84,7 +94,7 @@ deRfun feedKey(Vim* v, int key): void {
     v.macro.push((long)key);
   }
   if (v.mode == Prompt) { commandKey(v, key); previewSearch(v); return; }
-  if (v.depth == 0 && v.prefix == 0 && !v.literal && expandMapping(v, key)) { return; }
+  if ((v.depth == 0 || v.allowMaps) && v.prefix == 0 && !v.literal && !v.bracketed && expandMapping(v, key)) { return; }
   if (v.mode == Insert || v.mode == Replace) {
     v.insertKeys.push((long)key);
     insertKey(v, key);

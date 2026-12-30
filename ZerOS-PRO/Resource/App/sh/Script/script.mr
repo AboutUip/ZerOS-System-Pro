@@ -1,0 +1,41 @@
+/* 同一执行环境供 -c、脚本、启动文件和交互复合语句使用。 */
+struct Script {
+  long home;
+  long work;
+  long env;
+  long tmp;
+  long state;
+  long bs;
+  long status;
+  long leaving;
+  string name;
+  int depth;
+  int loop;
+  int flow;
+  boolean failed;
+  map[string,string] functions;
+  string histFile;
+  long histSeen;
+  long histLimit;
+  boolean searching;
+  long searchIndex;
+  long query;
+  long queryLen;
+  long queryCap;
+  string previous;
+}
+deRfun scriptRead(Script* sh, string path, boolean optional): string;
+deRfun scriptRun(Script* sh, string source): long;
+deRfun scriptNeed(string source): int;
+deRfun scriptSetArgs(Script* sh, array[string] args, int start): boolean;
+deRfun shellValue(Script* sh, string name): string;
+deRfun scriptArithmetic(Script* sh, string expr): string;
+deRfun scriptParam(Script* sh, string name): string;
+deRfun shellNumber(long n): string;
+deRfun scriptSlice(string s, int a, int b): string;
+deRfun scriptChar(string s, int i): int;
+deRfun scriptTrim(string s): string;
+deRfun scriptName(int ch): boolean;
+deRfun historyLoad(Script* sh): void;
+deRfun historyRecord(Script* sh): void;
+deRfun historySearch(Script* sh, long unit): boolean;

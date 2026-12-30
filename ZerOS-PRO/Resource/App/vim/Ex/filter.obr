@@ -1,0 +1,74 @@
+/* Ex 的外部命令走客机 /os/sh。临时输入输出位于独立目录，成功读回后再一次变更选区，
+   无需让生产者和消费者在同一进程内互相等待。命令失败保留原文。 */
+import editor;
+import obr.proc.proc;
+import obr.proc.process;
+import obr.env.env;
+import obr.fs.ops;
+import obr.text.text;
+import memory;
+
+deRfun dropFilter(string dir): void {
+  try { obr::ops::remove(dir + "/in"); } catch (fail ignored) { }
+  try { obr::ops::remove(dir + "/out"); } catch (fail ignored) { }
+  try { obr::ops::remove(dir); } catch (fail ignored) { }
+}
+deRfun filterFd(long h, string path, long mode): long {
+  if (obr::text::put(obr::proc::path(h), path) != 0L || obr::proc::open(h, mode) != 0L) { return -1L; }
+  return obr::proc::slot(h, 192L);
+}
+deRfun shellFilter(Vim* v, string command, int a, int b, boolean input, boolean output): void {
+  if (command == "!") { command = v.lastShell; }
+  if (command == "") { problem(v, "E34: No previous command"); return; }
+  v.lastShell = command;
+  long h = v.home;
+  static int serial = 0;
+  serial++;
+  obr::process::Identity id = obr::process::identify();
+  string dir = "/tmp/.vim-filter-" + number((int)id.pid) + "-" + number(serial);
+  try { obr::ops::makeDirectoryMode(dir, 448L); }
+  catch (fail err) { problem(v, "E247: Cannot create filter input"); return; }
+  defer dropFilter(dir);
+  long writer = filterFd(h, dir + "/in", 1L);
+  if (writer < 0L) { problem(v, "E247: Cannot write filter input"); return; }
+  long size = 0L;
+  boolean valid = !input || writeBody(h, writer, v.doc, a, b, true, size);
+  if (obr::proc::close(h, writer) != 0L || !valid) { problem(v, "E247: Filter input failed"); return; }
+  long inFd = filterFd(h, dir + "/in", 0L);
+  long outFd = filterFd(h, dir + "/out", 1L);
+  long result = -1L;
+  if (inFd >= 0L && outFd >= 0L) {
+    try {
+      array[string] argv = new array[string](3);
+      argv[0] = "/os/sh"; argv[1] = "-c"; argv[2] = command;
+      array[string] names = obr::env::names();
+      array[string] env = new array[string](length(names));
+      for (int i = 0; i < length(names); i++) { env[i] = names[i] + "=" + obr::env::get(names[i]); }
+      obr::process::WaitResult done = obr::process::run("/os/sh", argv, env, inFd, outFd, 0L);
+      result = done.code;
+    } catch (fail err) { result = err.code; }
+  }
+  if (inFd >= 0L) { obr::proc::close(h, inFd); }
+  if (outFd >= 0L && obr::proc::close(h, outFd) != 0L) { result = -1L; }
+  if (v.grid) { memory::repeat(v.shadow, 255L, (long)v.rows * v.cols * 16L); }
+  if (result != 0L) { problem(v, "Shell returned " + number((int)result)); return; }
+  Document* data = readDoc(v, dir + "/out", false);
+  if (data == null) { return; }
+  defer releaseSource(data);
+  int count = data.emptyFile ? 0 : lineCount(data);
+  if (!output) {
+    if (v.batchMode) { for (int i = 0; i < count; i++) { emitText(h, 1L, rowAt(data, i) + "\n"); } }
+    tell(v, count > 0 ? rowAt(data, 0) : "Shell returned 0");
+    return;
+  }
+  list[string] lines = new list[string]();
+  for (int i = 0; i < count; i++) { lines.push(rowAt(data, i)); }
+  if (data.readFailed) { problem(v, "E135: Cannot read filter output"); return; }
+  int at = input ? a : b + 1;
+  int replace = input ? b - a + 1 : 0;
+  for (int i = 0; i < low(replace, count); i++) { putLine(v, at + i, lines[i]); }
+  if (replace > count) { cutLines(v, at + count, b); }
+  for (int i = replace; i < count; i++) { addLine(v, at + i, lines[i]); }
+  locate(v, at, 0);
+  tell(v, number(count) + " lines filtered");
+}

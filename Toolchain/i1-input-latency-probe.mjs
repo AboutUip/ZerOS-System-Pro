@@ -47,10 +47,10 @@ const MAX_WIDTH = 2560;
 const MAX_HEIGHT = 1600;
 const DEBUG_PORT_DEFAULT = 9421;
 const PROBE_TIMEOUT_MS = 4000;
-const TERM_EDGE = 24;
-const TERM_TOP = 16;
-const PROMPT_INPUT_ROW = 1;
-const PROMPT_INPUT_COL = 4; /* visible prompt prefix is "└─# " (4 columns) */
+const TERM_EDGE = 6;
+const TERM_TOP = 4;
+const PROMPT_INPUT_ROW = 0;
+const PROMPT_INPUT_COL = 'root@zeros:/# '.length;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -658,7 +658,7 @@ function terminalGeometry(width, height) {
   const cellWidth = fontSize / 2;
   const rowHeight = fontSize + 6;
   const cols = Math.floor((width - TERM_EDGE * 2) / cellWidth);
-  const rows = Math.floor((height - 40 - TERM_TOP - 8) / rowHeight);
+  const rows = Math.floor((height - TERM_TOP * 2) / rowHeight);
   return { fontSize, cellWidth, rowHeight, cols, rows, termEdge: TERM_EDGE, termTop: TERM_TOP };
 }
 

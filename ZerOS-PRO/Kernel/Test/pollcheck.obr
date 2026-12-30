@@ -252,6 +252,9 @@ deRfun wtmpRead(long index, long address): long {
 deRfun consoleInputCount(): long {
   return linkMiss(0L, 0L, 0L, 0L);
 }
+deRfun consoleCheckReader(): long {
+  return linkMiss(0L, 0L, 0L, 0L);
+}
 deRfun consolePoll(): long {
   return linkMiss(0L, 0L, 0L, 0L);
 }

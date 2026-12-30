@@ -301,6 +301,15 @@ deRfun parkRead(long caller, long service): long {
 }
 
 deRfun parkReap(long caller, long target, long address, long service): long {
+  /* 只有控制终端所有者等待前台子作业时接收停止事件；保留子进程供 fg/bg 继续。 */
+  long parent = procByCore(caller);
+  if (service == 21L && target > 0L && procPpid(target) == parent && terminalIsShell(parent) && procState(target) == 1L) {
+    long cpu = procCore(target);
+    if (procCoreSchedulable(cpu) == 1L && procByCore(cpu) == target && pendingCallsFor(cpu + 1L)[cpu].stopped != 0L) {
+      consoleRoute(terminalOf(parent));
+      if (consoleGetFg() == procPgid(target)) { return -4L; }
+    }
+  }
   long pid = procWaitFor(procByCore(caller), target);
   if (pid <= 0L) { return pid; }
   if (service == 21L) {
@@ -500,6 +509,9 @@ deRfun parkSuspend(long caller): void {
     call.waiting = 0L;
   }
   call.ready = 0L;
+  call.stopped = 1L;
+  long parent = procPpid(procByCore(caller));
+  if (parent > 0L) { swqEventWake(SwqEventProcWait, parent, 1000000L); }
 }
 
 deRfun parkResume(long caller): void {
@@ -521,12 +533,11 @@ deRfun parkSignal(long sender, long target, long signal): long {
   if (procEuid(sender) != 0L && procEuid(sender) != procUid(target)) { return -1L; }
   if (signal == 0L) { return 0L; }
   array[PendingCall] calls = pendingCallsFor(core + 1L);
-  if (signal == 19L || signal == 20L) {
+  if (signal == 19L || signal == 20L || signal == 21L || signal == 22L) {
     if (terminalIsShell(target)) { return -1L; }
     if (calls[core].stopped == 0L && calls[core].kind == 0L) {
       obr::os::capture(core, 128L + core);
     }
-    calls[core].stopped = 1L;
     parkSuspend(core);
     return 0L;
   }

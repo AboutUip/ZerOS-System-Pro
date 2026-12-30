@@ -6,9 +6,7 @@
 
 | Case | Reason | Owner | Expiry |
 |---|---|---|---|
-| `sh.fc.edit-omitted` | `fc` edit form not implemented; `fc -l` only | shell | 2026-12-31 |
-| `sh.set.vi-noop` | `vi` line editing is a defined no-op | shell | 2026-12-31 |
 | `tput.clear` | output is ANSI on the console, not `clear(1)` terminal reset | term/shell | 2026-12-31 |
 | `more-p` | `more -p/-t` prompt deviation; not in reviewed goldens | shell | 2026-12-31 |
 
-The following are **not** exclusions and must pass: `alias`, `trap`, `set` (except `vi` line editing), `printf`, `mkfifo`, `test -p`, symlink/hardlink.
+The following must pass: `alias`, `trap`, `set`, `set -o vi`, `fc`, `printf`, `mkfifo`, `test -p`, symlink/hardlink. Interactive history editing and vi mode are also exercised by `Toolchain/terminal-e2e.test.mjs`.

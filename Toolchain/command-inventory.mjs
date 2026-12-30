@@ -71,7 +71,7 @@ function callerFor(kind, name) {
   switch (kind) {
     case "command": return `os/sh -> exec /bin/${name}`;
     case "shell": return "kernel service manager (/etc/init.conf console-login) -> /bin/login -> /os/sh";
-    case "app": return `os/sh or app launcher -> /app/${name}`;
+    case "app": return name === 'app/vim' ? 'os/sh -> /bin/vim (installed from /app/vim)' : `os/sh or app launcher -> /${name}`;
     case "kernel": return "ZerOS-PRO/Boot/Load.obr -> kernel/start";
     case "system-image": return "kernel/start -> init/session/display/idle/drv-pulse";
     case "shared-library": return "dynamic loader bindlib / static link helper";

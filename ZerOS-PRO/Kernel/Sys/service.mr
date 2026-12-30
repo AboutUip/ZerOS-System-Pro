@@ -22,3 +22,4 @@ deRfun servicePump(): void;
 deRfun serviceProcessExit(long pid, long code): void;
 /* 终端切换需要按槽位拉起配置好的控制台服务时调用。 */
 deRfun serviceConsoleStartSlot(long slot, long parent): long;
+deRfun serviceConsoleEnabled(long slot): boolean;

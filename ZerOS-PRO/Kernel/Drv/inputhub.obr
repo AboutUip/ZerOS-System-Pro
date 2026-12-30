@@ -192,6 +192,21 @@ deRfun hubValidateEndpoints(): void {
 
 deRfun inputHubPump(): void {
   hubValidateEndpoints();
+  /* hub 工作时旧环只保留镜像供热切换；不把它的字节再交给控制台。旧环长期无人消费
+     会耗尽 4096 个槽，令后续发布丢掉唤醒。按批归还信用，同时覆盖单次大粘贴耗尽字节池。 */
+  if (hubActiveTotal(0L) > 0L) {
+    if (hubModes()[1] == 1L) { hubReleaseMirror(InputKbdBaseBits, InputKbdSlots); }
+    if (hubModes()[2] == 1L) { hubReleaseMirror(InputPointerBaseBits, InputPointerSlots); }
+  }
+}
+
+deRfun hubReleaseMirror(long base, long slots): void {
+  long producer = memory::load64(base + InputHdrProducer);
+  long consumer = memory::load64(base + InputHdrConsumer);
+  if (producer - consumer >= slots / 2L || memory::load64(base + InputHdrOverflow) != 0L) {
+    memory::store64(producer, base + InputHdrConsumer);
+    memory::store64(0L, base + InputHdrOverflow);
+  }
 }
 
 deRfun inputHubActiveCount(long kind): long {

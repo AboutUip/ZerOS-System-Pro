@@ -1,71 +1,188 @@
-/* 只组装提示符，身份和当前目录来自本壳。使用标准 SGR，绝不把颜色写进编辑区或历史。 */
+/* 登录壳的 PS1/PS2 展开。只解释提示符转义，不执行命令；动态标签不能注入控制字节。
+   全部偏移按 UTF-8 字节保存，提示符末行的光标位置单独按显示列计数。 */
+#DYN
 import prompt;
+import draw;
 import work;
+import env;
 import memory;
 import obr.proc.proc;
 import obr.text.text;
+import obr.text.line;
+import obr.time.calendar;
+import obr.sys.os;
 
-/* SGR 参数只取 0 或两位色号。每段以 ESC[ 开始，以 m 结束。 */
-deRfun promptColor(long paint, long at, long code): long {
-  memory::storeOctet(27L, paint + at * 8L);
-  memory::storeOctet(91L, paint + (at + 1L) * 8L);
-  at = at + 2L;
-  if (code >= 10L) {
-    memory::storeOctet(48L + code / 10L, paint + at * 8L);
-    at = at + 1L;
+deRfun promptByte(long ptr, long index): long { return memory::loadOctet(ptr + index * 8L) & 255L; }
+
+deRfun roomFor(long home, EditSurface* s, long bytes): boolean {
+  if (s.length + bytes <= s.capacity) { return true; }
+  long n = s.capacity > 0L ? s.capacity : 256L;
+  while (n < s.length + bytes) { n *= 2L; }
+  long p = obr::proc::alloc(home, n * 8L);
+  if (p <= 0L) { return false; }
+  if (s.prompt > 0L) {
+    memory::move(p, s.prompt, s.length);
+    obr::proc::free(home, s.prompt, s.capacity * 8L);
   }
-  memory::storeOctet(48L + code % 10L, paint + at * 8L);
-  memory::storeOctet(109L, paint + (at + 1L) * 8L);
-  return at + 2L;
+  s.capacity = n;
+  s.prompt = p;
+  return true;
 }
 
-deRfun promptText(long paint, long at, string text): long {
-  long wrote = obr::text::encode(paint + at * 8L, 2048L - at, text);
-  if (wrote < 0L) { return at; }
-  return at + wrote;
+deRfun emitPrompt(EditSurface* s, long ch): void {
+  memory::storeOctet(ch, s.prompt + s.length * 8L);
+  s.length++;
+  if (ch == 10L) { s.lastStart = s.length; }
 }
 
-/* 路径和用户名是 UTF-8 字节；不允许其中的转义或换行串改提示符的控制序列。 */
-deRfun promptLabel(long paint, long at, long from, long len): long {
-  for (long i = 0L; i < len; i = i + 1L) {
-    long ch = memory::loadOctet(from + i * 8L) & 255L;
-    if (ch < 32L || ch == 127L) { ch = 63L; }
-    memory::storeOctet(ch, paint + (at + i) * 8L);
+deRfun promptLabel(EditSurface* s, long ptr, long len): void {
+  for (long i = 0L; i < len; i++) {
+    long c = promptByte(ptr, i);
+    emitPrompt(s, c < 32L || c == 127L ? 63L : c);
   }
-  return at + len;
 }
 
-deRfun promptHeader(long home, long work, long paint, long at): long {
-  long known = memory::load64(promptRootAt(work));
-  if (known < 0L || known > 1L) {
-    known = (obr::proc::ident(home) == 0L && obr::proc::slot(home, 256L) == 0L) ? 1L : 0L;
-    memory::store64(known, promptRootAt(work));
-  }
-  boolean root = known == 1L;
-  at = promptColor(paint, at, 34L);
-  at = promptText(paint, at, "┌──(");
-  at = promptColor(paint, at, root ? 31L : 36L);
-  long user = memory::load64(userLenAt(work));
-  if (user > 0L && user <= 64L) {
-    at = promptLabel(paint, at, userAt(work), user);
-  } else { at = promptText(paint, at, root ? "root" : "user"); }
-  at = promptText(paint, at, "@zeros");
-  at = promptColor(paint, at, 34L);
-  at = promptText(paint, at, ")─[");
-  at = promptColor(paint, at, 97L);
+deRfun promptNumber(EditSurface* s, long n, long digits): void {
+  if (n >= 10L || digits > 1L) { promptNumber(s, n / 10L, digits - 1L); }
+  emitPrompt(s, n % 10L + 48L);
+}
+
+deRfun promptPath(long work, EditSurface* s, boolean basename): void {
+  long ptr = cwdAt(work);
   long len = memory::load64(cwdLenAt(work));
-  if (len > 0L && len <= 8192L) { at = promptLabel(paint, at, cwdAt(work), len); }
-  else { at = promptText(paint, at, "/"); }
-  at = promptColor(paint, at, 34L);
-  return promptText(paint, at, "]\n");
+  if (!(len > 0L && len <= 8192L)) { emitPrompt(s, 47L); return; }
+  long dir = 0L;
+  long n = 0L;
+  envByName(s.env, work, "HOME", &dir, &n);
+  long start = 0L;
+  if (n > 1L && n <= len && (n == len || (!basename && promptByte(ptr, n) == 47L)) && memory::compare(dir, ptr, n) == 0L) {
+    emitPrompt(s, 126L);
+    start = n;
+  } else if (basename && len > 1L) {
+    start = len;
+    while (start > 0L && promptByte(ptr, start - 1L) != 47L) { start--; }
+  }
+  promptLabel(s, ptr + start * 8L, len - start);
 }
 
-deRfun promptInput(long work, long paint, long at): long {
+deRfun promptPreset(long home, long work, boolean continuation, boolean root): string {
+  if (continuation) { return "> "; }
+  long val = 0L;
+  long len = 0L;
+  if (envByName(surface(work).env, work, "SH_THEME", &val, &len) == 1L) {
+    long valid = 0L;
+    string theme = obr::text::decode(val, len, &valid);
+    if (theme == "minimal") { return "\\$ "; }
+    if (theme == "zeros") {
+      if (root) { return "\\e[34m┌──(\\e[31m\\u@\\h\\e[34m)─[\\e[97m\\w\\e[34m]\\n└─\\e[31m\\$\\e[0m "; }
+      return "\\e[34m┌──(\\e[36m\\u@\\h\\e[34m)─[\\e[97m\\w\\e[34m]\\n└─\\e[36m\\$\\e[0m ";
+    }
+  }
+  return "\\u@\\h" + ":\\w\\$ ";
+}
+
+/* 颜色用六位十六进制；无效值回退到主题，以终端所属进程为配置边界。 */
+deRfun setting(EditSurface* s, long work, string name, long fallback): long {
+  long ptr = 0L; long n = 0L;
+  if (envByName(s.env, work, name, &ptr, &n) == 0L || n != 6L) { return fallback; }
+  long result = 0L;
+  for (long i = 0L; i < n; i++) {
+    long c = promptByte(ptr, i);
+    if (c >= 65L && c <= 70L) { c += 32L; }
+    if (c >= 97L && c <= 102L) { c -= 87L; }
+    else if (c >= 48L && c <= 57L) { c -= 48L; }
+    else { return fallback; }
+    result = result * 16L + c;
+  }
+  return result;
+}
+deRfun applyTheme(long home, long work, EditSurface* s): void {
+  long ptr = 0L; long n = 0L; long ok = 0L;
+  boolean zeros = envByName(s.env, work, "SH_THEME", &ptr, &n) == 1L && obr::text::decode(ptr, n, &ok) == "zeros";
+  long foreground = setting(s, work, "TERM_FOREGROUND", zeros ? 0xdce6f2L : 0xe5e5e5L);
+  long background = setting(s, work, "TERM_BACKGROUND", zeros ? 0x111621L : 0L);
+  long cursor = setting(s, work, "TERM_CURSOR", zeros ? 0x81e6eaL : 0xffffffL);
+  long shape = 0L;
+  if (envByName(s.env, work, "TERM_CURSOR_SHAPE", &ptr, &n) == 1L) {
+    string kind = obr::text::decode(ptr, n, &ok);
+    if (kind == "underline") { shape = 1L; }
+    if (kind == "bar") { shape = 2L; }
+  }
+  if (foreground == background || cursor == background) { foreground = 0xe5e5e5L; background = 0L; cursor = 0xffffffL; }
+  if (s.ink == foreground && s.paper == background && s.cursor == cursor && s.shape == shape) { return; }
+  memory::store64(5L, home + 128L);
+  memory::store64(foreground, home + 192L);
+  memory::store64(background, home + 256L);
+  memory::store64(cursor, home + 320L);
+  memory::store64(shape, home + 384L);
+  if (obr::os::svc(77L) == 0L) { s.ink = foreground; s.paper = background; s.cursor = cursor; s.shape = shape; }
+}
+deRfun buildPrompt(long home, long work, boolean continuation): void {
+  EditSurface* s = surface(work);
+  if (!continuation) { applyTheme(home, work, s); }
+  s.length = 0L;
+  s.lastStart = 0L;
+  s.columns = 0L;
+  if (memory::load64(promptRootAt(work)) == 2L) {
+    memory::store64((obr::proc::ident(home) == 0L && obr::proc::slot(home, 256L) == 0L) ? 1L : 0L, promptRootAt(work));
+  }
   boolean root = memory::load64(promptRootAt(work)) == 1L;
-  at = promptColor(paint, at, 34L);
-  at = promptText(paint, at, "└─");
-  at = promptColor(paint, at, root ? 31L : 36L);
-  at = promptText(paint, at, root ? "#" : "$");
-  at = promptColor(paint, at, 0L);
-  return promptText(paint, at, " ");
+  long format = 0L;
+  long size = 0L;
+  if (envByName(s.env, work, continuation ? "PS2" : "PS1", &format, &size) == 0L) {
+    format = work + 11264L;
+    size = obr::text::encode(format, 2048L, promptPreset(home, work, continuation, root));
+  }
+  boolean colored = false;
+  for (long i = 0L; i < size; i++) {
+    if (!roomFor(home, s, 80L)) { break; }
+    long ch = promptByte(format, i);
+    if (ch != 92L || i + 1L == size) {
+      if (ch >= 32L || ch == 10L) { emitPrompt(s, ch); }
+      continue;
+    }
+    i++;
+    ch = promptByte(format, i);
+    if (ch == 117L) { promptLabel(s, userAt(work), memory::load64(userLenAt(work))); }
+    else if (ch == 104L) {
+      long host = 0L;
+      long len = 0L;
+      if (envByName(s.env, work, "HOSTNAME", &host, &len) == 1L && len > 0L && roomFor(home, s, len)) { promptLabel(s, host, len); }
+      else { s.length += obr::text::encode(s.prompt + s.length * 8L, 5L, "zeros"); }
+    } else if (ch == 119L || ch == 87L) {
+      if (!roomFor(home, s, memory::load64(cwdLenAt(work)) + 1L)) { break; }
+      promptPath(work, s, ch == 87L);
+    } else if (ch == 36L) { emitPrompt(s, root ? 35L : 36L); }
+    else if (ch == 110L) { emitPrompt(s, 10L); }
+    else if (ch == 33L) { promptNumber(s, obr::line::editHistCount(s.state) + 1L, 1L); }
+    else if (ch == 63L) { promptNumber(s, s.status, 1L); }
+    else if (ch == 116L || ch == 100L) {
+      obr::proc::clock(home);
+      long now = obr::proc::slot(home, 128L);
+      long tz = 0L;
+      long n = 0L;
+      long ok = 0L;
+      if (envByName(s.env, work, "TZ", &tz, &n) == 1L && obr::text::decode(tz, n, &ok) == "Asia/Shanghai") { now += 28800L * 1000L; }
+      obr::calendar::DateTime dt = obr::calendar::fromEpochMilliseconds(now);
+      boolean date = ch == 100L;
+      promptNumber(s, date ? dt.year : dt.hour, 2L);
+      emitPrompt(s, date ? 45L : 58L);
+      promptNumber(s, date ? dt.month : dt.minute, 2L);
+      emitPrompt(s, date ? 45L : 58L);
+      promptNumber(s, date ? dt.day : dt.second, 2L);
+    } else if (ch == 101L || ch == 69L) {
+      // 仅允许自包含 SGR，不能借提示符清屏、移动或留下半条 CSI。
+      long end = i + 2L;
+      if (i + 1L < size && promptByte(format, i + 1L) == 91L) {
+        while (end < size && ((promptByte(format, end) >= 48L && promptByte(format, end) <= 57L) || promptByte(format, end) == 59L)) { end++; }
+        if (end < size && promptByte(format, end) == 109L && roomFor(home, s, end - i + 1L)) {
+          emitPrompt(s, 27L);
+          while (i < end) { i++; emitPrompt(s, promptByte(format, i)); }
+          colored = true;
+        }
+      }
+    } else if (ch != 91L && ch != 93L) { emitPrompt(s, ch); }
+  }
+  if (colored && roomFor(home, s, 4L)) { emitPrompt(s, 27L); emitPrompt(s, 91L); emitPrompt(s, 48L); emitPrompt(s, 109L); }
+  s.columns = columnCount(s.prompt + s.lastStart * 8L, s.length - s.lastStart);
 }

@@ -7,7 +7,7 @@
    out 只保留固定的解析根（魔数、状态指针），不再按旧固定表布局切分。
    标记给路径展开用，这里不读目录，也不创建任何文件或进程。 */
 #DYN
-#LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
+#LINK /sh.obr, /script.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
 import obr.sys.oct;
 import obr.proc.proc;
 import parse;
@@ -324,6 +324,10 @@ deRfun cmdRedir(long cmd): long {
   }
   return (memory::load64(cmd + 256L));
 }
+
+/* 第一个重定向保留在命令本身；后续项按出现顺序串联，执行时才能正确区分
+   >out 2>&1 和 2>&1 >out。每项的类型、长度、值与命令布局相同。 */
+deRfun redirNext(long cmd): long { return memory::load64(cmd + 448L); }
 
 
 deRfun cmdRedirLen(long cmd): long {
@@ -756,9 +760,13 @@ deRfun parseClear(long out): void {
     if (table != 0L) {
       parseFree(table, memory::load64(cmd + 128L) * 64L);
     }
-    long redir = memory::load64(cmd + 384L);
-    if (redir != 0L) {
-      parseFree(redir, memory::load64(cmd + 320L) * 8L);
+    long item = cmd;
+    while (item != 0L) {
+      long next = redirNext(item);
+      long redir = cmdRedirAt(item);
+      if (redir != 0L) { parseFree(redir, cmdRedirLen(item) * 8L); }
+      if (item != cmd) { parseFree(item, 512L); }
+      item = next;
     }
     parseFree(cmd, 512L);
     cmd = cmdNext;
@@ -827,6 +835,15 @@ deRfun takeWord(long out, long cmdIndex, long wordLen, long status, long redir, 
   if (redir != 0L) {
     if (wordLen < 1L) {
       return 1L;
+    }
+    if (redir >= 6L && (wordLen != 1L || lexU8(from) < 48L || lexU8(from) > 50L)) { return 1L; }
+    if (cmdRedir(cmd) != 0L) {
+      while (redirNext(cmd) != 0L) { cmd = redirNext(cmd); }
+      long extra = parseAlloc(512L);
+      if (extra == 0L) { return 2L; }
+      memory::repeat(extra, 0L, 64L);
+      memory::store64(extra, cmd + 448L);
+      cmd = extra;
     }
     long block = parseAlloc(wordLen * 8L);
     if (block == 0L) {
@@ -1062,10 +1079,20 @@ deRfun parseLine(long src, long count, long out, long status): long {
     } else if (value == 62L) {
       op = 6L;
       opRedir = 1L;
+      long target = 1L;
+      if (wordLen == 1L && plain == 1L && redir == 0L && index > 0L && lexU8(src + (index - 1L) * 8L) >= 49L
+          && lexU8(src + (index - 1L) * 8L) <= 50L && (index == 1L || lexU8(src + (index - 2L) * 8L) <= 32L)) {
+        target = lexU8(src + (index - 1L) * 8L) - 48L;
+        wordLen = 0L; held = 0L;
+      }
       if (index + 1L < count && lexU8(src + (index + 1L) * 8L) == 62L) {
         opRedir = 2L;
         index = index + 1L;
+      } else if (index + 1L < count && lexU8(src + (index + 1L) * 8L) == 38L) {
+        opRedir = 6L;
+        index++;
       }
+      if (target == 2L) { opRedir = opRedir == 6L ? 7L : opRedir + 3L; }
     } else if (value == 60L) {
       if (index + 1L < count && lexU8(src + (index + 1L) * 8L) == 60L) {
         op = 7L;
@@ -1116,7 +1143,7 @@ deRfun parseLine(long src, long count, long out, long status): long {
           }
           joiner = 0L;
         }
-        if (redir != 0L || cmdRedir(cmdOf(out, cur)) != 0L) {
+        if (redir != 0L) {
           return 1L;
         }
         redir = opRedir;
@@ -1189,7 +1216,7 @@ deRfun parseLine(long src, long count, long out, long status): long {
   if (redir != 0L || hdWait != 0L) {
     return 1L;
   }
-  if (joiner != 0L && cur < 0L && joiner != 4L) {
+  if (joiner != 0L && cur < 0L && joiner != 4L && joiner != 3L) {
     return 1L;
   }
   if (any == 0L && listCount(out) > 0L && cur >= 0L && cmdArgc(cmdOf(out, cur)) == 0L && cmdRedir(cmdOf(out, cur)) == 0L) {

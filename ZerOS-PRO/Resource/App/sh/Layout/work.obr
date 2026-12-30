@@ -6,6 +6,8 @@
    工作区是每个任务自己的堆块，没有这个面。 */
 import work;
 
+deRfun surface(long work): EditSurface* { return (EditSurface*)(work + 64L); }
+
 deRfun cwdLenAt(long work): long {
   return work;
 }
@@ -18,7 +20,7 @@ deRfun prevAt(long work): long {
   return work + 28736L;
 }
 
-/* 画面缓冲 2048 个八位组。管道表在 30848 结束；here-document 描述符和读端在堆里。 */
+/* 仅用于固定交互标签的 2048 字节暂存。提示符和编辑行在 EditSurface 中独立增长。 */
 deRfun screenAt(long work): long {
   return work + 32768L;
 }
@@ -30,10 +32,6 @@ deRfun poolAt(long work): long {
 
 deRfun nestAt(long work): long {
   return work + 49280L;
-}
-
-deRfun scratchBufAt(long work): long {
-  return work + 49344L;
 }
 
 deRfun lineBufAt(long work): long {
@@ -63,7 +61,7 @@ deRfun userAt(long work): long {
   return work + 56064L;
 }
 
-/* $HOME/.environment 和 $HOME/.profile 的计数字符串路径。 */
+/* 读取启动文件时借用尚未用于解析和补全的两个连续路径块，留出计数字。 */
 deRfun homePathAt(long work): long {
-  return work + 54000L;
+  return work + 131072L;
 }

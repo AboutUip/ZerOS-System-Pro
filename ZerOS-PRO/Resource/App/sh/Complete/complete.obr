@@ -1,467 +1,428 @@
-/* 制表符补全。命令位置补内建和 PATH，其余补路径。不派生。 */
+/* 文件补全的候选快照只跨连续 Tab 复用。命令目录在同一条编辑行内只读一次，
+   提交或取消时释放，因此 cd、修改 PATH 和别名之后下一行读取新目录。 */
 #DYN
-#LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
+import complete;
+import work;
+import Layout.span;
+import draw;
+import env;
+import bstate;
+import script;
+import builtin;
+import memory;
 import obr.proc.proc;
+import obr.text.text;
 import obr.text.line;
 import obr.fs.path;
-import obr.sys.oct;
-import Layout.span;
-import env;
-import draw;
-import work;
-import complete;
-import memory;
 
-
-/* 包一层 __zap__ 块是内联护栏：导入调用只留在这层包装里。
-   ZAP 映像的导入调用点上限 256，包装被内联展开会把每个调用点都变成一次导入引用。 */
-deRfun u8(long addr): long {
-  return (memory::loadOctet(addr) & 255L);
+struct Choices {
+  long home;
+  long work;
+  long pool;
+  long capacity;
+  long used;
+  long count;
+  long order;
+  long prefix;
+  long typed;
+  long unique;
+  long quote;
+  long widest;
+  long longest;
+  boolean variables;
+  boolean braced;
+  boolean dirs;
+  boolean commands;
+  boolean failed;
 }
 
-
-/* 空格和这些分隔符结束当前词。引号先不另算。 */
-deRfun isBreak(long value): long {
-  if (value == 32L || value == 9L || value == 124L || value == 38L || value == 59L || value == 60L || value == 62L) {
-    return 1L;
-  }
-  return 0L;
+deRfun oct(long addr, long at): long { return memory::loadOctet(addr + at * 8L) & 255L; }
+deRfun boundary(long c): boolean { return c == 32L || c == 9L || c == 124L || c == 38L || c == 59L || c == 60L || c == 62L; }
+deRfun freeChoices(long address): void {
+  if (address == 0L) { return; }
+  Choices* t = (Choices*)address;
+  if (t.pool != 0L) { obr::proc::free(t.home, t.pool, t.capacity * 8L); }
+  if (t.order != 0L) { obr::proc::free(t.home, t.order, t.count * 128L); }
+  obr::proc::free(t.home, address, sizeof(Choices));
+}
+deRfun completeReset(long work): void {
+  EditSurface* s = surface(work);
+  freeChoices(s.completion);
+  s.completion = 0L;
+}
+deRfun completeFinish(long work): void {
+  EditSurface* s = surface(work);
+  completeReset(work);
+  freeChoices(s.commandCatalog);
+  s.commandCatalog = 0L;
 }
 
+/* 记录：名字节数、是否目录、可见宽度、名字。池扩容后再生成地址索引。 */
+deRfun offer(Choices* t, long name, long len, boolean dir): void {
+  if (len < 1L || len < t.typed || (t.dirs && !dir) || t.failed) { return; }
+  if (t.typed == 0L && oct(name, 0L) == 46L) { return; }
+  if (t.typed > 0L && memory::compare(name, t.prefix, t.typed) != 0L) { return; }
+  long span = 24L + (len + 7L) / 8L * 8L;
+  if (t.used + span > t.capacity) {
+    long cap = t.capacity == 0L ? 4096L : t.capacity * 2L;
+    while (cap < t.used + span) { cap *= 2L; }
+    long block = obr::proc::alloc(t.home, cap * 8L);
+    if (block <= 0L) { t.failed = true; return; }
+    if (t.pool > 0L) {
+      memory::move(block, t.pool, t.used);
+      obr::proc::free(t.home, t.pool, t.capacity * 8L);
+    }
+    t.pool = block;
+    t.capacity = cap;
+  }
+  long record = t.pool + t.used * 8L;
+  memory::store64(len, record);
+  memory::store64(dir ? 1L : 0L, record + 64L);
+  memory::move(record + 192L, name, len);
+  t.used += span;
+  if (len > t.longest) { t.longest = len; }
+  t.count++;
+}
 
-/* 刚列出来的名字和前缀相符就抄到 dest。点开头的名字只在前缀也是点时算。 */
-deRfun takeName(long home, long prefix, long prefixLen, long dest, long* outLen): long {
-  long got = obr::proc::slot(home, 256L);
-  if (got < 1L || got > 255L || got < prefixLen) {
-    return 0L;
-  }
-  long bytes = obr::proc::bytes(home);
-  if ((prefixLen == 0L || u8(prefix) != 46L) && u8(bytes) == 46L) {
-    return 0L;
-  }
+deRfun scanDir(Choices* t, long dir, long n): void {
+  long work = t.work;
+  long pathLen = 0L;
+  if (n > 8192L || obr::path::norm(cwdAt(work), memory::load64(cwdLenAt(work)), dir, n, destAt(work), scratchAt(work), &pathLen) != 0L) { return; }
   long index = 0L;
-  while (index < prefixLen) {
-    if (u8(bytes + index * 8L) != u8(prefix + index * 8L)) {
-      return 0L;
+  while (!t.failed) {
+    plantRaw(t.home, destAt(work), pathLen);
+    long status = obr::proc::list(t.home, index);
+    if (status != 0L) { if (status != 2L && index > 0L) { t.failed = true; } return; }
+    long batch = obr::proc::slot(t.home, 256L);
+    long at = obr::proc::bytes(t.home);
+    long end = at + 131072L * 8L;
+    if (batch <= 0L) { return; }
+    for (long i = 0L; i < batch; i++) {
+      if (at + 576L > end) { t.failed = true; return; }
+      long len = memory::load64(at);
+      long kind = memory::load64(at + 64L);
+      if (len < 1L || len > 512L || at + 576L + len * 8L > end) { t.failed = true; return; }
+      if (!t.commands || kind == 1L || kind == 5L) { offer(t, at + 576L, len, kind == 2L || kind == 4L || kind == 6L); }
+      at += 576L + len * 8L;
     }
-    index = index + 1L;
+    index += batch;
   }
-  memory::move(dest, bytes, got);
-  *outLen = got;
-  return 1L;
 }
 
-
-/* 目录末尾没有斜杠就补一个，再接上名字。 */
-deRfun joinDir(long dir, long dirLen, long name, long nameLen, long dest): long {
-  memory::move(dest, dir, dirLen);
-  long out = dirLen;
-  if (out < 1L || u8(dest + (out - 1L) * 8L) != 47L) {
-    memory::storeOctet(47L, (dest + out * 8L) + (0L) * 8L);
-    out = out + 1L;
-  }
-  memory::move(dest + out * 8L, name, nameLen);
-  return out + nameLen;
-}
-
-
-/* 把名字并进已有的命中。公共前缀收到 compCommon，条数加一。 */
-deRfun keepCommon(long work, long name, long nameLen, long* matches, long* commonLen): void {
-  if (*matches == 0L) {
-    memory::move(compCommonAt(work), name, nameLen);
-    *commonLen = nameLen;
-  } else {
-    long limit = *commonLen;
-    if (nameLen < limit) {
-      limit = nameLen;
-    }
-    long same = 0L;
-    while (same < limit && u8(compCommonAt(work) + same * 8L) == u8(name + same * 8L)) {
-      same = same + 1L;
-    }
-    *commonLen = same;
-  }
-  *matches = *matches + 1L;
-}
-
-
-/* 光标前这个词是不是命令。行首、管道、分号、与号，以及 NAME=value 后面，都是。
-   小于号和大于号后面是路径。已经出现过的普通词后面也是路径。 */
-deRfun commandHere(long state, long start): long {
-  long expect = 1L;
-  long index = 0L;
-  while (index < start) {
-    long value = obr::line::editAt(state, index);
-    if (isBreak(value) == 1L) {
-      if (value == 124L || value == 38L || value == 59L) {
-        expect = 1L;
-      } else if (value == 60L || value == 62L) {
-        expect = 0L;
-      }
-      index = index + 1L;
-    } else {
-      long from = index;
-      long assign = 0L;
-      long slash = 0L;
-      while (index < start && isBreak(obr::line::editAt(state, index)) == 0L) {
-        if (obr::line::editAt(state, index) == 47L) {
-          slash = 1L;
-        }
-        if (obr::line::editAt(state, index) == 61L && slash == 0L) {
-          assign = 1L;
-        }
-        index = index + 1L;
-      }
-      if (assign == 1L && slash == 0L && from < index) {
-        expect = 1L;
-      } else {
-        expect = 0L;
-      }
+deRfun commands(Choices* t, long env): void {
+  long bs = surface(t.work).bs;
+  for (long i = 0L; i < bsAliasCount(bs); i++) { offer(t, bsAliasNameAt(bs, i), bsAliasNameLen(bs, i), false); }
+  long names = scratchAt(t.work);
+  Script* session = (Script*)surface(t.work).script;
+  if (session != null) {
+    for (string name in session.functions) {
+      long n = obr::text::encode(names, 8192L, name);
+      if (n > 0L && n <= 512L) { offer(t, names, n, false); }
     }
   }
-  return expect;
-}
-
-
-/* PATH 的正文。没设置时用缺省的 /bin:/os:/kernel，放在工作区里。 */
-deRfun pathValue(long env, long work, long* outLen): long {
-  long name = scratchAt(work);
-  long nameLen = putText(name, 0L, "PATH");
+  long lengthNames = putText(names, 0L, builtinNames());
+  long start = 0L;
+  for (long i = 0L; i <= lengthNames; i++) {
+    if (i == lengthNames || oct(names, i) == 32L) { offer(t, names + start * 8L, i - start, false); start = i + 1L; }
+  }
   long value = 0L;
-  long valueLen = 0L;
-  if (envGet(env, name, nameLen, &value, &valueLen) == 0L) {
-    value = work + 52000L;
-    valueLen = putText(value, 0L, "/bin:/os:/kernel");
+  long size = 0L;
+  if (envByName(env, t.work, "PATH", &value, &size) == 0L) {
+    value = joinAt(t.work);
+    size = putText(value, 0L, "/bin:/os:/kernel");
   }
-  *outLen = valueLen;
-  return value;
+  start = 0L;
+  for (long i = 0L; i <= size; i++) {
+    if (i == size || oct(value, i) == 58L) { scanDir(t, value + start * 8L, i - start); start = i + 1L; }
+  }
 }
 
-
-/* 内建名字。对得上前缀就记进公共前缀，或者在列出时写一行。 */
-deRfun offerText(long home, long work, string text, long prefix, long prefixLen, long* matches, long* commonLen, long listing): void {
-  int raw = length(text);
-  long count = raw;
-  if (count < prefixLen || count > 255L) {
-    return;
+/* 使用容错词法：未闭合引号是编辑中的正常状态，管道右侧重新进入命令位置。 */
+deRfun collectChoices(Choices* t, long line, long cur, long env): void {
+  long token = paintAt(t.work);
+  long n = 0L;
+  boolean command = true;
+  boolean redirect = false;
+  boolean escaped = false;
+  long dollar = -1L;
+  for (long i = 0L; i < cur; i++) {
+    long c = oct(line, i);
+    if (escaped) { escaped = false; }
+    else if (c == 92L && t.quote != 39L) { escaped = true; continue; }
+    else if (t.quote != 0L && c == t.quote) { t.quote = 0L; continue; }
+    else if (t.quote == 0L && (c == 34L || c == 39L)) { t.quote = c; continue; }
+    else if (t.quote == 0L && boundary(c)) {
+      if (n > 0L) {
+        long nameLen = 0L;
+        if (redirect) { redirect = false; }
+        else if (command && (n > 8192L || isAssign(token, n, &nameLen) == 0L)) {
+          t.dirs = n == 2L && oct(token, 0L) == 99L && oct(token, 1L) == 100L;
+          command = false;
+        }
+      }
+      if (c == 124L || c == 38L || c == 59L) { command = true; t.dirs = false; redirect = false; }
+      if (c == 60L || c == 62L) { redirect = true; }
+      n = 0L;
+      dollar = -1L;
+      continue;
+    }
+    else if (c == 36L && t.quote != 39L) { dollar = n; }
+    if (n < 8192L) { memory::storeOctet(c, token + n * 8L); }
+    n++;
   }
-  long at = scratchAt(work);
-  int step = 0;
-  while (step < raw) {
-    memory::storeOctet(text[step], (at + step * 8L) + (0L) * 8L);
-    step = step + 1;
-  }
-  long index = 0L;
-  while (index < prefixLen) {
-    if (u8(at + index * 8L) != u8(prefix + index * 8L)) {
+  if (n > 8192L || escaped) { return; }
+  if (dollar >= 0L) {
+    long start = dollar + 1L;
+    boolean braces = start < n && oct(token, start) == 123L;
+    if (braces) { start++; }
+    long end = start;
+    while (end < n && scriptName((int)oct(token, end))) { end++; }
+    if (end == n) {
+      t.variables = true; t.braced = braces; t.dirs = false;
+      t.prefix = token + start * 8L; t.typed = n - start;
+      for (long j = 0L; j < envCount(env); j++) {
+        long size = envNameLen(env, j);
+        long addr = envNameAt(env, j);
+        boolean valid = size <= 8192L;
+        for (long k = 0L; valid && k < size; k++) { valid = scriptName((int)oct(addr, k)); }
+        if (valid) { offer(t, addr, size, false); }
+      }
       return;
     }
-    index = index + 1L;
-  }
-  if (listing == 1L) {
-    saySpan(home, work, at, count);
-    sayByte(home, work, 10L);
-  } else {
-    keepCommon(work, at, count, matches, commonLen);
-  }
-}
-
-
-deRfun offerBuiltins(long home, long work, long prefix, long prefixLen, long* matches, long* commonLen, long listing): void {
-  offerText(home, work, "cd", prefix, prefixLen, matches, commonLen, listing);
-  offerText(home, work, "exit", prefix, prefixLen, matches, commonLen, listing);
-  offerText(home, work, "history", prefix, prefixLen, matches, commonLen, listing);
-  offerText(home, work, "clear", prefix, prefixLen, matches, commonLen, listing);
-}
-
-
-/* 名字和前缀相符。点开头的名字只在前缀也是点时算。 */
-deRfun nameHit(long name, long nameLen, long prefix, long prefixLen): long {
-  if (nameLen < 1L || nameLen > 255L || nameLen < prefixLen) {
-    return 0L;
-  }
-  if ((prefixLen == 0L || u8(prefix) != 46L) && u8(name) == 46L) {
-    return 0L;
-  }
-  long index = 0L;
-  while (index < prefixLen) {
-    if (u8(name + index * 8L) != u8(prefix + index * 8L)) {
-      return 0L;
+    long path = braces ? end + 1L : end;
+    if (dollar == 0L && end > start && (!braces || oct(token, end) == 125L) && path < n && oct(token, path) == 47L) {
+      long base = 0L; long size = 0L;
+      if (envGet(env, token + start * 8L, end - start, &base, &size) == 0L || size + n - path > 8192L) { return; }
+      memory::move(token + size * 8L, token + path * 8L, n - path);
+      memory::move(token, base, size);
+      n = size + n - path;
     }
-    index = index + 1L;
   }
+  long split = n;
+  while (split > 0L && oct(token, split - 1L) != 47L) { split--; }
+  t.commands = command && !redirect && split == 0L;
+  if (redirect) { t.dirs = false; }
+  t.prefix = token + split * 8L;
+  t.typed = n - split;
+  if (t.commands) { matchCommands(t, env); return; }
+  if (split >= 2L && oct(token, 0L) == 126L && oct(token, 1L) == 47L && t.quote == 0L) {
+    long base = 0L;
+    long size = 0L;
+    if (envByName(env, t.work, "HOME", &base, &size) == 0L || size + split - 1L > 8192L) { return; }
+    long dir = joinAt(t.work);
+    memory::move(dir, base, size);
+    memory::move(dir + size * 8L, token + 8L, split - 1L);
+    scanDir(t, dir, size + split - 1L);
+  } else { scanDir(t, token, split); }
+}
+
+deRfun choice(long order, long i): long { return memory::load64(order + i * 64L); }
+deRfun compareChoice(long a, long b): long {
+  long x = memory::load64(a);
+  long y = memory::load64(b);
+  long cmp = memory::compare(a + 192L, b + 192L, x < y ? x : y);
+  return cmp == 0L ? x - y : cmp;
+}
+
+deRfun sortChoices(Choices* t): long {
+  long count = t.count;
+  t.order = obr::proc::alloc(t.home, count * 128L);
+  if (t.order <= 0L) { t.order = 0L; t.failed = true; return 0L; }
+  long a = t.order;
+  long b = a + count * 64L;
+  long p = t.pool;
+  for (long i = 0L; i < count; i++) {
+    memory::store64(p, a + i * 64L);
+    p += 192L + (memory::load64(p) + 7L) / 8L * 64L;
+  }
+  for (long width = 1L; width < count; width *= 2L) {
+    for (long from = 0L; from < count; from += 2L * width) {
+      long mid = from + width < count ? from + width : count;
+      long last = mid + width < count ? mid + width : count;
+      long left = from;
+      long right = mid;
+      for (long at = from; at < last; at++) {
+        long item = 0L;
+        if (left == mid || (right < last && compareChoice(choice(a, right), choice(a, left)) < 0L)) { item = choice(a, right); right++; }
+        else { item = choice(a, left); left++; }
+        memory::store64(item, b + at * 64L);
+      }
+    }
+    long tmp = a; a = b; b = tmp;
+  }
+  long unique = 0L;
+  long prev = 0L;
+  for (long i = 0L; i < count; i++) {
+    long item = choice(a, i);
+    if (prev != 0L && compareChoice(item, prev) == 0L) { continue; }
+    memory::store64(item, t.order + unique * 64L);
+    prev = item;
+    unique++;
+  }
+  return unique;
+}
+
+/* 对已排序的内建、别名、函数和 PATH 的并集二分定位前缀。文件名仍然按需查询。
+   显式以点起头的命令需要单独枚举，以免平时在空前缀下显示隐藏项。 */
+deRfun matchCommands(Choices* t, long env): void {
+  if (t.typed > 0L && oct(t.prefix, 0L) == 46L) { commands(t, env); return; }
+  EditSurface* s = surface(t.work);
+  if (s.commandCatalog == 0L) {
+    long addr = obr::proc::alloc(t.home, sizeof(Choices));
+    if (addr <= 0L) { commands(t, env); return; }
+    memory::repeat(addr, 0L, sizeof(Choices) / 8L);
+    Choices* all = (Choices*)addr;
+    all.home = t.home; all.work = t.work; all.commands = true;
+    commands(all, env);
+    if (!all.failed && all.count > 0L) { all.unique = sortChoices(all); }
+    if (all.failed || all.unique == 0L) { freeChoices(addr); commands(t, env); return; }
+    s.commandCatalog = addr;
+  }
+  Choices* catalog = (Choices*)s.commandCatalog;
+  long lo = 0L; long hi = catalog.unique;
+  while (lo < hi) {
+    long mid = (lo + hi) / 2L;
+    long entry = choice(catalog.order, mid);
+    long n = memory::load64(entry);
+    long cmp = memory::compare(entry + 192L, t.prefix, n < t.typed ? n : t.typed);
+    if (cmp < 0L || (cmp == 0L && n < t.typed)) { lo = mid + 1L; } else { hi = mid; }
+  }
+  for (long i = lo; i < catalog.unique; i++) {
+    long entry = choice(catalog.order, i);
+    long n = memory::load64(entry);
+    if (n < t.typed || (t.typed != 0L && memory::compare(entry + 192L, t.prefix, t.typed) != 0L)) { break; }
+    offer(t, entry + 192L, n, false);
+  }
+}
+
+deRfun insertChoice(Choices* t, long state, long cur, long unique): long {
+  long first = choice(t.order, 0L);
+  long last = choice(t.order, unique - 1L);
+  long n = memory::load64(first);
+  long limit = memory::load64(last);
+  long end = t.typed;
+  while (end < n && end < limit && oct(first + 192L, end) == oct(last + 192L, end)) { end++; }
+  while (end > t.typed && end < n && oct(first + 192L, end) >= 128L && oct(first + 192L, end) < 192L) { end--; }
+  long buf = scratchAt(t.work);
+  long used = 0L;
+  for (long i = t.typed; i < end; i++) {
+    long ch = oct(first + 192L, i);
+    if (ch < 32L || ch == 127L) { return 0L; }
+    if (t.quote == 39L && ch == 39L) { used = putText(buf, used, "'\\''"); continue; }
+    if ((t.quote == 0L && (boundary(ch) || ch == 39L || ch == 42L || ch == 63L || ch == 91L || ch == 35L || ch == 40L || ch == 41L))
+        || (t.quote != 39L && (ch == 92L || ch == 34L || ch == 36L || ch == 96L))) {
+      memory::storeOctet(92L, buf + used * 8L); used++;
+    }
+    memory::storeOctet(ch, buf + used * 8L); used++;
+  }
+  long len = obr::line::editLen(state);
+  long line = obr::line::lineBytes(state);
+  long span = 0L;
+  while (span < used && cur + span < len && oct(line, cur + span) == oct(buf, span)) { span++; }
+  if (unique == 1L) {
+    if (t.variables) {
+      if (t.braced && used < 8192L && (cur + span >= len || oct(line, cur + span) != 125L)) { memory::storeOctet(125L, buf + used * 8L); used++; }
+    } else if (memory::load64(first + 64L) == 1L) {
+      if (cur + span < len && oct(line, cur + span) == 47L) { span++; }
+      memory::storeOctet(47L, buf + used * 8L); used++;
+    } else if (cur + span == len) {
+      if (t.quote != 0L) { memory::storeOctet(t.quote, buf + used * 8L); used++; }
+      memory::storeOctet(32L, buf + used * 8L); used++;
+    }
+  }
+  if (used == 0L) { return 0L; }
+  obr::line::editSplice(state, cur, span, buf, used);
   return 1L;
 }
 
-
-/* 目录里和前缀相符的普通文件。目录本身不能当命令跑，跳过。种类在记录里。 */
-deRfun offerFiles(long home, long work, long dir, long dirLen, long prefix, long prefixLen, long* matches, long* commonLen, long listing): void {
-  long index = 0L;
-  while (index < 4096L) {
-    plantRaw(home, dir, dirLen);
-    if (obr::proc::list(home, index) != 0L) {
-      break;
-    }
-    long batch = obr::proc::slot(home, 256L);
-    if (batch < 1L || batch > 8192L) {
-      break;
-    }
-    /* write 会盖住字节区里的记录。要列出来时，先把名字抄进工作区，写出后从下一条重新要。 */
-    long at = obr::proc::bytes(home);
-    long item = 0L;
-    long wrote = 0L;
-    while (item < batch) {
-      long got = (memory::load64(at));
-      long kind = (memory::load64(at + 64L));
-      if (got < 0L || got > 512L) {
-        break;
-      }
-      if ((kind == 1L || kind == 5L) && nameHit(at + 576L, got, prefix, prefixLen) == 1L) {
-        memory::move(scratchAt(work), at + 576L, got);
-        if (listing == 1L) {
-          saySpan(home, work, scratchAt(work), got);
-          sayByte(home, work, 10L);
-          wrote = 1L;
-          break;
-        }
-        keepCommon(work, scratchAt(work), got, matches, commonLen);
-      }
-      at = at + 576L + got * 8L;
-      item = item + 1L;
-    }
-    if (wrote == 1L) {
-      index = index + item + 1L;
-    } else {
-      index = index + batch;
-    }
+deRfun listChoices(Choices* t, long unique): void {
+  EditSurface* s = surface(t.work);
+  if (obr::proc::gridInfo(t.home) == 0L) { s.width = obr::proc::slot(t.home, 128L); s.height = obr::proc::slot(t.home, 192L); }
+  for (long i = 0L; i < unique; i++) {
+    long item = choice(t.order, i);
+    long len = memory::load64(item);
+    long width = columnCount(item + 192L, len) + memory::load64(item + 64L);
+    memory::store64(width, item + 128L);
+    if (width > t.widest) { t.widest = width; }
   }
+  long stride = t.widest + 2L;
+  long cols = (s.width - 1L) / stride;
+  if (cols < 1L) { cols = 1L; }
+  long rows = (unique + cols - 1L) / cols;
+  long page = s.height > 4L ? s.height - 3L : 1L;
+  long bytes = (cols * (t.longest + 1L) + s.width + 1L) * 8L;
+  long buf = obr::proc::alloc(t.home, bytes);
+  if (buf <= 0L) { return; }
+  s.anchor = 0L;
+  echoText(t.home, t.work, "\n");
+  long left = page;
+  for (long row = 0L; row < rows; row++) {
+    if (left == 0L || (row == 0L && (rows > page || unique > 100L))) {
+      if (row == 0L) {
+        echoText(t.home, t.work, "Display all ");
+        long divisor = 1L;
+        while (divisor * 10L <= unique) { divisor *= 10L; }
+        long digits = 0L;
+        while (divisor > 0L) { memory::storeOctet(48L + unique / divisor % 10L, buf + digits * 8L); digits++; divisor = divisor / 10L; }
+        echoSpan(t.home, buf, digits);
+        echoText(t.home, t.work, " possibilities? (y or n) ");
+      } else { echoText(t.home, t.work, "--More--"); }
+      long key = 0L;
+      if (s.queued > 0L) {
+        key = oct(s.queuedAt, 0L); s.queuedAt += 8L; s.queued--;
+      } else {
+        if (obr::proc::read(t.home, 0L, 0L, 1L) != 0L || obr::proc::slot(t.home, 320L) != 1L) { break; }
+        key = oct(obr::proc::bytes(t.home), 0L);
+      }
+      echoText(t.home, t.work, "\r" + (char)27 + "[2K");
+      if (row == 0L && key != 121L && key != 89L) { break; }
+      if (key == 113L || key == 27L || key == 3L || key == 110L) { break; }
+      left = key == 10L || key == 13L ? 1L : page;
+    }
+    long at = 0L;
+    for (long col = 0L; col < cols; col++) {
+      long index = row + col * rows;
+      if (index >= unique) { break; }
+      long item = choice(t.order, index);
+      long len = memory::load64(item);
+      for (long j = 0L; j < len; j++) {
+        long c = oct(item + 192L, j);
+        memory::storeOctet(c < 32L || c == 127L ? 63L : c, buf + at * 8L); at++;
+      }
+      if (memory::load64(item + 64L) != 0L) { memory::storeOctet(47L, buf + at * 8L); at++; }
+      if (index + rows < unique) {
+        long pad = stride - memory::load64(item + 128L);
+        memory::repeat(buf + at * 8L, 32L, pad); at += pad;
+      }
+    }
+    memory::storeOctet(10L, buf + at * 8L);
+    echoSpan(t.home, buf, at + 1L);
+    left--;
+  }
+  obr::proc::free(t.home, buf, bytes);
 }
 
-
-/* PATH 的每一段收成目录，再收里面的程序。空段是当前目录。 */
-deRfun offerPath(long home, long work, long env, long prefix, long prefixLen, long* matches, long* commonLen, long listing): void {
-  long pathLen = 0L;
-  long path = pathValue(env, work, &pathLen);
-  long cwdLen = (memory::load64(cwdLenAt(work)));
-  long cursor = 0L;
-  while (cursor <= pathLen) {
-    long from = cursor;
-    while (cursor < pathLen && u8(path + cursor * 8L) != 58L) {
-      cursor = cursor + 1L;
-    }
-    long compLen = cursor - from;
-    long normLen = 0L;
-    if (obr::path::norm(cwdAt(work), cwdLen, path + from * 8L, compLen, destAt(work), scratchAt(work), &normLen) == 0L) {
-      offerFiles(home, work, destAt(work), normLen, prefix, prefixLen, matches, commonLen, listing);
-    }
-    if (cursor >= pathLen) {
-      break;
-    }
-    cursor = cursor + 1L;
+deRfun completeLine(long home, long state, long work, long env): long {
+  EditSurface* s = surface(work);
+  if (s.completion != 0L) {
+    Choices* old = (Choices*)s.completion;
+    listChoices(old, old.unique);
+    completeReset(work);
+    return 1L;
   }
-}
-
-
-/* 命令位置、词里没有斜杠：补内建和 PATH。唯一就补完并加空格。分不清就一行一个列出来。 */
-deRfun completeCommand(long home, long state, long work, long env, long cur, long nameFrom, long nameLen): void {
-  if (nameLen > 255L) {
-    return;
-  }
-  memory::move(compNameAt(work), obr::line::lineBytes(state) + nameFrom * 8L, nameLen);
-  long matches = 0L;
-  long commonLen = 0L;
-  offerBuiltins(home, work, compNameAt(work), nameLen, &matches, &commonLen, 0L);
-  offerPath(home, work, env, compNameAt(work), nameLen, &matches, &commonLen, 0L);
-  if (matches < 1L || commonLen < nameLen) {
-    return;
-  }
-  long extra = commonLen - nameLen;
-  if (matches > 1L && extra == 0L) {
-    sayByte(home, work, 10L);
-    offerBuiltins(home, work, compNameAt(work), nameLen, &matches, &commonLen, 1L);
-    offerPath(home, work, env, compNameAt(work), nameLen, &matches, &commonLen, 1L);
-    return;
-  }
-  memory::move(scratchAt(work), compCommonAt(work) + nameLen * 8L, extra);
-  long suffix = extra;
-  if (matches == 1L && (cur >= obr::line::editLen(state) || isBreak(obr::line::editAt(state, cur)) == 1L)) {
-    memory::storeOctet(32L, (scratchAt(work) + suffix * 8L) + (0L) * 8L);
-    suffix = suffix + 1L;
-  }
-  if (suffix > 0L) {
-    obr::line::editSplice(state, cur, 0L, scratchAt(work), suffix);
-  }
-}
-
-
-/* 多个名字对不上更多公共前缀时，一行一个写出来。目录后面加斜杠。 */
-deRfun listMatches(long home, long work, long dir, long dirLen, long prefix, long prefixLen): void {
-  sayByte(home, work, 10L);
-  long index = 0L;
-  while (index < 4096L) {
-    plantRaw(home, dir, dirLen);
-    if (obr::proc::list(home, index) != 0L) {
-      break;
-    }
-    long batch = obr::proc::slot(home, 256L);
-    if (batch < 1L || batch > 8192L) {
-      break;
-    }
-    long at = obr::proc::bytes(home);
-    long item = 0L;
-    long wrote = 0L;
-    while (item < batch) {
-      long got = (memory::load64(at));
-      long kind = (memory::load64(at + 64L));
-      if (got < 0L || got > 512L) {
-        break;
-      }
-      if (nameHit(at + 576L, got, prefix, prefixLen) == 1L) {
-        memory::move(scratchAt(work), at + 576L, got);
-        saySpan(home, work, scratchAt(work), got);
-        if (kind == 2L || kind == 4L || kind == 6L) {
-          sayByte(home, work, 47L);
-        }
-        sayByte(home, work, 10L);
-        wrote = 1L;
-        break;
-      }
-      at = at + 576L + got * 8L;
-      item = item + 1L;
-    }
-    if (wrote == 1L) {
-      index = index + item + 1L;
-    } else {
-      index = index + batch;
-    }
-  }
-}
-
-
-/* Tab：命令位置且没有斜杠时补命令，否则补路径。
-   唯一就补完。目录加斜杠，文件和命令加空格。
-   有更长的公共前缀就只补这一段。仍然分不清就把名字列出来。 */
-deRfun completeLine(long home, long state, long work, long env): void {
+  long addr = obr::proc::alloc(home, sizeof(Choices));
+  if (addr <= 0L) { return 0L; }
+  memory::repeat(addr, 0L, sizeof(Choices) / 8L);
+  Choices* t = (Choices*)addr;
+  s.completion = addr;
+  t.home = home;
+  t.work = work;
   long cur = obr::line::editCursor(state);
-  long start = cur;
-  while (start > 0L && isBreak(obr::line::editAt(state, start - 1L)) == 0L) {
-    start = start - 1L;
-  }
-  long slash = 0L;
-  long index = start;
-  while (index < cur) {
-    if (obr::line::editAt(state, index) == 47L) {
-      slash = 1L;
-    }
-    index = index + 1L;
-  }
-  if (slash == 0L && commandHere(state, start) == 1L) {
-    completeCommand(home, state, work, env, cur, start, cur - start);
-    return;
-  }
-  completePath(home, state, work);
-}
-
-
-deRfun completePath(long home, long state, long work): void {
-  long cur = obr::line::editCursor(state);
-  long start = cur;
-  while (start > 0L && isBreak(obr::line::editAt(state, start - 1L)) == 0L) {
-    start = start - 1L;
-  }
-  long tokLen = cur - start;
-  long slash = -1L;
-  long index = 0L;
-  while (index < tokLen) {
-    if (obr::line::editAt(state, start + index) == 47L) {
-      slash = index;
-    }
-    index = index + 1L;
-  }
-  long dirLen = 0L;
-  long nameFrom = start;
-  if (slash >= 0L) {
-    dirLen = slash + 1L;
-    nameFrom = start + slash + 1L;
-  }
-  long nameLen = cur - nameFrom;
-  long normLen = 0L;
-  long cwdLen = (memory::load64(cwdLenAt(work)));
-  if (obr::path::norm(cwdAt(work), cwdLen, obr::line::lineBytes(state) + start * 8L, dirLen, destAt(work), scratchAt(work), &normLen) != 0L) {
-    return;
-  }
-  if (nameLen > 255L) {
-    return;
-  }
-  memory::move(compNameAt(work), obr::line::lineBytes(state) + nameFrom * 8L, nameLen);
-  long matches = 0L;
-  long commonLen = 0L;
-  long hitKind = 0L;
-  index = 0L;
-  while (index < 4096L) {
-    plantRaw(home, destAt(work), normLen);
-    if (obr::proc::list(home, index) != 0L) {
-      break;
-    }
-    long batch = obr::proc::slot(home, 256L);
-    if (batch < 1L || batch > 8192L) {
-      break;
-    }
-    long at = obr::proc::bytes(home);
-    long item = 0L;
-    while (item < batch) {
-      long got = (memory::load64(at));
-      if (got < 0L || got > 512L) {
-        break;
-      }
-      if (nameHit(at + 576L, got, compNameAt(work), nameLen) == 1L) {
-        memory::move(scratchAt(work), at + 576L, got);
-        if (matches == 0L) {
-          memory::move(compCommonAt(work), scratchAt(work), got);
-          commonLen = got;
-        } else {
-          long limit = commonLen;
-          if (got < limit) {
-            limit = got;
-          }
-          long same = 0L;
-          while (same < limit && u8(compCommonAt(work) + same * 8L) == u8(scratchAt(work) + same * 8L)) {
-            same = same + 1L;
-          }
-          commonLen = same;
-        }
-        hitKind = (memory::load64(at + 64L));
-        matches = matches + 1L;
-      }
-      at = at + 576L + got * 8L;
-      item = item + 1L;
-    }
-    index = index + batch;
-  }
-  if (matches < 1L || commonLen < nameLen) {
-    return;
-  }
-  long extra = commonLen - nameLen;
-  if (matches > 1L && extra == 0L) {
-    listMatches(home, work, destAt(work), normLen, compNameAt(work), nameLen);
-    return;
-  }
-  memory::move(scratchAt(work), compCommonAt(work) + nameLen * 8L, extra);
-  long suffix = extra;
-  long atEnd = 0L;
-  if (cur >= obr::line::editLen(state) || isBreak(obr::line::editAt(state, cur)) == 1L) {
-    atEnd = 1L;
-  }
-  if (matches == 1L && atEnd == 1L) {
-    if (hitKind == 2L || hitKind == 4L || hitKind == 6L) {
-      memory::storeOctet(47L, (scratchAt(work) + suffix * 8L) + (0L) * 8L);
-      suffix = suffix + 1L;
-    } else {
-      memory::storeOctet(32L, (scratchAt(work) + suffix * 8L) + (0L) * 8L);
-      suffix = suffix + 1L;
-    }
-  }
-  if (suffix > 0L) {
-    obr::line::editSplice(state, cur, 0L, scratchAt(work), suffix);
-  }
+  collectChoices(t, obr::line::lineBytes(state), cur, env);
+  long unique = t.count > 0L && !t.failed ? sortChoices(t) : 0L;
+  long changed = unique > 0L ? insertChoice(t, state, cur, unique) : 0L;
+  if (t.failed) { echoText(home, work, "\nsh: completion unavailable\n"); s.anchor = 0L; changed = 1L; }
+  if (unique < 2L) { completeReset(work); }
+  else { t.unique = unique; }
+  return changed;
 }

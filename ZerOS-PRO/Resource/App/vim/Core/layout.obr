@@ -1,0 +1,105 @@
+/* 每个标签独立的分割树。仅分割当前叶子；折叠父结点时提升完整的兄弟子树。
+   几何在绘制时从比例重新计算，窗口变窄只临时放大活动视图。 */
+import editor;
+import terminal;
+
+deRfun allocateNode(Vim* v, View* w, int parent): int {
+  SplitNode node;
+  node.leaf = w;
+  node.parent = parent;
+  node.ratio = 500;
+  if (length(v.unused) > 0) {
+    int slot = v.unused.pop(); v.tree[slot] = node; return slot;
+  }
+  v.tree.push(node);
+  return length(v.tree) - 1;
+}
+deRfun splitView(Vim* v, View* w, boolean tab): void {
+  if (v.win == null || tab) { w.node = allocateNode(v, w, -1); return; }
+  int slot = v.win.node;
+  SplitNode parent = v.tree[slot];
+  v.win.node = allocateNode(v, v.win, slot);
+  w.node = allocateNode(v, w, slot);
+  parent.left = v.win.node; parent.right = w.node;
+  parent.leaf = null; parent.vertical = w.vertical; parent.ratio = 500;
+  v.tree[slot] = parent;
+}
+deRfun detachView(Vim* v, View* w): void {
+  int slot = w.node;
+  int parent = v.tree[slot].parent;
+  v.unused.push(slot);
+  if (parent < 0) { return; }
+  SplitNode pair = v.tree[parent];
+  int other = pair.left == slot ? pair.right : pair.left;
+  SplitNode next = v.tree[other];
+  next.parent = pair.parent;
+  v.tree[parent] = next;
+  if (next.leaf != null) { next.leaf.node = parent; }
+  else {
+    SplitNode a = v.tree[next.left]; a.parent = parent; v.tree[next.left] = a;
+    SplitNode b = v.tree[next.right]; b.parent = parent; v.tree[next.right] = b;
+  }
+  v.unused.push(other);
+}
+deRfun assignBox(View* w, int y, int x, int height, int width): void {
+  w.row = y; w.col = x; w.height = height; w.width = width;
+}
+deRfun arrange(Vim* v, int slot, int y, int x, int height, int width): boolean {
+  if (width < 9 || height < 3) { return false; }
+  SplitNode node = v.tree[slot];
+  if (node.leaf != null) { assignBox(node.leaf, y, x, height, width); return true; }
+  if (node.vertical) {
+    int cut = width * node.ratio / 1000;
+    return arrange(v, node.left, y, x, height, cut) && arrange(v, node.right, y, x + cut + 1, height, width - cut - 1);
+  }
+  int cut = height * node.ratio / 1000;
+  return arrange(v, node.left, y, x, cut, width) && arrange(v, node.right, y + cut, x, height - cut, width);
+}
+deRfun layoutViews(Vim* v, int first, int bottom): void {
+  int root = v.win.node;
+  while (v.tree[root].parent >= 0) { root = v.tree[root].parent; }
+  if (!arrange(v, root, first, 0, bottom - first, v.cols)) {
+    assignBox(v.win, first, 0, bottom - first, v.cols);
+    renderWindow(v, v.win); return;
+  }
+  for (View* w in v.views) {
+    if (w.tab != v.win.tab) { continue; }
+    if (w.col > 0) { for (int r = w.row; r < w.row + w.height; r++) { cell(v, r, w.col - 1, 124, 1); } }
+    renderWindow(v, w);
+  }
+}
+deRfun neighbor(Vim* v, int key): void {
+  View* w = v.win;
+  View* result = null;
+  int best = 0;
+  for (View* candidate in v.views) {
+    if (candidate.tab != w.tab || candidate == w) { continue; }
+    int x = candidate.col;
+    int y = candidate.row;
+    int height = candidate.height;
+    int width = candidate.width;
+    boolean left = key == 104 && x + width + 1 == w.col;
+    boolean right = key == 108 && w.col + w.width + 1 == x;
+    boolean above = key == 107 && y + height == w.row;
+    boolean below = key == 106 && w.row + w.height == y;
+    int overlap = 0;
+    if (left || right) { overlap = low(y + height, w.row + w.height) - high(y, w.row); }
+    if (above || below) { overlap = low(x + width, w.col + w.width) - high(x, w.col); }
+    if (overlap > best) { best = overlap; result = candidate; }
+  }
+  if (result != null) { focus(v, result); }
+}
+deRfun resizeView(Vim* v, boolean vertical, int value, boolean relative): void {
+  int slot = v.win.node;
+  int parent = v.tree[slot].parent;
+  while (parent >= 0 && (int)v.tree[parent].vertical != (int)vertical) { slot = parent; parent = v.tree[slot].parent; }
+  if (parent < 0) { return; }
+  SplitNode node = v.tree[parent];
+  int current = vertical ? v.win.width : v.win.height;
+  int delta = relative ? value : value - current;
+  int ratio = slot == node.left ? node.ratio : 1000 - node.ratio;
+  int size = high(1, current * 1000 / high(1, ratio));
+  int requested = clamp(ratio + delta * 1000 / size, 100, 900);
+  node.ratio = slot == node.left ? requested : 1000 - requested;
+  v.tree[parent] = node;
+}

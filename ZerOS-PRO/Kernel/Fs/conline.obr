@@ -131,6 +131,8 @@ deRfun conlineFinish(long caller): long {
   if (home <= 0L) {
     return ConlineBad;
   }
+  long access = consoleCheckReader();
+  if (access != 0L) { return access == -11L ? ConlinePark : ConlineBad; }
   long count = 0L;
   long status = conlineCopy(home + ConlineBytes, ConlineLimit, &count);
   if (status == 0L) {

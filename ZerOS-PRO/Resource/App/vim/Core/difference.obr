@@ -1,0 +1,127 @@
+/* 将两个文档的行序列对齐。剥去相同首尾后用 Hirschberg 分治求最长公共子序列，
+   正反各一条工作行，差异范围采用半开区间，零长度范围表示纯插入或删除。 */
+import editor;
+
+deRfun scoreLines(Document* a, Document* b, int x, int n, int y, int m, int step, array[int] score): void {
+  for (int j = 0; j <= m; j++) { score[j] = 0; }
+  for (int i = 0; i < n; i++) {
+    int before = 0;
+    string text = rowAt(a, x + step * i);
+    for (int j = 1; j <= m; j++) {
+      int above = score[j];
+      if (text == rowAt(b, y + step * (j - 1))) { score[j] = before + 1; }
+      else if (score[j - 1] > above) { score[j] = score[j - 1]; }
+      before = above;
+    }
+  }
+}
+deRfun addDifference(Vim* v, int x, int end, int y, int stop): void {
+  if (x == end && y == stop) { return; }
+  int n = length(v.differences);
+  if (n > 0) {
+    Difference prev = v.differences[n - 1];
+    if (prev.aEnd == x && prev.bEnd == y) {
+      prev.aEnd = end; prev.bEnd = stop; v.differences[n - 1] = prev; return;
+    }
+  }
+  Difference block;
+  block.a = x; block.b = y; block.aEnd = end; block.bEnd = stop;
+  v.differences.push(block);
+}
+deRfun compareRange(Vim* v, int x, int end, int y, int stop, array[int] forward, array[int] backwards): void {
+  Document* a = v.diffDocA;
+  Document* b = v.diffDocB;
+  while (x < end && y < stop && rowAt(a, x) == rowAt(b, y)) { x++; y++; }
+  while (x < end && y < stop && rowAt(a, end - 1) == rowAt(b, stop - 1)) { end--; stop--; }
+  if (x == end || y == stop) { addDifference(v, x, end, y, stop); return; }
+  if (x + 1 == end) {
+    for (int i = y; i < stop; i++) {
+      if (rowAt(a, x) == rowAt(b, i)) { addDifference(v, x, x, y, i); addDifference(v, end, end, i + 1, stop); return; }
+    }
+    addDifference(v, x, end, y, stop); return;
+  }
+  int middle = (x + end) / 2;
+  int m = stop - y;
+  scoreLines(a, b, x, middle - x, y, m, 1, forward);
+  scoreLines(a, b, end - 1, end - middle, stop - 1, m, -1, backwards);
+  int best = 0;
+  int split = 0;
+  for (int i = 0; i <= m; i++) {
+    int score = forward[i] + backwards[m - i];
+    if (score > best) { best = score; split = i; }
+  }
+  if (best == 0) { addDifference(v, x, end, y, stop); return; }
+  compareRange(v, x, middle, y, y + split, forward, backwards);
+  compareRange(v, middle, end, y + split, stop, forward, backwards);
+}
+deRfun pairRow(View* w, int row): void {
+  if (row >= 0) { w.alignedAt.push(length(w.alignment)); }
+  w.alignment.push(row);
+}
+deRfun updateDiff(Vim* v): void {
+  View* left = null;
+  View* right = null;
+  for (View* w in v.views) {
+    if (w.tab != v.win.tab) { continue; }
+    if (left == null) { left = w; }
+    else if (w.doc != left.doc) { right = w; break; }
+  }
+  if (left == null || right == null) { v.diffA = null; v.diffB = null; return; }
+  if (v.diffA == left && v.diffB == right && left.doc == v.diffDocA && right.doc == v.diffDocB &&
+      v.diffVersionA == left.doc.head && v.diffVersionB == right.doc.head) { return; }
+  v.diffA = left; v.diffB = right;
+  v.diffDocA = left.doc; v.diffDocB = right.doc;
+  v.diffVersionA = left.doc.head; v.diffVersionB = right.doc.head;
+  v.differences = new list[Difference]();
+  int m = lineCount(right.doc);
+  compareRange(v, 0, lineCount(left.doc), 0, m, new array[int](m + 1), new array[int](m + 1));
+  left.alignment = new list[int](); left.alignedAt = new list[int]();
+  right.alignment = new list[int](); right.alignedAt = new list[int]();
+  int x = 0; int y = 0;
+  for (Difference d in v.differences) {
+    while (x < d.a) { pairRow(left, x); pairRow(right, y); x++; y++; }
+    while (x < d.aEnd || y < d.bEnd) {
+      pairRow(left, x < d.aEnd ? x : -1); pairRow(right, y < d.bEnd ? y : -1);
+      if (x < d.aEnd) { x++; }
+      if (y < d.bEnd) { y++; }
+    }
+  }
+  while (x < lineCount(left.doc)) { pairRow(left, x); pairRow(right, y); x++; y++; }
+}
+deRfun diffJump(Vim* v, int step, int count): void {
+  updateDiff(v);
+  if (v.diffA == null || !v.opt.diff) { return; }
+  for (int i = 0; i < length(v.differences); i++) {
+    Difference d = v.differences[step == 1 ? i : length(v.differences) - 1 - i];
+    int y = low(last(v), v.win == v.diffA ? d.a : d.b);
+    if ((y - v.win.y) * step > 0) { count--; if (count == 0) { remember(v); locate(v, y, 0); return; } }
+  }
+  problem(v, "E384: No more changes");
+}
+deRfun transferDiff(Vim* v, int first, int lastRow, boolean put): void {
+  updateDiff(v);
+  View* original = v.win;
+  if (v.diffA == null || (v.win != v.diffA && v.win != v.diffB)) { problem(v, "E100: No other buffer in diff mode"); return; }
+  boolean atLeft = original == v.diffA;
+  if (put) { focus(v, atLeft ? v.diffB : v.diffA); }
+  boolean targetLeft = v.win == v.diffA;
+  Document* source = targetLeft ? v.diffDocB : v.diffDocA;
+  boolean changed = false;
+  for (int i = length(v.differences) - 1; i >= 0; i--) {
+    Difference d = v.differences[i];
+    int start = atLeft ? d.a : d.b;
+    int stop = atLeft ? d.aEnd : d.bEnd;
+    if (start == stop) { start = high(0, start - 1); stop = start + 1; }
+    if (start > lastRow || stop <= first) { continue; }
+    int a = targetLeft ? d.a : d.b;
+    int b = targetLeft ? d.b : d.a;
+    int n = (targetLeft ? d.aEnd : d.bEnd) - a;
+    int m = (targetLeft ? d.bEnd : d.aEnd) - b;
+    for (int j = 0; j < low(n, m); j++) { putLine(v, a + j, rowAt(source, b + j)); }
+    if (n > m) { cutLines(v, a + m, a + n - 1); }
+    for (int j = n; j < m; j++) { addLine(v, a + j, rowAt(source, b + j)); }
+    changed = true;
+  }
+  focus(v, original);
+  if (!changed) { tell(v, "No differences in range"); }
+}

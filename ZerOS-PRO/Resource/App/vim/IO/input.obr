@@ -12,6 +12,7 @@ deRfun special(int c, int n): int {
     case 68: return Left;
     case 70: return End;
     case 72: return Home;
+    case 90: return BackTab;
     case 126:
       switch (n) {
         case 1: case 7: return Home;
@@ -24,6 +25,42 @@ deRfun special(int c, int n): int {
   }
   return 0;
 }
+/* CSI 参数跨 read 保存；单独的 Esc 立即交还模式机。HID 的多字节按键
+   在内核输入环里保持完整，文本提交仍可能从参数中间分段。 */
+deRfun inputScalar(Vim* v, int c): void {
+  if (v.bracketed) {
+    if (c == 10 || c == 13) { insertKey(v, 10); }
+    else if (c >= 32 || c == 9) { insertKey(v, c); }
+  } else { feedKey(v, c); }
+}
+deRfun terminalKey(Vim* v, int b): void {
+  if (digit(b)) {
+    if (v.csiSecond) { v.csiExtra = low(9999, v.csiExtra * 10 + b - 48); }
+    else { v.csiParam = low(9999, v.csiParam * 10 + b - 48); }
+    return;
+  }
+  if (b == 59) { v.csiSecond = true; return; }
+  v.csi = 0;
+  int n = v.csiParam;
+  if (b == 116 && n == 8) { return; }
+  if (b == 126 && n == 200 && !v.bracketed && (v.mode == Normal || v.mode == Insert || v.mode == Replace)) {
+    v.pasteWasInsert = v.mode != Normal;
+    if (!v.pasteWasInsert) { feedKey(v, 105); }
+    v.priorPaste = v.opt.paste;
+    v.opt.paste = true;
+    v.bracketed = true;
+    return;
+  }
+  if (b == 126 && n == 201 && v.bracketed) {
+    v.bracketed = false;
+    v.opt.paste = v.priorPaste;
+    if (!v.pasteWasInsert) { feedKey(v, 27); }
+    return;
+  }
+  int key = special(b, n);
+  if (key == BackTab && v.mode == Insert) { insertKey(v, 4); return; }
+  if (key != 0 && !v.bracketed) { feedKey(v, key); }
+}
 deRfun input(Vim* v): boolean {
   static array[int] batch = new array[int](256);
   if (obr::proc::read(v.home, 0L, 0L, 256L) != 0L) { return false; }
@@ -31,8 +68,10 @@ deRfun input(Vim* v): boolean {
   if (n < 1 || n > 256) { return false; }
   long buf = obr::proc::bytes(v.home);
   for (int i = 0; i < n; i++) { batch[i] = (int)memory::loadOctet(buf + i * 8L) & 255; }
+  v.changedKeys += n;
   for (int i = 0; i < n && !v.quit; i++) {
     int b = batch[i];
+    if (v.csi != 0) { terminalKey(v, b); continue; }
     if (v.utfNeed > 0) {
       if (b >= 128 && b <= 191) {
         v.utfCode = v.utfCode * 64 + b - 128;
@@ -40,7 +79,7 @@ deRfun input(Vim* v): boolean {
         if (v.utfNeed == 0) {
           int c = v.utfCode;
           if (c < v.utfMin || (c >= 55296 && c <= 57343) || c / 65536 > 16) { c = 65533; }
-          feedKey(v, c);
+          inputScalar(v, c);
         }
         continue;
       }
@@ -53,16 +92,13 @@ deRfun input(Vim* v): boolean {
       v.utfCode = b % (b < 224 ? 32 : (b < 240 ? 16 : 8));
       continue;
     }
-    if (b == 27 && i + 2 < n && (batch[i + 1] == 91 || batch[i + 1] == 79)) {
-      int j = i + 2;
-      int num = 0;
-      while (j < n && digit(batch[j])) { num = num * 10 + batch[j] - 48; j++; }
-      if (j < n) {
-        int key = special(batch[j], num);
-        if (key != 0) { feedKey(v, key); i = j; continue; }
-      }
+    // O 既是 SS3 前缀，也是 Normal 模式在上方新建一行。只消费完整且识别的 SS3 按键。
+    if (b == 27 && i + 1 < n && (batch[i + 1] == 91 || (batch[i + 1] == 79 && i + 2 < n && special(batch[i + 2], 0) != 0))) {
+      i++;
+      v.csi = batch[i]; v.csiParam = 0; v.csiExtra = 0; v.csiSecond = false;
+      continue;
     }
-    feedKey(v, b >= 128 ? 65533 : b);
+    inputScalar(v, b >= 128 ? 65533 : b);
   }
   return true;
 }

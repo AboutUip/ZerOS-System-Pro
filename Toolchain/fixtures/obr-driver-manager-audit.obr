@@ -29,7 +29,7 @@ const long LoadLogBase = State + 2097152L;
 
 /* 0=clock 1=loaderCalls 2=nextPid 3=loaderStatus 4=lastSpawnPid
    5=spawnCount 6=statCalls 7=openCalls 8=readCalls 9=graceKill
-   10=lastSig 11=lastSigPid 12=lastLoadedPath 20..23=file lengths
+   10=lastSig 11=lastSigPid 12=lastLoadedPath 13=monotonicMs 20..23=file lengths
    30..63=pid alive flags */
 deRfun getv(long index): long {
   return memory::load64(State + index * 64L);
@@ -177,6 +177,10 @@ deRfun procSignalIgnore(long pid, long sig, long action): long {
   return 0L;
 }
 
+deRfun procSignalPending(long pid): long {
+  return pid == getv(11L) && getv(10L) == 15L ? 32768L : 0L;
+}
+
 deRfun procSignal(long pid, long sig): long {
   setv(10L, sig);
   setv(11L, pid);
@@ -285,6 +289,11 @@ deRfun cpuRqCount(long id): long {
 
 deRfun schedClock(): long {
   return getv(0L);
+}
+
+deRfun clkMonotonic(long* count): long {
+  *count = getv(13L) * 1000000L;
+  return 0L;
 }
 
 deRfun fdTableAlloc(): long {
@@ -520,5 +529,22 @@ deRfun main(): int {
   pumpAt(500L);
   pumpAt(600L);
   if (getv(1L) != stopAttempts) { return 35; }
+  /* 已声明交接的设备：同一毫秒积压多个 tick 时不可提前杀死；
+     迟迟不退出的一代达到截止时刻后仍须强制停止并让新代接管。 */
+  long participant = spawnPidAt(afterKill);
+  long previous = 0L;
+  if (handoverRead(participant, &previous) != 0L) { return 36; }
+  setv(9L, 0L);
+  setv(13L, 50L);
+  setSlot(5L, 23L, 1L, 1L, "input.second", "Z", "S5", "SEC");
+  pumpAt(601L);
+  pumpAt(612L);
+  if (getv(10L) != 15L || procState(participant) != 1L) { return 37; }
+  setv(13L, 299L); pumpAt(613L);
+  if (procState(participant) != 1L) { return 38; }
+  setv(13L, 300L); pumpAt(614L);
+  if (procState(participant) != 0L || getv(10L) != 9L) { return 39; }
+  pumpAt(615L);
+  if (getv(1L) != stopAttempts + 1L) { return 40; }
   return 0;
 }

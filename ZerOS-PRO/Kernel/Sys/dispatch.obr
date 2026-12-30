@@ -5,6 +5,7 @@ import syscall;
 import guestsvc;
 import nicguest;
 import conline;
+import congrid;
 import console;
 import terminals;
 import park;
@@ -860,6 +861,7 @@ deRfun foregroundExcept(): long {
 deRfun dispatchBreak(): void {
   if (memory::load64(FirmwareBreak) == 0L) { return; }
   memory::store64(0L, FirmwareBreak);
+  if (consoleScreenOwner() != 0L) { return; }
   long pgid = consoleGetFg();
   if (pgid < 1L) { return; }
   long sent = procSignalJob(pgid, 2L, foregroundExcept());
@@ -1017,6 +1019,26 @@ deRfun dispatchUser(long core, long service): long {
     memory::store64(child, home + 192L);
     return 0L;
   }
+  if (service == 173L) {
+    /* 终端会话进程才可建立作业。子进程第一次执行之前就已入组，避免后台进程
+       抢到第一批键盘输入或误收前台 Ctrl-C。后续管道成员只能加入自己的直接子组。 */
+    if (!terminalIsShell(pid) || consoleOwner() != pid || procCtty(pid) != 11L) { return -25L; }
+    long group = memory::load64(home + 128L);
+    long background = memory::load64(home + 256L);
+    if (group < 0L || group > procCapacity() || background < 0L || background > 1L) { return -22L; }
+    if (group != 0L && (procPpid(group) != pid || procSid(group) != procSid(pid) || procPgid(group) != group)) { return -1L; }
+    long child = userSpawn(core, home + 16384L, 0L, 1L, -1L, 1L);
+    if (child < 1L) { return child; }
+    long cpu = procCore(child);
+    if (group == 0L) { group = child; }
+    if (procSetPgid(child, group) != 0L) {
+      procBindCore(child, -1L); procUnbound(cpu); procExit(child, 1L); procWaitFor(pid, child); return -1L;
+    }
+    if (background == 0L) { consoleSetFg(group); consoleTermios(1L, 4L); }
+    memory::store64(child, home + 192L);
+    obr::os::schedule(cpu);
+    return 0L;
+  }
   if (service == 18L) {
     return syscallKillAudit(pid, memory::load64(home + 128L), memory::load64(home + 192L));
   }
@@ -1106,6 +1128,20 @@ if (service == 93L) { return accountSudo(procUid(pid)); }
   if (service == 57L) { return drvHandover(pid, home); }
   if (service == 170L) { return deviceBusService(home, pid); }
   if (service == 171L) { return inputHubService(home, pid); }
+  if (service == 77L && memory::load64(home + 128L) == 6L) {
+    /* 全屏作业主动挂起：把归还屏幕和停止放在同一个服务边界。只有受终端壳
+       等待的直接子作业可用。bg 唤醒后仍在后台时，允许它再次按 TTIN 停止。 */
+    if (procCtty(pid) != 11L || !terminalIsShell(procPpid(pid)) || consoleOwner() != procPpid(pid)
+        || procPgid(pid) != pid || pid == consoleOwner()) { return -25L; }
+    if (consoleScreenOwner() == pid) {
+      long released = consoleAlternate(pid, false);
+      if (released != 0L) { return released; }
+    } else if (consoleGetFg() == pid) { return -22L; }
+    dispatchCoreStates()[core].pendingStopSig = consoleGetFg() == pid ? 20L : 21L;
+    return 0L;
+  }
+  if (service >= 73L && service <= 77L) { return conGridService(service, home, pid); }
+  if (service == 172L) { return conGridService(service, home, pid); }
   if (service == conlineServiceNo()) {
     long result = conlineService(core);
     if (result == conlineHeld()) { return parkConline(core); }
