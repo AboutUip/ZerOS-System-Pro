@@ -33,6 +33,17 @@ namespace sema {
   }
 
   void Checker::insertBaseDtorCalls(std::vector<Stmt>& body, const Function& baseDtor, const Function& self) {
+    /* 元组解构展开的透明块与母块同一作用域：先内联展开，避免在透明块末尾提前插入基类析构。 */
+    for (std::size_t index = 0; index < body.size(); index += 1) {
+      if (body[index].kind == Stmt::Kind::Block && body[index].transparent) {
+        std::vector<Stmt> inner = std::move(body[index].body);
+        body.erase(body.begin() + static_cast<std::ptrdiff_t>(index));
+        body.insert(body.begin() + static_cast<std::ptrdiff_t>(index),
+                    std::make_move_iterator(inner.begin()), std::make_move_iterator(inner.end()));
+        if (index > 0) index -= 1;
+        else index = static_cast<std::size_t>(-1);
+      }
+    }
     for (std::size_t index = 0; index < body.size(); index += 1) {
       Stmt& stmt = body[index];
       if (stmt.kind == Stmt::Kind::Return) {

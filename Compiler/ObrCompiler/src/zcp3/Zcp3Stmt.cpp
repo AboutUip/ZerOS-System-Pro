@@ -44,6 +44,7 @@ const char* stmtKindName(Stmt::Kind kind) {
   switch (kind) {
     case Stmt::Kind::Block: return "block";
     case Stmt::Kind::Decl: return "declaration";
+    case Stmt::Kind::TupleDecl: return "tuple declaration";
     case Stmt::Kind::Const: return "const";
     case Stmt::Kind::If: return "if";
     case Stmt::Kind::Switch: return "switch";
@@ -369,6 +370,10 @@ void Generator::compileStmt(const Stmt& stmt) {
     case Stmt::Kind::Const:
       return;
     case Stmt::Kind::Block:
+      if (stmt.transparent) {
+        compileStmtList(stmt.body);
+        return;
+      }
       pushScope();
       compileStmtList(stmt.body);
       popScope(true);

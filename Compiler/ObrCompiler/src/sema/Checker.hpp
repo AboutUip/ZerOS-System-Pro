@@ -178,6 +178,7 @@ class Checker {
   int switchDepth_ = 0;
   int version_ = 1;
   int words_ = 0;
+  int tupleTempNext_ = 0;
   int staticNext_ = 0;
   int loops_ = 0;
   int self_ = 0;
@@ -690,6 +691,7 @@ class Checker {
   /* 语句检查的任务域拆分（CheckerStmt.cpp）。 */
   void checkStmtForIn(Stmt& stmt);
   void checkStmtDecl(Stmt& stmt);
+  void checkStmtTupleDecl(Stmt& stmt);
   void checkStmtSwitch(Stmt& stmt);
   /* M-H：defer / assert / panic。
      - defer 表达式执行到时登记进 dtorFrames_（合成析构记录），禁 goto；

@@ -278,6 +278,25 @@ deRfun main(): int {
 
   tuple[long, long] order = (tick(1L), tick(2L));
   if (order[0] != 1L || order[1] != 3L) return 30;
+
+  var (d0, d1) = makeT(60L, 4L);
+  if (d0 != 60L || d1 != 4L) return 31;
+  d0 += 2L;
+  if (d0 != 62L || d1 != 4L) return 32;
+  var (pairCopy, tail) = ptup;
+  pairCopy.a = 777L;
+  if (ptup[0].a != 10L || pairCopy.a != 777L || tail != 12L) return 33;
+  long beforeCount = tick(0L);
+  var (o0, o1) = (tick(1L), tick(2L));
+  if (o0 != beforeCount + 1L || o1 != beforeCount + 3L) return 34;
+  {
+    var (d0, d1) = (5L, 6L);
+    if (d0 + d1 != 11L) return 35;
+  }
+  if (d0 != 62L || d1 != 4L) return 36;
+  tuple[int, int, int] triple = (1, 2, 3);
+  var (a1, a2, a3) = triple;
+  if (a1 + a2 + a3 != 6) return 37;
   return 0;
 }
 `;
@@ -306,6 +325,8 @@ deRfun main(): int {
   tuple[long double, float32, int] ld = makeLd();
   if (ld[0] != 1.25LD || ld[1] != 2.5F32 || ld[2] != 3) return 6;
   if (sumLd(ld) != 6.75LD) return 7;
+  var (ldPart, fPart, iPart) = makeLd();
+  if (ldPart != 1.25LD || fPart != 2.5F32 || iPart != 3) return 22;
   ld[0] += 0.5LD;
   if (ld[0] != 1.75LD) return 8;
   long double* pld = &ld[0];
@@ -403,6 +424,12 @@ const negatives = [
   ["tuple_legacy_interface_return", "#VERSION 2\ninterface I { deRfun get(): tuple[long, int]; }\nclass C implements I { deRfun get(): tuple[long, int] { return (1L, 2); } }\ndeRfun main(): int { return 0; }\n", /接口方法不能返回结构体/, ["--legacy"]],
   ["tuple_legacy_fn_signature", "#VERSION 2\ndeRfun f(tuple[long, int] t): long { return t[0]; }\ndeRfun main(): int { var[fn(tuple[long, int]): long] p = &f; return 0; }\n", /fn 的签名只接受单字类型/, ["--legacy"]],
   ["tuple_legacy_closure", "#VERSION 2\ndeRfun main(): int { closure(tuple[int,int]): int c = lambda(tuple[int,int] t): int { return t[0]; }; return 0; }\n", /闭包.*只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
+  ["destructure_non_tuple", "#VERSION 2\ndeRfun main(): int { var (a, b) = 7L; return 0; }\n", /元组解构右侧必须是 tuple 值/],
+  ["destructure_arity", "#VERSION 2\ndeRfun main(): int { var (a, b) = (1, 2L, 3); return 0; }\n", /元组解构数量不匹配/],
+  ["destructure_duplicate", "#VERSION 2\ndeRfun main(): int { var (a, a) = (1, 2); return 0; }\n", /元组解构变量重复/],
+  ["destructure_single", "#VERSION 2\ndeRfun main(): int { var (a) = (1, 2); return 0; }\n", /元组解构至少需要两个变量/],
+  ["destructure_static", "#VERSION 2\ndeRfun main(): int { static var (a, b) = (1, 2); return 0; }\n", /static 不支持元组解构/],
+  ["destructure_missing_name", "#VERSION 2\ndeRfun main(): int { var (a,) = (1, 2); return 0; }\n", /元组解构缺少变量名/],
 ];
 
 try {

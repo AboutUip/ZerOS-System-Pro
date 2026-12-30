@@ -56,7 +56,7 @@ struct Expr {
 };
 
 struct Stmt {
-  enum class Kind { Block, Decl, Const, If, Switch, Case, Default, Fallthrough, While, For, ForIn, Break, Continue, Return, Goto, Label, Expr, Zap, Nop, Try, Throw, Defer, Assert, Panic };
+  enum class Kind { Block, Decl, TupleDecl, Const, If, Switch, Case, Default, Fallthrough, While, For, ForIn, Break, Continue, Return, Goto, Label, Expr, Zap, Nop, Try, Throw, Defer, Assert, Panic };
   Kind kind = Kind::Nop;
   TypeKind type = TypeKind::None;
   TypeKind pointee = TypeKind::None;
@@ -67,6 +67,12 @@ struct Stmt {
   bool constPointee = false;
   TypeKind alt = TypeKind::None;
   std::string name;
+  /** 元组解构绑定的变量名列表（`var (a, b) = expr;`）；Sema 会展开为透明块。 */
+  std::vector<std::string> names;
+  /** 透明块不创建新的名称/析构作用域，仅用于 Sema 展开元组解构。 */
+  bool transparent = false;
+  /** 解构展开时 RHS 已由 checkStmtTupleDecl 检查过，避免重复检查聚合初始化。 */
+  bool initChecked = false;
   std::string typeName;
   std::string altName;
   int slot = -1;

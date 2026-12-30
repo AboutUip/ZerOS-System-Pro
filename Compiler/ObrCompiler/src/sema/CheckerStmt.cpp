@@ -27,9 +27,9 @@ namespace sema {
 
   void Checker::checkStmt(Stmt& stmt) try {
     if (stmt.kind == Stmt::Kind::Block) {
-      push();
+      if (!stmt.transparent) push();
       for (Stmt& inner : stmt.body) checkStmt(inner);
-      pop();
+      if (!stmt.transparent) pop();
       return;
     }
     if (stmt.kind == Stmt::Kind::Const) {
@@ -73,6 +73,10 @@ namespace sema {
     }
     if (stmt.kind == Stmt::Kind::Decl) {
       checkStmtDecl(stmt);
+      return;
+    }
+    if (stmt.kind == Stmt::Kind::TupleDecl) {
+      checkStmtTupleDecl(stmt);
       return;
     }
     /* M-H：defer / assert / panic。 */
@@ -319,6 +323,80 @@ void Checker::checkStmtForIn(Stmt& stmt) {
       return;
     }
 
+void Checker::checkStmtTupleDecl(Stmt& stmt) {
+      /* 批次 3A 后续：`var (a, b) = expr;` 在 Sema 展开为透明块：
+         先求值 RHS 一次存入合成 tuple 临时量，再按字段下标逐个值拷贝初始化绑定变量。
+         透明块不创建新名字/析构作用域，因此绑定变量留在当前作用域。 */
+      checkExpr(stmt.expr);
+      std::string base;
+      std::vector<std::string> args;
+      if (stmt.expr.type != TypeKind::Struct || stmt.expr.typeName.empty()
+        || !splitSyntheticTypeText(stmt.expr.typeName, base, args) || base != "tuple") {
+        fail("元组解构右侧必须是 tuple 值");
+      }
+      const StructDecl* decl = findStruct(stmt.expr.typeName);
+      if (decl == nullptr) fail("元组解构的类型布局不完整 " + stmt.expr.typeName);
+      if (decl->fields.size() != stmt.names.size()) {
+        fail("元组解构数量不匹配：需要 " + std::to_string(decl->fields.size()) + " 个变量，得到 " +
+             std::to_string(stmt.names.size()) + " 个");
+      }
+      std::set<std::string> seenNames;
+      for (const std::string& name : stmt.names) {
+        if (!seenNames.insert(name).second) fail("元组解构变量重复 " + name);
+      }
+      std::string tempName;
+      do {
+        tempName = "__obr_tuple_tmp_" + std::to_string(tupleTempNext_++);
+      } while (find(tempName) != nullptr);
+
+      Stmt tempDecl;
+      tempDecl.kind = Stmt::Kind::Decl;
+      tempDecl.line = stmt.line;
+      tempDecl.name = tempName;
+      tempDecl.type = TypeKind::Struct;
+      tempDecl.typeName = stmt.expr.typeName;
+      tempDecl.expr = std::move(stmt.expr);
+      tempDecl.initChecked = true;
+
+      std::vector<Stmt> body;
+      body.push_back(std::move(tempDecl));
+      for (std::size_t index = 0; index < stmt.names.size(); index += 1) {
+        const Field& field = decl->fields[index];
+        Stmt bind;
+        bind.kind = Stmt::Kind::Decl;
+        bind.line = stmt.line;
+        bind.name = stmt.names[index];
+        bind.type = field.type;
+        bind.pointee = field.pointee;
+        bind.ptrDepth = field.ptrDepth;
+        bind.volatilePointee = field.volatilePointee;
+        bind.constPointee = field.constPointee;
+        bind.alt = field.alt;
+        bind.typeName = field.typeName;
+        bind.altName = field.altName;
+        Expr tempRef;
+        tempRef.kind = Expr::Kind::Name;
+        tempRef.text = tempName;
+        Expr indexExpr;
+        indexExpr.kind = Expr::Kind::LitInt;
+        indexExpr.integer = static_cast<long long>(index);
+        indexExpr.type = TypeKind::Int;
+        Expr subscript;
+        subscript.kind = Expr::Kind::Binary;
+        subscript.op = Tok::LBracket;
+        subscript.kids.push_back(std::move(tempRef));
+        subscript.kids.push_back(std::move(indexExpr));
+        bind.expr = std::move(subscript);
+        body.push_back(std::move(bind));
+      }
+      stmt.kind = Stmt::Kind::Block;
+      stmt.transparent = true;
+      stmt.body = std::move(body);
+      stmt.other.clear();
+      stmt.names.clear();
+      checkStmt(stmt);
+    }
+
 void Checker::checkStmtDecl(Stmt& stmt) {
       if (stmt.expr.kind != Expr::Kind::LitInt || stmt.expr.type != TypeKind::None) {
         if (stmt.expr.kind != Expr::Kind::LitInt || !stmt.expr.text.empty() || stmt.expr.kids.size() > 0 || stmt.name.empty()) {
@@ -340,7 +418,7 @@ void Checker::checkStmtDecl(Stmt& stmt) {
       const int count = valueWords(stmt.type, stmt.typeName);
       stmt.words = count;
       if (hasInit) {
-        checkExpr(stmt.expr);
+        if (!stmt.initChecked) checkExpr(stmt.expr);
         /* M-B：span 初值同结构体——只能用同类型、可给出地址的两字值（值拷贝初值）。
            方向 A：定长数组初值同样按存储块值拷贝。 */
         if (stmt.type == TypeKind::Struct || stmt.type == TypeKind::Span || stmt.type == TypeKind::Union

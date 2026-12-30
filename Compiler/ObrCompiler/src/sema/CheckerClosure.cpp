@@ -58,6 +58,10 @@ void collectStmtRefs(const Stmt& stmt, std::set<std::string> locals, std::vector
       collectExprRefs(stmt.expr, locals, refs, seen);
       locals.insert(stmt.name);
       return;
+    case Stmt::Kind::TupleDecl:
+      collectExprRefs(stmt.expr, locals, refs, seen);
+      for (const std::string& name : stmt.names) locals.insert(name);
+      return;
     case Stmt::Kind::If:
     case Stmt::Kind::While:
       collectExprRefs(stmt.expr, locals, refs, seen);

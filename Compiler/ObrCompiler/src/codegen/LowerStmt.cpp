@@ -197,6 +197,10 @@ void Generator::emitStmt(const Stmt& stmt, TypeKind ret) {
       return;
     }
     if (stmt.kind == Stmt::Kind::Block) {
+      if (stmt.transparent) {
+        for (const Stmt& inner : stmt.body) emitStmt(inner, ret);
+        return;
+      }
       dtorFrames_.emplace_back();
       for (const Stmt& inner : stmt.body) emitStmt(inner, ret);
       emitFrameEndDtors(dtorFrames_.back());

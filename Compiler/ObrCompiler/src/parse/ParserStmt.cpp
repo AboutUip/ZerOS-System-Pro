@@ -130,6 +130,7 @@ namespace parse {
       return parseStmtConst(opened, isStatic);
     }
     if (eat(Tok::Var)) {
+      if (check(Tok::LParen)) return parseStmtTupleVar(opened, isStatic);
       return parseStmtVar(opened, isStatic);
     }
     if (looksLikeDecl()) {
@@ -381,6 +382,24 @@ namespace parse {
       expect(Tok::Semi, "声明缺少 ;");
       return finishStmt(stmt, opened);
     }
+
+  Stmt Parser::parseStmtTupleVar(int opened, bool isStatic) {
+      if (isStatic) fail("static 不支持元组解构");
+      Stmt stmt;
+      stmt.kind = Stmt::Kind::TupleDecl;
+      expect(Tok::LParen, "元组解构缺少 (");
+      do {
+        if (!check(Tok::Ident)) fail("元组解构缺少变量名");
+        stmt.names.push_back(take().text);
+      } while (eat(Tok::Comma));
+      expect(Tok::RParen, "元组解构缺少 )");
+      if (stmt.names.size() < 2) fail("元组解构至少需要两个变量");
+      expect(Tok::Assign, "元组解构缺少 =");
+      if (check(Tok::Semi)) fail("元组解构缺少右侧表达式");
+      stmt.expr = parseExpr();
+      expect(Tok::Semi, "元组解构缺少 ;");
+      return finishStmt(stmt, opened);
+  }
 
   Stmt Parser::parseStmtDecl(int opened, bool isStatic) {
       Stmt stmt;

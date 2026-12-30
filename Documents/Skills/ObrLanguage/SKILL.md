@@ -225,12 +225,14 @@ array[array[int, 4], 3] m;
 using T = tuple[int, long];
 T t = (1, 2L);
 tuple[long, long] p = makePair();
+var (a, b) = p;
 int x = t[0];
 t[1] += 3L;
 ```
 
 - `tuple[T1, T2, ...]` 是内联元组值类型，至少两个元素，元素类型可以异构，允许标量、无符号、float32、long double、指针、struct、`@Packed struct`、union、枚举、string/集合引用、span、定长数组、fn、closure、嵌套 tuple/Option/Result。类型位只认「tuple[」形态，`tuple` 不是新保留字（变量/函数名不受牵连）。
-- 构造表达式 `(e1, e2, ...)` 至少两项，从左到右各求值一次；单元素 `(e)` 仍是括号表达式，没有逗号运算符；不支持解构。元组可用于变量、参数、返回值、普通结构体字段、数组/list/map 值、泛型、别名、namespace/using、fn/closure/接口聚合签名；类字段、union 成员、`@Packed` 结构体字段、`static`、`const` 与普通聚合一样明确拒绝或按既有规则处理。
+- 构造表达式 `(e1, e2, ...)` 至少两项，从左到右各求值一次；单元素 `(e)` 仍是括号表达式，没有逗号运算符。元组可用于变量、参数、返回值、普通结构体字段、数组/list/map 值、泛型、别名、namespace/using、fn/closure/接口聚合签名；类字段、union 成员、`@Packed` 结构体字段、`static`、`const` 与普通聚合一样明确拒绝或按既有规则处理。
+- 元组解构：语句 `var (a, b, ...) = expr;` 将 RHS 求值一次后按值复制到当前作用域的多个局部变量（变量类型由元组元素类型推断，数量必须匹配，变量名不能重复，`static var (...)` 不支持）；支持任意顶层元组值、函数返回元组、嵌套元组（通过后续下标展开）和块内遮蔽；绑定变量留在当前作用域，可用于后续语句、out/ref/取址等，行为与逐个显式声明等价。
 - 布局按普通聚合值规则：每个元素按 64 位字槽连续存放，long double/span/closure 占两槽，struct/定长数组按自身存储宽度；无堆分配、无 GC、无对象头。`sizeof(tuple[...])` 是字槽跨度（位），`alignof` 是元素最大自然宽度（位）。赋值/传参/返回/字段/集合元素都按值复制，互不影响。
 - `t[i]` 只接受编译期常量下标（支持字面量/常量表达式），越界或负下标编译期定位报错；变量下标明确拒绝并提示只支持常量索引。支持读/写/复合赋值/`++`/`--`/`out`/`ref` 实参，嵌套写 `t[0][1]`；`&t[0]` 可取元素地址（结构体聚合可取址规则），`&t` 与普通结构体一致。`length(t)` 在 Sema 折成 `int` 常量并可用于常量初值（操作数不求值）。元组不能直接 `==`/`!=` 比较，三元表达式不能选元组值（同结构体规则）。
 - 默认 ZCP3/ZBIN 支持含 float32/long double/定长数组/span/fn/closure 的元组及接口/fn/closure 聚合签名；`--legacy` 支持普通聚合元组，但对 float32/long double payload 带定位拒绝，对接口聚合返回、聚合 fn 签名和 closure 保持既有拒绝规则。回归见 `Toolchain/obr-tuples.test.mjs` 和矩阵 `tuple_values` / `tuple_float_long_double`。

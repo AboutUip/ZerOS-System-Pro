@@ -175,6 +175,7 @@ class Parser {
   Stmt parseStmtFor(int opened);
   Stmt parseStmtConst(int opened, bool isStatic);
   Stmt parseStmtVar(int opened, bool isStatic);
+  Stmt parseStmtTupleVar(int opened, bool isStatic);
   Stmt parseStmtDecl(int opened, bool isStatic);
   /* M-H：`defer 表达式;`、`assert 表达式 [, "消息"];`、`panic("消息");` 三个语句域。 */
   Stmt parseStmtDefer(int opened);
