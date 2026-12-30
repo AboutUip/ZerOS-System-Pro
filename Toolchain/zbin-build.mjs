@@ -24,13 +24,15 @@ import { hashFile, sha256 } from "./Build/Cache.mjs";
 import {
   ZBIN_FORMAT_IDENTITY,
   commitZbinCache,
-  defaultZbinCacheDir,
   normalizeZbinCacheInput,
+  pruneZbinCache,
   readZbinCache,
   removeZbinCacheEntry,
+  resolveZbinCacheDir,
+  resolveZbinCacheMaxBytes,
   stableStringify,
   zbinCacheKey,
-} from "./Build/ZbinCache.mjs";
+} from "./Build/ZbinSupport.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..");
@@ -43,6 +45,9 @@ function parseArgs(argv) {
     project: null,
     out: null,
     cacheDir: null,
+    cacheDirSet: false,
+    cacheMaxBytes: 0,
+    cacheMaxBytesSet: false,
     compiler: null,
     full: false,
     force: false,
@@ -57,8 +62,18 @@ function parseArgs(argv) {
     const arg = argv[index];
     if (arg === "--project" && index + 1 < argv.length) options.project = argv[++index];
     else if (arg === "--out" && index + 1 < argv.length) options.out = argv[++index];
-    else if (arg === "--cache-dir" && index + 1 < argv.length) options.cacheDir = argv[++index];
-    else if (arg === "--compiler" && index + 1 < argv.length) options.compiler = argv[++index];
+    else if (arg === "--cache-dir" && index + 1 < argv.length) {
+      options.cacheDir = argv[++index];
+      options.cacheDirSet = true;
+    } else if (arg === "--cache-max-bytes" && index + 1 < argv.length) {
+      const value = argv[++index];
+      const bytes = Number(value);
+      if (!Number.isInteger(bytes) || bytes < 0) {
+        throw new Error(`zbin-build: --cache-max-bytes must be a non-negative integer, got ${value}`);
+      }
+      options.cacheMaxBytes = bytes;
+      options.cacheMaxBytesSet = true;
+    } else if (arg === "--compiler" && index + 1 < argv.length) options.compiler = argv[++index];
     else if (arg === "--abi" && index + 1 < argv.length) options.abi = argv[++index];
     else if (arg === "--isa" && index + 1 < argv.length) options.isa = argv[++index];
     else if (arg === "--format-version" && index + 1 < argv.length) options.formatVersion = argv[++index];
@@ -86,7 +101,7 @@ function parseArgs(argv) {
 function usage() {
   process.stdout.write(
     "usage: node Toolchain/zbin-build.mjs --project <project.json> --out <dir> " +
-      "[--cache-dir <dir>] [--incremental|--full|--force] [--no-cache] [--verify] " +
+      "[--cache-dir <dir>] [--cache-max-bytes <n>] [--incremental|--full|--force] [--no-cache] [--verify] " +
       "[--compiler <zbin-tool>] [--abi <id>] [--isa <id>] [--format-version <n>] [--compiler-tag <tag>]\n",
   );
 }
@@ -167,7 +182,12 @@ async function buildProject(options) {
   const projectPath = path.resolve(options.project);
   const projectDir = path.dirname(projectPath);
   const outDir = path.resolve(options.out ?? path.join(projectDir, "out"));
-  const cacheDir = path.resolve(options.cacheDir ?? defaultZbinCacheDir(repoRoot));
+  const cacheDir = options.cacheDirSet
+    ? path.resolve(options.cacheDir)
+    : resolveZbinCacheDir(repoRoot, { env: process.env });
+  const cacheMaxBytes = options.cacheMaxBytesSet
+    ? options.cacheMaxBytes
+    : resolveZbinCacheMaxBytes(null, { env: process.env });
   const toolPath = path.resolve(
     options.compiler ?? path.join(repoRoot, "Compiler/ObrCompiler", process.platform === "win32" ? "zbin-tool.exe" : "zbin-tool"),
   );
@@ -578,6 +598,7 @@ async function buildProject(options) {
 
   const orderedResults = [];
   for (const id of targetOrder) orderedResults.push(await buildTarget(id));
+  if (cacheMaxBytes > 0) await pruneZbinCache(cacheDir, cacheMaxBytes);
 
   const manifestTargets = orderedResults.map((result) => {
     const entry = {

@@ -26,6 +26,16 @@ import { guestTargets, kernelZbinArgs, materializeTemporary } from "../../../../
 import { cacheKey, commitCache, defaultCacheDir, hashFile, pruneCache, readCache, sha256 } from "../../../../Toolchain/Build/Cache.mjs";
 import { clearLinkCache, linkKey, readLinkCache, writeLinkCache } from "../../../../Toolchain/Build/LinkCache.mjs";
 import { resolveJobs, runPool } from "../../../../Toolchain/Build/Pool.mjs";
+import {
+  ZbinBuildCache,
+  buildZbinSourceTargetInput,
+  collectZbinOutputArtifacts,
+  pruneZbinCache,
+  resolveZbinCacheDir,
+  resolveZbinCacheMaxBytes,
+  validateZbinArtifactBundle,
+  writeZbinArtifactBundle,
+} from "../../../../Toolchain/Build/ZbinSupport.mjs";
 
 const SiblingImplementations = new Set(["obr.sys.math", "obr.sys.os", "obr.sys.smp", "obr.draw.font", "obr.draw.ui", "obr.gpu"]);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -55,9 +65,10 @@ function parseOptions(argv) {
     force: false,
     dryRun: false,
     verbose: false,
-    cacheDir: defaultCacheDir(repo),
+    cacheDir: null,
     cacheDirSet: false,
     cacheMaxBytes: 0,
+    cacheMaxBytesSet: false,
     linkCache: false,
     clearLinkCache: false,
   };
@@ -87,6 +98,7 @@ function parseOptions(argv) {
         const bytes = Number(value);
         if (!Number.isInteger(bytes) || bytes < 0) throw new Error(`--cache-max-bytes 必须是非负整数，收到 ${value}`);
         options.cacheMaxBytes = bytes;
+        options.cacheMaxBytesSet = true;
       }
     }
   }
@@ -98,6 +110,12 @@ function parseOptions(argv) {
      remain available through the explicit --zbin path. */
   options.zbin = options.zbin && !options.serial;
   options.legacy = !options.zbin;
+  if (!options.cacheDirSet) {
+    options.cacheDir = options.zbin ? resolveZbinCacheDir(repo, { env: process.env }) : defaultCacheDir(repo);
+  }
+  if (options.zbin && !options.cacheMaxBytesSet) {
+    options.cacheMaxBytes = resolveZbinCacheMaxBytes(null, { env: process.env });
+  }
   options.jobs = resolveJobs(options.jobs);
   if (options.serial) options.jobs = 1;
   /* 增量路径的对象只作语法/缓存键，obrld 会按完整程序重建；链接缓存是最终产物级别的缓存，
@@ -112,7 +130,7 @@ const debugFiles = [
   path.resolve(root, "kernel/start.debug"),
   path.resolve(root, "os/sh.debug"),
 ];
-if (!debugMaps) {
+if (!debugMaps && !process.env.ZEROS_ZBIN_GUEST_PLAN) {
   for (const file of debugFiles) {
     fs.rmSync(file, { force: true });
   }
@@ -269,18 +287,27 @@ function finalizeTarget(target, output) {
   if (target.chmod !== undefined && fs.existsSync(output)) fs.chmodSync(output, target.chmod);
 }
 
-function compileTargetArgs(target, zbin) {
-  const extra = zbin
-    ? [
-        "-zbin",
-        ...(target.id === "kernel" ? kernelZbinArgs.slice(1) : []),
-        ...(target.driver === true ? ["-driver"] : []),
-      ]
-    : ["--legacy"];
-  return [compiler, ...target.sources, ...extra, ...target.flags];
+function zbinCompileFlags(target) {
+  return [
+    "-zbin",
+    ...(target.id === "kernel" ? kernelZbinArgs.slice(1) : []),
+    ...(target.driver === true ? ["-driver"] : []),
+    ...target.flags,
+  ];
 }
 
-async function compileFullTarget(target, output, zbin = false) {
+function zbinTargetKind(target, flags = zbinCompileFlags(target)) {
+  if (target.driver === true || flags.includes("-driver") || flags.includes("--driver")) return "driver";
+  if (target.linkFlags.includes("-shared") || flags.includes("-shared")) return "shared";
+  return "executable";
+}
+
+function compileTargetArgs(target, zbin) {
+  const extra = zbin ? zbinCompileFlags(target) : ["--legacy", ...target.flags];
+  return [compiler, ...target.sources, ...extra];
+}
+
+async function compileTargetToFile(target, output, zbin = true) {
   fs.mkdirSync(path.dirname(output), { recursive: true });
   const writtenOutput = target.linkFlags.includes("-shared") && !output.endsWith(".zdll") ? `${output}.zdll` : output;
   try {
@@ -289,6 +316,11 @@ async function compileFullTarget(target, output, zbin = false) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`${target.sources[0]}\n${detail}`);
   }
+  return writtenOutput;
+}
+
+async function compileFullTarget(target, output, zbin = false) {
+  const writtenOutput = await compileTargetToFile(target, output, zbin);
   finalizeTarget(target, writtenOutput);
   return writtenOutput;
 }
@@ -339,6 +371,9 @@ async function verifyKernel(targets) {
   }
 }
 
+/* Legacy guest incremental kernel cache key (Cache.mjs .cache/obr zlo format).
+   Kept byte-for-byte compatible with the old backend; new ZBIN builds use
+   ZbinSupport.buildZbinSourceTargetInput instead. */
 function zbinTargetKey(target, compilerHash) {
   const flags = [
     "-zbin",
@@ -363,76 +398,147 @@ function zbinTargetKey(target, compilerHash) {
   });
 }
 
-async function runZbinBuild(options, targets, started) {
+async function runZbinBuild(options, targets, started, planOverride = null) {
   const incremental = options.incremental && !options.full;
   const compilerHash = hashFile(compiler);
+  const compilerIdentity = { tool: "obrc", identity: compilerHash, tag: "" };
+  const cache = incremental
+    ? new ZbinBuildCache({
+        cacheDir: options.cacheDir,
+        maxBytes: options.cacheMaxBytes,
+        read: !options.force,
+        write: true,
+        force: options.force,
+      })
+    : null;
   let hits = 0;
   let misses = 0;
+  let corrupt = 0;
   if (incremental) fs.mkdirSync(options.cacheDir, { recursive: true });
   await runPool(targets, options.jobs, async (target) => {
     const temporary = target.temporary === true;
     const output = materializeTemporary(target);
     const writtenOutput = target.linkFlags.includes("-shared") && !output.endsWith(".zdll") ? `${output}.zdll` : output;
     try {
-      const debugRequested = target.debug === true || (options.debugMaps && (target.id === "kernel" || target.id === "os/sh"));
-      const cacheable = incremental && !temporary && !options.force && !debugRequested;
-      if (cacheable) {
-        const key = zbinTargetKey(target, compilerHash);
-        const cached = await readCache(options.cacheDir, key);
-        if (cached !== null) {
-          fs.mkdirSync(path.dirname(writtenOutput), { recursive: true });
-          fs.copyFileSync(cached.path, writtenOutput);
-          fs.rmSync(`${writtenOutput}.debug`, { force: true });
-          finalizeTarget(target, writtenOutput);
-          hits += 1;
-          if (options.verbose) process.stdout.write(`hit  ${target.id}\n`);
-          return;
-        }
-        const tempDir = path.join(options.cacheDir, `.zbin-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-        fs.mkdirSync(tempDir, { recursive: true });
-        try {
-          const tempOutput = path.join(tempDir, path.basename(writtenOutput));
-          await compileFullTarget(target, tempOutput, true);
-          const committed = await commitCache(options.cacheDir, key, tempOutput, {
-            compiler: compilerHash,
-            target: target.id,
-            flags: "-zbin",
-            includes: target.includes.map(relative),
-            sources: target.sources.map(relative),
-            format: "zbin1",
-          });
-          fs.mkdirSync(path.dirname(writtenOutput), { recursive: true });
-          fs.copyFileSync(committed.path, writtenOutput);
-          fs.rmSync(`${writtenOutput}.debug`, { force: true });
-          finalizeTarget(target, writtenOutput);
-        } finally {
-          fs.rmSync(tempDir, { recursive: true, force: true });
-        }
-        misses += 1;
-        if (options.verbose) process.stdout.write(`miss ${target.id}\n`);
+      if (!incremental || temporary) {
+        await compileFullTarget(target, output, true);
         return;
       }
-      await compileFullTarget(target, output, true);
+      const flags = zbinCompileFlags(target);
+      const kind = zbinTargetKind(target, flags);
+      const expectDebug = flags.includes("-debug");
+      const primaryName = path.basename(writtenOutput);
+      const input = buildZbinSourceTargetInput({
+        repoRoot: repo,
+        action: "zbin:build",
+        targetId: target.id,
+        kind,
+        compiler: compilerIdentity,
+        flags,
+        includes: target.includes,
+        sources: target.sources,
+        options: { outputName: primaryName },
+      });
+      const validateArtifacts = (artifacts) =>
+        validateZbinArtifactBundle({
+          artifacts,
+          primaryName,
+          expectedKind: kind,
+          requireDebug: expectDebug,
+        });
+      const cached = await cache.lookup(input, { validateArtifacts });
+      if (cached.hit) {
+        writeZbinArtifactBundle({ artifacts: cached.artifacts, outputPath: writtenOutput, primaryName });
+        finalizeTarget(target, writtenOutput);
+        hits += 1;
+        if (options.verbose) process.stdout.write(`hit  ${target.id}\n`);
+        return;
+      }
+      if (cached.status === "corrupt") {
+        corrupt += 1;
+        process.stderr.write(`build-guest: recovered corrupt ZBIN cache entry for ${target.id}: ${cached.reason ?? "unknown"}\n`);
+      }
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-zbin-cache-"));
+      try {
+        const tempOutput = path.join(tempDir, primaryName);
+        const tempWritten = await compileTargetToFile(target, tempOutput, true);
+        if (path.basename(tempWritten) !== primaryName) {
+          throw new Error(`unexpected temporary output name ${tempWritten}`);
+        }
+        const artifacts = collectZbinOutputArtifacts(tempWritten, primaryName, { requireDebug: expectDebug });
+        validateZbinArtifactBundle({ artifacts, primaryName, expectedKind: kind, requireDebug: expectDebug });
+        await cache.store(input, artifacts);
+        writeZbinArtifactBundle({ artifacts, outputPath: writtenOutput, primaryName });
+        finalizeTarget(target, writtenOutput);
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+      misses += 1;
+      if (options.verbose) process.stdout.write(`miss ${target.id}\n`);
     } finally {
       if (temporary) fs.rmSync(path.dirname(output), { recursive: true, force: true });
     }
   });
   if (options.verify) await verifyKernel(targets);
-  if (options.cacheMaxBytes > 0) await pruneCache(options.cacheDir, options.cacheMaxBytes);
-  removeObsoleteNicArtifacts();
-  runProvision();
-  const cacheStatus = incremental ? ` hits=${hits} misses=${misses}` : "";
+  if (options.cacheMaxBytes > 0) {
+    if (cache !== null) await cache.prune();
+    else await pruneZbinCache(options.cacheDir, options.cacheMaxBytes);
+  }
+  if (planOverride === null) {
+    removeObsoleteNicArtifacts();
+    runProvision();
+  } else {
+    if (!planOverride.skipObsoleteCleanup) removeObsoleteNicArtifacts();
+    if (!planOverride.skipProvision) runProvision();
+  }
+  const cacheStatus = incremental ? ` hits=${hits} misses=${misses}${corrupt > 0 ? ` corrupt=${corrupt}` : ""}` : "";
   process.stdout.write(`guest ok mode=${incremental ? "zbin-cache" : "zbin-full"} targets=${targets.length}${cacheStatus} jobs=${options.jobs} ms=${Date.now() - started}\n`);
   return 0;
 }
 
+function loadGuestPlanOverride() {
+  const planFile = process.env.ZEROS_ZBIN_GUEST_PLAN;
+  if (!planFile) return null;
+  const absolute = path.resolve(planFile);
+  const base = path.dirname(absolute);
+  const plan = JSON.parse(fs.readFileSync(absolute, "utf8"));
+  if (!plan || typeof plan !== "object" || !Array.isArray(plan.targets) || plan.targets.length === 0) {
+    throw new Error("ZEROS_ZBIN_GUEST_PLAN requires a non-empty targets array");
+  }
+  const targets = plan.targets.map((raw, index) => {
+    if (raw === null || typeof raw !== "object") {
+      throw new Error(`ZEROS_ZBIN_GUEST_PLAN targets[${index}] must be an object`);
+    }
+    const id = String(raw.id ?? `target-${index}`);
+    const sources = (Array.isArray(raw.sources) ? raw.sources : []).map((entry) => path.resolve(base, String(entry)));
+    if (sources.length === 0) throw new Error(`ZEROS_ZBIN_GUEST_PLAN target ${id} requires sources`);
+    const includes = (Array.isArray(raw.includes) ? raw.includes : []).map((entry) => path.resolve(base, String(entry)));
+    const linkFlags = (Array.isArray(raw.linkFlags) ? raw.linkFlags : []).map((flag) => String(flag));
+    const extraFlags = (Array.isArray(raw.extraFlags) ? raw.extraFlags : []).map((flag) => String(flag));
+    const flags = Array.isArray(raw.flags)
+      ? raw.flags.map((flag) => String(flag))
+      : [...includes.flatMap((dir) => ["-I", dir]), ...linkFlags, ...extraFlags];
+    const output = raw.output === undefined || raw.output === null || raw.output === ""
+      ? ""
+      : path.resolve(base, String(raw.output));
+    return { ...raw, id, sources, includes, linkFlags, flags, output };
+  });
+  return {
+    targets,
+    skipProvision: plan.skipProvision !== false,
+    skipObsoleteCleanup: plan.skipObsoleteCleanup !== false,
+  };
+}
+
 async function runModernBuild(options) {
   if (options.clearLinkCache) {
-    await clearLinkCache(options.cacheDir);
-    process.stdout.write(`guest link-cache cleared ${relative(options.cacheDir)}\n`);
+    const linkCacheDir = options.cacheDirSet ? options.cacheDir : defaultCacheDir(repo);
+    await clearLinkCache(linkCacheDir);
+    process.stdout.write(`guest link-cache cleared ${relative(linkCacheDir)}\n`);
     return 0;
   }
-  const targets = guestTargets(repo, { debugMaps: options.debugMaps });
+  const guestPlan = options.zbin ? loadGuestPlanOverride() : null;
+  const targets = guestPlan !== null ? guestPlan.targets : guestTargets(repo, { debugMaps: options.debugMaps });
   if (options.dryRun) {
     const zbinIncremental = options.zbin && options.incremental && !options.full;
     const legacyIncremental = !options.zbin && options.incremental && !options.full;
@@ -454,7 +560,7 @@ async function runModernBuild(options) {
   }
   if (!fs.existsSync(compiler)) throw new Error(`找不到宿主编译器 ${compiler}`);
   const started = Date.now();
-  if (options.zbin) return await runZbinBuild(options, targets, started);
+  if (options.zbin) return await runZbinBuild(options, targets, started, guestPlan);
 
   const incremental = options.incremental && !options.full;
   const obrld = path.join(path.dirname(compiler), process.platform === "win32" ? "obrld.exe" : "obrld");

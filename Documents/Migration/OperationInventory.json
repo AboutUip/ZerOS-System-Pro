@@ -29447,6 +29447,7 @@
         "Compiler/ObrCompiler/src/zcp3/Zcp3Pointer.cpp",
         "Compiler/ObrCompiler/src/zcp3/Zcp3Stmt.cpp",
         "Compiler/ObrCompiler/src/zcp3/Zcp3Util.cpp",
+        "Compiler/ObrLanguageTools/src/builtins.js",
         "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
         "ZerOS-PRO/Hardware/Cpu/Config/CpuConfig.ts",
         "ZerOS-PRO/Hardware/Cpu/Config/KernelWindow.ts",

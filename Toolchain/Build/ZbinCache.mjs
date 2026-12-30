@@ -397,6 +397,9 @@ export async function readZbinCache(cacheDir, key, options = {}) {
 export async function pruneZbinCache(cacheDir, maxBytes) {
   if (!maxBytes || maxBytes <= 0) return { removed: 0, bytes: 0 };
   const entries = [];
+  /* Group files by cache key so a manifest and all its blobs are evicted
+     together; pruning a single blob would only leave a corrupt manifest. */
+  const groups = new Map();
   async function walk(dir) {
     let names = [];
     try {
@@ -406,24 +409,37 @@ export async function pruneZbinCache(cacheDir, maxBytes) {
     }
     for (const entry of names) {
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) await walk(full);
-      else {
-        const stat = await fsp.stat(full);
-        entries.push({ full, size: stat.size, at: stat.mtimeMs });
+      if (entry.isDirectory()) {
+        await walk(full);
+        continue;
       }
+      const stat = await fsp.stat(full);
+      const match = /^[0-9a-f]{64}/.exec(entry.name);
+      const key = match ? match[0] : `file:${full}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = { key, files: [], size: 0, at: 0 };
+        groups.set(key, group);
+      }
+      group.files.push({ full, size: stat.size });
+      group.size += stat.size;
+      group.at = Math.max(group.at, stat.mtimeMs);
     }
   }
   await walk(path.join(cacheDir, "entries"));
-  entries.sort((left, right) => left.at - right.at);
+  entries.push(...groups.values());
+  entries.sort((left, right) => left.at - right.at || left.key.localeCompare(right.key));
   let total = entries.reduce((sum, entry) => sum + entry.size, 0);
   let removed = 0;
   let bytes = 0;
   for (const entry of entries) {
     if (total <= maxBytes) break;
-    await fsp.rm(entry.full, { force: true });
-    total -= entry.size;
-    removed += 1;
-    bytes += entry.size;
+    for (const file of entry.files) {
+      await fsp.rm(file.full, { force: true });
+      total -= file.size;
+      removed += 1;
+      bytes += file.size;
+    }
   }
   return { removed, bytes };
 }

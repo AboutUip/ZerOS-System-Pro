@@ -20,6 +20,8 @@ const temp = fs.mkdtempSync(path.join(tempRoot, "zeros-sdk-test-"));
 try {
   const sdkA = path.join(temp, "sdk-a");
   const sdkB = path.join(temp, "sdk-b");
+  const languageToolsPackage = JSON.parse(fs.readFileSync(path.join(repo, "Compiler/ObrLanguageTools/package.json"), "utf8"));
+  const languageToolsVsix = `${languageToolsPackage.name}-${languageToolsPackage.version}.vsix`;
   const first = buildSdk(sdkA, { repo, version: "1.0.0" });
   const second = buildSdk(sdkB, { repo, version: "1.0.0" });
   assert.equal(first.treeSha256, second.treeSha256);
@@ -41,7 +43,7 @@ try {
     "lib/obr/sys/nas.mr",
     "docs/Protocol/protocols.json",
     "docs/Skills/ObrLanguage/SKILL.md",
-    "language-tools/objective-r-file-support-1.0.0.vsix",
+    `language-tools/${languageToolsVsix}`,
     "examples/hello.obr",
     "README.md",
     "sdk.json",
@@ -56,7 +58,7 @@ try {
     hash.update(`${entry.sha256}  ${entry.path}\n`);
   }
   assert.equal(hash.digest("hex"), manifest.treeSha256);
-  assert.equal(manifest.languageTools.vsixSha256, sha256File(path.join(repo, "Compiler/ObrLanguageTools/objective-r-file-support-1.0.0.vsix")));
+  assert.equal(manifest.languageTools.vsixSha256, sha256File(path.join(repo, "Compiler/ObrLanguageTools", languageToolsVsix)));
   assert.match(manifest.dependencies.protocolFingerprint, /^[0-9a-f]{64}$/);
 
   /* Real compile using just the SDK layout. */
