@@ -1,104 +1,287 @@
-/* 真实键盘驱动：从服务 58 读取控制台镜像的真实键盘字节，
-   维护事件数、行数和列号。只在 SIGTERM 时导出 32 字节：
-   events / base / line / col。重启后从 base 继续，事件不丢。 */
+/* 键盘 .zo 驱动：绑定输入设备槽后经 obr.drv 认领 mailbox、接入输入枢纽键盘端点，
+   循环从动态设备 H2G 邮箱接收标准 ZKP2 线格式帧，按帧头长度与严格 UTF-8 校验后
+   提交到服务 171。设备移除、代次失效或链路断开时关闭端点并释放句柄后等待重新绑定。
+   状态交接仍走服务 57（32 字节：events/base/line/col），与旧驱动语义兼容。 */
 import board;
 import memory;
 import obr.sys.os;
+import obr.drv;
+
+const long DataOffset = 131072L;
+const long StageOffset = 1048576L;
+const long HeaderBytes = 56L;
+const long MaxTextBytes = 65536L;
+const long MaxFrameBytes = 65592L;
+const long RecvChunk = 4096L;
+const long StageBytes = MaxFrameBytes + RecvChunk;
+const long HandoverLen = 32L;
+const long ExitSignal = 15L;
+
+deRfun dropBinding(long endpoint, long handle): void {
+  if (endpoint > 0L) {
+    obr::drv::inputClose(endpoint);
+  }
+  if (handle > 0L) {
+    obr::drv::release(handle);
+  }
+}
+
+/* 严格 UTF-8：拒绝过短编码、代理项、越界标量与截断。 */
+deRfun validUtf8(long base, long count): long {
+  long index = 0L;
+  while (index < count) {
+    long b0 = memory::loadOctet(base + index * 8L) & 255L;
+    if (b0 <= 127L) {
+      index = index + 1L;
+    } else if (b0 >= 194L && b0 <= 223L) {
+      if (index + 1L >= count) { return 0L; }
+      long b1 = memory::loadOctet(base + (index + 1L) * 8L) & 255L;
+      if (b1 < 128L || b1 > 191L) { return 0L; }
+      index = index + 2L;
+    } else if (b0 >= 224L && b0 <= 239L) {
+      if (index + 2L >= count) { return 0L; }
+      long b1 = memory::loadOctet(base + (index + 1L) * 8L) & 255L;
+      long b2 = memory::loadOctet(base + (index + 2L) * 8L) & 255L;
+      if (b1 < 128L || b1 > 191L || b2 < 128L || b2 > 191L) { return 0L; }
+      if (b0 == 224L && b1 < 160L) { return 0L; }
+      if (b0 == 237L && b1 > 159L) { return 0L; }
+      index = index + 3L;
+    } else if (b0 >= 240L && b0 <= 244L) {
+      if (index + 3L >= count) { return 0L; }
+      long b1 = memory::loadOctet(base + (index + 1L) * 8L) & 255L;
+      long b2 = memory::loadOctet(base + (index + 2L) * 8L) & 255L;
+      long b3 = memory::loadOctet(base + (index + 3L) * 8L) & 255L;
+      if (b1 < 128L || b1 > 191L || b2 < 128L || b2 > 191L || b3 < 128L || b3 > 191L) { return 0L; }
+      if (b0 == 240L && b1 < 144L) { return 0L; }
+      if (b0 == 244L && b1 > 143L) { return 0L; }
+      index = index + 4L;
+    } else {
+      return 0L;
+    }
+  }
+  return 1L;
+}
+
+/* 返回帧总长（含 56 字节头）；0 表示头还没到齐，-1 表示帧头不适合或字段越界。 */
+deRfun frameLength(long stage, long used): long {
+  if (used < HeaderBytes) { return 0L; }
+  long sequence = memory::load64(stage);
+  long time = memory::load64(stage + 8L * 8L);
+  long seat = memory::load64(stage + 16L * 8L);
+  long key = memory::load64(stage + 24L * 8L);
+  long action = memory::load64(stage + 32L * 8L);
+  long modifiers = memory::load64(stage + 40L * 8L);
+  long textLength = memory::load64(stage + 48L * 8L);
+  if (sequence <= 0L || time < 0L || seat <= 0L) { return -1L; }
+  if (key < 0L || key > 65535L) { return -1L; }
+  if (action < 1L || action > 6L) { return -1L; }
+  if (modifiers < 0L || modifiers > 15L) { return -1L; }
+  if (textLength < 0L || textLength > MaxTextBytes) { return -1L; }
+  if (action <= 3L) {
+    if (key < 1L || textLength != 0L) { return -1L; }
+  } else if (action == 4L || action == 5L) {
+    if (action == 5L && textLength < 1L) { return -1L; }
+  } else {
+    if (textLength != 0L) { return -1L; }
+  }
+  return HeaderBytes + textLength;
+}
+
+/* 帧体已到齐时校验文本；头部字段再由 frameLength 检查。 */
+deRfun frameValid(long stage, long frameSize): long {
+  long textLength = frameSize - HeaderBytes;
+  long action = memory::load64(stage + 32L * 8L);
+  if (action == 4L || action == 5L) {
+    if (textLength > 0L && validUtf8(stage + HeaderBytes * 8L, textLength) == 0L) {
+      return 0L;
+    }
+  }
+  return 1L;
+}
+
+deRfun saveHandover(long events, long base, long line, long col, long endpoint, long handle): void {
+  dropBinding(endpoint, handle);
+  long home = obr::drv::window();
+  if (home <= 0L) { return; }
+  memory::store64(events, home + 131072L);
+  memory::store64(base, home + 131136L);
+  memory::store64(line, home + 131200L);
+  memory::store64(col, home + 131264L);
+  memory::store64(HandoverLen, home + 128L);
+  memory::store64(1L, home + 64L);
+  obr::os::svc(57L);
+  memory::store64(0L, home + 128L);
+}
 
 deRfun main(): int {
-  long home = query(1L, 8L, obr::os::core());
-  long count = 0L;
-  long tries = 0L;
-  /* 刚装入时本核 bound 可能还没稳定；导入重试几次，坏的一次不会把基线清掉。 */
-  while (count != 32L && tries < 10L) {
-    home = query(1L, 8L, obr::os::core());
-    if (home != 0L) {
-      memory::store64(2L, home + 64L);
-      count = obr::os::svc(57L);
-    }
-    if (count != 32L) {
-      obr::os::dwell(20L);
-    }
-    tries = tries + 1L;
-  }
   long events = 0L;
+  long base = 0L;
   long line = 0L;
   long col = 0L;
-  /* 直接从固定槽取上一实例的 events/base；不依赖窗口是否对齐。 */
-  long packed = obr::os::svc(72L);
-  long carriedEvents = packed >> 32L;
-  long carriedBase = packed & 4294967295L;
-  if (count == 32L) {
-    long loaded = query(1L, 8L, obr::os::core());
-    if (loaded != 0L) {
-      events = memory::load64(loaded + 131072L);
-      line = memory::load64(loaded + 131200L);
-      col = memory::load64(loaded + 131264L);
+  long home = obr::drv::window();
+  if (home > 0L) {
+    memory::store64(2L, home + 64L);
+    long carried = obr::os::svc(57L);
+    if (carried == HandoverLen) {
+      home = obr::drv::window();
+      if (home > 0L) {
+        events = memory::load64(home + 131072L);
+        base = memory::load64(home + 131136L);
+        line = memory::load64(home + 131200L);
+        col = memory::load64(home + 131264L);
+      }
     }
   }
-  long base = events;
-  if (carriedBase > 0L) {
-    base = carriedBase;
-  }
-  if (carriedEvents > events) {
-    events = carriedEvents;
-  }
-  if (base > events) {
-    base = events;
-  }
+  if (base > events) { base = events; }
   if (base < 1L) {
     base = 1L;
-    if (events < base) {
-      events = base;
-    }
+    if (events < base) { events = base; }
   }
-  long published = -1L;
+  long handle = 0L;
+  long endpoint = 0L;
+  long stageUsed = 0L;
+  long idle = 0L;
   while (1L) {
-    long got = obr::os::svc(58L);
-    /* 本核窗口起点当场取。驱动长期运行、又和别的窗口共核时，启动时缓存的值可能被踩。 */
-    long at = query(1L, 8L, obr::os::core());
-    long index = 0L;
-    while (index < got) {
-      long value = memory::loadOctet(at + 131072L + index * 8L);
-      events = events + 1L;
-      if (value == 10L) {
-        line = line + 1L;
-        col = 0L;
-      } else if (value == 127L) {
-        if (col > 0L) {
-          col = col - 1L;
-        }
-      } else {
-        col = col + 1L;
-      }
-      index = index + 1L;
-    }
-    if (events != published) {
-      memory::store64(events, at + 131072L);
-      memory::store64(base, at + 131136L);
-      memory::store64(line, at + 131200L);
-      memory::store64(col, at + 131264L);
-      memory::store64(1L, at + 64L);
-      obr::os::svc(59L);
-      /* 同时 checkpoint 到 handover 缓冲，重启后 base 从这里继续。 */
-      memory::store64(32L, at + 128L);
-      obr::os::svc(57L);
-      published = events;
-    }
-    long sig = obr::os::svc(19L);
-    if (sig == 15L) {
-      memory::store64(events, at + 131072L);
-      memory::store64(base, at + 131136L);
-      memory::store64(line, at + 131200L);
-      memory::store64(col, at + 131264L);
-      memory::store64(32L, at + 128L);
-      memory::store64(1L, at + 64L);
-      obr::os::svc(57L);
-      memory::store64(0L, at + 128L);
+    if (obr::os::svc(19L) == ExitSignal) {
+      saveHandover(events, base, line, col, endpoint, handle);
       obr::os::svc(28L);
       return 0;
     }
-    obr::os::yield();
+    if (handle <= 0L || endpoint <= 0L) {
+      long slot = 0L;
+      long generation = 0L;
+      long bindStatus = obr::drv::currentBinding(slot, generation);
+      if (bindStatus != 0L) {
+        bindStatus = obr::drv::findSlot("input.keyboard", "ZKP2", slot, generation);
+      }
+      if (bindStatus != 0L || slot < 0L || generation < 0L) {
+        obr::os::dwell(1L);
+        continue;
+      }
+      if (handle <= 0L) {
+        handle = obr::drv::claim(slot, generation, obr::drv::ResourceMailbox);
+        if (handle <= 0L) {
+          obr::os::dwell(1L);
+          continue;
+        }
+      }
+      endpoint = obr::drv::inputAttach(obr::drv::InputKeyboard, slot, generation);
+      if (endpoint <= 0L) {
+        obr::drv::release(handle);
+        handle = 0L;
+        obr::os::dwell(1L);
+        continue;
+      }
+      stageUsed = 0L;
+      idle = 0L;
+      continue;
+    }
+    long got = obr::drv::recv(handle, RecvChunk);
+    if (got == -2L || got == -13L) {
+      dropBinding(endpoint, handle);
+      endpoint = 0L;
+      handle = 0L;
+      stageUsed = 0L;
+      idle = 0L;
+      obr::os::dwell(1L);
+      continue;
+    }
+    if (got > 0L) {
+      idle = 0L;
+      long at = obr::drv::window();
+      if (at <= 0L) {
+        dropBinding(endpoint, handle);
+        endpoint = 0L;
+        handle = 0L;
+        stageUsed = 0L;
+        obr::os::dwell(1L);
+        continue;
+      }
+      long stage = at + StageOffset;
+      long data = at + DataOffset;
+      if (stageUsed + got > StageBytes) {
+        stageUsed = 0L;
+      }
+      if (got <= StageBytes - stageUsed) {
+        memory::move(stage + stageUsed * 8L, data, got);
+        stageUsed = stageUsed + got;
+      } else {
+        stageUsed = 0L;
+      }
+      long parsing = 1L;
+      while (parsing == 1L && stageUsed >= HeaderBytes) {
+        long frameSize = frameLength(stage, stageUsed);
+        if (frameSize < 0L) {
+          stageUsed = 0L;
+          parsing = 0L;
+        } else if (stageUsed < frameSize) {
+          parsing = 0L;
+        } else if (frameValid(stage, frameSize) == 0L) {
+          stageUsed = 0L;
+          parsing = 0L;
+        } else {
+          long action = memory::load64(stage + 32L * 8L);
+          long textLength = frameSize - HeaderBytes;
+          memory::move(data, stage, frameSize);
+          long submitted = obr::drv::inputSubmit(endpoint, frameSize);
+          long spin = 0L;
+          while (submitted == -11L && spin < 128L) {
+            obr::os::yield();
+            submitted = obr::drv::inputSubmit(endpoint, frameSize);
+            spin = spin + 1L;
+          }
+          if (submitted == -2L || submitted == -13L) {
+            dropBinding(endpoint, handle);
+            endpoint = 0L;
+            handle = 0L;
+            stageUsed = 0L;
+            parsing = 0L;
+          } else {
+            if (submitted == 0L) {
+              events = events + 1L;
+              if (action == 5L) {
+                long index = 0L;
+                while (index < textLength) {
+                  long value = memory::loadOctet(data + (HeaderBytes + index) * 8L) & 255L;
+                  if (value == 10L) {
+                    line = line + 1L;
+                    col = 0L;
+                  } else if (value == 127L) {
+                    if (col > 0L) { col = col - 1L; }
+                  } else if (value < 128L || value >= 192L) {
+                    col = col + 1L;
+                  }
+                  index = index + 1L;
+                }
+              }
+            }
+            long left = stageUsed - frameSize;
+            if (left > 0L) {
+              memory::move(stage, stage + frameSize * 8L, left);
+            }
+            stageUsed = left;
+          }
+        }
+      }
+    } else if (got == 0L) {
+      obr::os::yield();
+    } else if (got == -11L) {
+      idle = idle + 1L;
+      if (idle >= 64L) {
+        obr::os::dwell(1L);
+        idle = 0L;
+      } else {
+        obr::os::yield();
+      }
+    } else {
+      idle = idle + 1L;
+      if (idle >= 64L) {
+        obr::os::dwell(1L);
+        idle = 0L;
+      } else {
+        obr::os::yield();
+      }
+    }
   }
   return 0;
 }

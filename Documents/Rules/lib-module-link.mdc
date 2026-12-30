@@ -202,3 +202,4 @@ alwaysApply: true
 - `obr.text.bytes` 源码库
 - `obr.text.number` 源码库
 - `obr.gpu` 源码库
+- `obr.drv` 源码库（驱动侧 DeviceBus/输入枢纽封装，服务 170/171）

@@ -62,6 +62,10 @@ description: >-
 
 - `obr.gpu`：`dispatch(dst, left, right, count, op)` 和 `reduce(dst, src, count, op)` 在客机内存上运行 ZGP2 通用计算，操作码 44、45 走已有 `gpu.accel`。地址是位地址，目标不得与源重叠；`op` 与 ZGP2 dispatch/reduce 登记一致。
 
+## drv
+
+- `obr.drv`（`lib/obr/drv.mr` + `drv.obr` + `drv.manifest`）：驱动侧 DeviceBus/输入枢纽封装，走服务 170/171。`window`/`bytes` 取当前任务窗口与 `+131072` 字节区；`slotCount`、`slotGet`、`slotStringEquals`、`findSlot` 用于槽表发现，`currentBinding`/`currentSlot`/`currentGeneration` 查当前驱动绑定；`claim`/`release`/`recv`/`send` 管理 mailbox；`inputAttach`/`inputSubmit`/`inputClose`/`inputActiveCount` 管理输入端点。窗口与参数偏移对齐 170/171 契约，错误码原样返回；`.zo` 驱动通过本模块操作设备，不直接依赖旧输入固定地址或旧服务 58/59/62/64/72/83。
+
 ## env
 
 - `obr.env.args`（旧兼容）：从 `main` 的 `array[string]` 里认旗标、取值、按下标取一项，或从某个起点交出后面的每一项。`has`、`value`、`number`、`at`、`rest` 是这五条入口。

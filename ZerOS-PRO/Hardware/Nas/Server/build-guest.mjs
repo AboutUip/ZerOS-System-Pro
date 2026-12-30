@@ -22,7 +22,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { guestTargets, kernelZbinArgs, materializeTemporary } from "../../../../Toolchain/Build/Plan.mjs";
+import {
+  formatDriverMeta,
+  formatDriversIndex,
+  guestTargets,
+  kernelZbinArgs,
+  materializeTemporary,
+} from "../../../../Toolchain/Build/Plan.mjs";
 import { cacheKey, commitCache, defaultCacheDir, hashFile, pruneCache, readCache, sha256 } from "../../../../Toolchain/Build/Cache.mjs";
 import { clearLinkCache, linkKey, readLinkCache, writeLinkCache } from "../../../../Toolchain/Build/LinkCache.mjs";
 import { resolveJobs, runPool } from "../../../../Toolchain/Build/Pool.mjs";
@@ -287,6 +293,39 @@ function finalizeTarget(target, output) {
   if (target.chmod !== undefined && fs.existsSync(output)) fs.chmodSync(output, target.chmod);
 }
 
+/* Write one `/drivers/<name>.zo.drvmeta` next to the compiled driver image. */
+function writeDriverMetaSidecar(target, outputPath) {
+  if (!target || target.driverMeta === undefined || target.driverMeta === null) return null;
+  if (typeof outputPath !== "string" || outputPath.length === 0) return null;
+  const metaPath = `${outputPath}.drvmeta`;
+  fs.mkdirSync(path.dirname(metaPath), { recursive: true });
+  fs.writeFileSync(metaPath, formatDriverMeta(target.driverMeta), "utf8");
+  if (target.chmod !== undefined) fs.chmodSync(metaPath, 0o644);
+  return metaPath;
+}
+
+/* Regenerate `/drivers/drivers.index` for each output directory that owns drvmeta files. */
+function writeDriversIndexes(targets) {
+  const directories = new Set();
+  for (const target of targets) {
+    if (!target || target.driverMeta === undefined || target.driverMeta === null) continue;
+    if (target.temporary === true) continue;
+    const metaPath = typeof target.driverMetaOutput === "string"
+      ? target.driverMetaOutput
+      : (typeof target.output === "string" && target.output.length > 0 ? `${target.output}.drvmeta` : null);
+    if (metaPath === null) continue;
+    directories.add(path.dirname(metaPath));
+  }
+  for (const directory of directories) {
+    if (!fs.existsSync(directory)) continue;
+    const names = fs.readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".drvmeta"))
+      .map((entry) => entry.name);
+    const indexPath = path.join(directory, "drivers.index");
+    fs.writeFileSync(indexPath, formatDriversIndex(names), "utf8");
+  }
+}
+
 function zbinCompileFlags(target) {
   return [
     "-zbin",
@@ -322,6 +361,7 @@ async function compileTargetToFile(target, output, zbin = true) {
 async function compileFullTarget(target, output, zbin = false) {
   const writtenOutput = await compileTargetToFile(target, output, zbin);
   finalizeTarget(target, writtenOutput);
+  if (target.temporary !== true) writeDriverMetaSidecar(target, writtenOutput);
   return writtenOutput;
 }
 
@@ -437,19 +477,25 @@ async function runZbinBuild(options, targets, started, planOverride = null) {
         flags,
         includes: target.includes,
         sources: target.sources,
-        options: { outputName: primaryName },
+        options: {
+          outputName: primaryName,
+          ...(target.driverMeta !== undefined ? { driverMeta: target.driverMeta } : {}),
+        },
       });
+      const requireDriverMeta = target.driverMeta !== undefined && target.driverMeta !== null;
       const validateArtifacts = (artifacts) =>
         validateZbinArtifactBundle({
           artifacts,
           primaryName,
           expectedKind: kind,
           requireDebug: expectDebug,
+          requireDriverMeta,
         });
       const cached = await cache.lookup(input, { validateArtifacts });
       if (cached.hit) {
         writeZbinArtifactBundle({ artifacts: cached.artifacts, outputPath: writtenOutput, primaryName });
         finalizeTarget(target, writtenOutput);
+        if (requireDriverMeta) writeDriverMetaSidecar(target, writtenOutput);
         hits += 1;
         if (options.verbose) process.stdout.write(`hit  ${target.id}\n`);
         return;
@@ -465,8 +511,15 @@ async function runZbinBuild(options, targets, started, planOverride = null) {
         if (path.basename(tempWritten) !== primaryName) {
           throw new Error(`unexpected temporary output name ${tempWritten}`);
         }
+        if (requireDriverMeta) writeDriverMetaSidecar(target, tempWritten);
         const artifacts = collectZbinOutputArtifacts(tempWritten, primaryName, { requireDebug: expectDebug });
-        validateZbinArtifactBundle({ artifacts, primaryName, expectedKind: kind, requireDebug: expectDebug });
+        validateZbinArtifactBundle({
+          artifacts,
+          primaryName,
+          expectedKind: kind,
+          requireDebug: expectDebug,
+          requireDriverMeta,
+        });
         await cache.store(input, artifacts);
         writeZbinArtifactBundle({ artifacts, outputPath: writtenOutput, primaryName });
         finalizeTarget(target, writtenOutput);
@@ -480,6 +533,7 @@ async function runZbinBuild(options, targets, started, planOverride = null) {
     }
   });
   if (options.verify) await verifyKernel(targets);
+  writeDriversIndexes(targets);
   if (options.cacheMaxBytes > 0) {
     if (cache !== null) await cache.prune();
     else await pruneZbinCache(options.cacheDir, options.cacheMaxBytes);
@@ -580,6 +634,7 @@ async function runModernBuild(options) {
       }
     });
     if (options.verify) await verifyKernel(targets);
+    writeDriversIndexes(targets);
     removeObsoleteNicArtifacts();
     runProvision();
     process.stdout.write(`guest ok mode=full targets=${targets.length} jobs=${options.jobs} ms=${Date.now() - started}\n`);
@@ -713,11 +768,13 @@ async function runModernBuild(options) {
         if (options.linkCache && !options.debugMaps) await writeLinkCache(options.cacheDir, key, writtenOutput, { target: target.id });
       }
       finalizeTarget(target, writtenOutput);
+      if (target.temporary !== true) writeDriverMetaSidecar(target, writtenOutput);
     } finally {
       if (temporary) fs.rmSync(path.dirname(output), { recursive: true, force: true });
     }
   });
   if (options.verify) await verifyKernel(targets, false);
+  writeDriversIndexes(targets);
   if (options.cacheMaxBytes > 0) await pruneCache(options.cacheDir, options.cacheMaxBytes);
   removeObsoleteNicArtifacts();
   runProvision();
@@ -955,6 +1012,11 @@ for (const plain of ["plaina", "plainb", "plainc", "bad", "depbad", "capbad"]) {
   compile([path.resolve(testDriver, `${plain}.obr`)], path.resolve(zoDir, `${plain}.zo`), [...userIncludes, "-flat"]);
   fs.chmodSync(path.resolve(zoDir, `${plain}.zo`), 0o755);
 }
+const serialDrivers = guestTargets(repo, { debugMaps }).filter((target) => target.driverMeta !== undefined);
+for (const target of serialDrivers) {
+  if (target.output && fs.existsSync(target.output)) writeDriverMetaSidecar(target, target.output);
+}
+writeDriversIndexes(serialDrivers);
 
 const bin = path.resolve(product, "Resource/Bin");
 const arg = path.resolve(bin, "arg.obr");
