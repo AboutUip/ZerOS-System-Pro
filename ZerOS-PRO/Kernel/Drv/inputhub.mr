@@ -1,0 +1,19 @@
+/* 通用输入枢纽（服务 171）：端点表、每 kind 队列、旧输入环回退切换。
+   kind 1=keyboard 2=pointer。 */
+const long InputHubKindKeyboard = 1L;
+const long InputHubKindPointer = 2L;
+const long InputHubOpAttach = 0L;
+const long InputHubOpSubmit = 1L;
+const long InputHubOpClose = 2L;
+const long InputHubOpActiveCount = 3L;
+
+deRfun inputHubService(long home, long pid): long;
+deRfun inputHubPump(): void;
+deRfun inputHubActiveCount(long kind): long;
+deRfun inputHubModeActive(long kind): long;
+deRfun inputHubDropPid(long pid): void;
+/* 当前队头帧读取（不弹出）；长度或索引非法返回 0。 */
+deRfun inputHubFrameLength(long kind): long;
+deRfun inputHubFrameGetOctet(long kind, long index): long;
+deRfun inputHubFrameGet64(long kind, long offset): long;
+deRfun inputHubFrameDrop(long kind): void;

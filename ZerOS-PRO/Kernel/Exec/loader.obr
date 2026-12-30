@@ -286,6 +286,24 @@ deRfun loaderCheckZapAt(long base, long size): long {
 /* 分块读满 bytes：整段请求，短读后余量 落到 loaderImageAt()+offset*8。
    NAS 超时（status 1）时让出一拍再补读，至多 3 次；其它状态不重试。
    短读继续下一块，读满后由调用方 close。 */
+deRfun loaderCheckDriverAt(long base, long size): long {
+  long roleBit = 1L << ImagecheckRoleDriver;
+  if (loaderCacheSlotOf(base) >= 0L && loaderCacheValid(base, size, roleBit) != 0L) {
+    return 0L;
+  }
+  long checked = imagecheckValidAt(base, size, ImagecheckRoleDriver);
+  if (checked == 0L) {
+    if (loaderCacheSlotOf(base) >= 0L) {
+      loaderCacheMarkValid(base, size, roleBit);
+    }
+    return 0L;
+  }
+  if (checked == ImagecheckSizeError) {
+    return -7L;
+  }
+  return -8L;
+}
+
 deRfun loaderFill(long handle, long bytes, long* size): long {
   *size = 0L;
   long offset = 0L;
@@ -798,6 +816,32 @@ deRfun loaderIsZbin(long base, long size): long {
   return 1L;
 }
 
+deRfun loaderPrepareDriverBase(long core, long size, long origin, long span, long base): long {
+  long status = loaderCheckDriverAt(base, size);
+  if (status != 0L) {
+    loaderStageBusy(2L);
+    return status;
+  }
+  long isZbin = loaderIsZbin(base, size);
+  if (isZbin == 1L) {
+    status = dynbindZbinDriverAt(core, size, base);
+    if (status != 0L) {
+      loaderStageBusy(2L);
+      return status;
+    }
+  }
+  procBound(core, origin, span);
+  obr::os::install(core, base, size);
+  procBound(core, origin, span);
+  if (isZbin == 1L) {
+    loaderStageBusy(2L);
+    return 0L;
+  }
+  status = dynbindAfterAt(core, size, base);
+  loaderStageBusy(2L);
+  return status;
+}
+
 deRfun loaderPrepareBase(long core, long size, long origin, long span, long base): long {
   long status = loaderCheckZapAt(base, size);
   if (status != 0L) {
@@ -858,6 +902,26 @@ deRfun loaderInstall(long core, long pathAt, long* size): long {
 }
 
 /* 引导 /os/sh：失败时返回非 0，start 保持 fallback。 */
+deRfun loaderInstallDriver(long core, long pathAt, long* size): long {
+  long base = 0L;
+  long status = loaderReadPath(pathAt, size, &base);
+  if (status != 0L) {
+    return status;
+  }
+  long origin = loaderWindowAlloc(LoaderProcessSpanBits);
+  if (origin <= 0L) {
+    loaderStageBusy(2L);
+    return -12L;
+  }
+  memory::repeat(origin, 0L, LoaderProcessSpanBits / 8L);
+  status = loaderPrepareDriverBase(core, *size, origin, LoaderProcessSpanBits, base);
+  if (status != 0L) {
+    loaderWindowFree(origin, LoaderProcessSpanBits);
+    return status;
+  }
+  return 0L;
+}
+
 deRfun loaderBoot(string path, long core, long* size): long {
   long status = loaderReadString(path, size);
   if (status != 0L) {

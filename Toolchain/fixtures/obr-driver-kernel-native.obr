@@ -1,0 +1,361 @@
+#VERSION 2
+import devicebus;
+import inputhub;
+import inputwire;
+import memory;
+import proc;
+
+const long Home = 1048576L;
+const long RingKbd = 676000000L;
+const long RingPtr = 701500032L;
+const long WinData = Home + 131072L;
+
+deRfun procState(long pid): long {
+  if (pid == 1L || pid == 2L) { return 1L; }
+  return 0L;
+}
+
+deRfun procUserAccessOk(long pid, long address, long count): long {
+  if (pid == 1L || pid == 2L) { return 1L; }
+  return 0L;
+}
+
+deRfun oct(long bit): long {
+  return memory::loadOctet(bit) & 255L;
+}
+
+deRfun putText(long base, string text): void {
+  long count = (long)length(text);
+  long i = 0L;
+  while (i < count) {
+    memory::storeOctet((long)text[(int)i] & 255L, base + i * 8L);
+    i = i + 1L;
+  }
+}
+
+deRfun setSlot(long index, long generation, long state, long mask, string cls, string vendor, string device, string protocol): void {
+  long base = DeviceBusBaseBits + DeviceBusSlotsBase + index * DeviceBusSlotStride;
+  memory::store64(generation, base);
+  memory::store64(state, base + 64L);
+  memory::store64(mask, base + 128L);
+  memory::store64(0L, base + 192L);
+  long i = 0L;
+  while (i < 256L) { memory::storeOctet(0L, base + 256L + i * 8L); i = i + 1L; }
+  putText(base + 256L, cls);
+  putText(base + 768L, vendor);
+  putText(base + 1280L, device);
+  putText(base + 1792L, protocol);
+}
+
+deRfun writeHeader(long seq): void {
+  memory::store64(DeviceBusMagic, DeviceBusBaseBits);
+  memory::store64(1L, DeviceBusBaseBits + 64L);
+  memory::store64(16L, DeviceBusBaseBits + 128L);
+  memory::store64(seq, DeviceBusBaseBits + 192L);
+}
+
+deRfun ringBase(long slot, long g2h): long {
+  long base = DeviceBusBaseBits + DeviceBusMailboxBase + slot * DeviceBusMailboxStride;
+  if (g2h == 1L) { base = base + DeviceBusG2HOffset; }
+  return base;
+}
+
+deRfun setRing(long slot, long g2h, long generation, long producer, long consumer): void {
+  long base = ringBase(slot, g2h);
+  memory::store64(producer, base);
+  memory::store64(consumer, base + 64L);
+  memory::store64(generation, base + 128L);
+  memory::store64(0L, base + 192L);
+  long i = 0L;
+  while (i < DeviceBusRingBytes) {
+    memory::storeOctet(0L, base + DeviceBusRingData + i * 8L);
+    i = i + 1L;
+  }
+}
+
+deRfun putRingByte(long slot, long g2h, long seq, long value): void {
+  long base = ringBase(slot, g2h) + DeviceBusRingData;
+  long pos = seq % DeviceBusRingBytes;
+  memory::storeOctet(value & 255L, base + pos * 8L);
+}
+
+deRfun put64(long bit, long value): void {
+  memory::store64(value, bit);
+}
+
+deRfun putOct(long bit, long value): void {
+  memory::storeOctet(value & 255L, bit);
+}
+
+deRfun getTextEq(long base, string text): long {
+  long count = (long)length(text);
+  long i = 0L;
+  while (i < count) {
+    if (oct(base + i * 8L) != (long)text[(int)i]) { return 0L; }
+    i = i + 1L;
+  }
+  return memory::loadOctet(base + count * 8L) == 0L ? 1L : 0L;
+}
+
+deRfun fillKbd(long len, long key, long action, long textLen): void {
+  put64(WinData, 1L);
+  put64(WinData + 64L, 0L);
+  put64(WinData + 128L, 1L);
+  put64(WinData + 192L, key);
+  put64(WinData + 256L, action);
+  put64(WinData + 320L, 0L);
+  put64(WinData + 384L, textLen);
+  if (textLen > 0L) {
+    putOct(WinData + 56L * 8L, 97L);
+  }
+}
+
+deRfun fillPtr(long wheel): void {
+  put64(WinData, 1L);
+  put64(WinData + 64L, 0L);
+  put64(WinData + 128L, 1L);
+  put64(WinData + 192L, 1L);
+  put64(WinData + 256L, 1L);
+  put64(WinData + 320L, 0L);
+  put64(WinData + 384L, 0L);
+  put64(WinData + 448L, 0L);
+  put64(WinData + 512L, 0L);
+  put64(WinData + 576L, 0L);
+  put64(WinData + 640L, wheel);
+  put64(WinData + 704L, 0L);
+}
+
+deRfun main(): int {
+  /* 初始化 DeviceBus（内存已清零）。 */
+  long i = 0L;
+  writeHeader(0L);
+  if (deviceBusSlotCount() != 16L) { return 1; }
+  if (deviceBusHotplugSeq() != 0L) { return 2; }
+  setSlot(0L, 7L, 1L, 1L, "input.keyboard", "ACME", "K1", "ZKP2");
+  writeHeader(2L);
+  if (deviceBusSlotCount() != 16L || deviceBusHotplugSeq() != 2L) { return 3; }
+
+  /* slotGet 0..15，空槽 state=0。 */
+  put64(Home + 64L, DeviceBusOpSlotGet);
+  put64(Home + 128L, 0L);
+  if (deviceBusService(Home, 1L) != 0L) { return 4; }
+  if (memory::load64(Home + 131072L) != 0L
+      || memory::load64(Home + 131136L) != 7L
+      || memory::load64(Home + 131200L) != 1L
+      || memory::load64(Home + 131264L) != 1L) { return 5; }
+  if (getTextEq(Home + 131328L, "input.keyboard") == 0L) { return 6; }
+  if (getTextEq(Home + 132864L, "ZKP2") == 0L) { return 7; }
+  put64(Home + 128L, 1L);
+  if (deviceBusService(Home, 1L) != 0L) { return 8; }
+  if (memory::load64(Home + 131200L) != 0L) { return 9; }
+  put64(Home + 128L, 16L);
+  if (deviceBusService(Home, 1L) != -22L) { return 10; }
+
+  /* 无权限/错误参数。 */
+  put64(Home + 64L, DeviceBusOpClaim);
+  put64(Home + 128L, 0L);
+  put64(Home + 192L, 7L);
+  put64(Home + 256L, 1L);
+  if (deviceBusService(Home, 3L) != -14L) { return 11; }
+  long claim = deviceBusService(Home, 1L);
+  if (claim <= 0L) { return 12; }
+  put64(Home + 64L, DeviceBusOpClaim);
+  put64(Home + 128L, 0L);
+  put64(Home + 192L, 6L);
+  put64(Home + 256L, 1L);
+  if (deviceBusService(Home, 1L) != -13L) { return 13; }
+  put64(Home + 192L, 7L);
+  put64(Home + 256L, 2L);
+  if (deviceBusService(Home, 1L) != -22L) { return 14; }
+
+  /* current。 */
+  put64(Home + 64L, DeviceBusOpCurrent);
+  long out = deviceBusService(Home, 1L);
+  if (out != 0L) { return 15; }
+  if (memory::load64(Home + 131072L) != 0L || memory::load64(Home + 131136L) != 7L) { return 16; }
+  if (getTextEq(Home + 131328L, "input.keyboard") == 0L) { return 17; }
+  if (deviceBusService(Home, 2L) != -2L) { return 18; }
+
+  /* H2G 原始字节流 recv 分片。 */
+  setRing(0L, 0L, 7L, 0L, 0L);
+  i = 0L;
+  while (i < 16L) {
+    putRingByte(0L, 0L, i, 100L + i);
+    i = i + 1L;
+  }
+  memory::store64(16L, ringBase(0L, 0L) + DeviceBusRingProducer);
+  put64(Home + 64L, DeviceBusOpRecv);
+  put64(Home + 128L, claim);
+  put64(Home + 192L, 10L);
+  out = deviceBusService(Home, 1L);
+  if (out != 10L) { return 19; }
+  if (oct(WinData) != 100L
+      || oct(WinData + 9L * 8L) != 109L) { return 20; }
+  if (memory::load64(ringBase(0L, 0L) + DeviceBusRingConsumer) != 10L) { return 21; }
+  put64(Home + 192L, 10L);
+  out = deviceBusService(Home, 1L);
+  if (out != 6L) { return 22; }
+  put64(Home + 192L, 10L);
+  if (deviceBusService(Home, 1L) != -11L) { return 23; }
+  /* 跨 pid 使用句柄。 */
+  put64(Home + 192L, 10L);
+  if (deviceBusService(Home, 2L) != -13L) { return 24; }
+  put64(Home + 192L, 4097L);
+  if (deviceBusService(Home, 1L) != -22L) { return 25; }
+  /* generation 变化 stale。 */
+  memory::store64(8L, DeviceBusBaseBits + DeviceBusSlotsBase);
+  put64(Home + 192L, 10L);
+  if (deviceBusService(Home, 1L) != -13L) { return 26; }
+  memory::store64(7L, DeviceBusBaseBits + DeviceBusSlotsBase);
+  put64(Home + 64L, DeviceBusOpClaim);
+  put64(Home + 128L, 0L);
+  put64(Home + 192L, 7L);
+  put64(Home + 256L, 1L);
+  claim = deviceBusService(Home, 1L);
+  if (claim <= 0L) { return 63; }
+
+  /* G2H 发送 + 33792 偏移。 */
+  setRing(0L, 1L, 7L, 0L, 0L);
+  putOct(WinData, 11L); putOct(WinData + 8L, 22L); putOct(WinData + 16L, 33L);
+  putOct(WinData + 24L, 44L); putOct(WinData + 32L, 55L);
+  put64(Home + 64L, DeviceBusOpSend);
+  put64(Home + 128L, claim);
+  put64(Home + 192L, 5L);
+  if (deviceBusService(Home, 1L) != 0L) { return 27; }
+  long g2h = ringBase(0L, 1L);
+  if (memory::load64(g2h + DeviceBusRingProducer) != 5L) { return 28; }
+  if (oct(g2h + DeviceBusRingData + 4L * 8L) != 55L) { return 29; }
+  if (oct(DeviceBusBaseBits + DeviceBusMailboxBase + 32768L + DeviceBusRingData) == 11L) { return 30; }
+  /* G2H 满。 */
+  memory::store64(4090L, g2h + DeviceBusRingProducer);
+  memory::store64(0L, g2h + DeviceBusRingConsumer);
+  put64(Home + 64L, DeviceBusOpSend);
+  put64(Home + 128L, claim);
+  put64(Home + 192L, 10L);
+  if (deviceBusService(Home, 1L) != -11L) { return 31; }
+
+  /* inputHub attach：旧环 consumer 对齐 producer，overflow 清零。 */
+  memory::store64(InputMagicKbd, RingKbd + InputHdrMagic);
+  memory::store64(5L, RingKbd + InputHdrProducer);
+  memory::store64(2L, RingKbd + InputHdrConsumer);
+  memory::store64(1L, RingKbd + InputHdrOverflow);
+  put64(Home + 64L, 0L);
+  put64(Home + 128L, 1L);
+  put64(Home + 192L, 0L);
+  put64(Home + 256L, 7L);
+  long epK = inputHubService(Home, 1L);
+  if (epK <= 0L) { return 32; }
+  if (inputHubActiveCount(1L) != 1L) { return 33; }
+  if (memory::load64(RingKbd + InputHdrConsumer) != 5L) { return 34; }
+  if (memory::load64(RingKbd + InputHdrOverflow) != 0L) { return 35; }
+
+  /* submit 完整 ZKP2 键盘帧。 */
+  fillKbd(56L, 4L, 1L, 0L);
+  put64(Home + 64L, 1L);
+  put64(Home + 128L, epK);
+  put64(Home + 192L, 56L);
+  if (inputHubService(Home, 1L) != 0L) { return 36; }
+  if (inputHubFrameLength(1L) != 56L) { return 37; }
+  if (inputHubFrameGet64(1L, 24L) != 4L) { return 38; }
+  if ((inputHubFrameGetOctet(1L, 32L)) != 1L) { return 39; }
+  /* 不完整帧/坏动作拒绝。 */
+  put64(Home + 64L, 1L);
+  put64(Home + 128L, epK);
+  put64(Home + 192L, 20L);
+  if (inputHubService(Home, 1L) != -22L) { return 40; }
+  fillKbd(56L, 4L, 9L, 0L);
+  put64(Home + 64L, 1L);
+  put64(Home + 128L, epK);
+  put64(Home + 192L, 56L);
+  if (inputHubService(Home, 1L) != -22L) { return 41; }
+  inputHubFrameDrop(1L);
+  if (inputHubFrameLength(1L) != 0L) { return 42; }
+
+  /* 文本 commit 帧。 */
+  fillKbd(57L, 0L, 5L, 1L);
+  put64(Home + 64L, 1L);
+  put64(Home + 128L, epK);
+  put64(Home + 192L, 57L);
+  if (inputHubService(Home, 1L) != 0L) { return 43; }
+  if (inputHubFrameLength(1L) != 57L) { return 44; }
+  if (inputHubFrameGetOctet(1L, 56L) != 97L) { return 45; }
+  inputHubFrameDrop(1L);
+
+  /* 指针端点与 ZPP2 96B。 */
+  memory::store64(InputMagicPointer, RingPtr + InputHdrMagic);
+  memory::store64(0L, RingPtr + InputHdrProducer);
+  memory::store64(0L, RingPtr + InputHdrConsumer);
+  put64(Home + 64L, 0L);
+  put64(Home + 128L, 2L);
+  put64(Home + 192L, 0L);
+  put64(Home + 256L, 7L);
+  long epP = inputHubService(Home, 1L);
+  if (epP <= 0L) { return 46; }
+  fillPtr(256L);
+  put64(Home + 64L, 1L);
+  put64(Home + 128L, epP);
+  put64(Home + 192L, 96L);
+  if (inputHubService(Home, 1L) != 0L) { return 47; }
+  if (inputHubFrameLength(2L) != 96L) { return 48; }
+  if (inputHubFrameGet64(2L, 80L) != 256L) { return 49; }
+  inputHubFrameDrop(2L);
+  if (inputHubActiveCount(2L) != 1L) { return 50; }
+
+  /* 关闭最后一个键盘端点后恢复旧环回退并对齐。 */
+  memory::store64(9L, RingKbd + InputHdrProducer);
+  memory::store64(6L, RingKbd + InputHdrConsumer);
+  put64(Home + 64L, 2L);
+  put64(Home + 128L, epK);
+  if (inputHubService(Home, 1L) != 0L) { return 51; }
+  if (inputHubActiveCount(1L) != 0L) { return 52; }
+  if (memory::load64(RingKbd + InputHdrConsumer) != 9L) { return 53; }
+  put64(Home + 64L, 2L);
+  put64(Home + 128L, epP);
+  if (inputHubService(Home, 1L) != 0L) { return 54; }
+  if (inputHubActiveCount(2L) != 0L) { return 55; }
+  /* 重复 close -> -2。 */
+  put64(Home + 64L, 2L);
+  put64(Home + 128L, epK);
+  if (inputHubService(Home, 1L) != -2L) { return 56; }
+
+  /* attach 需要 claim：新 pid 无 claim 失败；close/release。 */
+  put64(Home + 64L, 0L);
+  put64(Home + 128L, 1L);
+  put64(Home + 192L, 0L);
+  put64(Home + 256L, 7L);
+  if (inputHubService(Home, 2L) != -13L) { return 57; }
+  put64(Home + 64L, DeviceBusOpRelease);
+  put64(Home + 128L, claim);
+  if (deviceBusService(Home, 1L) != 0L) { return 58; }
+  put64(Home + 64L, DeviceBusOpRelease);
+  put64(Home + 128L, claim);
+  if (deviceBusService(Home, 1L) != -2L) { return 59; }
+
+  /* 驱动退出/删除后 claim 失效。 */
+  put64(Home + 64L, DeviceBusOpClaim);
+  put64(Home + 128L, 0L);
+  put64(Home + 192L, 7L);
+  put64(Home + 256L, 1L);
+  long claim2 = deviceBusService(Home, 1L);
+  if (claim2 <= 0L) { return 60; }
+  memory::store64(0L, DeviceBusBaseBits + DeviceBusSlotsBase + 64L);
+  put64(Home + 64L, DeviceBusOpRecv);
+  put64(Home + 128L, claim2);
+  put64(Home + 192L, 4L);
+  if (deviceBusService(Home, 1L) != -13L) { return 61; }
+  put64(Home + 64L, DeviceBusOpClaim);
+  put64(Home + 128L, 0L);
+  put64(Home + 192L, 7L);
+  put64(Home + 256L, 1L);
+  if (deviceBusService(Home, 1L) != -2L) { return 62; }
+  memory::store64(7L, DeviceBusBaseBits + DeviceBusSlotsBase);
+  memory::store64(1L, DeviceBusBaseBits + DeviceBusSlotsBase + 64L);
+  if (deviceBusBindTask(2L, 0L, 7L) != 0L) { return 63; }
+  put64(Home + 64L, DeviceBusOpCurrent);
+  if (deviceBusService(Home, 2L) != 0L) { return 64; }
+  if (memory::load64(Home + 131072L) != 0L || memory::load64(Home + 131136L) != 7L) { return 65; }
+  if (getTextEq(Home + 131328L, "input.keyboard") == 0L) { return 66; }
+  deviceBusUnbindTask(2L);
+  if (deviceBusService(Home, 2L) != -2L) { return 67; }
+  return 0;
+}

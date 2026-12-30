@@ -3,6 +3,7 @@
    消费序号写回环头，宿主看到腾出的槽位再发下一批。 */
 import console;
 import inputwire;
+import inputhub;
 import memory;
 
 deRfun keyEscape(long code): long {
@@ -116,7 +117,67 @@ deRfun composeCommit(long address, long count): long {
   return count;
 }
 
+deRfun composePreviewHub(long count): long {
+  composeRemove();
+  long scalars = 0L;
+  long index = 0L;
+  while (index < count) {
+    long value = inputHubFrameGetOctet(1L, 56L + index);
+    if (value < 128L || value >= 192L) {
+      scalars = scalars + 1L;
+    }
+    consoleInput(value);
+    index = index + 1L;
+  }
+  consoleComposeCount(1L, scalars);
+  return count;
+}
+
+deRfun composeCommitHub(long count): long {
+  composeRemove();
+  long index = 0L;
+  while (index < count) {
+    consoleInput(inputHubFrameGetOctet(1L, 56L + index));
+    index = index + 1L;
+  }
+  return count;
+}
+
+/* 从 hub 队列消费标准 ZKP2 帧；每轮最多 64 帧，避免饿死其他任务。 */
+deRfun consolePollHub(): long {
+  if (!consoleOnScreen()) { return 0L; }
+  long processed = 0L;
+  while (processed < 64L) {
+    long length = inputHubFrameLength(1L);
+    if (length <= 0L) { break; }
+    long action = inputHubFrameGet64(1L, 32L);
+    long key = inputHubFrameGet64(1L, 24L);
+    long modifiers = inputHubFrameGet64(1L, 40L);
+    long textLength = length - 56L;
+    if (action == 1L || action == 3L) {
+      if (key >= 1L && key <= 65535L && textLength == 0L) {
+        keyFeedHid(key, modifiers);
+      }
+    } else if (action == 4L) {
+      composePreviewHub(textLength);
+    } else if (action == 5L) {
+      if (textLength >= 1L) {
+        composeCommitHub(textLength);
+      }
+    } else if (action == 6L) {
+      if (textLength == 0L) { composeRemove(); }
+    }
+    inputHubFrameDrop(1L);
+    processed = processed + 1L;
+  }
+  return processed > 0L ? 1L : 0L;
+}
+
 deRfun consolePoll(): long {
+  inputHubPump();
+  if (inputHubModeActive(1L) == 1L) {
+    return consolePollHub();
+  }
   if (memory::load64(InputKbdBaseBits + InputHdrMagic) != InputMagicKbd) {
     inputWireInit();
   }

@@ -3,5 +3,6 @@
 deRfun dynbindAfter(long core, long size): long;
 deRfun dynbindAfterAt(long core, long size, long base): long;
 deRfun dynbindZbinAt(long core, long size, long base): long;
+deRfun dynbindZbinDriverAt(long core, long size, long base): long;
 /* mode 1 记下个数。mode 0 只读。还没装过是 -1。不是 ZPB1 时是 0。 */
 deRfun dynbindKept(long mode, long value): long;

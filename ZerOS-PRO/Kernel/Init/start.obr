@@ -44,6 +44,9 @@ import bootcheck;
 import handoff;
 import dispatch;
 import service;
+import devicebus;
+import inputhub;
+import drvman;
 import terminals;
 import termface;
 import readiness;
@@ -376,6 +379,10 @@ deRfun main(): int {
     long acct = accountInit();
     bootLogNum("account init ", acct);
     result = serviceInit();
+    if (result >= 0L) {
+      long drv = drvManagerInit();
+      bootLogNum("drivers ", drv);
+    }
   }
   bootLogNum("service pid ", result);
   bootLogNum("mods ", dynbindKept(0L, 0L));
