@@ -50,6 +50,7 @@ const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "process-enumeration-"
 const rootDir = path.join(work, "Root");
 const rootBin = path.join(rootDir, "bin");
 const rootTemp = path.join(rootDir, "temp");
+const rootTmp = path.join(rootDir, "tmp");
 const createdRootFiles = [];
 const debugArtifacts = [];
 const evidence = { ok: false, schema: "zeros.process-enumeration/1", nasPort, guestMain };
@@ -679,8 +680,9 @@ try {
   fs.cpSync(preservedRoot, rootDir, { recursive: true });
   fs.mkdirSync(rootBin, { recursive: true });
   fs.mkdirSync(rootTemp, { recursive: true });
+  fs.mkdirSync(rootTmp, { recursive: true });
   /* 保留 Root 的 boot.log 是历史产物；只验收本次启动，不能把旧成功当成当前证据。 */
-  fs.rmSync(path.join(rootTemp, "boot.log"), { force: true });
+  fs.rmSync(path.join(rootTmp, "boot.log"), { force: true });
   /* 无界面探针不经过登录门禁；服务管理器仍以独立控制台进程启动旧 Root 的 shell。 */
   fs.writeFileSync(path.join(rootDir, "etc", "init.conf"), [
     "# process-enumeration headless probe",
@@ -868,7 +870,7 @@ parentPort.postMessage({ kind: "ready" });
   try { evidence.faults = session?.faults?.() ?? null; } catch { /* closed */ }
   try { evidence.lastFault = session?.lastFault?.() ?? null; } catch { /* closed */ }
   try { evidence.nasDiagnostics = session?.nasDiagnostics?.() ?? null; } catch { /* closed */ }
-  try { evidence.bootLog = await session?.readNasFile?.("/temp/boot.log") ?? null; } catch { /* closed */ }
+  try { evidence.bootLog = await session?.readNasFile?.("/tmp/boot.log") ?? null; } catch { /* closed */ }
   try { evidence.traceStatus = session?.traceStatus?.() ?? null; } catch { /* closed */ }
   try { evidence.traceReport = session?.traceReport?.() ?? null; } catch { /* closed */ }
   process.stderr.write(`${evidence.error}\n`);

@@ -6131,10 +6131,10 @@
       "sourceHashes": {
         "ZerOS-PRO/Kernel/Init/start.obr": "716f866ae912b5ff5fcad8e536440bdf7489ed8e1488502a107685658b2d08c5",
         "ZerOS-PRO/Kernel/Init/handoff.obr": "34577420c20edf9d10d072b9e0283feecf39a7082ecbc7c038473d6a28060e5e",
-        "ZerOS-PRO/Kernel/Init/bootlog.obr": "9c0b79a2279eba9ec2daf5bd3a4d5ea454bb6dce4695e85cfeadac90a9039fc3",
+        "ZerOS-PRO/Kernel/Init/bootlog.obr": "1967b55fd68dc4ce0aaf6acb6e4052f326d6af4b1a4fb2c4336876603bbe030b",
         "ZerOS-PRO/Kernel/Init/readiness.obr": "520cc5947af953500d109cd23fa451ac25e4b8ef13e7faed1b8c53311417fa96",
         "ZerOS-PRO/Kernel/Init/readiness.mr": "40b248239c07c3c3beba0566948326f5cd614039bb6567408bf4c754887b8a19",
-        "ZerOS-PRO/Kernel/Init/errscreen.obr": "728f7bba14aebf18768f55e437f95f6dafe65386536a6c4405f82f07bb3a5643",
+        "ZerOS-PRO/Kernel/Init/errscreen.obr": "13c9de9efa9e885a356d3f23fafa746d7932471cd94e4fc35d70bc4551e4c8a8",
         "ZerOS-PRO/Kernel/Init/errscreen.mr": "f2a2718bb8b0817ec4de8fc4da268a5654f80baf6805bc652156edfd00dc99d1"
       }
     },
@@ -6957,7 +6957,7 @@
       ],
       "sourceHashes": {
         "ZerOS-PRO/Kernel/Test/bootcheck.obr": "7a1aca2fe1059230b633c4381cc7a6c063e1a5d537012a0f37b638b91cb9d625",
-        "ZerOS-PRO/Kernel/Init/bootlog.obr": "9c0b79a2279eba9ec2daf5bd3a4d5ea454bb6dce4695e85cfeadac90a9039fc3"
+        "ZerOS-PRO/Kernel/Init/bootlog.obr": "1967b55fd68dc4ce0aaf6acb6e4052f326d6af4b1a4fb2c4336876603bbe030b"
       }
     }
   ],

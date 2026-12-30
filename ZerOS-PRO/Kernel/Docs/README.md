@@ -5,7 +5,7 @@
 在 `Toolchain` 执行 `npm run interactive`，然后单独运行 NAS 服务和 `npm run dev`。
 装入的内核是 `kernel/start`。
 `/boot/diagnostics` 为一字节二进制 1 时执行额外的 CPU 映像回归和内核 ABI、进程、映射、基准自检。
-引导状态写到客机 `/temp/boot.log`。检查真实界面时必须读画布和命令输出，不能以探针代替。
+引导状态写到客机 `/tmp/boot.log`。检查真实界面时必须读画布和命令输出，不能以探针代替。
 
 ## 客机服务
 `Sys/dispatch.obr` 接收保持位，`Exec/guestsvc.obr` 处理文件和窗口服务。

@@ -117,6 +117,7 @@ Set-Content -LiteralPath (Join-Path $Stage "VERSION") -Value "$Version`n" -Encod
 # 发行包不携带开发机测试残留（工作树中的历史文件不动）。
 foreach ($residue in @(
   "ZerOS-PRO\Hardware\Nas\Root\temp\boot.log",
+  "ZerOS-PRO\Hardware\Nas\Root\tmp\boot.log",
   "ZerOS-PRO\Hardware\Nas\Root\var\log\crash.log",
   "ZerOS-PRO\Hardware\Nas\Root\kernel\start.p0"
 )) {

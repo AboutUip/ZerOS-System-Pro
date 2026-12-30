@@ -15,7 +15,7 @@ deRfun bootLogWrite(long count): long {
 }
 deRfun bootLogClose(): long {
   long handle = 0L;
-  long status = obr::nas::open("/temp/boot.log", 3L, &handle);
+  long status = obr::nas::open("/tmp/boot.log", 3L, &handle);
   if (status != 0L) { return status; }
   long wrote = 0L;
   long size = bootLogSize(0L);

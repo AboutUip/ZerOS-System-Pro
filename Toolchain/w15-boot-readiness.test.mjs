@@ -21,6 +21,7 @@ const readinessMr = read("ZerOS-PRO/Kernel/Init/readiness.mr");
 const readiness = read("ZerOS-PRO/Kernel/Init/readiness.obr");
 const errMr = read("ZerOS-PRO/Kernel/Init/errscreen.mr");
 const errScreen = read("ZerOS-PRO/Kernel/Init/errscreen.obr");
+const bootLog = read("ZerOS-PRO/Kernel/Init/bootlog.obr");
 const board = read("ZerOS-PRO/Hardware/Motherboard/Host/BoardDispatch.ts");
 const query = read("ZerOS-PRO/Hardware/Motherboard/Host/HardwareQuery.ts");
 const errorPictureSource = read("ZerOS-PRO/Hardware/Motherboard/Host/ErrorPicture.ts");
@@ -112,6 +113,12 @@ assert.ok(!diagBoot.includes("terminalBoot()") && !diagBoot.includes("dispatchLo
   "diagnostic boot never starts normal terminal/session/dispatch");
 const initializeWrapper = start.slice(start.indexOf("deRfun initialize(): long {"), start.indexOf("/* 诊断启动的独立初始化"));
 assert.ok(!initializeWrapper.includes("bootCheck"), "normal initialize wrapper no longer runs bootCheck after full init");
+
+/* Boot log uses the standard guest /tmp directory, not the /temp fixture area. */
+assert.ok(bootLog.includes('obr::nas::open("/tmp/boot.log"'), "bootlog writes /tmp/boot.log");
+assert.equal(bootLog.includes("/temp/boot.log"), false, "bootlog no longer writes /temp/boot.log");
+assert.ok(errScreen.includes("log: /tmp/boot.log"), "error screen shows /tmp/boot.log");
+assert.equal(errScreen.includes("log: /temp/boot.log"), false, "error screen no longer shows /temp/boot.log");
 
 /* 4. Error path stops firmware pen before drawing; error screen uses published panel dims. */
 assert.ok(handoffMr.includes("deRfun handoffStopPen(): void;"));

@@ -293,7 +293,7 @@ async function runSingle(options) {
       };
       result.ok = Object.values(result.checks).every(Boolean);
     }
-    result.bootLogPresent = fs.existsSync(path.join(tempDir, "boot.log"));
+    result.bootLogPresent = fs.existsSync(path.join(tmpDir, "boot.log"));
   } catch (error) {
     result.error = error instanceof Error ? `${error.stack ?? error.message}` : String(error);
   } finally {
