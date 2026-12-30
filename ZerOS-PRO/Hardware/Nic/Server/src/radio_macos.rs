@@ -145,12 +145,41 @@ mod bpfio {
     const O_RDWR: i32 = 0x2;
     const O_NONBLOCK: i32 = 0x4;
 
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+
     unsafe extern "C" {
         fn open(path: *const i8, flags: i32) -> i32;
         fn close(fd: i32) -> i32;
         fn read(fd: i32, buf: *mut u8, len: usize) -> isize;
         fn write(fd: i32, buf: *const u8, len: usize) -> isize;
         fn ioctl(fd: i32, request: u64, arg: *mut u8) -> i32;
+        fn poll(fds: *mut PollFd, nfds: u32, timeout: i32) -> i32;
+    }
+
+    pub fn wait_readable(fd: i32, timeout: std::time::Duration) -> Result<bool, String> {
+        if fd < 0 {
+            return Err(data_plane_error("BPF is not open"));
+        }
+        let milliseconds = timeout.as_millis().min(i32::MAX as u128) as i32;
+        let mut item = PollFd {
+            fd,
+            events: 1,
+            revents: 0,
+        };
+        let code = unsafe { poll(&mut item, 1, milliseconds) };
+        if code < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                return Ok(false);
+            }
+            return Err(format!("BPF poll: {error}"));
+        }
+        Ok(code > 0)
     }
 
     pub fn open_interface(name: &str) -> Result<(i32, usize), String> {
@@ -462,11 +491,30 @@ impl Backend for MacRadio {
     }
 
     fn current_bssid(&mut self) -> Result<[u8; 6], String> {
-        Err("interface is not associated".to_string())
+        if self.ifname.is_empty() {
+            self.select()?;
+        }
+        let _pool = objc::Pool::new();
+        let iface = self.interface()?;
+        let text = objc::ns_string(objc::msg0(iface, objc::sel("bssid")?));
+        parse_mac(&text).ok_or_else(|| "interface is not associated".to_string())
     }
 
     fn station_address(&mut self) -> Result<[u8; 6], String> {
-        Err("station address is unavailable".to_string())
+        if self.ifname.is_empty() {
+            self.select()?;
+        }
+        let _pool = objc::Pool::new();
+        let iface = self.interface()?;
+        let text = objc::ns_string(objc::msg0(iface, objc::sel("hardwareAddress")?));
+        parse_mac(&text).ok_or_else(|| "station address is unavailable".to_string())
+    }
+
+    fn wait_readable(&mut self, timeout: std::time::Duration) -> Result<bool, String> {
+        if !self.pending.is_empty() {
+            return Ok(true);
+        }
+        bpfio::wait_readable(self.bpf, timeout)
     }
 }
 
@@ -512,6 +560,10 @@ impl Backend for MacRadio {
 
     fn station_address(&mut self) -> Result<[u8; 6], String> {
         Err("station address is unavailable".to_string())
+    }
+
+    fn wait_readable(&mut self, _timeout: std::time::Duration) -> Result<bool, String> {
+        Err(data_plane_error("CoreWLAN backend is implemented for 64-bit macOS"))
     }
 }
 

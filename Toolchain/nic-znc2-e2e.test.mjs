@@ -12,6 +12,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { WebSocketServer } from "ws";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -82,6 +83,102 @@ function makeFrame(tag, length, sourceByte) {
 
 function sameBytes(left, right) {
   return Buffer.from(left).equals(Buffer.from(right));
+}
+
+function flowFrame(seq, length, dstPort) {
+  const frame = new Uint8Array(Math.max(54, length));
+  frame[0] = 0x02;
+  frame[5] = 0x99;
+  frame[6] = 0x02;
+  frame[11] = 0x02;
+  frame[12] = 0x08;
+  frame[13] = 0x00;
+  frame[14] = 0x45;
+  frame[23] = 6;
+  frame[26] = 10;
+  frame[29] = 2;
+  frame[30] = 10;
+  frame[33] = 1;
+  frame[36] = (dstPort >>> 8) & 0xff;
+  frame[37] = dstPort & 0xff;
+  frame[38] = (seq >>> 24) & 0xff;
+  frame[39] = (seq >>> 16) & 0xff;
+  frame[40] = (seq >>> 8) & 0xff;
+  frame[41] = seq & 0xff;
+  for (let index = 54; index < frame.length; index += 1) {
+    frame[index] = (seq * 13 + index * 7) & 0xff;
+  }
+  return frame;
+}
+
+function readU64(bytes, at) {
+  return new DataView(bytes.buffer, bytes.byteOffset + at, 8).getBigUint64(0, true);
+}
+
+/* Mock ZNC2 server for host-side radio configuration negotiation.
+   It verifies the query wire text, speaks the real ZNC2 binary replies, and
+   never opens a real WiFi interface. */
+async function startMockZnc2Server(scanFrame) {
+  const observed = [];
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise((resolve) => server.once("listening", resolve));
+  server.on("connection", (socket, request) => {
+    const url = new URL(request.url, "ws://127.0.0.1");
+    const wire = url.searchParams.get("wire") ?? "";
+    let configured = false;
+    observed.push({ wire });
+    socket.on("message", (data) => {
+      const bytes = new Uint8Array(data);
+      if (!configured) {
+        configured = true;
+        observed.push({ configBytes: bytes.length, wire });
+        return;
+      }
+      const op = Number(readU64(bytes, 0));
+      if (op === Wire.NicOpLink) {
+        socket.send(Wire.encodeNicLinkReply({
+          up: true,
+          mtu: 1024n * 1024n - 14n,
+          mac: 0x020000000001n,
+          internal: false,
+        }));
+        return;
+      }
+      if (op === Wire.NicOpTx || op === Wire.NicOpTxQueue) {
+        const offset = op === Wire.NicOpTxQueue ? 24 : 16;
+        const length = Number(readU64(bytes, op === Wire.NicOpTxQueue ? 16 : 8));
+        const frames = Wire.decodeNicBatch(bytes.subarray(offset, offset + length));
+        observed.push({ op, txFrames: frames.length, wire });
+        socket.send(Wire.encodeNicTxReply(BigInt(frames.length)));
+        return;
+      }
+      if (op === Wire.NicOpRx || op === Wire.NicOpRxQueue) {
+        const queue = op === Wire.NicOpRxQueue ? Number(readU64(bytes, 8)) : 1;
+        const batch = Wire.encodeNicBatch([scanFrame]);
+        observed.push({ op, queue, wire });
+        socket.send(Wire.encodeNicRxReply(batch));
+        return;
+      }
+      if (op === Wire.NicOpStats || op === Wire.NicOpStatsQueue) {
+        socket.send(Wire.encodeNicStatsReply({
+          txFrames: 1n,
+          rxFrames: 1n,
+          dropped: 0n,
+          backlog: 0n,
+        }));
+        return;
+      }
+    });
+  });
+  const address = server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  return {
+    observed,
+    url: `ws://127.0.0.1:${String(port)}/nic2`,
+    async close() {
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
 }
 
 async function main() {
@@ -170,6 +267,7 @@ async function main() {
       const statsB = await b.stats();
       assert.equal(statsA.status, Wire.NicWireStatus.Ok);
       assert.equal(statsA.stats?.txFrames, 3n);
+      assert.equal(statsB.status, Wire.NicWireStatus.Ok);
       assert.equal(statsB.stats?.rxFrames, 3n);
       assert.equal(statsB.stats?.backlog, 0n);
 
@@ -188,6 +286,42 @@ async function main() {
       assert.equal(bigRx.status, Wire.NicWireStatus.Ok);
       assert.equal(bigRx.frames?.length, 1);
       assert.equal(sameBytes(bigRx.frames[0], big), true);
+
+      /* Explicit RX queues + batches stay ordered on the same session. */
+      const qFrames = [
+        flowFrame(1, 60, 7000),
+        flowFrame(2, 1500, 7000),
+        flowFrame(3, 4096, 7000),
+        flowFrame(4, 257, 7000),
+      ];
+      const enableQueue = await b.receiveQueue(1, 4096);
+      assert.equal(enableQueue.status, Wire.NicWireStatus.Again);
+      const queuedTx = await a.sendFramesQueue(5, qFrames);
+      assert.equal(queuedTx.status, Wire.NicWireStatus.Ok);
+      assert.equal(queuedTx.sent, 4n);
+      let activeQueue = 0;
+      for (let queue = 1; queue <= 8; queue += 1) {
+        const qs = await b.statsQueue(queue);
+        assert.equal(qs.status, Wire.NicWireStatus.Ok);
+        if ((qs.stats?.backlog ?? 0n) > 0n) {
+          assert.equal(activeQueue, 0, "same flow must stay on one RX queue");
+          activeQueue = queue;
+          assert.equal(qs.stats?.backlog, 4n);
+        }
+      }
+      assert.ok(activeQueue > 0, "queued frames not found in any RX queue");
+      const qLimit = qFrames.reduce((sum, frame) => sum + 8 + frame.length, 0);
+      const queuedRx = await b.receiveQueue(activeQueue, qLimit);
+      assert.equal(queuedRx.status, Wire.NicWireStatus.Ok);
+      assert.equal(queuedRx.frames?.length, 4);
+      for (let index = 0; index < qFrames.length; index += 1) {
+        assert.equal(sameBytes(queuedRx.frames[index], qFrames[index]), true, `queue frame ${index}`);
+      }
+      const qStats = await b.statsQueue(activeQueue);
+      assert.equal(qStats.status, Wire.NicWireStatus.Ok);
+      assert.equal(qStats.stats?.txFrames, 0n);
+      assert.equal(qStats.stats?.rxFrames, 4n);
+      assert.equal(qStats.stats?.backlog, 0n);
 
       /* wire=loopback query selects loopback for the /nic2 port. */
       const loopUrl = `${url}?wire=loopback`;
@@ -230,10 +364,58 @@ async function main() {
       assert.equal(info.frameMax, 1048576);
       assert.equal(info.wireKind, 0);
       assert.equal(await runtime.ping(), 0);
+      assert.equal(runtime.configureWire("virtual"), 0);
+      const virtualInfo = await runtime.readInfo();
+      assert.equal(virtualInfo.status, 0);
+      assert.equal(virtualInfo.wireKind, 2);
+      assert.equal(runtime.configureWire("radio:bad"), 7);
+      assert.equal(runtime.configureWire("udp:"), 7);
     } finally {
       runtime.closeNicService();
     }
-    console.log("nic-znc2-e2e ok: /nic2 config/link/batch/1MiB/stats/loopback + NicRuntime over real Rust server");
+
+    /* Radio configuration negotiation + wireKind=3 + data path through NicRuntime.
+       The mock server speaks ZNC2 binary replies, so no host WiFi is required. */
+    {
+      const scanFrame = new Uint8Array([1, 0, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 6, 0xd8, 3, 0x6c, 0x61, 0x62]);
+      const mock = await startMockZnc2Server(scanFrame);
+      runtime.setNicServiceUrl(mock.url);
+      try {
+        assert.equal(runtime.configureWire("radio:link"), 0);
+        const info = await runtime.readInfo();
+        assert.equal(info.status, 0);
+        assert.equal(info.wireKind, 3);
+        assert.ok(mock.observed.some((entry) => entry.wire === "radio:link"));
+        assert.ok(mock.observed.some((entry) => entry.configBytes === 68));
+
+        assert.equal(runtime.configureWire("radio:scan"), 0);
+        const scan = await runtime.receiveFrame(4096);
+        assert.equal(scan.status, 0);
+        assert.equal(sameBytes(scan.bytes, scanFrame), true);
+        assert.ok(mock.observed.some((entry) => entry.wire === "radio:scan"));
+
+        const station = makeFrame(21, 60, 6);
+        assert.equal(await runtime.sendFrame(station), 0);
+        const sent = await runtime.sendFrame(station);
+        assert.equal(sent, 0);
+        const radioStats = await runtime.statsQueue(1);
+        assert.equal(radioStats.status, 0);
+        assert.ok(mock.observed.some((entry) => entry.txFrames === 1));
+
+        assert.equal(runtime.configureWire("radio"), 0);
+        const plain = await runtime.readInfo();
+        assert.equal(plain.wireKind, 3);
+        assert.ok(mock.observed.some((entry) => entry.wire === "radio"));
+
+        assert.equal(runtime.configureWire("udp:127.0.0.1:9"), 0);
+        assert.equal(await runtime.ping(), 0);
+        assert.ok(mock.observed.some((entry) => entry.wire === "udp:127.0.0.1:9"));
+      } finally {
+        runtime.closeNicService();
+        await mock.close();
+      }
+    }
+    console.log("nic-znc2-e2e ok: /nic2 config/link/batch/queues/1MiB/stats/loopback + NicRuntime radio/udp/virtual over real ZNC2");
   } finally {
     server.kill();
     await new Promise((resolve) => {

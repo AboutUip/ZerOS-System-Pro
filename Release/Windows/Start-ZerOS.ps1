@@ -1,8 +1,11 @@
 ﻿# ZerOS 1.0.0 Windows launcher.
-# Starts the page, the NAS, the virtual NIC, and the shell bridge.
+# Starts the page, the NAS, the NIC, and the shell bridge.
+# The NIC defaults to the host's associated WiFi (radio). Pass -Wire virtual
+# for the standalone virtual switch, or loopback/udp:HOST:PORT for explicit tests.
 # Double-click this file, or double-click Start-ZerOS.bat. Either one is enough.
 param(
-  [switch]$CheckOnly
+  [switch]$CheckOnly,
+  [string]$Wire = "radio"
 )
 $ErrorActionPreference = "Stop"
 
@@ -125,11 +128,11 @@ if ($CheckOnly) {
 }
 
 Write-Host "ZerOS 1.0.0  Windows"
-Write-Host "网卡只在 Windows 上测试过，这一包使用虚拟交换机，不连接外部网络。"
+Write-Host "网卡默认 wire=$Wire：radio 使用宿主当前已关联的 WiFi（需要无线网卡、wlanapi 与 Npcap）；显式 -Wire virtual/loopback/udp:HOST:PORT 可切换。"
 Write-Host ""
 
 Start-ZerOSProcess "nas" $Node @((Join-Path $Root "ZerOS-PRO\Hardware\Nas\Server\serve.mjs")) $Root 8765
-Start-ZerOSProcess "nic" $Nic @("--addr", "127.0.0.1:8766", "--wire", "virtual") $Root 8766
+Start-ZerOSProcess "nic" $Nic @("--addr", "127.0.0.1:8766", "--wire", $Wire) $Root 8766
 Start-ZerOSProcess "shell" $Node @((Join-Path $Root "ZerOS-PRO\Hardware\Shell\Server\serve.mjs")) $Root 8773
 Start-ZerOSProcess "page" $Node @($vite, "--port", "5173", "--strictPort") (Join-Path $Root "Toolchain") 5173
 

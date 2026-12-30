@@ -54,6 +54,8 @@ export namespace ZerOS {
         CarryBatchFlag: 1073741824,
         /** 一次服务询问的等待上限，毫秒。超时视为未就绪。 */
         ServiceTimeoutMs: 3000,
+        /** 射频扫描/加入主机可能要等系统通知；只对 radio 未连接会话放宽。 */
+        RadioTimeoutMs: 25000,
         /** 控制字操作：读取能力。 */
         ControlInfo: 0,
         /** 控制字操作：配置线。 */
@@ -62,8 +64,10 @@ export namespace ZerOS {
         WireLoopback: 0,
         /** 线：UDP 数据报。一帧放进一个数据报。 */
         WireUdp: 1,
-        /** 线：独立虚拟交换机。默认线；不打开宿主 UdpSocket。 */
+        /** 线：独立虚拟交换机。显式测试/诊断用；不打开宿主 UdpSocket。 */
         WireVirtual: 2,
+        /** 线：宿主当前已关联的 WiFi（station→radio:link）；产品默认。 */
+        WireRadio: 3,
       } as const;
     }
   }

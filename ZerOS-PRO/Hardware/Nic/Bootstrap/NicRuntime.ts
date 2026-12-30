@@ -32,6 +32,7 @@ export namespace ZerOS {
     export namespace Nic {
       const ServiceUrlZNC2 = ConfigRoot.Hardware.Nic.NicConfig.ServiceUrlZNC2;
       const ServiceTimeoutMs = ConfigRoot.Hardware.Nic.NicConfig.ServiceTimeoutMs;
+      const RadioTimeoutMs = ConfigRoot.Hardware.Nic.NicConfig.RadioTimeoutMs;
       const FrameMax = ConfigRoot.Hardware.Nic.NicConfig.FrameMax;
       const QueueDepth = ConfigRoot.Hardware.Nic.NicConfig.QueueDepth;
       const WordOctets = ConfigRoot.Hardware.Nic.NicConfig.WordOctets;
@@ -44,6 +45,7 @@ export namespace ZerOS {
       const NicStatusNotReady = StatusRoot.Hardware.Nic.NicStatusNotReady;
       const NicStatusTooLong = StatusRoot.Hardware.Nic.NicStatusTooLong;
       const NicStatusBusy = StatusRoot.Hardware.Nic.NicStatusBusy;
+      const NicStatusIo = StatusRoot.Hardware.Nic.NicStatusIo;
       const NicStatusBadArgument = StatusRoot.Hardware.Nic.NicStatusBadArgument;
       const NicStatusLost = StatusRoot.Hardware.Nic.NicStatusLost;
       const WireStatus = WireRoot.Hardware.Nic.NicWireStatus;
@@ -57,6 +59,7 @@ export namespace ZerOS {
       const WireLoopback = ConfigRoot.Hardware.Nic.NicConfig.WireLoopback;
       const WireUdp = ConfigRoot.Hardware.Nic.NicConfig.WireUdp;
       const WireVirtual = ConfigRoot.Hardware.Nic.NicConfig.WireVirtual;
+      const WireRadio = ConfigRoot.Hardware.Nic.NicConfig.WireRadio;
 
       /* -------------------------------------------------------------------- */
       /* 2. 类型                                                               */
@@ -84,8 +87,8 @@ export namespace ZerOS {
       let sessionUrl: string | null = null;
       let serviceUrlZNC2: string = ServiceUrlZNC2;
       let generation = 0n;
-      let wireText = "virtual";
-      let wireKind: number = WireVirtual;
+      let wireText = "radio";
+      let wireKind: number = WireRadio;
       let selectedTxQueue = 1;
       let selectedTxMode = 0;
       const pendingByQueue = new Map<number, Uint8Array[]>();
@@ -167,6 +170,9 @@ export namespace ZerOS {
         if (status === WireStatus.Lost) {
           return NicStatusLost;
         }
+        if (status === WireStatus.Io || status === WireStatus.Fault) {
+          return NicStatusIo;
+        }
         return NicStatusNotReady;
       }
 
@@ -183,6 +189,14 @@ export namespace ZerOS {
         if (old !== null) {
           old.close();
         }
+      }
+
+      function sessionTimeoutFor(text: string): number {
+        const lower = text.trim().toLowerCase();
+        if (lower === "radio" || lower === "radio:scan") {
+          return Math.max(ServiceTimeoutMs, RadioTimeoutMs);
+        }
+        return ServiceTimeoutMs;
       }
 
       async function ensureSession(): Promise<SessionRoot.Hardware.Nic.NicWireSession> {
@@ -202,7 +216,7 @@ export namespace ZerOS {
           packets: ZNC2Packets,
           rxQueues: ZNC2Queues,
           txQueues: ZNC2Queues,
-        }, { timeoutMs: ServiceTimeoutMs });
+        }, { timeoutMs: sessionTimeoutFor(wireText) });
         try {
           await next.open();
         } catch (error: unknown) {
@@ -262,7 +276,7 @@ export namespace ZerOS {
         try {
           const current = await ensureSession();
           const reply = await current.link();
-          if (reply.status !== WireStatus.Ok || reply.link === null) {
+          if (reply.status !== WireStatus.Ok || reply.link === null || !reply.link.up) {
             return { status: NicStatusNotReady, frameMax: 0, queueDepth: 0, wireKind: 0 };
           }
           return { status: NicStatusOk, frameMax: FrameMax, queueDepth: QueueDepth, wireKind };
@@ -290,7 +304,7 @@ export namespace ZerOS {
       /**
        * 控制字配置要送进 configureWire 的文本。
        * 调用方已经核对过 8 个八位组。裸 virtual 只看线种类 2，后面 6 个八位组仍是 UDP 的地址和端口。
-       * 认不出的线种类返回 null。
+       * 线种类 3 是 radio，沿用已经关联的链路。认不出的线种类返回 null。
        */
       export function controlConfigText(payload: Uint8Array): string | null {
         const wire = payload[1] ?? 0;
@@ -299,6 +313,9 @@ export namespace ZerOS {
         }
         if (wire === WireVirtual) {
           return "virtual";
+        }
+        if (wire === WireRadio) {
+          return "radio:link";
         }
         if (wire !== WireUdp) {
           return null;
@@ -651,7 +668,7 @@ export namespace ZerOS {
         }
       }
 
-      /** 配置网卡的线。载荷是 ASCII：loopback、virtual、virtual:NAME。 */
+      /** 配置网卡的线。载荷是 ASCII：loopback、virtual、virtual:NAME、udp:HOST:PORT、radio、radio:scan、radio:link。 */
       export function configureWire(text: string): number {
         const trimmed = text.trim().toLowerCase();
         if (trimmed === "loopback" || trimmed === "lo") {
@@ -675,10 +692,23 @@ export namespace ZerOS {
           wireKind = WireVirtual;
           return NicStatusOk;
         }
-        /* ZNC2 /nic2 虚拟端点当前只挂虚拟交换端口；UDP/radio 仍由旧路径承载。 */
-        if (trimmed.startsWith("udp:") || trimmed.startsWith("udp=") || trimmed.startsWith("radio")) {
-          return NicStatusBadArgument;
+        if (trimmed.startsWith("udp:") || trimmed.startsWith("udp=")) {
+          const address = trimmed.slice(4);
+          if (address.length === 0 || address.length > 128) {
+            return NicStatusBadArgument;
+          }
+          closeSession();
+          wireText = trimmed;
+          wireKind = WireUdp;
+          return NicStatusOk;
         }
+        if (trimmed === "radio" || trimmed === "radio:scan" || trimmed === "radio:link") {
+          closeSession();
+          wireText = trimmed;
+          wireKind = WireRadio;
+          return NicStatusOk;
+        }
+        /* 未登记文本明确失败，保留当前会话，不回退到 virtual 或 loopback。 */
         return NicStatusBadArgument;
       }
 

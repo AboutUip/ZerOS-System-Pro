@@ -9,6 +9,7 @@ mod base64;
 mod bpf;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod nl80211;
+mod port;
 mod radio;
 #[cfg(target_os = "linux")]
 mod radio_linux;
@@ -30,7 +31,9 @@ use std::env;
 use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use port::{OpenError, RadioGate, SessionPort};
 use switch::{parse_startup_segment, LinkShape, VirtualSwitch};
 use wire::Wire;
 
@@ -83,7 +86,7 @@ const STATUS_BAD_ARG: u8 = 7;
 /* 线种类：0 loopback、1 UDP、2 独立虚拟交换机。 */
 const WIRE_VIRTUAL: u8 = 2;
 
-const HELP_LINE: &str = "zeros-nic [--addr 127.0.0.1:8766] [--wire virtual|virtual:SEGMENT|loopback|udp:HOST:PORT|radio] [--delay-ms N] [--rate-mbit N] [--loss-percent N]";
+const HELP_LINE: &str = "zeros-nic [--addr 127.0.0.1:8766] [--wire radio|virtual|virtual:SEGMENT|loopback|udp:HOST:PORT] [--delay-ms N] [--rate-mbit N] [--loss-percent N]";
 
 #[derive(Clone, Debug)]
 struct Options {
@@ -133,7 +136,7 @@ fn parse_number(flag: &str, text: &str) -> Result<f64, String> {
 fn parse_options<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
     let mut options = Options {
         addr: DEFAULT_ADDR.to_string(),
-        wire: "virtual".to_string(),
+        wire: "radio".to_string(),
         delay_ms: None,
         rate_mbit: None,
         loss_percent: None,
@@ -418,54 +421,66 @@ fn query_wire(query: &str) -> Option<String> {
     None
 }
 
-fn handle_client_virtual(
-    mut stream: TcpStream,
+const RADIO_SESSION_WAIT: Duration = Duration::from_millis(500);
+
+#[derive(Clone)]
+struct ServerState {
+    startup_virtual: bool,
+    default_znc2_wire: String,
     switch: Arc<Mutex<VirtualSwitch>>,
+    legacy_gate: Arc<Mutex<()>>,
+    radio_gate: Arc<RadioGate>,
+    next_endpoint: Arc<std::sync::atomic::AtomicU64>,
+}
+
+fn handle_znc2_client(
+    mut stream: TcpStream,
+    request: ws::Request,
+    query: &str,
+    state: ServerState,
 ) -> io::Result<()> {
-    let request = match ws::read_request(&mut stream) {
-        Ok(request) => request,
-        Err(_) => {
-            ws::write_http_error(&mut stream, "400 Bad Request")?;
+    let requested = query_wire(query).unwrap_or_else(|| state.default_znc2_wire.clone());
+    let endpoint = state
+        .next_endpoint
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .wrapping_add(1)
+        .max(1);
+    let mut session = match SessionPort::open(
+        &state.switch,
+        &state.radio_gate,
+        &requested,
+        endpoint,
+        RADIO_SESSION_WAIT,
+    ) {
+        Ok(session) => session,
+        Err(error) => {
+            eprintln!("wire: {error}");
+            let status = match error {
+                OpenError::BadArg(_) => "400 Bad Request",
+                OpenError::Failed(_) => "503 Service Unavailable",
+            };
+            ws::write_http_error(&mut stream, status)?;
             return Ok(());
         }
     };
-    let (path, query) = match request.path.split_once('?') {
-        Some((path, query)) => (path, query),
-        None => (request.path.as_str(), ""),
-    };
-    if path != PATH && path != znc2::PATH_ZNC2 {
-        ws::write_http_error(&mut stream, "404 Not Found")?;
-        return Ok(());
-    }
-    let znc2_path = path == znc2::PATH_ZNC2;
-    let requested_wire = if znc2_path { query_wire(query) } else { None };
     ws::write_handshake(&mut stream, &request.key)?;
-    let port = match switch.lock() {
+    println!("nic2 open wire {} kind {}", requested.trim(), session.backend_mut().kind());
+    let result = znc2::handle_session(&mut stream, session.backend_mut());
+    println!("nic2 close wire {}", requested.trim());
+    result
+}
+
+fn handle_legacy_virtual(
+    mut stream: TcpStream,
+    request: ws::Request,
+    state: ServerState,
+) -> io::Result<()> {
+    ws::write_handshake(&mut stream, &request.key)?;
+    let port = match state.switch.lock() {
         Ok(mut switch) => switch.register(),
         Err(_) => return Ok(()),
     };
-    if let Some(text) = requested_wire {
-        let configured = match switch.lock() {
-            Ok(mut switch) => switch.configure_port(port, &text).is_ok(),
-            Err(_) => false,
-        };
-        if !configured {
-            if let Ok(mut switch) = switch.lock() {
-                switch.unregister(port);
-            }
-            let _ = ws::write_close(&mut stream);
-            return Ok(());
-        }
-    }
     println!("virtual port {port} open");
-    if znc2_path {
-        let result = znc2::handle_session(&mut stream, &switch, port);
-        if let Ok(mut switch) = switch.lock() {
-            switch.unregister(port);
-        }
-        println!("virtual port {port} close");
-        return result;
-    }
     let mut radio_port = None;
     let result = loop {
         let frame = match ws::read_frame(&mut stream) {
@@ -475,7 +490,7 @@ fn handle_client_virtual(
         };
         match frame {
             ws::Frame::Binary(message) | ws::Frame::Text(message) => {
-                let reply = dispatch(&switch, port, &mut radio_port, &message);
+                let reply = dispatch(&state.switch, port, &mut radio_port, &message);
                 if ws::write_binary(&mut stream, &reply).is_err() {
                     break Ok(());
                 }
@@ -492,14 +507,19 @@ fn handle_client_virtual(
             }
         }
     };
-    if let Ok(mut switch) = switch.lock() {
+    if let Ok(mut switch) = state.switch.lock() {
         switch.unregister(port);
     }
     println!("virtual port {port} close");
     result
 }
 
-fn handle_client(mut stream: TcpStream, gate: Arc<Mutex<()>>, initial_wire: String) -> io::Result<()> {
+fn handle_legacy_wire(
+    mut stream: TcpStream,
+    request: ws::Request,
+    gate: Arc<Mutex<()>>,
+    initial_wire: String,
+) -> io::Result<()> {
     let _guard = match gate.try_lock() {
         Ok(guard) => guard,
         Err(_) => {
@@ -507,17 +527,6 @@ fn handle_client(mut stream: TcpStream, gate: Arc<Mutex<()>>, initial_wire: Stri
             return Ok(());
         }
     };
-    let request = match ws::read_request(&mut stream) {
-        Ok(request) => request,
-        Err(_) => {
-            ws::write_http_error(&mut stream, "400 Bad Request")?;
-            return Ok(());
-        }
-    };
-    if request.path != PATH {
-        ws::write_http_error(&mut stream, "404 Not Found")?;
-        return Ok(());
-    }
     ws::write_handshake(&mut stream, &request.key)?;
     let mut wire = Wire::loopback();
     if wire.configure(&initial_wire).is_err() {
@@ -549,6 +558,31 @@ fn handle_client(mut stream: TcpStream, gate: Arc<Mutex<()>>, initial_wire: Stri
         }
     }
     Ok(())
+}
+
+fn handle_connection(mut stream: TcpStream, state: ServerState) -> io::Result<()> {
+    let request = match ws::read_request(&mut stream) {
+        Ok(request) => request,
+        Err(_) => {
+            ws::write_http_error(&mut stream, "400 Bad Request")?;
+            return Ok(());
+        }
+    };
+    let (path, query) = match request.path.split_once('?') {
+        Some((path, query)) => (path.to_string(), query.to_string()),
+        None => (request.path.clone(), String::new()),
+    };
+    if path == znc2::PATH_ZNC2 {
+        return handle_znc2_client(stream, request, &query, state);
+    }
+    if path != PATH {
+        ws::write_http_error(&mut stream, "404 Not Found")?;
+        return Ok(());
+    }
+    if state.startup_virtual {
+        return handle_legacy_virtual(stream, request, state);
+    }
+    handle_legacy_wire(stream, request, state.legacy_gate, state.default_znc2_wire)
 }
 
 fn main() {
@@ -600,14 +634,23 @@ fn main() {
             active.loss_ppm as f64 / 10_000.0
         );
     }
-    let mut switch_state = VirtualSwitch::with_segment(
-        startup_segment.unwrap_or_else(|| "default".to_string()),
-    );
+    let default_segment = startup_segment.unwrap_or_else(|| "default".to_string());
+    let mut switch_state = VirtualSwitch::with_segment(default_segment);
     if let Some(active) = shape {
         switch_state.set_link_shape(active);
     }
-    let switch = Arc::new(Mutex::new(switch_state));
-    let gate = Arc::new(Mutex::new(()));
+    let state = ServerState {
+        startup_virtual: virtual_wire,
+        default_znc2_wire: if virtual_wire {
+            "virtual".to_string()
+        } else {
+            options.wire.clone()
+        },
+        switch: Arc::new(Mutex::new(switch_state)),
+        legacy_gate: Arc::new(Mutex::new(())),
+        radio_gate: Arc::new(RadioGate::new()),
+        next_endpoint: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+    };
     for incoming in listener.incoming() {
         let stream = match incoming {
             Ok(stream) => stream,
@@ -615,18 +658,10 @@ fn main() {
         };
         let _ = stream.set_nodelay(true);
         tune_socket_buffers(&stream);
-        if virtual_wire {
-            let switch = Arc::clone(&switch);
-            std::thread::spawn(move || {
-                let _ = handle_client_virtual(stream, switch);
-            });
-        } else {
-            let gate = Arc::clone(&gate);
-            let initial_wire = options.wire.clone();
-            std::thread::spawn(move || {
-                let _ = handle_client(stream, gate, initial_wire);
-            });
-        }
+        let state = state.clone();
+        std::thread::spawn(move || {
+            let _ = handle_connection(stream, state);
+        });
     }
 }
 
@@ -890,7 +925,9 @@ mod virtual_config_tests {
         assert_eq!(shape.rate_mbit, Some(100.0));
         assert_eq!(shape.loss_ppm, 0);
 
-        assert!(super::parse_options(Vec::<String>::new()).unwrap().shape().unwrap().is_none());
+        let defaults = super::parse_options(Vec::<String>::new()).unwrap();
+        assert_eq!(defaults.wire, "radio");
+        assert!(defaults.shape().unwrap().is_none());
         for bad in [
             vec!["--delay-ms", "-1"],
             vec!["--delay-ms", "nan"],

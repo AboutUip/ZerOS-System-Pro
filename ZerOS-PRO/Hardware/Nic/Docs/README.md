@@ -16,7 +16,7 @@
 
 ## 单独启动 Rust
 
-页面和 `npm run dev` 都不会拉起这个进程。在仓库根目录另开一个终端：
+页面和 `npm run dev` 都不会拉起这个进程；Windows 发行包由 `Start-ZerOS.ps1` 启动它，默认 `-Wire radio`，可用 `-Wire virtual`（或 `loopback`、`udp:HOST:PORT`）显式覆盖。在仓库根目录另开一个终端：
 
 ```bash
 node ZerOS-PRO/Hardware/Nic/Server/build.mjs
@@ -32,23 +32,29 @@ target/x86_64-pc-windows-gnu/release/zeros-nic.exe
 
 它只使用 Rust 标准库，同时监听旧兼容端点 `ws://127.0.0.1:8766/nic` 和 ZNC2 端点 `ws://127.0.0.1:8766/nic2`。ZNC2 地址写在 `NicConfig.ServiceUrlZNC2` 里，两边必须一致。每一条二进制帧是一笔请求，一条二进制帧是一笔答复，串行进行；`rx/rxQueue` 的事件等待只占用当前会话。进程没启动时，引导仍然成功，第一次交换返回状态 `2`（未就绪）。
 
-默认启动参数是 `--wire virtual`，可以显式写全：
+默认启动参数是 `--wire radio`，可以显式写全：
 
 ```bash
+cargo run --release --target x86_64-pc-windows-gnu -- --addr 127.0.0.1:8766 --wire radio
 cargo run --release --target x86_64-pc-windows-gnu -- --addr 127.0.0.1:8766 --wire virtual
 ```
 
 `virtual` 模式允许多个 WebSocket 客户端同时注册虚拟端口，不再有单客户端 `gate`。每个端口有按需创建的 1..rxQueues 个有界接收队列（每队列深度 256），队列满丢最旧帧并计数；交换机按源 MAC 学习，未知单播/广播/多播泛洪到其它端口。旧 `tx/rx/stats` 等价于队列 1，在客户端首次使用显式 `rxQueue` 前保持兼容排队；使用显式 RX 后按源/目的 MAC、IP 与 TCP/UDP 端口做稳定流哈希，同流始终同队列保序，不同流可并行。
 
+`radio` 是产品默认线：复用宿主当前已关联的 WiFi（station→radio:link），不管理客机 WPA 密码或新 SSID。Windows 需要无线网卡、`wlanapi.dll`、Npcap（`wpcap.dll`）和访问原始以太帧的权限；Linux 走 nl80211 + AF_PACKET，macOS 走 CoreWLAN + BPF。宿主没有可用 WiFi、未关联、没有抓包驱动或权限不足时，服务/会话以明确错误失败（日志与 HTTP 503，宿主桥映射为未就绪/I/O 状态），不会静默回退到 `virtual` 或 `loopback`。
+
 ## 线
 
-参考实现有三条线：
+参考实现有四条线：
 
-- `virtual`（默认）：独立虚拟交换机。VM 的 NIC 是交换机端口，帧只在端口之间交换；不打开 `UdpSocket`，不要求宿主有外部网络。两个虚拟端口即可完成 ARP/IPv4/ICMP。
+- `radio`（默认）：真实宿主 WiFi 射频与原始以太帧；链路打开前只认本地扫描/连接命令，链路打开后只搬原始以太网帧，并在 RX 队列前放入类型 3 链路指示和类型 4 本站 MAC；
+- `virtual`：独立虚拟交换机（显式测试/自检用）。VM 的 NIC 是交换机端口，帧只在端口之间交换；不打开 `UdpSocket`，不要求宿主有外部网络。两个虚拟端口即可完成 ARP/IPv4/ICMP；
 - `loopback`：发出的帧回到接收队列，自检用；
 - `udp:HOST:PORT`：一帧放进一个 UDP 数据报，只作显式外部测试或 gateway。
 
-`virtual` 是默认线；`loopback`/`udp:` 只能显式选择，`virtual` 失败时不会回退到它们。驱动通过控制字 `CONFIG` 选回环、UDP 或 virtual；`net::load` 在 `wire=virtual` 时显式发 `nic::configure(2)`，宿主桥翻成 `OP_CONFIG "virtual"`，因此 `/app/nic` 的 loopback 自检不会污染同会话的后续命令。裸 `virtual` 和 `virtual:default` 都留在进程启动段；`--wire virtual` 的启动段就是 `default`。`OP_CONFIG "virtual:NAME"` 只把该端口放进 `NAME`，帧不跨段。名字为空、超长或含空格与路径字符时返回状态 `7`，段和学习表都不改。客人驱动目前仍把配置文件里的后缀折叠成 `configure(2)`，所以这条路径还不会把后缀送进交换机。
+`/nic2` ZNC2 端点支持全部四条线：请求查询串 `?wire=...` 可为 `radio`、`radio:scan`、`radio:link`、`virtual`、`virtual:NAME`、`loopback`、`udp:HOST:PORT`；缺省时使用进程启动默认线。每次切换线由宿主桥关闭旧会话并重新打开一个会话；radio 会话独占宿主无线资源，旧会话释放前新会话有短等待窗，真正并发占用返回明确错误，不换线。`/nic` 旧兼容端点保留原有单线 `OP_CONFIG` 语义，启动 `virtual` 时继续共享虚拟交换机。
+
+驱动通过控制字 `CONFIG` 选回环、UDP、virtual 或 radio；`net::load` 在 `wire=virtual` 时显式发 `nic::configure(2)`，在 `wire=virtual:NAME` 时经字符串配置把原文送到交换机，在 `wire=radio` 时发 `radio:link`。宿主桥把配置映射到 `/nic2?wire=...`（并报告相应 `wireKind` 0/1/2/3）。裸 `virtual` 和 `virtual:default` 都留在进程启动段；`--wire virtual` 的启动段就是 `default`。`OP_CONFIG "virtual:NAME"` 只把该端口放进 `NAME`，帧不跨段。名字为空、超长或含空格与路径字符时返回状态 `7`，段和学习表都不改。
 
 Rust 不解析以太网帧，也不实现 IP、TCP、UDP、ARP、DNS 或 HTTP。驱动拥有完整网络栈，负责连接、重传、校验、调度和缓冲。
 
@@ -78,4 +84,4 @@ Rust 不解析以太网帧，也不实现 IP、TCP、UDP、ARP、DNS 或 HTTP。
 - `ping IP`：ARP 解析后发 4 个 ICMP echo，在线打印 `4/4 packets received`，无 reply 退出 4；
 - `/app/netecho`：向网关 `:7` 发 `netecho`，等 peer 的 `udp-echo` 回显，打印 `netecho ok 7`；无回显退出 4。
 
-默认 `wire=virtual`；`arp`/`ping`/`netecho` 在收发前用 `net::ready` 核对 `nic` 能力字，服务未启动或线不匹配时显式失败，不静默回退。UDP 是单数据报、无 socket 表、无分片。`udpSend` 写出非零校验和；收到的非零校验和核对失败时，`udpRecv` 不当作投递。固定帧和虚拟端口冒烟在本地工作区 `<local-dev-root>/Debug/nic/`（`ZEROS_DEV_ROOT`，不交付）。
+默认 `wire=radio`（`/etc/network.conf` 由 `provision.mjs` 只在缺失时写入）；`wire=virtual`/`virtual:NAME`/`loopback`/`udp:HOST:PORT` 均为显式覆盖。`arp`/`ping`/`netecho` 在收发前用 `net::ready` 核对 `nic` 能力字，服务未启动或线不匹配时显式失败，不静默回退。UDP 是单数据报、无 socket 表、无分片。`udpSend` 写出非零校验和；收到的非零校验和核对失败时，`udpRecv` 不当作投递。固定帧和虚拟端口冒烟在本地工作区 `<local-dev-root>/Debug/nic/`（`ZEROS_DEV_ROOT`，不交付）。测试不依赖宿主 WiFi：自动测试和自检必须显式选 `--wire virtual`/`loopback` 或使用测试 radio 后端。

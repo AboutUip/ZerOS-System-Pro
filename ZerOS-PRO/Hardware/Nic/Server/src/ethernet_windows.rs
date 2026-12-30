@@ -9,6 +9,7 @@ use std::mem;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
+use std::time::Duration;
 
 use crate::radio::data_plane_error;
 
@@ -46,6 +47,12 @@ type SetDirectionFn = unsafe extern "C" fn(*mut c_void, i32) -> i32;
 type SendFn = unsafe extern "C" fn(*mut c_void, *const u8, i32) -> i32;
 type NextFn = unsafe extern "C" fn(*mut c_void, *mut *mut c_void, *mut *const u8) -> i32;
 type GetErrFn = unsafe extern "C" fn(*mut c_void) -> *const u8;
+type GetEventFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+}
 
 struct Api {
     find_all: FindAllFn,
@@ -60,6 +67,7 @@ struct Api {
     send_packet: SendFn,
     next_ex: NextFn,
     get_err: GetErrFn,
+    get_event: Option<GetEventFn>,
 }
 
 pub(super) struct Pipe {
@@ -162,6 +170,27 @@ impl Pipe {
         Ok(None)
     }
 
+    pub(super) fn wait(&mut self, timeout: Duration) -> Result<bool, String> {
+        if let Some(get_event) = self.api.get_event {
+            let event = unsafe { get_event(self.capture) };
+            if !event.is_null() {
+                let milliseconds = timeout.as_millis().min(u32::MAX as u128) as u32;
+                let code = unsafe { WaitForSingleObject(event, milliseconds) };
+                if code == 0 {
+                    return Ok(true);
+                }
+                if code == 0x102 {
+                    return Ok(false);
+                }
+                return Err(format!("WaitForSingleObject on Npcap event returned {code}"));
+            }
+        }
+        if !timeout.is_zero() {
+            std::thread::sleep(timeout);
+        }
+        Ok(false)
+    }
+
     fn last_error(&self) -> String {
         let text = unsafe { (self.api.get_err)(self.capture) };
         if text.is_null() {
@@ -231,6 +260,7 @@ fn load_api(module: *mut c_void) -> Result<Api, String> {
         send_packet: symbol(module, b"pcap_sendpacket\0")?,
         next_ex: symbol(module, b"pcap_next_ex\0")?,
         get_err: symbol(module, b"pcap_geterr\0")?,
+        get_event: symbol_opt(module, b"pcap_getevent\0"),
     })
 }
 

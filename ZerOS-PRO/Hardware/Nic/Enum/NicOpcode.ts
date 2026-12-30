@@ -23,7 +23,7 @@ export namespace ZerOS {
       export const NicOpcodeSend = 1;
       /** 取走一帧原始以太网报文。没有时状态是空。 */
       export const NicOpcodeReceive = 2;
-      /** 配置网卡的线。载荷是 ASCII：loopback 或 udp:HOST:PORT。 */
+      /** 配置网卡的线。载荷是 ASCII：loopback、virtual、virtual:NAME、udp:HOST:PORT 或 radio 命令。 */
       export const NicOpcodeConfig = 3;
       /** 探活。 */
       export const NicOpcodePing = 4;

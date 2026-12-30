@@ -684,6 +684,13 @@ impl Backend for WindowsRadio {
         }
         station_mac(&self.guid)
     }
+
+    fn wait_readable(&mut self, timeout: Duration) -> Result<bool, String> {
+        match self.pipe.as_mut() {
+            Some(pipe) => pipe.wait(timeout),
+            None => Err(data_plane_error("Npcap ethernet pipe is not open")),
+        }
+    }
 }
 
 unsafe extern "system" fn on_notify(data: *mut WlanNotificationData, context: *mut c_void) {

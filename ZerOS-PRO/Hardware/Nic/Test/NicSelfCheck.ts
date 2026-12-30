@@ -121,6 +121,9 @@ export namespace ZerOS {
         if (controlConfigText(controlWord(1, [10, 0, 0, 1, 0x1f, 0x90])) !== "udp:10.0.0.1:8080") {
           fail("UDP 控制字没有收成地址");
         }
+        if (controlConfigText(controlWord(3, [])) !== "radio:link") {
+          fail("radio 控制字没有收成 radio:link");
+        }
         if (controlConfigText(controlWord(9, [])) !== null) {
           fail("不认识的线种类被收成了文本");
         }

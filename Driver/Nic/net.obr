@@ -351,7 +351,7 @@ deRfun net::load(long home, string path): NetConfig {
   cfg.ip = 167772162L;      /* 10.0.0.2 */
   cfg.prefix = 24L;
   cfg.gateway = 167772161L; /* 10.0.0.1 */
-  cfg.wire = net::WireVirtual;
+  cfg.wire = net::WireRadio;
   cfg.wireText = "";
   cfg.host = 0L;
   cfg.port = 0L;
@@ -431,6 +431,9 @@ deRfun net::load(long home, string path): NetConfig {
         } else if (startsText(base, valStart, valEnd, "virtual:")) {
           cfg.wire = net::WireVirtual;
           cfg.wireText = takeText(base, valStart, valEnd);
+        } else if (spanText(base, valStart, valEnd, "radio")) {
+          cfg.wire = net::WireRadio;
+          cfg.wireText = "";
         } else if (startsText(base, valStart, valEnd, "udp:")) {
           cfg.wire = net::WireUdp;
           cfg.wireText = "";

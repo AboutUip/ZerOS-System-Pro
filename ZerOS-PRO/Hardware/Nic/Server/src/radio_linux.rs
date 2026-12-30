@@ -31,6 +31,13 @@ mod sys {
         usec: i64,
     }
 
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+
     unsafe extern "C" {
         fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
         fn bind(fd: i32, addr: *const u8, len: u32) -> i32;
@@ -40,6 +47,28 @@ mod sys {
         fn sendto(fd: i32, buf: *const u8, len: usize, flags: i32, addr: *const u8, addrlen: u32) -> isize;
         fn close(fd: i32) -> i32;
         fn setsockopt(fd: i32, level: i32, name: i32, value: *const u8, len: u32) -> i32;
+        fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
+    }
+
+    pub fn wait_readable(fd: i32, timeout: std::time::Duration) -> Result<bool, String> {
+        if fd < 0 {
+            return Err(crate::radio::data_plane_error("AF_PACKET is not open"));
+        }
+        let milliseconds = timeout.as_millis().min(i32::MAX as u128) as i32;
+        let mut item = PollFd {
+            fd,
+            events: 1,
+            revents: 0,
+        };
+        let code = unsafe { poll(&mut item, 1, milliseconds) };
+        if code < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                return Ok(false);
+            }
+            return Err(format!("AF_PACKET poll: {error}"));
+        }
+        Ok(code > 0)
     }
 
     pub fn open_netlink() -> Result<i32, String> {
@@ -487,12 +516,92 @@ impl Backend for LinuxRadio {
     }
 
     fn current_bssid(&mut self) -> Result<[u8; 6], String> {
-        Err("interface is not associated".to_string())
+        if self.ifname.is_empty() {
+            return Err("interface is not associated".to_string());
+        }
+        wireless_ap(&self.ifname)
     }
 
     fn station_address(&mut self) -> Result<[u8; 6], String> {
-        Err("station address is unavailable".to_string())
+        if self.ifname.is_empty() {
+            return Err("station address is unavailable".to_string());
+        }
+        let path = format!("/sys/class/net/{}/address", self.ifname);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("station address is unavailable: {error}"))?;
+        parse_mac_text(text.trim())
+            .ok_or_else(|| "station address is unavailable".to_string())
     }
+
+    fn wait_readable(&mut self, timeout: Duration) -> Result<bool, String> {
+        if self.packet < 0 {
+            return Err(data_plane_error("AF_PACKET is not open"));
+        }
+        sys::wait_readable(self.packet, timeout)
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+fn parse_mac_text(text: &str) -> Option<[u8; 6]> {
+    let parts: Vec<&str> = text.split(':').collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut mac = [0u8; 6];
+    for (index, part) in parts.iter().enumerate() {
+        mac[index] = u8::from_str_radix(part, 16).ok()?;
+    }
+    if mac == [0u8; 6] || mac == [0xff; 6] {
+        None
+    } else {
+        Some(mac)
+    }
+}
+
+/* 只读当前关联 BSSID，不扫描，也不改接口状态。WEXT 的 SIOCGIWAP 在 cfg80211
+   兼容层仍返回当前 AP 的以太网地址；不支持时给出明确错误。 */
+#[cfg(target_pointer_width = "64")]
+fn wireless_ap(ifname: &str) -> Result<[u8; 6], String> {
+    use std::io;
+
+    const AF_INET: i32 = 2;
+    const SOCK_DGRAM: i32 = 2;
+    const SIOCGIWAP: u64 = 0x8b15;
+
+    unsafe extern "C" {
+        fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
+        fn ioctl(fd: i32, request: u64, arg: *mut u8) -> i32;
+        fn close(fd: i32) -> i32;
+    }
+
+    if ifname.is_empty() || ifname.len() >= 16 {
+        return Err("interface is not associated".to_string());
+    }
+    let fd = unsafe { socket(AF_INET, SOCK_DGRAM, 0) };
+    if fd < 0 {
+        return Err(format!(
+            "interface is not associated: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    let mut request = [0u8; 32];
+    request[..ifname.len()].copy_from_slice(ifname.as_bytes());
+    let code = unsafe { ioctl(fd, SIOCGIWAP, request.as_mut_ptr()) };
+    let error = io::Error::last_os_error();
+    unsafe { close(fd) };
+    if code < 0 {
+        return Err(format!("interface is not associated: {error}"));
+    }
+    let family = u16::from_ne_bytes([request[16], request[17]]);
+    if family != 1 {
+        return Err("interface is not associated".to_string());
+    }
+    let mut mac = [0u8; 6];
+    mac.copy_from_slice(&request[18..24]);
+    if mac == [0u8; 6] || mac == [0xff; 6] {
+        return Err("interface is not associated".to_string());
+    }
+    Ok(mac)
 }
 
 #[cfg(not(target_pointer_width = "64"))]
@@ -537,5 +646,9 @@ impl Backend for LinuxRadio {
 
     fn station_address(&mut self) -> Result<[u8; 6], String> {
         Err("station address is unavailable".to_string())
+    }
+
+    fn wait_readable(&mut self, _timeout: Duration) -> Result<bool, String> {
+        Err(data_plane_error("nl80211 backend is implemented for 64-bit Linux"))
     }
 }

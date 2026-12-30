@@ -25,7 +25,7 @@
 
 `nic::configure(mode, address, port)` 是驱动选线：`mode` 0 回环，1 UDP，2 virtual；`address` 是 IPv4 的 32 位值，`port` 是 16 位端口。回环/virtual 忽略后两项。Rust 不替驱动选线，也不因为某条线不可用而改走另一条。
 
-`virtual` 的默认值由 `/etc/network.conf` 的 `wire=virtual` 决定，并由 `net::load` 显式发 `nic::configure(2)`，宿主桥把它翻成 Rust `OP_CONFIG "virtual"`。这样 `/app/nic` 把同一连接配成 loopback 之后，后续 `arp`/`ping` 会切回虚拟交换机，不会误走回环。`nic` 能力字的 `wireKind` 是 0 回环、1 UDP、2 virtual；`net` 的配置枚举是 0 virtual、1 loopback、2 udp，`net::ready` 负责两者映射并在不匹配时返回 5，绝不回退。
+产品默认由 `/etc/network.conf` 的 `wire=radio` 决定：`net::load` 解析 `radio` 后，`net::ready`/`applyWire` 发 `nic::configureText("radio:link")` 打开宿主当前已经关联的 WiFi 链路（不扫描、不连接别的 SSID、不管理客机 WPA 密码）。宿主桥把它翻成 `/nic2?wire=radio:link`，报告 `wireKind=3`；没有宿主 WiFi/Npcap/权限或未关联时明确失败（服务未启动/未就绪或 I/O 状态），不静默回退到 virtual/loopback。显式 `wire=virtual`、`wire=virtual:NAME` 走字符串/控制字配置，切回虚拟交换机；`virtual:NAME` 的原文经 `nic::configureText` 送到宿主桥的 `configureWire`。`wire=loopback` 和 `wire=udp:HOST:PORT` 也保留为显式测试/外部 uplink 模式。这样 `/app/nic` 把同一连接配成 loopback 之后，后续 `arp`/`ping` 会按配置切回 radio 或显式 virtual，不会误走回环。`nic` 能力字的 `wireKind` 是 0 回环、1 UDP、2 virtual、3 radio；`net` 的配置枚举是 0 virtual、1 loopback、2 udp、3 radio，`net::ready` 负责两者映射并在不匹配时返回 5，绝不回退。
 
 ## 初版网络协议栈
 
@@ -34,14 +34,14 @@
 配置在 `/etc/network.conf`，由 `provision.mjs` 仅在文件不存在时写入：
 
 ```text
-wire=virtual:default
+wire=radio
 mac=02:00:00:00:00:01
 ip=10.0.0.2
 prefix=24
 gateway=10.0.0.1
 ```
 
-`wire=virtual` 是默认值；`virtual:SEGMENT` 的后缀当前保留（单虚拟段），`wire=loopback` 和 `wire=udp:HOST:PORT` 只用于显式测试/外部 uplink。`net::load` 对 `virtual` 不调用配线；`arp`/`ping` 在真正收发前调用 `net::ready`，服务未启动或线不匹配时直接报 `nic not ready <状态>`，不会切到 loopback/UDP。
+`wire=radio` 是产品默认值；`wire=virtual`/`virtual:SEGMENT`、`wire=loopback` 和 `wire=udp:HOST:PORT` 只用于显式覆盖、测试或外部 uplink。`arp`/`ping` 在真正收发前调用 `net::ready`，服务未启动或线不匹配时直接报 `nic not ready <状态>`，不会切到其它线。`net::load` 的缺省配置（文件缺失时）也是 radio。
 
 `net::arpResolve` 在命令进程窗口内保留一条邻居缓存（有效字、IPv4、MAC），只在本进程生命周期内有效；ARP 请求重试 3 次，单次 1000ms。`ping` 先解析 ARP，再发 4 个 ICMP echo，seq 和 identifier 必须匹配，IPv4 头校验和、总长度、分片标志和 ICMP 校验和都要通过。
 
@@ -71,7 +71,7 @@ arp: nic not ready 2
 ip 10.0.0.2/24 gateway 10.0.0.1 mac 02:00:00:00:00:01 wire virtual
 ```
 
-这证明默认线是虚拟设备本身，不是宿主 loopback/UDP；服务不可用时命令直接失败。
+这段实测用显式 `wire=virtual` 配置验证虚拟交换机路径；服务不可用时命令直接失败。真实 radio 设备上的实机命令还依赖宿主 WiFi 关联/Npcap，失败同样显式报状态而不回退。
 
 ### UDP 回显
 

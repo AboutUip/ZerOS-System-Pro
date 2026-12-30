@@ -38,13 +38,13 @@ impl FrameStorage {
     }
   }
 
-  fn owned(bytes: Vec<u8>) -> Self {
+  pub(crate) fn owned(bytes: Vec<u8>) -> Self {
     Self {
       kind: FrameKind::Owned(bytes),
     }
   }
 
-  fn shared(batch: Arc<Vec<u8>>, offset: usize, length: usize) -> Self {
+  pub(crate) fn shared(batch: Arc<Vec<u8>>, offset: usize, length: usize) -> Self {
     Self {
       kind: FrameKind::Shared(batch, offset, length),
     }
@@ -625,7 +625,7 @@ fn fnv_mix(mut hash: u64, bytes: &[u8]) -> u64 {
 
 /* 稳定的流哈希：只使用端点/流字段，不含 TCP 序号、校验和或载荷；
  * 同一 TCP/UDP 流总落到同一 RX 队列，从而保证跨批次的顺序。 */
-fn flow_hash(frame: &[u8]) -> u64 {
+pub(crate) fn flow_hash(frame: &[u8]) -> u64 {
   let mut hash = 0xcbf29ce484222325u64;
   if frame.len() >= 14 {
     hash = fnv_mix(hash, &frame[12..14]);
@@ -650,7 +650,7 @@ fn flow_hash(frame: &[u8]) -> u64 {
   hash
 }
 
-fn steer_queue(frame: &[u8], rx_queues: u64) -> u64 {
+pub(crate) fn steer_queue(frame: &[u8], rx_queues: u64) -> u64 {
   let count = if rx_queues == 0 { 1 } else { rx_queues };
   1 + (flow_hash(frame) % count)
 }

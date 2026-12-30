@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 pub const KIND: u8 = 3;
 const QUEUE_MAX: usize = 256;
@@ -36,6 +37,11 @@ pub trait Backend: Send {
     fn current_bssid(&mut self) -> Result<[u8; 6], String>;
     /* 这块网卡自己的以太网地址。读不到就失败，不编一个地址。 */
     fn station_address(&mut self) -> Result<[u8; 6], String>;
+    /* 等数据面下一帧可读或超时。没有事件句柄的后端睡满 timeout 再返回 false。 */
+    fn wait_readable(&mut self, timeout: Duration) -> Result<bool, String> {
+        std::thread::sleep(timeout);
+        Ok(false)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -372,6 +378,29 @@ impl Radio {
         self.backend.recv_ethernet().map_err(RadioError::Failed)
     }
 
+    pub fn is_linked(&self) -> bool {
+        self.linked
+    }
+
+    pub fn link_up(&self) -> bool {
+        self.linked && self.data_error.is_none()
+    }
+
+    /* 队列里已有控制帧或数据帧时立即返回；没链路就立即返回，不占用等待预算。 */
+    pub fn wait_readable(&mut self, timeout: Duration) -> Result<bool, RadioError> {
+        if !self.queue.is_empty() {
+            return Ok(true);
+        }
+        if !self.linked {
+            return Ok(false);
+        }
+        if let Some(text) = &self.data_error {
+            log_failure(text);
+            return Err(RadioError::Failed(text.clone()));
+        }
+        self.backend.wait_readable(timeout).map_err(RadioError::Failed)
+    }
+
     fn push(&mut self, frame: Vec<u8>) {
         if self.queue.len() >= QUEUE_MAX {
             self.queue.pop_front();
@@ -418,7 +447,7 @@ pub fn apply(slot: &mut Option<Radio>, command: Command) -> Result<(), RadioErro
 mod test_host {
     use super::*;
     use std::cell::RefCell;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::sync::atomic::AtomicUsize;
 
     thread_local! {
@@ -436,6 +465,7 @@ mod test_host {
         pub scan_result: Mutex<Result<Vec<Bss>, String>>,
         pub data_result: Mutex<Result<(), String>>,
         pub ethernet_rx: Mutex<VecDeque<Vec<u8>>>,
+        pub ethernet_signal: Condvar,
     }
 
     impl Script {
@@ -451,7 +481,15 @@ mod test_host {
                 scan_result: Mutex::new(Ok(Vec::new())),
                 data_result: Mutex::new(Ok(())),
                 ethernet_rx: Mutex::new(VecDeque::new()),
+                ethernet_signal: Condvar::new(),
             })
+        }
+
+        pub fn push_ethernet(&self, frame: Vec<u8>) {
+            if let Ok(mut queue) = self.ethernet_rx.lock() {
+                queue.push_back(frame);
+            }
+            self.ethernet_signal.notify_all();
         }
     }
 
@@ -527,6 +565,23 @@ mod test_host {
                 .lock()
                 .map_err(|_| "radio test backend lock poisoned".to_string())?
                 .clone()
+        }
+
+        fn wait_readable(&mut self, timeout: Duration) -> Result<bool, String> {
+            let guard = self
+                .script
+                .ethernet_rx
+                .lock()
+                .map_err(|_| "radio test backend lock poisoned".to_string())?;
+            if !guard.is_empty() {
+                return Ok(true);
+            }
+            let (guard, _) = self
+                .script
+                .ethernet_signal
+                .wait_timeout_while(guard, timeout, |queue| queue.is_empty())
+                .map_err(|_| "radio test backend lock poisoned".to_string())?;
+            Ok(!guard.is_empty())
         }
     }
 

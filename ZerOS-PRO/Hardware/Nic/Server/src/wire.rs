@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::time::Duration;
 
 use crate::radio;
 
@@ -183,6 +184,61 @@ impl Wire {
             Self::Radio(_) => radio::KIND,
         }
     }
+
+    pub fn radio_linked(&self) -> bool {
+        matches!(self, Self::Radio(radio) if radio.is_linked())
+    }
+
+    pub fn link_up(&self) -> bool {
+        match self {
+            Self::Loopback { .. } | Self::Udp { .. } => true,
+            Self::Radio(radio) => radio.link_up(),
+        }
+    }
+
+    /* 等这条线下一帧可读。回环与未连接射频没有外部生产者；UDP 用读超时窥视，
+       射频走平台事件句柄。等待本身不改变帧内容。 */
+    pub fn wait_readable(&mut self, timeout: Duration) -> io::Result<bool> {
+        match self {
+            Self::Loopback { .. } => {
+                if !timeout.is_zero() {
+                    std::thread::sleep(timeout);
+                }
+                Ok(false)
+            }
+            Self::Udp { socket, .. } => wait_udp(socket, timeout),
+            Self::Radio(radio) => {
+                if !radio.is_linked() {
+                    return Ok(false);
+                }
+                radio.wait_readable(timeout).map_err(io_from_radio)
+            }
+        }
+    }
+}
+
+fn wait_udp(socket: &UdpSocket, timeout: Duration) -> io::Result<bool> {
+    if timeout.is_zero() {
+        return Ok(false);
+    }
+    socket.set_nonblocking(false)?;
+    let result = (|| {
+        socket.set_read_timeout(Some(timeout))?;
+        let mut byte = [0u8; 1];
+        match socket.peek_from(&mut byte) {
+            Ok(_) => Ok(true),
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    || error.kind() == io::ErrorKind::TimedOut =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    })();
+    let _ = socket.set_read_timeout(None);
+    let _ = socket.set_nonblocking(true);
+    result
 }
 
 #[cfg(test)]

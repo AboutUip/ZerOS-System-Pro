@@ -168,6 +168,8 @@ deRfun main(array[string] args): int {
     line = line + "loopback";
   } else if (cfg.wire == net::WireUdp) {
     line = line + "udp " + ipText(cfg.host) + ":" + obr::num::text(cfg.port);
+  } else if (cfg.wire == net::WireRadio) {
+    line = line + "radio";
   } else {
     line = line + "unknown";
   }

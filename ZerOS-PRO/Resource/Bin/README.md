@@ -25,7 +25,7 @@
 - `arp <IP>`：发 ARP request；在线打印 `<IP> -> <MAC>` 并退出 0，3 次重试后超时打印 `arp: no reply 4` 并退出 4，参数不合法退出 2。
 - `ping <IP>`：ARP 解析后发 4 个 ICMP echo；在线打印 `4/4 packets received` 并退出 0，无 reply 退出 4，参数不合法退出 2。
 
-`arp`/`ping` 收发前调用 `net::ready`；Rust 服务未启动或线不匹配时打印 `nic not ready <状态>` 并失败，不回退 loopback/UDP。默认线是 `wire=virtual`，由 Rust `VirtualSwitch` 提供独立虚拟段。
+`arp`/`ping` 收发前调用 `net::ready`；Rust 服务未启动或线不匹配时打印 `nic not ready <状态>` 并失败，不回退其它线。默认线是 `wire=radio`（宿主当前已关联的 WiFi；需要 wlanapi + Npcap/权限），失败时同样显式报状态；`wire=virtual`/`virtual:SEGMENT`、`wire=loopback`、`wire=udp:HOST:PORT` 只能由配置显式选择。`ip` 会按配置打印 `wire radio`、`wire virtual`、`wire loopback` 或 `wire udp <地址>:<端口>`。
 
 ## pwd
 

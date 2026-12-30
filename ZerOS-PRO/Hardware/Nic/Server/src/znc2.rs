@@ -11,10 +11,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::net::TcpStream;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
-use crate::switch::VirtualSwitch;
+use crate::port::{PortBackend, PortError, PortRx, TxFrame};
+use crate::radio;
 use crate::ws;
 
 pub const PATH_ZNC2: &str = "/nic2";
@@ -28,6 +28,7 @@ pub const STATUS_OK: u64 = 0;
 pub const STATUS_INVALID: u64 = 1;
 pub const STATUS_AGAIN: u64 = 7;
 pub const STATUS_SMALL: u64 = 11;
+pub const STATUS_IO: u64 = 14;
 pub const STATUS_LOST: u64 = 15;
 
 const OP_LINK: u64 = 1;
@@ -133,6 +134,7 @@ pub fn encode_config(config: &Config) -> Vec<u8> {
 fn parse_batch<'a>(
     batch: &'a [u8],
     config: &Config,
+    min_frame_bytes: u64,
 ) -> Result<Vec<&'a [u8]>, ()> {
     if batch.is_empty() || batch.len() as u64 > config.batch_bytes {
         return Err(());
@@ -145,7 +147,7 @@ fn parse_batch<'a>(
         }
         let size = read_u64(batch, at).ok_or(())?;
         at += 8;
-        if size < ETH_HEADER || size > config.frame_bytes {
+        if size < min_frame_bytes || size > config.frame_bytes {
             return Err(());
         }
         let size_usize = usize::try_from(size).map_err(|_| ())?;
@@ -171,12 +173,11 @@ fn encode_batch(frames: &[Vec<u8>], total: u64) -> Vec<u8> {
     out
 }
 
-fn link_reply(config: &Config, port: usize) -> Vec<u8> {
+fn link_reply(config: &Config, mac: u64, up: bool) -> Vec<u8> {
     let mtu = config.frame_bytes.saturating_sub(ETH_HEADER);
-    let mac = 0x0200_0000_0000u64 | (port as u64 & 0xffff_ffff);
     let mut out = Vec::with_capacity(40);
     push_u64(&mut out, STATUS_OK);
-    push_u64(&mut out, 1); // up
+    push_u64(&mut out, if up { 1 } else { 0 });
     push_u64(&mut out, mtu);
     push_u64(&mut out, mac);
     push_u64(&mut out, 0); // internal=false (Ethernet link)
@@ -184,7 +185,7 @@ fn link_reply(config: &Config, port: usize) -> Vec<u8> {
 }
 
 #[derive(Default)]
-struct Counters {
+pub(crate) struct Counters {
     tx_frames: u64,
     rx_frames: u64,
     tx_by_queue: HashMap<u64, u64>,
@@ -208,39 +209,41 @@ fn stats_reply(status: u64, tx: u64, rx: u64, dropped: u64, backlog: u64) -> Vec
     out
 }
 
-fn process(
-    message: &[u8],
-    config: &Config,
-    port: usize,
-    switch: &Arc<Mutex<VirtualSwitch>>,
-    counters: &mut Counters,
-) -> Vec<u8> {
-    process_with_shared(message, None, config, port, switch, counters)
+fn port_error_reply(error: PortError) -> Vec<u8> {
+    match error {
+        PortError::BadArg(_) => error_reply(STATUS_INVALID),
+        PortError::Lost => error_reply(STATUS_LOST),
+        PortError::Io(text) => {
+            radio::log_failure(&text);
+            error_reply(STATUS_IO)
+        }
+    }
 }
 
-fn process_with_shared(
+pub(crate) fn process_request(
     message: &[u8],
     shared_batch: Option<&Arc<Vec<u8>>>,
     config: &Config,
-    port: usize,
-    switch: &Arc<Mutex<VirtualSwitch>>,
+    backend: &mut dyn PortBackend,
     counters: &mut Counters,
 ) -> Vec<u8> {
     let Some(op) = read_u64(message, 0) else {
         return error_reply(STATUS_INVALID);
     };
-    if let Ok(mut guard) = switch.lock() {
-        guard.set_rx_queues(port, config.rx_queues);
-        if op == OP_RX_QUEUE {
-            guard.enable_rx_hash(port);
-        }
+    backend.set_rx_queues(config.rx_queues);
+    if op == OP_RX_QUEUE {
+        backend.enable_rx_hash();
     }
     match op {
         OP_LINK => {
             if message.len() != 8 {
                 return error_reply(STATUS_INVALID);
             }
-            link_reply(config, port)
+            link_reply(
+                config,
+                backend.link_mac(config.endpoint),
+                backend.link_up(),
+            )
         }
         OP_TX | OP_TX_QUEUE => {
             let (queue, length, batch_bytes) = if op == OP_TX_QUEUE {
@@ -269,29 +272,29 @@ fn process_with_shared(
             if length != batch_bytes.len() as u64 {
                 return error_reply(STATUS_INVALID);
             }
-            let Ok(frames) = parse_batch(batch_bytes, config) else {
+            let min_frame = backend.min_tx_frame_bytes();
+            let Ok(frames) = parse_batch(batch_bytes, config, min_frame) else {
                 return error_reply(STATUS_INVALID);
             };
-            let Ok(mut guard) = switch.lock() else {
-                return error_reply(STATUS_INVALID);
-            };
-            if !guard.has_port(port) {
-                return error_reply(STATUS_LOST);
-            }
-            for frame in &frames {
-                if let Some(batch) = shared_batch {
-                    let offset = frame.as_ptr() as usize - message.as_ptr() as usize;
-                    guard.offer_shared(port, Arc::clone(batch), offset, frame.len());
-                } else {
-                    guard.offer(port, frame);
+            let tx_frames: Vec<TxFrame<'_>> = frames
+                .iter()
+                .map(|frame| TxFrame {
+                    bytes: frame,
+                    offset: shared_batch.map_or(0, |batch| {
+                        frame.as_ptr() as usize - batch.as_ptr() as usize
+                    }),
+                })
+                .collect();
+            match backend.tx(queue, &tx_frames, shared_batch) {
+                Ok(_accepted) => {
+                    let accepted = frames.len() as u64;
+                    counters.tx_frames = counters.tx_frames.saturating_add(accepted);
+                    let entry = counters.tx_by_queue.entry(queue).or_insert(0);
+                    *entry = entry.saturating_add(accepted);
+                    tx_reply(true, frames.len())
                 }
+                Err(error) => port_error_reply(error),
             }
-            drop(guard);
-            let accepted = frames.len() as u64;
-            counters.tx_frames = counters.tx_frames.saturating_add(accepted);
-            let entry = counters.tx_by_queue.entry(queue).or_insert(0);
-            *entry = entry.saturating_add(accepted);
-            tx_reply(true, frames.len())
         }
         OP_RX | OP_RX_QUEUE => {
             let (queue, limit, wait_ms) = if op == OP_RX_QUEUE {
@@ -330,84 +333,49 @@ fn process_with_shared(
             if queue == 0 || queue > config.rx_queues {
                 return error_reply(STATUS_INVALID);
             }
-            let deadline = Instant::now() + Duration::from_millis(wait_ms);
-            loop {
-                let wake = {
-                    let Ok(mut guard) = switch.lock() else {
-                        return error_reply(STATUS_INVALID);
-                    };
-                    if !guard.has_port(port) {
-                        return error_reply(STATUS_LOST);
+            match backend.rx(
+                queue,
+                limit,
+                wait_ms,
+                config.packets,
+                config.frame_bytes,
+            ) {
+                PortRx::Frames(frames) => {
+                    let total: u64 = frames
+                        .iter()
+                        .map(|frame| 8u64.saturating_add(frame.len() as u64))
+                        .sum();
+                    let received = frames.len() as u64;
+                    counters.rx_frames = counters.rx_frames.saturating_add(received);
+                    let entry = counters.rx_by_queue.entry(queue).or_insert(0);
+                    *entry = entry.saturating_add(received);
+                    let mut out = RX_REPLY_SCRATCH.with(|cell| {
+                        let mut scratch = cell.borrow_mut();
+                        scratch.clear();
+                        std::mem::take(&mut *scratch)
+                    });
+                    let needed = 16usize.saturating_add(total as usize);
+                    if out.capacity() < needed {
+                        out.reserve(needed - out.len());
                     }
-                    match guard.take_queue_batch_storage(port, queue, limit, config.packets, config.frame_bytes) {
-                        Ok(frames) if frames.is_empty() => {
-                            if wait_ms == 0 {
-                                return error_reply(STATUS_AGAIN);
-                            }
-                            let now = Instant::now();
-                            if now >= deadline {
-                                return error_reply(STATUS_AGAIN);
-                            }
-                            let mut remaining = deadline.saturating_duration_since(now);
-                            if let Some(due) = guard.next_delivery(port, queue) {
-                                if due > now {
-                                    let until_due = due.saturating_duration_since(now);
-                                    if until_due < remaining {
-                                        remaining = until_due;
-                                    }
-                                }
-                            }
-                            match guard.wait_token(port) {
-                                Some((version, signal)) => Some((version, signal, remaining)),
-                                None => return error_reply(STATUS_LOST),
-                            }
-                        }
-                        Ok(frames) => {
-                            let total: u64 = frames
-                                .iter()
-                                .map(|frame| 8u64.saturating_add(frame.len() as u64))
-                                .sum();
-                            drop(guard);
-                            let received = frames.len() as u64;
-                            counters.rx_frames = counters.rx_frames.saturating_add(received);
-                            let entry = counters.rx_by_queue.entry(queue).or_insert(0);
-                            *entry = entry.saturating_add(received);
-                            let mut out = RX_REPLY_SCRATCH.with(|cell| {
-                                let mut scratch = cell.borrow_mut();
-                                scratch.clear();
-                                std::mem::take(&mut *scratch)
-                            });
-                            let needed = 16usize.saturating_add(total as usize);
-                            if out.capacity() < needed {
-                                out.reserve(needed - out.len());
-                            }
-                            push_u64(&mut out, STATUS_OK);
-                            push_u64(&mut out, total);
-                            for frame in &frames {
-                                push_u64(&mut out, frame.len() as u64);
-                                out.extend_from_slice(frame.as_slice());
-                            }
-                            return out;
-                        }
-                        Err(needed) => {
-                            /* Detail is not part of the 8-byte error reply. */
-                            if needed == 0 {
-                                return error_reply(STATUS_INVALID);
-                            }
-                            return error_reply(STATUS_SMALL);
-                        }
+                    push_u64(&mut out, STATUS_OK);
+                    push_u64(&mut out, total);
+                    for frame in &frames {
+                        push_u64(&mut out, frame.len() as u64);
+                        out.extend_from_slice(frame.as_slice());
                     }
-                };
-                if let Some((version, signal, remaining)) = wake {
-                    let (lock, condition) = &*signal;
-                    let guard = lock
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if *guard == version && !remaining.is_zero() {
-                        let _ = condition.wait_timeout_while(guard, remaining, |seen| {
-                            *seen == version
-                        });
-                    }
+                    out
+                }
+                PortRx::Again => error_reply(STATUS_AGAIN),
+                PortRx::Small(needed) => {
+                    let _ = needed;
+                    error_reply(STATUS_SMALL)
+                }
+                PortRx::Invalid => error_reply(STATUS_INVALID),
+                PortRx::Lost => error_reply(STATUS_LOST),
+                PortRx::Io(text) => {
+                    radio::log_failure(&text);
+                    error_reply(STATUS_IO)
                 }
             }
         }
@@ -415,22 +383,16 @@ fn process_with_shared(
             if message.len() != 8 {
                 return error_reply(STATUS_INVALID);
             }
-            let Ok(guard) = switch.lock() else {
-                return error_reply(STATUS_INVALID);
-            };
-            if !guard.has_port(port) {
-                return error_reply(STATUS_LOST);
+            match backend.stats() {
+                Ok((dropped, backlog)) => stats_reply(
+                    STATUS_OK,
+                    counters.tx_frames,
+                    counters.rx_frames,
+                    dropped,
+                    backlog,
+                ),
+                Err(error) => port_error_reply(error),
             }
-            let backlog = guard.queue_len(port) as u64;
-            let dropped = guard.dropped();
-            drop(guard);
-            stats_reply(
-                STATUS_OK,
-                counters.tx_frames,
-                counters.rx_frames,
-                dropped,
-                backlog,
-            )
         }
         OP_STATS_QUEUE => {
             if message.len() != 16 {
@@ -443,18 +405,14 @@ fn process_with_shared(
             if queue == 0 || queue > max_queue {
                 return error_reply(STATUS_INVALID);
             }
-            let Ok(guard) = switch.lock() else {
-                return error_reply(STATUS_INVALID);
-            };
-            if !guard.has_port(port) {
-                return error_reply(STATUS_LOST);
+            match backend.queue_stats(queue) {
+                Ok((dropped, backlog)) => {
+                    let tx = counters.tx_by_queue.get(&queue).copied().unwrap_or(0);
+                    let rx = counters.rx_by_queue.get(&queue).copied().unwrap_or(0);
+                    stats_reply(STATUS_OK, tx, rx, dropped, backlog)
+                }
+                Err(error) => port_error_reply(error),
             }
-            let dropped = guard.dropped_for_queue(port, queue);
-            let backlog = guard.queue_len_for(port, queue) as u64;
-            drop(guard);
-            let tx = counters.tx_by_queue.get(&queue).copied().unwrap_or(0);
-            let rx = counters.rx_by_queue.get(&queue).copied().unwrap_or(0);
-            stats_reply(STATUS_OK, tx, rx, dropped, backlog)
         }
         _ => error_reply(STATUS_INVALID),
     }
@@ -462,8 +420,7 @@ fn process_with_shared(
 
 pub fn handle_session(
     stream: &mut TcpStream,
-    switch: &Arc<Mutex<VirtualSwitch>>,
-    port: usize,
+    backend: &mut dyn PortBackend,
 ) -> io::Result<()> {
     /* First frame is the mandatory ZNC2 configuration. */
     let config = loop {
@@ -491,9 +448,7 @@ pub fn handle_session(
             }
         }
     };
-    if let Ok(mut guard) = switch.lock() {
-        guard.set_rx_queues(port, config.rx_queues);
-    }
+    backend.set_rx_queues(config.rx_queues);
     let mut counters = Counters::default();
     let mut pool: Vec<Arc<Vec<u8>>> = Vec::new();
     loop {
@@ -504,12 +459,11 @@ pub fn handle_session(
         match frame {
             ws::PooledFrame::Data { bytes, length, .. } => {
                 let shared = bytes;
-                let reply = process_with_shared(
+                let reply = process_request(
                     &shared[..length],
                     Some(&shared),
                     &config,
-                    port,
-                    switch,
+                    backend,
                     &mut counters,
                 );
                 ws::write_binary(stream, &reply)?;
@@ -539,7 +493,21 @@ pub fn handle_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::port::VirtualEndpoint;
     use crate::switch::VirtualSwitch;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    fn process(
+        message: &[u8],
+        config: &Config,
+        port: usize,
+        switch: &Arc<Mutex<VirtualSwitch>>,
+        counters: &mut Counters,
+    ) -> Vec<u8> {
+        let mut backend = VirtualEndpoint::new(Arc::clone(switch), port);
+        process_request(message, None, config, &mut backend, counters)
+    }
 
     fn config() -> Config {
         Config {
@@ -846,7 +814,7 @@ mod tests {
         assert_eq!(read_u64(&rx, 0), Some(STATUS_OK));
         let batch_len = read_u64(&rx, 8).unwrap() as usize;
         assert_eq!(batch_len, rx.len() - 16);
-        let taken = parse_batch(&rx[16..], &cfg).unwrap();
+        let taken = parse_batch(&rx[16..], &cfg, ETH_HEADER).unwrap();
         assert_eq!(taken.len(), 4);
         for (index, frame_bytes) in taken.iter().enumerate() {
             assert_eq!(frame_bytes.len(), frames[index].len());
@@ -872,7 +840,7 @@ mod tests {
                 used.insert(queue);
                 let drain = process(&rx_queue_request(queue, 65536, None), &cfg, b, &switch, &mut cb);
                 assert_eq!(read_u64(&drain, 0), Some(STATUS_OK));
-                let taken = parse_batch(&drain[16..], &cfg).unwrap();
+                let taken = parse_batch(&drain[16..], &cfg, ETH_HEADER).unwrap();
                 assert_eq!(taken.len() as u64, backlog);
             }
         }
@@ -956,7 +924,7 @@ mod tests {
         for _ in 0..4 {
             let rx = process(&rx_queue_request(1, 8192, None), &cfg, port, &switch, &mut counters);
             assert_eq!(read_u64(&rx, 0), Some(STATUS_OK));
-            drained.extend(parse_batch(&rx[16..], &cfg).unwrap().into_iter().map(|bytes| bytes.to_vec()));
+            drained.extend(parse_batch(&rx[16..], &cfg, ETH_HEADER).unwrap().into_iter().map(|bytes| bytes.to_vec()));
         }
         assert_eq!(drained.len(), 256);
         assert_eq!(drained[0], frame(44, 32));
@@ -995,5 +963,279 @@ mod tests {
         let rejected = process(&bad_len, &cfg, b, &switch, &mut cb);
         assert_eq!(read_u64(&rejected, 0), Some(STATUS_INVALID));
         assert_eq!(ca.tx_frames, 0);
+    }
+
+    fn radio_wire(text: &str) -> crate::wire::Wire {
+        let mut wire = crate::wire::Wire::loopback();
+        wire.configure(text).unwrap();
+        wire
+    }
+
+    fn rx_frames(reply: &[u8], cfg: &Config) -> Vec<Vec<u8>> {
+        assert_eq!(read_u64(reply, 0), Some(STATUS_OK));
+        let batch = &reply[16..];
+        assert_eq!(read_u64(reply, 8), Some(batch.len() as u64));
+        parse_batch(batch, cfg, 1)
+            .unwrap()
+            .into_iter()
+            .map(|frame| frame.to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn radio_scan_link_station_data_and_rx_wait_through_znc2() {
+        use crate::port::StandalonePort;
+        use crate::radio::{override_host, Bss, Script};
+
+        let script = Script::new();
+        let bssid = [0x10, 0x20, 0x30, 0x40, 0x50, 0x60];
+        *script.scan_result.lock().unwrap() = Ok(vec![Bss {
+            bssid,
+            channel: 6,
+            rssi_dbm: -40,
+            ssid: b"lab".to_vec(),
+        }]);
+        *script.current_bssid.lock().unwrap() = Ok(bssid);
+        let _guard = override_host(Arc::clone(&script));
+        let cfg = config();
+
+        let mut backend = StandalonePort::new(radio_wire("radio:scan"), cfg.endpoint);
+        let mut counters = Counters::default();
+        let link = process_request(&[1, 0, 0, 0, 0, 0, 0, 0], None, &cfg, &mut backend, &mut counters);
+        assert_eq!(read_u64(&link, 0), Some(STATUS_OK));
+        assert_eq!(read_u64(&link, 8), Some(0), "unlinked radio reports link down");
+        let scan = process_request(&rx_request(4096, None), None, &cfg, &mut backend, &mut counters);
+        assert_eq!(
+            rx_frames(&scan, &cfg),
+            vec![vec![1, 0, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 6, 0xd8, 3, b'l', b'a', b'b']]
+        );
+        assert_eq!(counters.rx_frames, 1);
+
+        let mut backend = StandalonePort::new(radio_wire("radio:link"), cfg.endpoint);
+        let mut counters = Counters::default();
+        let link = process_request(&[1, 0, 0, 0, 0, 0, 0, 0], None, &cfg, &mut backend, &mut counters);
+        assert_eq!(read_u64(&link, 8), Some(1), "linked radio reports link up");
+        let indications = process_request(&rx_request(4096, None), None, &cfg, &mut backend, &mut counters);
+        assert_eq!(
+            rx_frames(&indications, &cfg),
+            vec![
+                vec![3, 0, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60],
+                vec![4, 0, 0x02, 0x00, 0x5a, 0x52, 0x41, 0x57],
+            ]
+        );
+        assert!(script.connect_ssid.lock().unwrap().is_empty(), "radio:link must not connect");
+
+        let ethernet = frame(1, 60);
+        let sent = process_request(
+            &tx_queue_request(1, &[ethernet.clone()]),
+            None,
+            &cfg,
+            &mut backend,
+            &mut counters,
+        );
+        assert_eq!(read_u64(&sent, 0), Some(STATUS_OK));
+        assert_eq!(script.ethernet_tx.lock().unwrap().as_slice(), &[ethernet]);
+        assert_eq!(counters.tx_frames, 1);
+
+        let wake = frame(9, 64);
+        let wake_script = Arc::clone(&script);
+        let wake_frame = wake.clone();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            wake_script.push_ethernet(wake_frame);
+        });
+        let started = Instant::now();
+        let woke = process_request(
+            &rx_request(4096, Some(1000)),
+            None,
+            &cfg,
+            &mut backend,
+            &mut counters,
+        );
+        let elapsed = started.elapsed();
+        sender.join().unwrap();
+        assert_eq!(rx_frames(&woke, &cfg), vec![wake]);
+        assert!(elapsed >= Duration::from_millis(10), "radio rx woke too early: {elapsed:?}");
+        assert!(elapsed < Duration::from_millis(800), "radio rx woke too late: {elapsed:?}");
+        assert_eq!(counters.rx_frames, 3);
+
+        let stats_request = [4, 0, 0, 0, 0, 0, 0, 0];
+        let stats = process_request(&stats_request, None, &cfg, &mut backend, &mut counters);
+        assert_eq!(read_u64(&stats, 0), Some(STATUS_OK));
+        assert_eq!(read_u64(&stats, 8), Some(1));
+        assert_eq!(read_u64(&stats, 16), Some(3));
+        assert_eq!(read_u64(&stats, 32), Some(0));
+        let queue_stats = process_request(&stats_queue_request(1), None, &cfg, &mut backend, &mut counters);
+        assert_eq!(read_u64(&queue_stats, 8), Some(1));
+        assert_eq!(read_u64(&queue_stats, 16), Some(3));
+    }
+
+    #[test]
+    fn radio_join_control_frame_stays_local_before_link() {
+        use crate::port::StandalonePort;
+        use crate::radio::{override_host, Script};
+
+        let script = Script::new();
+        let _guard = override_host(Arc::clone(&script));
+        let cfg = config();
+        let mut backend = StandalonePort::new(radio_wire("radio"), cfg.endpoint);
+        let mut counters = Counters::default();
+        let join = vec![2, 0, 3, b'l', b'a', b'b'];
+        let sent = process_request(
+            &tx_queue_request(1, &[join.clone()]),
+            None,
+            &cfg,
+            &mut backend,
+            &mut counters,
+        );
+        assert_eq!(read_u64(&sent, 0), Some(STATUS_OK), "short join control frame is accepted on radio");
+        assert_eq!(script.connect_ssid.lock().unwrap().as_slice(), &[b"lab".to_vec()]);
+        assert!(script.ethernet_tx.lock().unwrap().is_empty(), "join control frame must not go to ethernet");
+        let link = process_request(&rx_request(4096, Some(100)), None, &cfg, &mut backend, &mut counters);
+        assert_eq!(
+            rx_frames(&link, &cfg),
+            vec![
+                vec![3, 0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x21],
+                vec![4, 0, 0x02, 0x00, 0x5a, 0x52, 0x41, 0x57],
+            ]
+        );
+        assert_eq!(counters.tx_frames, 1);
+
+        let ethernet = frame(2, 60);
+        assert_eq!(
+            read_u64(
+                &process_request(
+                    &tx_queue_request(1, &[ethernet]),
+                    None,
+                    &cfg,
+                    &mut backend,
+                    &mut counters,
+                ),
+                0
+            ),
+            Some(STATUS_OK)
+        );
+        assert_eq!(script.ethernet_tx.lock().unwrap().len(), 1);
+        assert_eq!(script.connect_ssid.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn udp_wire_round_trip_and_rx_wait_through_znc2() {
+        use crate::port::StandalonePort;
+        use crate::wire::Wire;
+        use std::net::UdpSocket;
+
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = peer.local_addr().unwrap();
+        let mut wire = Wire::loopback();
+        wire.configure(&format!("udp:{address}")).unwrap();
+        let cfg = config();
+        let mut backend = StandalonePort::new(wire, cfg.endpoint);
+        let mut counters = Counters::default();
+
+        let outbound = frame(5, 60);
+        let sent = process_request(
+            &tx_queue_request(1, &[outbound.clone()]),
+            None,
+            &cfg,
+            &mut backend,
+            &mut counters,
+        );
+        assert_eq!(read_u64(&sent, 0), Some(STATUS_OK));
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut buffer = [0u8; 2048];
+        let (size, source) = peer.recv_from(&mut buffer).unwrap();
+        assert_eq!(&buffer[..size], outbound.as_slice());
+
+        let inbound = frame(6, 64);
+        peer.send_to(&inbound, source).unwrap();
+        let started = Instant::now();
+        let reply = process_request(
+            &rx_request(4096, Some(500)),
+            None,
+            &cfg,
+            &mut backend,
+            &mut counters,
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(rx_frames(&reply, &cfg), vec![inbound]);
+        assert!(elapsed < Duration::from_millis(400), "udp rx wait was too slow: {elapsed:?}");
+        assert_eq!(counters.tx_frames, 1);
+        assert_eq!(counters.rx_frames, 1);
+    }
+
+    #[test]
+    fn radio_errors_are_explicit_and_do_not_fall_back() {
+        use crate::port::StandalonePort;
+        use crate::radio::{data_plane_error, override_host, Script};
+
+        let script = Script::new();
+        let _guard = override_host(Arc::clone(&script));
+        let cfg = config();
+
+        let mut backend = StandalonePort::new(radio_wire("radio"), cfg.endpoint);
+        let mut counters = Counters::default();
+        let invalid_raw = frame(3, 32);
+        assert_eq!(
+            read_u64(
+                &process_request(
+                    &tx_queue_request(1, &[invalid_raw]),
+                    None,
+                    &cfg,
+                    &mut backend,
+                    &mut counters,
+                ),
+                0
+            ),
+            Some(STATUS_INVALID)
+        );
+        for bad in [
+            vec![2, 0, 0],
+            vec![2, 0, 3, b'l', b'a', b'b', 0],
+            vec![2, 0, 33],
+        ] {
+            assert_eq!(
+                read_u64(
+                    &process_request(
+                        &tx_queue_request(1, &[bad]),
+                        None,
+                        &cfg,
+                        &mut backend,
+                        &mut counters,
+                    ),
+                    0
+                ),
+                Some(STATUS_INVALID)
+            );
+        }
+        assert!(script.connect_ssid.lock().unwrap().is_empty());
+        assert!(script.ethernet_tx.lock().unwrap().is_empty());
+
+        *script.data_result.lock().unwrap() = Err(data_plane_error("Npcap is not installed"));
+        let mut backend = StandalonePort::new(radio_wire("radio:link"), cfg.endpoint);
+        let mut counters = Counters::default();
+        let link = process_request(&[1, 0, 0, 0, 0, 0, 0, 0], None, &cfg, &mut backend, &mut counters);
+        assert_eq!(read_u64(&link, 8), Some(0), "data plane failure keeps link down");
+        let indication = process_request(&rx_request(4096, None), None, &cfg, &mut backend, &mut counters);
+        assert_eq!(rx_frames(&indication, &cfg).len(), 1, "link indication precedes data error");
+        assert_eq!(
+            read_u64(&process_request(&rx_request(4096, None), None, &cfg, &mut backend, &mut counters), 0),
+            Some(STATUS_IO)
+        );
+        let ethernet = frame(4, 60);
+        assert_eq!(
+            read_u64(
+                &process_request(
+                    &tx_queue_request(1, &[ethernet]),
+                    None,
+                    &cfg,
+                    &mut backend,
+                    &mut counters,
+                ),
+                0
+            ),
+            Some(STATUS_IO)
+        );
+        assert!(script.ethernet_tx.lock().unwrap().is_empty());
     }
 }
