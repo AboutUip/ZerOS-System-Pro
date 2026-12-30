@@ -6060,7 +6060,7 @@
       ],
       "sourceHashes": {
         "ZerOS-PRO/Boot/Load.obr": "97f0e238f20d90b603e2d7ad4c3c3e0f4361c027867ef625ec87f5b0769c8a26",
-        "ZerOS-PRO/Kernel/Exec/loader.obr": "05921305d4a92d00b0e2bc5851f9292de902d2a1f07445a3bd4f415a1c7e3a5b",
+        "ZerOS-PRO/Kernel/Exec/loader.obr": "c73df74c2dfd0655ac7a594a13f7c4e43b0219939521601b1b32c103681f5e4b",
         "ZerOS-PRO/Kernel/Exec/dynbind.obr": "2ccc00c085b57299138ca17453f2ecdecaa52d60643caaa1c8e4be4554c282da",
         "ZerOS-PRO/Kernel/Exec/spawn.obr": "564ba57c4aef11e214cfd8e4229ee105bfe1ff5b22c2848a3e5c60aee6dde403"
       }
@@ -13692,7 +13692,7 @@
           "saveHandover",
           "validUtf8"
         ],
-        "sourceSha256": "b8e0fe64012f1dc9d6d1b872f4f6dbc97919281a7345cf02a1615c904d7849ec",
+        "sourceSha256": "ab422f2488f1a0ad39f7109c71e84adac025d16f12536c0e246098ea6bc3b7d0",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKP2.KPOperation.read",
@@ -13709,7 +13709,7 @@
           "pointerFrameOk",
           "saveHandover"
         ],
-        "sourceSha256": "2910ce06b1a9bbd49be7cb6f7769310f14fdaac698404e2ae26b2fcd75adc2e4",
+        "sourceSha256": "2b1ad80675dd4262b718a2ca0d83d16df8caf0642f58dec481a0eafb465fc97a",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKP2.KPOperation.read",

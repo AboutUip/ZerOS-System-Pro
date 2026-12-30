@@ -81,6 +81,7 @@ mailbox 区从基址 `+131072` bits（+16384 B）开始，槽步长 `98304` bits
 | `-12` | 内核表容量耗尽（claim/binding/endpoint 或实例表满） |
 | `-13` | 无权限/代次失效/claim 失效或对象已 stale |
 | `-14` | 参数中的 pid/home 非法或窗口/数据区不可访问 |
+| `-16` | 同一 slot/generation 的 mailbox 已被其它 pid 独占 claim |
 | `-22` | op/参数/帧格式非法 |
 
 ### 3.1 服务 170（DeviceBus）
@@ -89,27 +90,27 @@ mailbox 区从基址 `+131072` bits（+16384 B）开始，槽步长 `98304` bits
 | ---: | --- | --- | --- |
 | 0 | SlotCount | 无 | 头部有效返回 `16`，否则 `0` |
 | 1 | SlotGet | arg0=`slotIndex`（0..15） | 头部/slot 不存在返回 `-2`，否则把 288 B 描述块写到 `home+131072`：slotId `+131072`、generation `+131136`、state `+131200`、resourceMask `+131264`、class `+131328`、vendor `+131840`、device `+132352`、protocol `+132864`（字符串各 64 B），返回 0 |
-| 2 | Claim | arg0=`slotId`，arg1=`generation`，arg2=`resourceKind` | 仅 kind=`1`（mailbox）、槽 live（state=1）、代次匹配且 resourceMask bit0 置位时分配 claim；返回正 handle；错误 `-22/-2/-13/-12` |
+| 2 | Claim | arg0=`slotId`，arg1=`generation`，arg2=`resourceKind` | 仅 kind=`1`（mailbox）、槽 live（state=1）、代次匹配且 resourceMask bit0 置位时分配 claim；同一 slot/generation 对 mailbox 独占：同 pid 重复请求幂等返回原句柄，其它 pid 返回 `-16`；返回正 handle；错误 `-22/-2/-13/-16/-12` |
 | 3 | Release | arg0=`handle` | 仅持有 pid 可释放；未知 `-2`；错误 pid/代次失效/槽已失效 `-13`；成功 0 |
 | 4 | Current | 无 | 优先返回 drvman 预绑定（`deviceBusBindTask`）的 slot/gen，否则返回该 pid 最大 handle 的活跃 claim；写 slotId `+131072`、generation `+131136`、class `+131328`（96 B 窗口），无绑定/claim 返回 `-2` |
 | 5 | Recv | arg0=`handle`，arg1=`maxBytes`（0..4096） | 从 H2G 环复制最多 `maxBytes` 到 `home+131072`，推进 consumer，返回字节数；无数据/overflow 返回 `-11`，代次错误 `-13`，`maxBytes=0` 返回 0 |
 | 6 | Send | arg0=`handle`，arg1=`length`（0..4096） | 把 `home+131072` 的 `length` 字节写入 G2H 环，推进 producer，返回 0；环满 `-11`；长度 0 返回 0；G2H 代次或计数损坏返回 `-13` 并重置该环 |
 
-claim 表最多 64 项，pid 退出或槽代次失效后由 refresh/claim check 标记失效；同一 pid 可同时持有多个 claim，`Current` 取最大活跃 handle。设备绑定表最多 32 项，由 `drvman` 在调度驱动前预绑定子任务。
+claim 表最多 64 项，pid 退出或槽代次失效后由即时退出钩子/refresh/claim check 清理，stale 表项可在表满时回收复用；同一 pid 可同时持有多个不同 slot 的 claim，`Current` 取最大活跃 handle。设备绑定表最多 32 项，由 `drvman` 在调度驱动前预绑定子任务。
 
 ### 3.2 服务 171（InputHub）
 
 | op | 名称 | 窗口参数 | 行为与返回 |
 | ---: | --- | --- | --- |
-| 0 | Attach | arg0=`kind`（1 键盘 / 2 指针），arg1=`slotId`，arg2=`generation` | 要求该 pid 对 slot/gen 持有有效活跃 DeviceBus claim，否则 `-13`；分配端点（最多 64）返回正 handle；非法 kind/slot `-22`；容量满 `-12` |
+| 0 | Attach | arg0=`kind`（1 键盘 / 2 指针），arg1=`slotId`，arg2=`generation` | 要求该 pid 对 slot/gen 持有有效活跃 DeviceBus claim，否则 `-13`；分配端点（最多 64）返回正 handle；同 pid/slot/generation/kind 重复 attach 幂等返回原 handle；非法 kind/slot `-22`；容量满 `-12` |
 | 1 | Submit | arg0=`endpoint`，arg1=`length`，数据在 `home+131072` | 校验端点 pid 与 claim 仍有效（否则 `-13/-2`），按 kind 校验长度和完整线格式帧（非法 `-22`），写入该 kind 的独立队列；成功 0；队列满（64 帧或 65592 B）返回 `-11` |
 | 2 | Close | arg0=`endpoint` | 持有 pid 关闭端点返回 0；非持有者 `-13`，未知 `-2` |
 | 3 | ActiveCount | arg0=`kind` | 先清理失效端点，再返回该 kind 当前活跃端点数；非法 kind 返回 0 |
 
 帧校验规则：
 
-- 键盘 ZKP2：长度 `56..65592`；56 B 头含 7 个 u64：`sequence>0`、`time>=0`、`seat>0`、`key` 0..65535、`action` 1..6、`modifiers` 0..15、`textLength` 0..65536 且必须等于 `length-56`；action 1..3 要求 `key>=1` 且无文本；action 5 要求文本非空；action 4/5 携带文本时必须是严格 UTF-8；action 6 必须无文本。
-- 指针 ZPP2：固定 96 B；`sequence>0`、`time>=0`、`pointer` 1..32、`output>=1`、`epoch>=1`、`buttons>=0`；坐标/增量字段按有符号 64 位范围保留。
+- 键盘 ZKP2：长度 `56..65592`；56 B 头含 7 个 u64：`0<sequence<=2^53-1`、`0<=time<=2^53-1`、`0<seat<=2^53-1`、`key` 0..65535、`action` 1..6、`modifiers` 0..15、`textLength` 0..65536 且必须等于 `length-56`；action 1..3 要求 `key>=1` 且无文本；action 5 要求文本非空；action 4/5 携带文本时必须是严格 UTF-8；action 6 必须无文本。
+- 指针 ZPP2：固定 96 B；`0<sequence<=2^53-1`、`0<=time<=2^53-1`、`pointer` 1..32、`1<=output,epoch<=2^53-1`、`buttons<=2^53-1`；坐标/增量字段按有符号 64 位范围保留。
 - 队列按 kind 独立，队头读取接口为 `inputHubFrameLength(kind)`、`inputHubFrameGetOctet(kind,index)`、`inputHubFrameGet64(kind,offset)`、`inputHubFrameDrop(kind)`，供内核键盘/控制台消费者使用。
 
 端点生命周期与旧环抑制：
@@ -161,21 +162,22 @@ provides input
 
 - 读取 `/drivers/drivers.index`（最大 64 KiB，最多 32 条 metadata）；空文件视为无驱动；每行 trim 后必须为相对 `.drvmeta` 文件（长度 9..256，禁止绝对路径、`..` 段和控制字符），拼接 `/drivers/<rel>` 读取（最大 64 KiB）。
 - `.drvmeta` 首行必须为 `obr-driver-meta 1`；`module`（<=64）、`version`（x.y.z）、`abi=1` 各一次，至少一条 `match`；未知 key、重复字段或非法 match 行导致该 metadata 被跳过，不影响其他条目。
-- 槽匹配：`drvMetaHitsSlot` 逐条评估匹配行，全部 token 在对应 slot 字段上按通配模式匹配；多行 OR。按索引顺序选择第一个匹配 live slot（state=1）的 metadata。
+- 槽匹配：`drvMetaHitsSlot` 先要求 slot 存在（state=1）且 `resourceMask` 含 mailbox 位（bit0），再逐条评估匹配行；全部 token 在对应 slot 字段上按通配模式匹配，多行 OR。按索引顺序选择第一个匹配 live slot 的 metadata；没有 mailbox 能力的槽不会拉起驱动。
 
 ### 5.2 插拔、重启与失败状态
 
-- `hotplugSeq` 变化时重新加载索引；槽更新/替换会推进 generation，`drvReconcileSlots` 比较 owner 实例记录的 generation 与槽状态，不匹配时对运行实例发 SIGTERM 停止（或释放未运行/failed 实例），新代次槽由新实例重新匹配启动。
+- `hotplugSeq` 变化时重新加载索引；槽更新/替换会推进 generation，`drvPumpStopping` 先处理停止状态，再由 `drvReconcileSlots` 比较 owner 实例记录的 generation 与槽状态，不匹配时对运行实例发 SIGTERM 停止（或释放未运行/failed 实例），新代次槽由新实例重新匹配启动。
 - 实例状态：`0=待启动`、`1=运行`、`2=停止中`、`3=failed`；预绑定 `deviceBusBindTask(child, slot, generation)` 在子任务首次调度前写入，驱动通过 `current` 优先拿到。
 - 停止宽限：先发 SIGTERM（15），`DrvStopTimeout=2ms` 后 SIGKILL（9）并撤销旧 pid 的 DeviceBus claim/InputHub endpoint，再等 `DrvKillTimeout=2ms` 持续 SIGKILL 直到进程回收。
-- 运行中退出且槽仍 live 时，按 `DrvRestartDelay=1ms * retries` 退避重启，最多 `DrvRetryMax=3` 次重试；超过后进入 `failed`，不再自动拉起。槽移除/代次变化则直接释放实例。
-- 启动时 `drvSpawnExec` 从核心 4..7 选择可调度核，经 `loaderInstallDriver` 装载（ZBIN kind=3 或旧 flat 驱动），设置窗口/根能力/空 cwd/umask，登记实例后调度；实例表上限 32。
+- 进程退出由 `serviceProcessExit` 调用 `drvProcessExit(pid)` 即时撤销该 pid 的 claim/绑定/输入端点并同步实例状态，避免 pid 复用后旧句柄/端点复活；手动 stop/term/restart/load/rollback 会先标记受管实例为持久停止，避免退出后自动重生。
+- 运行中退出且槽仍 live 时，按 `DrvRestartDelay=1ms * retries` 退避重启，最多 `DrvRetryMax=3` 次重试；健康运行满 20 ms（`DrvHealthyTime`）后清零重试计数；超过上限进入 `failed` 并保持占槽隔离，不再自动拉起。槽移除/代次变化则直接释放实例。
+- 启动时 `drvSpawnExec` 从核心 4..15 选择可调度核，经 `loaderInstallDriver` 装载（ZBIN kind=3 或旧 flat 驱动），设置窗口/根能力/空 cwd/umask，登记实例后调度；实例表上限 32。
 
 ### 5.3 handover 服务 57
 
 - 驱动进程 `SIGTERM` 时通过 `obr::os::svc(57)` op=1 写入（窗口 `home+131072`，长度 `home+128`，0..256 B），启动时 op=2 读取（返回长度写回 `home+128`），op=3 清除。
-- 存储槽按调用者驱动路径（`drvFindPidInstance` 的实例 path）分槽，最多 16 项；同时把写入镜像到默认空 key 槽，兼容旧 `drv state`/无注册路径调用者读取默认槽的语义；清除时同时清路径槽和默认槽。
-- 兼容长度：`kbd` 32 B（events/base/line/col），`mouse` 8 B（events），`inputdev` 24 B（frame/x/y）。重启同路径实例读取上次交接状态。
+- 存储槽按调用者驱动身份分槽，最多 16 项：受管驱动使用 `path#slot#generation` 隔离同路径多实例与新旧代次，非受管/旧调用者使用 `path` 或默认空 key；同时把写入镜像到默认空 key 槽，兼容旧 `drv state`/无注册路径调用者读取默认槽的语义；清除时同时清身份槽和默认槽，表满时轮换淘汰最旧槽位。
+- 兼容长度：`kbd` 32 B（events/base/line/col），`mouse` 8 B（events），`inputdev` 24 B（frame/x/y）。同一 slot/generation 的受管驱动重启读取上次交接状态，新代次槽不会继承旧设备 handover。
 
 ### 5.4 旧服务 46/55/56/57 兼容
 
@@ -212,9 +214,10 @@ provides input
 node Toolchain/driver-host-bus.test.mjs
 node Toolchain/driver-package.test.mjs
 node Toolchain/obr-driver-kernel.test.mjs
+node Toolchain/driver-kernel-audit.test.mjs
 node Toolchain/driver-e2e.test.mjs   # 合并树提供
 node Toolchain/operation-inventory.mjs --check
 node Toolchain/command-inventory.mjs --check
 ```
 
-`Toolchain/package.json` 的 `test` 脚本已按顺序注册上述四个驱动测试（位于既有测试之后、`npm run nas:test` 之前），并保留旧回归顺序。驱动构建/清单边界断言位于 `Toolchain/driver-package.test.mjs`（`.drvmeta` schema、缓存 key、缓存命中恢复 sidecar、临时目标不落盘/不入索引、遗留 sidecar 清理、`Resource/Bin` 只读）。
+`Toolchain/package.json` 的 `test` 脚本已按顺序注册上述五个驱动测试（位于既有测试之后、`npm run nas:test` 之前），并保留旧回归顺序。驱动构建/清单边界断言位于 `Toolchain/driver-package.test.mjs`（`.drvmeta` schema、缓存 key、缓存命中恢复 sidecar、临时目标不落盘/不入索引、遗留 sidecar 清理、`Resource/Bin` 只读）。
