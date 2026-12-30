@@ -49,7 +49,7 @@ assert.equal(s.legacyUserlandCopies, 62);
 assert.equal(s.platformDevices, 1);
 assert.equal(s.protocolEndpoints, 20);
 assert.equal(s.commands, 198);
-assert.equal(s.commandOptions, 1529);
+assert.equal(s.commandOptions, 1573);
 assert.equal(s.oldProtocolIdHitsInBuildSources, 0);
 assert.equal(s.legacyCopiesInBuildSources, 0);
 assert.equal(s.missingCapabilities, 0);

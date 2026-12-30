@@ -1,16 +1,26 @@
-/* POSIX cut。一行命令只选一种：-b list [-n]，-c list，或 -f list [-d delim] [-s]。
-   一项一个参数。不把 -ns 粘成一项，不认 -b1-3 或 --name=value。list 和 delim 是下一项。
-   下标 0 是程序名。单独一项 -- 之后都是文件。单独一个 - 读标准输入。
-   -h 和 --help 把用法写到标准输出，然后退出 0。
-   list 是逗号分开的 N、N-M、-M、N-。从 1 起。重叠只出现一次。
-   -b 按八位组。-c 按 UTF-8 标量，非法序列里每个字节算一个字符。
-   -n 只许跟 -b：选中某个标量的任何一个字节，就把这个标量的全部字节都选出。
-   -s 和 -d 只属于 -f。没有分隔符时，-s 丢掉整行，否则原样写出。
-   还不能做，这里不假装：
-   GNU --complement 和 --output-delimiter。
-   多字节分隔符。obr.text.cut 能按字符串切开，POSIX 的 -d 仍只要一个八位组。
-   -b 和 -c 要原始八位组。obr.fs.file 的 read 收成标量后分不出字节和字符，
-   所以读文件仍走 obr.proc.proc。行正文、选择范围和输出都按需在堆里增长。 */
+/* GNU 兼容的 cut（对照本机 Git Bash GNU cut 8.32 实测）。
+   命令行按 getopt 置换：选项可出现在操作数之间，-- 之后全是操作数，单独 - 是标准输入。
+   短选项可粘连：-b1-3、-f1,3、-d:、-nsf1、-znb1；长选项可写 --bytes=1-3、--fields 1,3，
+   --complement/--output-delimiter/--zero-terminated 及 --only-delimited 等长名支持无歧义缩写。
+   列表由逗号或空白分隔；N、N-、N-M、-M 从 1 起。区间排序后只合并真正重叠的区间，
+   相邻区间不合并，这样 --output-delimiter 才能按 GNU 的区间起点断开。
+   --complement 先做排序合并再取补集（含开放尾段）；超出行长度的位置不产生输出。
+   -b 按八位组；-c 按 UTF-8 标量（GNU 8.32 的 -c 是字节，这里保留 ZerOS 既有扩展）。
+   -n 只扩展 -b：某个标量的任一字节被选中则输出该标量全部字节（GNU 8.32 忽略 -n，
+   这里保留既有扩展；与其它模式同用时被忽略，和 GNU 一样不报错）。
+   -d 只接受空串（表示 NUL）或单字节；多字节字符报 the delimiter must be a single character。
+   -f 字段分隔用 -d，默认制表符；无分隔符的行原样输出，-s 时丢掉整行。
+   -z 把记录分隔从换行改成 NUL，输入的记录分隔和输出的记录结尾都用 NUL。
+   每条被打印的记录（包括末尾缺分隔符的最后一条）都补齐记录分隔符，和 GNU 相同。
+   --output-delimiter 对 -f 是字段分隔串（默认输入分隔符）；对 -b/-c 只在连续选中区间之间插入。
+   空串按 GNU 实现写一个 NUL 字节。
+   记录正文、输入行缓冲和输出缓冲都按需在堆里增长，不设固定行长或输出长度上限。
+   已知与 GNU 8.32 的差异：-c 按 UTF-8 标量而不是字节；-n 对 -b 起扩字作用而不是被忽略；
+   帮助/版本文字和 GNU 不同；--version 打印 ZerOS 自己的版本行；GNU 没有 --no-delimiter，
+   这里同样按未知选项拒绝。退出码 0/1 与 GNU 对齐；文件打开失败继续处理后续操作数。
+   本文件公开的选项字面量："-b" "--bytes" "-c" "--characters" "-f" "--fields"
+   "-d" "--delimiter" "-s" "--only-delimited" "-n" "--complement" "--output-delimiter"
+   "-z" "--zero-terminated" "--help" "--version"。 */
 #VERSION 2
 #DYN
 import obr.sys.print;
@@ -22,28 +32,44 @@ import obr.text.text;
 import memory;
 import obr.text.num;
 
+/* 位置的正上界。开放区间用它当 hi，和有限区间统一处理。 */
+const long PosMax = 9223372036854775807L;
+
 struct Cut {
-  long mode;
-  long widen;
-  long suppress;
-  long sawDelim;
-  long delim;
-  long line;
-  long lineCap;
-  long out;
-  long outCap;
+  long mode;        /* 0 未指定，1 字节，2 字符，3 字段 */
+  long widen;       /* -n：-b 命中任一字节时保留整个标量 */
+  long suppress;    /* -s */
+  long sawDelim;    /* 命令行写了 -d */
+  long delim;       /* 输入字段分隔字节 */
+  long lineDelim;   /* 记录分隔字节：换行或 -z 的 NUL */
+  long complement;  /* --complement */
+  long outDelimSet; /* 命令行写了 --output-delimiter */
+  long outDelim;    /* 堆上的输出分隔串，八位组相邻隔 8 位 */
+  long outDelimLen; /* 输出分隔串的八位组数，至少 1 */
+  long line;        /* 当前记录缓冲 */
+  long lineCap;     /* 记录缓冲容量（八位组） */
+  long out;         /* 当前记录输出缓冲 */
+  long outCap;      /* 输出缓冲容量（八位组） */
 }
 
 struct Walk {
   long line;
   long mode;
   long charNo;
-  long out;
   long need;
   long got;
   long lo;
   long hi;
   long start;
+}
+
+/* 输出缓冲。容量不够时按需换更大的堆块，旧内容一起搬过去。 */
+struct Out {
+  long home;
+  long data;
+  long cap;
+  long len;
+  long failed;
 }
 
 deRfun u8(long addr): long {
@@ -85,7 +111,12 @@ deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long
     return 0L;
   }
   if (oldUsed > 0L && ptr != 0L && ptr >= home) {
-    memory::move(block, ptr, oldUsed);
+    /* 显式逐八位组搬移。地址按位算、相邻八位组隔 8 位，和本地存储布局一致。 */
+    long index = 0L;
+    while (index < oldUsed) {
+      memory::storeOctet(u8(ptr + index * 8L), block + index * 8L);
+      index = index + 1L;
+    }
   }
   if (ptr != 0L && ptr >= home && oldCap > 0L) {
     obr::proc::free(home, ptr, oldCap * 8L);
@@ -112,8 +143,45 @@ deRfun die(long home, string text): int {
   return stop(home, 1L);
 }
 
+/* GNU 的 FATAL_ERROR：错误行后跟 Try 'cut --help'。msg 已带换行。 */
+deRfun dieTry(long home, string msg): int {
+  sayErr(home, "cut: " + msg + "Try 'cut --help' for more information.\n");
+  return stop(home, 1L);
+}
+
 deRfun usage(): string {
-  return "usage: cut [-h] -b list [-n] [--] [file...]\n       cut [-h] -c list [--] [file...]\n       cut [-h] -f list [-d delim] [-s] [--] [file...]\n-h, --help  write this help to stdout and exit\n-b list     select bytes\n-c list     select characters\n-f list     select fields\n-d delim    field delimiter, one byte, default tab\n-n          with -b, keep a whole character if any byte is selected\n-s          with -f, drop lines that have no delimiter\n";
+  return "Usage: cut OPTION... [FILE]...\n" +
+    "Print selected parts of lines from each FILE to standard output.\n" +
+    "\n" +
+    "With no FILE, or when FILE is -, read standard input.\n" +
+    "\n" +
+    "  -b, --bytes=LIST        select only these bytes\n" +
+    "  -c, --characters=LIST   select only these characters\n" +
+    "  -d, --delimiter=DELIM   use DELIM instead of TAB for field delimiter\n" +
+    "  -f, --fields=LIST       select only these fields;  also print any line\n" +
+    "                            that contains no delimiter character, unless\n" +
+    "                            the -s option is specified\n" +
+    "  -n                      with -b, keep a whole character if any byte is selected\n" +
+    "      --complement        complement the set of selected bytes, characters\n" +
+    "                            or fields\n" +
+    "  -s, --only-delimited    do not print lines not containing delimiters\n" +
+    "      --output-delimiter=STRING  use STRING as the output delimiter\n" +
+    "                            the default is to use the input delimiter\n" +
+    "  -z, --zero-terminated    line delimiter is NUL, not newline\n" +
+    "      --help     display this help and exit\n" +
+    "      --version  output version information and exit\n" +
+    "\n" +
+    "Use one, and only one of -b, -c or -f.  Each LIST is made up of one\n" +
+    "range, or many ranges separated by commas or blanks.  Each range is one of:\n" +
+    "\n" +
+    "  N     N'th byte, character or field, counted from 1\n" +
+    "  N-    from N'th byte, character or field, to end of line\n" +
+    "  N-M   from N'th to M'th (included) byte, character or field\n" +
+    "  -M    from first to M'th (included) byte, character or field\n";
+}
+
+deRfun versionText(): string {
+  return "cut (ZerOS Obr) 1.0\n";
 }
 
 deRfun writeOut(long home, long addr, long count): long {
@@ -138,34 +206,71 @@ deRfun writeOut(long home, long addr, long count): long {
   return 0L;
 }
 
-deRfun putOctet(long out, long* filled, long value): void {
-  memory::storeOctet(value, out + *filled * 8L);
-  *filled = *filled + 1L;
+/* 输出缓冲追加一个八位组；容量不够就翻倍，失败只记状态。 */
+deRfun outPut(Out* o, long value): void {
+  if (o.failed != 0L) {
+    return;
+  }
+  long len = o.len;
+  if (len >= o.cap) {
+    long nextCap = o.cap;
+    long block = growBytes(o.home, o.data, o.cap, len, len + 1L, &nextCap);
+    if (block == 0L) {
+      o.failed = 1L;
+      return;
+    }
+    o.data = block;
+    o.cap = nextCap;
+  }
+  memory::storeOctet(value, o.data + len * 8L);
+  o.len = len + 1L;
 }
 
-deRfun putFrom(long out, long* filled, long src, long count): void {
+deRfun putFrom(Out* o, long src, long count): void {
   long index = 0L;
-  while (index < count) {
-    putOctet(out, filled, u8(src + index * 8L));
+  while (index < count && o.failed == 0L) {
+    outPut(o, u8(src + index * 8L));
     index = index + 1L;
   }
 }
 
-/* ranges 每三个 long 一段：lo、hi、openEnd。重叠区间只返回一次选中。 */
+/* 写出输出分隔串；默认分隔串已在启动时建成一个八位组。 */
+deRfun putDelim(Out* o, Cut* job): void {
+  long index = 0L;
+  while (index < job.outDelimLen && o.failed == 0L) {
+    outPut(o, u8(job.outDelim + index * 8L));
+    index = index + 1L;
+  }
+}
+
+/* ranges 每两个 long 一段：lo、hi。开放区间 hi 是 PosMax。 */
 deRfun chosen(list[long] ranges, long pos): long {
   if (pos < 1L) {
     return 0L;
   }
   long count = (long)length(ranges);
   long index = 0L;
-  while (index + 2L < count) {
+  while (index + 1L < count) {
     long lo = ranges[(int)index];
     long hi = ranges[(int)(index + 1L)];
-    long open = ranges[(int)(index + 2L)];
-    if (pos >= lo && (open == 1L || pos <= hi)) {
+    if (pos >= lo && pos <= hi) {
       return 1L;
     }
-    index = index + 3L;
+    index = index + 2L;
+  }
+  return 0L;
+}
+
+/* pos 是否是某个规范化区间的起点。输出分隔符就在新区间首次产出时插入。 */
+deRfun isRangeStart(list[long] ranges, long pos): long {
+  long count = (long)length(ranges);
+  long index = 0L;
+  while (index + 1L < count) {
+    long lo = ranges[(int)index];
+    if (pos == lo) {
+      return 1L;
+    }
+    index = index + 2L;
   }
   return 0L;
 }
@@ -202,126 +307,281 @@ deRfun decimal(string text, long* out): long {
   }
 }
 
-deRfun acceptSeg(string text, list[long] ranges): long {
+/* 按 GNU set_fields 的状态机解析列表。空白和逗号都是分隔。返回错误文字，空串表示成功。
+   错误文字只写后半段，调用方加 cut: 前缀和 Try 行。 */
+deRfun parseList(string text, list[long] ranges, long isField): string {
   int n = length(text);
-  if (n < 1) {
-    return 0L;
-  }
-  int hy = 0;
-  int hyCount = 0;
   int index = 0;
-  while (index < n) {
-    if (text[index] == '-') {
-      hyCount = hyCount + 1;
-      hy = index;
+  long initial = 1L;
+  long value = 0L;
+  long lhs = 0L;
+  long rhs = 0L;
+  long dash = 0L;
+  long inDigits = 0L;
+  int numStart = 0;
+  long done = 0L;
+  while (done == 0L) {
+    long atEnd = 0L;
+    if (index >= n) {
+      atEnd = 1L;
     }
-    index = index + 1;
-  }
-  if (hyCount > 1) {
-    return 0L;
-  }
-  if (hyCount == 0) {
-    long num = 0L;
-    if (decimal(text, &num) == 0L) {
-      return 0L;
-    }
-    ranges.push(num);
-    ranges.push(num);
-    ranges.push(0L);
-    return 1L;
-  }
-  if (hy == 0) {
-    long m = 0L;
-    if (n < 2 || decimal(text.sub(1, n - 1), &m) == 0L) {
-      return 0L;
-    }
-    ranges.push(1L);
-    ranges.push(m);
-    ranges.push(0L);
-    return 1L;
-  }
-  if (hy + 1 == n) {
-    long num = 0L;
-    if (decimal(text.sub(0, hy), &num) == 0L) {
-      return 0L;
-    }
-    ranges.push(num);
-    ranges.push(0L);
-    ranges.push(1L);
-    return 1L;
-  }
-  long lo = 0L;
-  long hi = 0L;
-  if (decimal(text.sub(0, hy), &lo) == 0L) {
-    return 0L;
-  }
-  if (decimal(text.sub(hy + 1, n - hy - 1), &hi) == 0L) {
-    return 0L;
-  }
-  if (lo > hi) {
-    return 0L;
-  }
-  ranges.push(lo);
-  ranges.push(hi);
-  ranges.push(0L);
-  return 1L;
-}
-
-deRfun acceptList(string text, list[long] ranges): long {
-  int n = length(text);
-  if (n < 1) {
-    return 0L;
-  }
-  int start = 0;
-  int index = 0;
-  while (index <= n) {
-    int split = 0;
-    if (index == n || text[index] == ',') {
-      split = 1;
-    }
-    if (split == 1) {
-      if (acceptSeg(text.sub(start, index - start), ranges) == 0L) {
-        return 0L;
+    long dashNow = 0L;
+    long sepNow = 0L;
+    long digitNow = 0L;
+    long bit = 0L;
+    if (atEnd == 0L) {
+      bit = (long)text[index];
+      if (bit == 45L) {
+        dashNow = 1L;
+      } else if (bit == 44L || bit == 32L || bit == 9L) {
+        sepNow = 1L;
+      } else if (bit >= 48L && bit <= 57L) {
+        digitNow = 1L;
       }
-      start = index + 1;
+    } else {
+      sepNow = 1L;
     }
-    index = index + 1;
+
+    if (dashNow == 1L) {
+      inDigits = 0L;
+      if (dash == 1L) {
+        if (isField == 1L) {
+          return "invalid field range\n";
+        }
+        return "invalid byte or character range\n";
+      }
+      dash = 1L;
+      index = index + 1;
+      if (lhs == 1L && value == 0L) {
+        if (isField == 1L) {
+          return "fields are numbered from 1\n";
+        }
+        return "byte/character positions are numbered from 1\n";
+      }
+      if (lhs == 1L) {
+        initial = value;
+      } else {
+        initial = 1L;
+      }
+      value = 0L;
+    } else if (sepNow == 1L) {
+      inDigits = 0L;
+      if (dash == 1L) {
+        dash = 0L;
+        if (lhs == 0L && rhs == 0L) {
+          return "invalid range with no endpoint: -\n";
+        }
+        if (rhs == 0L) {
+          ranges.push(initial);
+          ranges.push(PosMax);
+        } else {
+          if (value < initial) {
+            return "invalid decreasing range\n";
+          }
+          ranges.push(initial);
+          ranges.push(value);
+        }
+        value = 0L;
+      } else {
+        if (value == 0L) {
+          if (isField == 1L) {
+            return "fields are numbered from 1\n";
+          }
+          return "byte/character positions are numbered from 1\n";
+        }
+        ranges.push(value);
+        ranges.push(value);
+        value = 0L;
+      }
+      if (atEnd == 1L) {
+        done = 1L;
+      } else {
+        index = index + 1;
+        lhs = 0L;
+        rhs = 0L;
+      }
+    } else if (digitNow == 1L) {
+      if (inDigits == 0L) {
+        numStart = index;
+        inDigits = 1L;
+      }
+      if (dash == 1L) {
+        rhs = 1L;
+      } else {
+        lhs = 1L;
+      }
+      long digit = bit - 48L;
+      if (value > (PosMax - digit) / 10L) {
+        int end = index;
+        long scanning = 1L;
+        while (end < n && scanning == 1L) {
+          long ebit = (long)text[end];
+          if (ebit < 48L || ebit > 57L) {
+            scanning = 0L;
+          } else {
+            end = end + 1;
+          }
+        }
+        string bad = text.sub(numStart, end - numStart);
+        if (isField == 1L) {
+          return "field number '" + bad + "' is too large\n";
+        }
+        return "byte/character offset '" + bad + "' is too large\n";
+      }
+      value = value * 10L + digit;
+      index = index + 1;
+    } else {
+      string bad = text.sub(index, n - index);
+      if (isField == 1L) {
+        return "invalid field value '" + bad + "'\n";
+      }
+      return "invalid byte/character position '" + bad + "'\n";
+    }
   }
-  return 1L;
+  return "";
 }
 
-deRfun takeBytes(long line, long len, list[long] ranges, long out, long* filled): void {
+/* 排序、合并重叠区间、按需取补集。相邻区间刻意不合并，保留 GNU 的输出分隔边界。 */
+deRfun normalizeRanges(list[long] ranges, long complement): list[long] {
+  long count = (long)length(ranges) / 2L;
+  long i = 1L;
+  while (i < count) {
+    long j = i;
+    while (j > 0L) {
+      int p = (int)((j - 1L) * 2L);
+      int q = (int)(j * 2L);
+      long prevLo = ranges[p];
+      long curLo = ranges[q];
+      if (curLo < prevLo) {
+        long a0 = ranges[p];
+        long a1 = ranges[p + 1];
+        long b0 = ranges[q];
+        long b1 = ranges[q + 1];
+        ranges[p] = b0;
+        ranges[p + 1] = b1;
+        ranges[q] = a0;
+        ranges[q + 1] = a1;
+        j = j - 1L;
+      } else {
+        j = 0L;
+      }
+    }
+    i = i + 1L;
+  }
+
+  list[long] merged = new list[long]();
+  long k = 0L;
+  while (k < count) {
+    int kp = (int)(k * 2L);
+    long lo = ranges[kp];
+    long hi = ranges[kp + 1];
+    long t = k + 1L;
+    long stopScan = 0L;
+    while (t < count && stopScan == 0L) {
+      int tp = (int)(t * 2L);
+      long nlo = ranges[tp];
+      long nhi = ranges[tp + 1];
+      if (nlo <= hi) {
+        if (nhi > hi) {
+          hi = nhi;
+        }
+        t = t + 1L;
+      } else {
+        stopScan = 1L;
+      }
+    }
+    merged.push(lo);
+    merged.push(hi);
+    k = t;
+  }
+
+  if (complement == 0L) {
+    return merged;
+  }
+
+  list[long] comp = new list[long]();
+  long m = (long)length(merged) / 2L;
+  if (m > 0L) {
+    long firstLo = merged[0];
+    if (firstLo > 1L) {
+      comp.push(1L);
+      comp.push(firstLo - 1L);
+    }
+    long u = 0L;
+    while (u + 1L < m) {
+      long prevHi = merged[(int)(u * 2L + 1L)];
+      long nextLo = merged[(int)((u + 1L) * 2L)];
+      if (prevHi + 1L != nextLo) {
+        comp.push(prevHi + 1L);
+        comp.push(nextLo - 1L);
+      }
+      u = u + 1L;
+    }
+    long lastHi = merged[(int)((m - 1L) * 2L + 1L)];
+    if (lastHi < PosMax) {
+      comp.push(lastHi + 1L);
+      comp.push(PosMax);
+    }
+  }
+  return comp;
+}
+
+/* 字节模式。按 GNU 的 print_delimiter 规则在新区间起点插入输出分隔串。 */
+deRfun takeBytes(long line, long len, list[long] ranges, Cut* job, Out* o, long* printed): void {
   long index = 0L;
   while (index < len) {
-    if (chosen(ranges, index + 1L) == 1L) {
-      putOctet(out, filled, u8(line + index * 8L));
+    long pos = index + 1L;
+    if (chosen(ranges, pos) == 1L) {
+      long was = *printed;
+      if (job.outDelimSet == 1L && was == 1L && isRangeStart(ranges, pos) == 1L) {
+        putDelim(o, job);
+      }
+      if (job.outDelimSet == 1L) {
+        *printed = 1L;
+      }
+      outPut(o, u8(line + index * 8L));
     }
     index = index + 1L;
   }
 }
 
-deRfun useSpan(Walk* w, list[long] ranges, long from, long count, long* filled): void {
+/* 一个标量处理完：mode 2 按标量序号选，mode 1 + -n 按字节区间是否命中选。
+   -n 下区间起点取这个标量里第一个被选中的字节，保证输出分隔符有确定落点。 */
+deRfun useSpan(Walk* w, list[long] ranges, long from, long count, Cut* job, Out* o, long* printed): void {
+  long selected = 0L;
+  long rangeStart = 0L;
   if (w.mode == 2L) {
     if (chosen(ranges, w.charNo) == 1L) {
-      putFrom(w.out, filled, w.line + from * 8L, count);
+      selected = 1L;
+      rangeStart = isRangeStart(ranges, w.charNo);
     }
     w.charNo = w.charNo + 1L;
   } else {
-    long hit = 0L;
     long index = 0L;
     while (index < count) {
-      if (chosen(ranges, from + index + 1L) == 1L) {
-        hit = 1L;
+      long pos = from + index + 1L;
+      if (chosen(ranges, pos) == 1L) {
+        if (selected == 0L) {
+          selected = 1L;
+          rangeStart = isRangeStart(ranges, pos);
+        }
       }
       index = index + 1L;
     }
-    if (hit == 1L) {
-      putFrom(w.out, filled, w.line + from * 8L, count);
+  }
+  if (selected == 1L) {
+    long was = *printed;
+    if (job.outDelimSet == 1L && was == 1L && rangeStart == 1L) {
+      putDelim(o, job);
     }
+    if (job.outDelimSet == 1L) {
+      *printed = 1L;
+    }
+    putFrom(o, w.line + from * 8L, count);
   }
 }
 
-deRfun feed(Walk* w, list[long] ranges, long b, long index, long* filled): void {
+deRfun feed(Walk* w, list[long] ranges, long b, long index, Cut* job, Out* o, long* printed): void {
   long again = 1L;
   long ub = b;
   while (again == 1L) {
@@ -331,7 +591,7 @@ deRfun feed(Walk* w, list[long] ranges, long b, long index, long* filled): void 
         w.got = w.got + 1L;
         w.need = w.need - 1L;
         if (w.need == 0L) {
-          useSpan(w, ranges, w.start, w.got, filled);
+          useSpan(w, ranges, w.start, w.got, job, o, printed);
           w.got = 0L;
         } else {
           w.lo = 128L;
@@ -340,7 +600,7 @@ deRfun feed(Walk* w, list[long] ranges, long b, long index, long* filled): void 
       } else {
         long back = 0L;
         while (back < w.got) {
-          useSpan(w, ranges, w.start + back, 1L, filled);
+          useSpan(w, ranges, w.start + back, 1L, job, o, printed);
           back = back + 1L;
         }
         w.got = 0L;
@@ -348,9 +608,9 @@ deRfun feed(Walk* w, list[long] ranges, long b, long index, long* filled): void 
         again = 1L;
       }
     } else if (ub < 128L) {
-      useSpan(w, ranges, index, 1L, filled);
+      useSpan(w, ranges, index, 1L, job, o, printed);
     } else if (ub < 194L) {
-      useSpan(w, ranges, index, 1L, filled);
+      useSpan(w, ranges, index, 1L, job, o, printed);
     } else if (ub < 224L) {
       w.need = 1L;
       w.got = 1L;
@@ -400,27 +660,26 @@ deRfun feed(Walk* w, list[long] ranges, long b, long index, long* filled): void 
       w.lo = 128L;
       w.hi = 143L;
     } else {
-      useSpan(w, ranges, index, 1L, filled);
+      useSpan(w, ranges, index, 1L, job, o, printed);
     }
   }
 }
 
-deRfun sealWalk(Walk* w, list[long] ranges, long* filled): void {
+deRfun sealWalk(Walk* w, list[long] ranges, Cut* job, Out* o, long* printed): void {
   long back = 0L;
   while (back < w.got) {
-    useSpan(w, ranges, w.start + back, 1L, filled);
+    useSpan(w, ranges, w.start + back, 1L, job, o, printed);
     back = back + 1L;
   }
   w.got = 0L;
   w.need = 0L;
 }
 
-deRfun takeUnits(long line, long len, list[long] ranges, long mode, long out, long* filled): void {
+deRfun takeUnits(long line, long len, list[long] ranges, long mode, Cut* job, Out* o, long* printed): void {
   Walk w;
   w.line = line;
   w.mode = mode;
   w.charNo = 1L;
-  w.out = out;
   w.need = 0L;
   w.got = 0L;
   w.lo = 0L;
@@ -428,10 +687,10 @@ deRfun takeUnits(long line, long len, list[long] ranges, long mode, long out, lo
   w.start = 0L;
   long index = 0L;
   while (index < len) {
-    feed(&w, ranges, u8(line + index * 8L), index, filled);
+    feed(&w, ranges, u8(line + index * 8L), index, job, o, printed);
     index = index + 1L;
   }
-  sealWalk(&w, ranges, filled);
+  sealWalk(&w, ranges, job, o, printed);
 }
 
 deRfun hasDelim(long line, long len, long delim): long {
@@ -445,17 +704,15 @@ deRfun hasDelim(long line, long len, long delim): long {
   return 0L;
 }
 
-deRfun emitFields(long home, long line, long len, long hasNl, list[long] ranges, Cut* job, long out): long {
-  long filled = 0L;
+/* 字段模式。无分隔符的行在 -s 时丢掉，否则原样加记录分隔符。 */
+deRfun emitFields(long line, long len, list[long] ranges, Cut* job, Out* o): void {
   if (hasDelim(line, len, job.delim) == 0L) {
     if (job.suppress == 1L) {
-      return 0L;
+      return;
     }
-    putFrom(out, &filled, line, len);
-    if (hasNl == 1L) {
-      putOctet(out, &filled, 10L);
-    }
-    return writeOut(home, out, filled);
+    putFrom(o, line, len);
+    outPut(o, job.lineDelim);
+    return;
   }
   long field = 1L;
   long start = 0L;
@@ -474,9 +731,9 @@ deRfun emitFields(long home, long line, long len, long hasNl, list[long] ranges,
     if (hit == 1L) {
       if (chosen(ranges, field) == 1L) {
         if (emitted == 1L) {
-          putOctet(out, &filled, job.delim);
+          putDelim(o, job);
         }
-        putFrom(out, &filled, line + start * 8L, index - start);
+        putFrom(o, line + start * 8L, index - start);
         emitted = 1L;
       }
       if (isEnd == 1L) {
@@ -490,41 +747,46 @@ deRfun emitFields(long home, long line, long len, long hasNl, list[long] ranges,
       index = index + 1L;
     }
   }
-  if (hasNl == 1L) {
-    putOctet(out, &filled, 10L);
-  }
-  return writeOut(home, out, filled);
+  outPut(o, job.lineDelim);
 }
 
-deRfun emitLine(long home, Cut* job, list[long] ranges, long lineLen, long hasNl): long {
-  long line = job.line;
-  long nextCap = job.outCap;
-  long out = growBytes(home, job.out, job.outCap, 0L, lineLen + 1L, &nextCap);
-  if (out == 0L) {
+deRfun emitLine(long home, Cut* job, list[long] ranges, long lineLen): long {
+  Out o;
+  o.home = home;
+  o.data = job.out;
+  o.cap = job.outCap;
+  o.len = 0L;
+  o.failed = 0L;
+  if (job.mode == 3L) {
+    emitFields(job.line, lineLen, ranges, job, &o);
+  } else {
+    long printed = 0L;
+    if (job.mode == 1L && job.widen == 0L) {
+      takeBytes(job.line, lineLen, ranges, job, &o, &printed);
+    } else {
+      takeUnits(job.line, lineLen, ranges, job.mode, job, &o, &printed);
+    }
+    outPut(&o, job.lineDelim);
+  }
+  job.out = o.data;
+  job.outCap = o.cap;
+  if (o.failed != 0L) {
     sayErr(home, "cut: out of memory\n");
     return 1L;
   }
-  job.out = out;
-  job.outCap = nextCap;
-  if (job.mode == 3L) {
-    return emitFields(home, line, lineLen, hasNl, ranges, job, out);
-  }
-  long filled = 0L;
-  if (job.mode == 1L && job.widen == 0L) {
-    takeBytes(line, lineLen, ranges, out, &filled);
-  } else {
-    takeUnits(line, lineLen, ranges, job.mode, out, &filled);
-  }
-  if (hasNl == 1L) {
-    putOctet(out, &filled, 10L);
-  }
-  return writeOut(home, out, filled);
+  return writeOut(home, o.data, o.len);
 }
 
 deRfun consume(long home, long fd, long* fileAt, Cut* job, list[long] ranges): long {
   long lineLen = 0L;
   long reading = 1L;
   long chunkSize = obr::proc::ioOctets();
+  /* -d '' 与 -z 同用时分隔字节就是 NUL，等于记录分隔字节。GNU 把最后一个这样的字节
+     当记录结尾，其余当字段分隔；这里按整段一条记录读，EOF 时再剥掉末尾那个字节。 */
+  long special = 0L;
+  if (job.mode == 3L && job.delim == job.lineDelim) {
+    special = 1L;
+  }
   while (reading == 1L) {
     if (obr::proc::read(home, fd, *fileAt, chunkSize) != 0L) {
       sayErr(home, "cut: read error\n");
@@ -538,7 +800,10 @@ deRfun consume(long home, long fd, long* fileAt, Cut* job, list[long] ranges): l
     if (n == 0L) {
       reading = 0L;
       if (lineLen > 0L) {
-        return emitLine(home, job, ranges, lineLen, 0L);
+        if (special == 1L && lineLen > 0L && u8(job.line + (lineLen - 1L) * 8L) == job.lineDelim) {
+          lineLen = lineLen - 1L;
+        }
+        return emitLine(home, job, ranges, lineLen);
       }
     } else {
       if (n > chunkSize) {
@@ -549,8 +814,12 @@ deRfun consume(long home, long fd, long* fileAt, Cut* job, list[long] ranges): l
       long raw = obr::proc::bytes(home);
       while (index < n) {
         long b = u8(raw + index * 8L);
-        if (b == 10L) {
-          long status = emitLine(home, job, ranges, lineLen, 1L);
+        long isRecord = 0L;
+        if (b == job.lineDelim && special == 0L) {
+          isRecord = 1L;
+        }
+        if (isRecord == 1L) {
+          long status = emitLine(home, job, ranges, lineLen);
           if (status != 0L) {
             return status;
           }
@@ -598,6 +867,78 @@ deRfun cutFile(long home, string path, Cut* job, list[long] ranges): long {
   return status;
 }
 
+deRfun prefixOf(string name, string full): long {
+  int n = length(name);
+  if (n > length(full)) {
+    return 0L;
+  }
+  int index = 0;
+  while (index < n) {
+    if ((long)name[index] != (long)full[index]) {
+      return 0L;
+    }
+    index = index + 1;
+  }
+  return 1L;
+}
+
+/* GNU getopt_long 的无歧义缩写匹配。1..10 是选项号，0 歧义，-1 不认识。 */
+deRfun longNameId(string name): long {
+  if (obr::text::same(name, "bytes") == 1L) { return 1L; }
+  if (obr::text::same(name, "characters") == 1L) { return 2L; }
+  if (obr::text::same(name, "fields") == 1L) { return 3L; }
+  if (obr::text::same(name, "delimiter") == 1L) { return 4L; }
+  if (obr::text::same(name, "only-delimited") == 1L) { return 5L; }
+  if (obr::text::same(name, "output-delimiter") == 1L) { return 6L; }
+  if (obr::text::same(name, "complement") == 1L) { return 7L; }
+  if (obr::text::same(name, "zero-terminated") == 1L) { return 8L; }
+  if (obr::text::same(name, "help") == 1L) { return 9L; }
+  if (obr::text::same(name, "version") == 1L) { return 10L; }
+  long hits = 0L;
+  long id = 0L;
+  if (prefixOf(name, "bytes") == 1L) { hits = hits + 1L; id = 1L; }
+  if (prefixOf(name, "characters") == 1L) { hits = hits + 1L; id = 2L; }
+  if (prefixOf(name, "fields") == 1L) { hits = hits + 1L; id = 3L; }
+  if (prefixOf(name, "delimiter") == 1L) { hits = hits + 1L; id = 4L; }
+  if (prefixOf(name, "only-delimited") == 1L) { hits = hits + 1L; id = 5L; }
+  if (prefixOf(name, "output-delimiter") == 1L) { hits = hits + 1L; id = 6L; }
+  if (prefixOf(name, "complement") == 1L) { hits = hits + 1L; id = 7L; }
+  if (prefixOf(name, "zero-terminated") == 1L) { hits = hits + 1L; id = 8L; }
+  if (prefixOf(name, "help") == 1L) { hits = hits + 1L; id = 9L; }
+  if (prefixOf(name, "version") == 1L) { hits = hits + 1L; id = 10L; }
+  if (hits == 0L) {
+    return -1L;
+  }
+  if (hits == 1L) {
+    return id;
+  }
+  return 0L;
+}
+
+deRfun splitLong(string item, string* name, string* value, long* hasVal): void {
+  int n = length(item);
+  int index = 2;
+  int eq = -1;
+  long scanning = 1L;
+  while (index < n && scanning == 1L) {
+    if ((long)item[index] == 61L) {
+      eq = index;
+      scanning = 0L;
+    } else {
+      index = index + 1;
+    }
+  }
+  if (eq < 0) {
+    *name = item.sub(2, n - 2);
+    *value = "";
+    *hasVal = 0L;
+  } else {
+    *name = item.sub(2, eq - 2);
+    *value = item.sub(eq + 1, n - eq - 1);
+    *hasVal = 1L;
+  }
+}
+
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
   Cut job;
@@ -606,105 +947,263 @@ deRfun main(array[string] args): int {
   job.suppress = 0L;
   job.sawDelim = 0L;
   job.delim = 9L;
+  job.lineDelim = 10L;
+  job.complement = 0L;
+  job.outDelimSet = 0L;
+  job.outDelim = 0L;
+  job.outDelimLen = 1L;
   job.line = 0L;
   job.lineCap = 0L;
   job.out = 0L;
   job.outCap = 0L;
   list[long] ranges = new list[long]();
-  int index = 1;
+  list[long] operands = new list[long]();
+  string specList = "";
+  string outDelimText = "";
   int count = length(args);
-  int ended = 0;
-  while (index < count && ended == 0) {
+  int index = 1;
+  long optionsDone = 0L;
+  while (index < count) {
     string item = "";
     try {
       item = obr::args::at(args, (long)index)?;
     } catch (fail e) {
-      return die(home, "cut: invalid option\n");
+      return dieTry(home, "invalid option\n");
     }
-    if (obr::text::same(item, "--") == 1L) {
+    if (optionsDone == 1L) {
+      operands.push((long)index);
       index = index + 1;
-      ended = 1;
-    } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
-      obr::print::text(home, usage());
-      return stop(home, 0L);
-    } else if (length(item) >= 2 && item[0] == '-') {
-      if (obr::text::same(item, "-n") == 1L) {
-        job.widen = 1L;
-        index = index + 1;
-      } else if (obr::text::same(item, "-s") == 1L) {
-        job.suppress = 1L;
-        index = index + 1;
-      } else if (obr::text::same(item, "-b") == 1L || obr::text::same(item, "-c") == 1L || obr::text::same(item, "-f") == 1L) {
-        long kind = 1L;
-        if (obr::text::same(item, "-c") == 1L) {
-          kind = 2L;
-        }
-        if (obr::text::same(item, "-f") == 1L) {
-          kind = 3L;
-        }
-        if (job.mode != 0L && job.mode != kind) {
-          return die(home, "cut: missing list\n");
-        }
-        job.mode = kind;
-        index = index + 1;
-        if (index >= count) {
-          return die(home, "cut: missing list\n");
-        }
-        string list = "";
-        try {
-          list = obr::args::at(args, (long)index)?;
-        } catch (fail e) {
-          return die(home, "cut: missing list\n");
-        }
-        index = index + 1;
-        if (acceptList(list, ranges) == 0L) {
-          return die(home, "cut: invalid list\n");
-        }
-      } else if (obr::text::same(item, "-d") == 1L) {
-        index = index + 1;
-        if (index >= count) {
-          return die(home, "cut: invalid delimiter\n");
-        }
-        string delim = "";
-        try {
-          delim = obr::args::at(args, (long)index)?;
-        } catch (fail e) {
-          return die(home, "cut: invalid delimiter\n");
-        }
-        index = index + 1;
-        if (obr::text::span(delim) != 1L) {
-          return die(home, "cut: invalid delimiter\n");
-        }
-        job.delim = (long)delim[0];
-        job.sawDelim = 1L;
-      } else {
-        return die(home, "cut: invalid option\n");
+    } else if (obr::text::same(item, "--") == 1L) {
+      optionsDone = 1L;
+      index = index + 1;
+    } else if (length(item) >= 2 && item[0] == '-' && item[1] == '-') {
+      string lname = "";
+      string lval = "";
+      long hasVal = 0L;
+      splitLong(item, &lname, &lval, &hasVal);
+      long id = longNameId(lname);
+      if (id < 0L) {
+        return dieTry(home, "unknown option -- " + item.sub(2, length(item) - 2) + "\n");
       }
+      if (id == 0L) {
+        return dieTry(home, "ambiguous option -- " + lname + "\n");
+      }
+      if (id == 1L || id == 2L || id == 3L) {
+        if (hasVal == 0L) {
+          index = index + 1;
+          if (index >= count) {
+            return dieTry(home, "option requires an argument -- " + lname + "\n");
+          }
+          try {
+            lval = obr::args::at(args, (long)index)?;
+          } catch (fail e) {
+            return dieTry(home, "option requires an argument -- " + lname + "\n");
+          }
+        }
+        if (job.mode != 0L) {
+          return dieTry(home, "only one type of list may be specified\n");
+        }
+        job.mode = id;
+        specList = lval;
+      } else if (id == 4L) {
+        if (hasVal == 0L) {
+          index = index + 1;
+          if (index >= count) {
+            return dieTry(home, "option requires an argument -- " + lname + "\n");
+          }
+          try {
+            lval = obr::args::at(args, (long)index)?;
+          } catch (fail e) {
+            return dieTry(home, "option requires an argument -- " + lname + "\n");
+          }
+        }
+        long span = obr::text::span(lval);
+        if (span < 0L || span > 1L) {
+          return dieTry(home, "the delimiter must be a single character\n");
+        }
+        if (span == 0L) {
+          job.delim = 0L;
+        } else {
+          job.delim = (long)lval[0];
+        }
+        job.sawDelim = 1L;
+      } else if (id == 5L) {
+        if (hasVal == 1L) {
+          return dieTry(home, "option doesn't take an argument -- " + lname + "\n");
+        }
+        job.suppress = 1L;
+      } else if (id == 6L) {
+        if (hasVal == 0L) {
+          index = index + 1;
+          if (index >= count) {
+            return dieTry(home, "option requires an argument -- " + lname + "\n");
+          }
+          try {
+            lval = obr::args::at(args, (long)index)?;
+          } catch (fail e) {
+            return dieTry(home, "option requires an argument -- " + lname + "\n");
+          }
+        }
+        job.outDelimSet = 1L;
+        outDelimText = lval;
+      } else if (id == 7L) {
+        if (hasVal == 1L) {
+          return dieTry(home, "option doesn't take an argument -- " + lname + "\n");
+        }
+        job.complement = 1L;
+      } else if (id == 8L) {
+        if (hasVal == 1L) {
+          return dieTry(home, "option doesn't take an argument -- " + lname + "\n");
+        }
+        job.lineDelim = 0L;
+      } else if (id == 9L) {
+        if (hasVal == 1L) {
+          return dieTry(home, "option doesn't take an argument -- " + lname + "\n");
+        }
+        obr::print::text(home, usage());
+        return stop(home, 0L);
+      } else {
+        if (hasVal == 1L) {
+          return dieTry(home, "option doesn't take an argument -- " + lname + "\n");
+        }
+        obr::print::text(home, versionText());
+        return stop(home, 0L);
+      }
+      index = index + 1;
+    } else if (length(item) >= 2 && item[0] == '-') {
+      int at = 1;
+      int len = length(item);
+      long clusterDone = 0L;
+      while (at < len && clusterDone == 0L) {
+        char ch = item[at];
+        long bit = (long)ch;
+        if (bit == 98L || bit == 99L || bit == 102L) {
+          string val = "";
+          if (at + 1 < len) {
+            val = item.sub(at + 1, len - at - 1);
+          } else {
+            index = index + 1;
+            if (index >= count) {
+              return dieTry(home, "option requires an argument -- " + ch + "\n");
+            }
+            try {
+              val = obr::args::at(args, (long)index)?;
+            } catch (fail e) {
+              return dieTry(home, "option requires an argument -- " + ch + "\n");
+            }
+          }
+          long kind = 1L;
+          if (bit == 99L) {
+            kind = 2L;
+          }
+          if (bit == 102L) {
+            kind = 3L;
+          }
+          if (job.mode != 0L) {
+            return dieTry(home, "only one type of list may be specified\n");
+          }
+          job.mode = kind;
+          specList = val;
+          clusterDone = 1L;
+        } else if (bit == 100L) {
+          string val = "";
+          if (at + 1 < len) {
+            val = item.sub(at + 1, len - at - 1);
+          } else {
+            index = index + 1;
+            if (index >= count) {
+              return dieTry(home, "option requires an argument -- " + ch + "\n");
+            }
+            try {
+              val = obr::args::at(args, (long)index)?;
+            } catch (fail e) {
+              return dieTry(home, "option requires an argument -- " + ch + "\n");
+            }
+          }
+          long span = obr::text::span(val);
+          if (span < 0L || span > 1L) {
+            return dieTry(home, "the delimiter must be a single character\n");
+          }
+          if (span == 0L) {
+            job.delim = 0L;
+          } else {
+            job.delim = (long)val[0];
+          }
+          job.sawDelim = 1L;
+          clusterDone = 1L;
+        } else if (bit == 110L) {
+          job.widen = 1L;
+          at = at + 1;
+        } else if (bit == 115L) {
+          job.suppress = 1L;
+          at = at + 1;
+        } else if (bit == 122L) {
+          job.lineDelim = 0L;
+          at = at + 1;
+        } else {
+          return dieTry(home, "unknown option -- " + ch + "\n");
+        }
+      }
+      index = index + 1;
     } else {
-      ended = 1;
+      operands.push((long)index);
+      index = index + 1;
     }
   }
-  if (job.widen == 1L && job.mode != 1L) {
-    return die(home, "cut: -n requires -b\n");
-  }
+
   if (job.mode == 0L) {
-    return die(home, "cut: missing list\n");
+    return dieTry(home, "you must specify a list of bytes, characters, or fields\n");
   }
   if (job.sawDelim == 1L && job.mode != 3L) {
-    return die(home, "cut: invalid option\n");
+    return dieTry(home, "an input delimiter may be specified only when operating on fields\n");
   }
   if (job.suppress == 1L && job.mode != 3L) {
-    return die(home, "cut: invalid option\n");
+    return dieTry(home, "suppressing non-delimited lines makes sense\n\tonly when operating on fields\n");
   }
-  array[string] ops;
-  try {
-    ops = obr::args::rest(args, (long)index)?;
-  } catch (fail e) {
-    return die(home, "cut: invalid option\n");
+  string listError = parseList(specList, ranges, job.mode == 3L ? 1L : 0L);
+  if (length(listError) > 0) {
+    return dieTry(home, listError);
   }
+  ranges = normalizeRanges(ranges, job.complement);
+
+  if (job.sawDelim == 0L) {
+    job.delim = 9L;
+  }
+
+  if (job.outDelimSet == 0L) {
+    job.outDelimLen = 1L;
+    long block = obr::proc::alloc(home, 8L);
+    if (block == 0L || block < home) {
+      return dieTry(home, "out of memory\n");
+    }
+    memory::storeOctet(job.delim, block);
+    job.outDelim = block;
+  } else {
+    long olen = obr::text::span(outDelimText);
+    if (olen <= 0L) {
+      job.outDelimLen = 1L;
+      long block = obr::proc::alloc(home, 8L);
+      if (block == 0L || block < home) {
+        return dieTry(home, "out of memory\n");
+      }
+      memory::storeOctet(0L, block);
+      job.outDelim = block;
+    } else {
+      job.outDelimLen = olen;
+      long block = obr::proc::alloc(home, olen * 8L);
+      if (block == 0L || block < home) {
+        return dieTry(home, "out of memory\n");
+      }
+      if (obr::text::encode(block, olen, outDelimText) != olen) {
+        return dieTry(home, "out of memory\n");
+      }
+      job.outDelim = block;
+    }
+  }
+
   long failed = 0L;
   long stdinAt = 0L;
-  if (length(ops) < 1) {
+  if (length(operands) < 1) {
     long status = consume(home, 0L, &stdinAt, &job, ranges);
     if (status == 2L) {
       return stop(home, 1L);
@@ -714,8 +1213,14 @@ deRfun main(array[string] args): int {
     }
   }
   int file = 0;
-  while (file < length(ops)) {
-    string path = ops[file];
+  while (file < length(operands)) {
+    string path = "";
+    try {
+      path = obr::args::at(args, operands[file])?;
+    } catch (fail e) {
+      failed = 1L;
+      file = file + 1;
+    }
     long status = 0L;
     if (length(path) == 1 && path[0] == '-') {
       status = consume(home, 0L, &stdinAt, &job, ranges);
@@ -730,11 +1235,15 @@ deRfun main(array[string] args): int {
     }
     file = file + 1;
   }
+
   if (job.line != 0L) {
     obr::proc::free(home, job.line, job.lineCap * 8L);
   }
   if (job.out != 0L) {
     obr::proc::free(home, job.out, job.outCap * 8L);
+  }
+  if (job.outDelim != 0L) {
+    obr::proc::free(home, job.outDelim, job.outDelimLen * 8L);
   }
   if (failed != 0L) {
     return stop(home, 1L);

@@ -30,7 +30,7 @@
     "platformDevices": 1,
     "protocolEndpoints": 20,
     "commands": 198,
-    "commandOptions": 1529,
+    "commandOptions": 1573,
     "dispositions": {
       "new-operation": 109,
       "guest-combination": 893,
@@ -19893,14 +19893,46 @@
       "kind": "command",
       "name": "cmp",
       "source": "ZerOS-PRO/Resource/Bin/cmp.obr",
-      "sourceSha256": "d93310421435b1bacad64d11e2fe4cb6c8269b98bbf61d1d3776356e34c25c7c",
+      "sourceSha256": "4d3dfcb5c291d14690c5a63fe99888f3e459a3fb1f86b0b25415b3df7da46c0e",
       "options": [
+        {
+          "token": "--bytes",
+          "disposition": "guest-combination"
+        },
         {
           "token": "--help",
           "disposition": "guest-combination"
         },
         {
-          "token": "-h",
+          "token": "--ignore-initial",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--print-bytes",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--quiet",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--silent",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--verbose",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--version",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-b",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-c",
           "disposition": "guest-combination"
         },
         {
@@ -19917,6 +19949,10 @@
         },
         {
           "token": "-s",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-v",
           "disposition": "guest-combination"
         }
       ],
@@ -19941,10 +19977,34 @@
       "kind": "command",
       "name": "comm",
       "source": "ZerOS-PRO/Resource/Bin/comm.obr",
-      "sourceSha256": "6f9bbf39ab823a6b25e4162019f50eb7b2238b7a24e756b29525de3cb4e069a5",
+      "sourceSha256": "7a7d1da6f8faa98356034b2c8edbdf8f4e30c32c5707ff2c1723fefae4537737",
       "options": [
         {
+          "token": "--check-order",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "--help",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--nocheck-order",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--output-delimiter",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--total",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--version",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--zero-terminated",
           "disposition": "guest-combination"
         },
         {
@@ -19957,14 +20017,6 @@
         },
         {
           "token": "-3",
-          "disposition": "guest-combination"
-        },
-        {
-          "token": "-d",
-          "disposition": "guest-combination"
-        },
-        {
-          "token": "-h",
           "disposition": "guest-combination"
         },
         {
@@ -20361,10 +20413,46 @@
       "kind": "command",
       "name": "cut",
       "source": "ZerOS-PRO/Resource/Bin/cut.obr",
-      "sourceSha256": "f8b3b4d7f796654373808f28da4e77674aeceadc0d73d4bbad7eb69d55eeccb4",
+      "sourceSha256": "d5bc82f7d0f05b7a0b5689cc00befcd74bc2cca624e8d904a672047404bda455",
       "options": [
         {
+          "token": "--bytes",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--characters",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--complement",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--delimiter",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--fields",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "--help",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--only-delimited",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--output-delimiter",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--version",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--zero-terminated",
           "disposition": "guest-combination"
         },
         {
@@ -20384,15 +20472,15 @@
           "disposition": "guest-combination"
         },
         {
-          "token": "-h",
-          "disposition": "guest-combination"
-        },
-        {
           "token": "-n",
           "disposition": "guest-combination"
         },
         {
           "token": "-s",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-z",
           "disposition": "guest-combination"
         }
       ],
@@ -21597,7 +21685,7 @@
       "kind": "command",
       "name": "fold",
       "source": "ZerOS-PRO/Resource/Bin/fold.obr",
-      "sourceSha256": "31a1782e071c2ff7246ec4d0960d9b124a6b582e67ae2ca808145879cda883a8",
+      "sourceSha256": "90a2cb026e48bce610348170175554ebddc27955188114e553c6db33e8dbb8e1",
       "options": [
         {
           "token": "--bytes",
@@ -21612,15 +21700,15 @@
           "disposition": "guest-combination"
         },
         {
+          "token": "--version",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "--width",
           "disposition": "guest-combination"
         },
         {
           "token": "-b",
-          "disposition": "guest-combination"
-        },
-        {
-          "token": "-h",
           "disposition": "guest-combination"
         },
         {
@@ -22213,7 +22301,7 @@
       "kind": "command",
       "name": "head",
       "source": "ZerOS-PRO/Resource/Bin/head.obr",
-      "sourceSha256": "92b08601f4e5a41dc72f746d6193bdd2fb9e74877f1ae08a984b095499b6a971",
+      "sourceSha256": "2008197c205afaa7a259b18bbd02bd1c404a01fe582eb6d5d0fcc132db517e5a",
       "options": [
         {
           "token": "--bytes",
@@ -22228,6 +22316,14 @@
           "disposition": "guest-combination"
         },
         {
+          "token": "--quiet",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--silent",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "--verbose",
           "disposition": "guest-combination"
         },
@@ -22237,6 +22333,30 @@
         },
         {
           "token": "--zero-terminated",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-c",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-n",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-presume-input-pipe",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-q",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-v",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-z",
           "disposition": "guest-combination"
         }
       ],
@@ -27196,7 +27316,7 @@
       "kind": "command",
       "name": "tail",
       "source": "ZerOS-PRO/Resource/Bin/tail.obr",
-      "sourceSha256": "dd3adc171a889122163ef372a9f5f850fda5ec198be0f8f37730e6eb95b6d7a7",
+      "sourceSha256": "9bba5be0b261a0427c243eee1546b3546b8a5b3e92b772a5a9149d8438f37af7",
       "options": [
         {
           "token": "--bytes",
@@ -27223,7 +27343,15 @@
           "disposition": "guest-combination"
         },
         {
+          "token": "--quiet",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "--retry",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--silent",
           "disposition": "guest-combination"
         },
         {
@@ -27240,6 +27368,38 @@
         },
         {
           "token": "--zero-terminated",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-F",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-c",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-f",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-n",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-q",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-s",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-v",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-z",
           "disposition": "guest-combination"
         }
       ],
@@ -29156,7 +29316,7 @@
       "kind": "command",
       "name": "wc",
       "source": "ZerOS-PRO/Resource/Bin/wc.obr",
-      "sourceSha256": "41587cb890552dd7f69dea720970f61512efa60fd040f7bdbfd55b51e7454b6e",
+      "sourceSha256": "b7137af9c2c20ec24b1887154cf58e9df3aece7ecc81a8b25c86f2926e8578a8",
       "options": [
         {
           "token": "--bytes",
@@ -29183,15 +29343,31 @@
           "disposition": "guest-combination"
         },
         {
-          "token": "--total",
-          "disposition": "guest-combination"
-        },
-        {
           "token": "--version",
           "disposition": "guest-combination"
         },
         {
           "token": "--words",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-L",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-c",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-l",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-m",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-w",
           "disposition": "guest-combination"
         }
       ],
@@ -29800,10 +29976,14 @@
         "ZerOS-PRO/Hardware/Nic/Server/src/protocol_constants_generated.rs",
         "ZerOS-PRO/Kernel/Arch/trap.mr",
         "ZerOS-PRO/Kernel/Sys/syscall.obr",
-        "ZerOS-PRO/Kernel/Sys/user.mr"
+        "ZerOS-PRO/Kernel/Sys/user.mr",
+        "ZerOS-PRO/Resource/Bin/head.obr",
+        "ZerOS-PRO/Resource/Bin/wc.obr"
       ],
       "buildSourceConsumers": [
-        "ZerOS-PRO/Kernel/Sys/syscall.obr"
+        "ZerOS-PRO/Kernel/Sys/syscall.obr",
+        "ZerOS-PRO/Resource/Bin/head.obr",
+        "ZerOS-PRO/Resource/Bin/wc.obr"
       ]
     },
     {

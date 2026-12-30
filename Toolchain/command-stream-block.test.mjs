@@ -33,6 +33,7 @@ const semantic4096 = {
   uuencode: 1, // bits = bits % 4096L (uuencode 12-bit grouping)
   lex: 2,      // scalar / 4096L UTF-8 continuation encoding
   tee: 1,      // word / 4096L == 4L (directory kind check)
+  tail: 4,   // FIFO file-type bits and fallback mode for non-seekable input
 };
 
 const direct4096 = /\bobr::proc::(?:read|write|readInto|writeFrom)\([^\n;]*\b4096L\b/;

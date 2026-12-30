@@ -1,23 +1,76 @@
-/* comm：按无符号八位组合并两个已排序文件，一列只在第一边，
-   一列只在第二边，一列两边都有。
-   接受的旗标：-h --help -1 -2 -3 -d -z。
-   一项一个参数。不把短旗标粘成 -123，不认 --name=value。值是下一项。
-   下标 0 是程序名。单独一项 -- 之后都是操作数。
-   -1 -2 -3 抑掉对应列。-d text 用这段代替制表。-z 以八位组 0 分行。
-   库做不到、这里也不假装做完：区域设置的排序、检查输入是否已排序、
-   --output-delimiter= 这种等号形式。
-   正好两个文件。少了写 comm: missing operand，多了写 comm: too many arguments。
-   不认识的旗标写 comm: invalid option，退出 1。 */
+/* comm：按无符号八位组逐行比较两个已排序文件，给出只在第一边、只在第二边、
+   两边都有三列。本文件对齐 GNU coreutils 8.32 的 comm 行为：
+   -1/-2/-3 省略对应列；-z/--zero-terminated 用 NUL 分记录；
+   --check-order/--nocheck-order 控制是否检查输入已排序；
+   --output-delimiter=STRING（也接受 --output-delimiter STRING、唯一前缀和 --name=value）
+   指定列分隔串；--total 在结尾输出三列行数摘要。
+   GNU comm 没有 -d 或 --delimiter，这两项不是本命令的旗标。
+   短旗标可粘写（-123、-z1），选项可出现在操作数之后，单独一项 -- 结束选项。
+   操作数恰好两个；单独一个 - 表示标准输入；- - 与 GNU 一样共用同一个输入流。
+   默认检查方式与 GNU 相同：只有已经见到不可配对的行后才检查相邻行，警告一次后
+   在结尾报 input is not in sorted order 并退出 1；--check-order 在发现乱序的当场
+   退出 1；--nocheck-order 完全关闭检查。
+   每个输入只用堆上的环形三行缓冲保存当前行和前两行，每次读一块固定大小的输入块，
+   行内容按需倍增；没有 8192 字节行上限，也不把全部输入一次读入。
+   输出直接按原始八位组写出，不经过字符串解码，因此任意字节、非法 UTF-8、NUL
+   和宽字符都逐字节保留。比较在 C/POSIX 区域规则下按无符号字节进行；ZerOS 没有
+   LC_COLLATE，区域排序是尚未实现的部分。
+   本文件公开的选项字面量："-1" "-2" "-3" "-z" "--zero-terminated"
+   "--check-order" "--nocheck-order" "--output-delimiter" "--total" "--help" "--version"。 */
 #DYN
 import obr.sys.print;
-import obr.sys.oct;
 import obr.proc.proc;
 import obr.proc.exit;
-import obr.sys.os;
 import obr.text.text;
+import obr.text.num;
+import memory;
 
-deRfun lineMax(): long {
-  return 8192L;
+/* 一个输入流及其读块缓存。 */
+struct Input {
+  long fd;
+  long fileOff;
+  long stage;
+  long hold;
+  long cursor;
+  long end;
+  string name;
+}
+
+/* 一个文件的当前行、前一行和前两行，三块堆缓冲轮换。 */
+struct Reader {
+  long line0;
+  long cap0;
+  long line1;
+  long cap1;
+  long line2;
+  long cap2;
+  long cur;
+  long prev;
+  long prev2;
+  long lenCur;
+  long lenPrev;
+  long lenPrev2;
+  long hasCur;
+  long hasPrev;
+  long hasPrev2;
+  long warned;
+}
+
+/* 命令行状态和 --total 计数。 */
+struct Job {
+  long hide1;
+  long hide2;
+  long hide3;
+  long terminator;
+  long delim;
+  long delimCol;
+  long delimRaw;
+  long total;
+  long check;
+  long unpairable;
+  long count0;
+  long count1;
+  long count2;
 }
 
 deRfun chunkMax(): long {
@@ -25,7 +78,60 @@ deRfun chunkMax(): long {
 }
 
 deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+  long value = memory::loadOctet(addr);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+/* 按八位组保存的堆块复制，地址相邻八位组隔 8 位。 */
+deRfun copyRaw(long from, long to, long count): void {
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
+    index = index + 1L;
+  }
+}
+
+/* 把堆块扩到至少 need 个八位组，保留旧内容并释放旧块。 */
+deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+  *outCap = oldCap;
+  if (need < 0L) {
+    return 0L;
+  }
+  if (need <= oldCap) {
+    return ptr;
+  }
+  long next = oldCap;
+  if (next < 1024L) {
+    next = 1024L;
+  }
+  while (next < need) {
+    if (next > 1152921504606846975L / 2L) {
+      next = need;
+      break;
+    }
+    next = next * 2L;
+  }
+  if (next < need) {
+    next = need;
+  }
+  if (next > 1152921504606846975L) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, next * 8L);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+    copyRaw(ptr, block, oldUsed);
+  }
+  if (ptr != 0L && ptr >= home && oldCap > 0L) {
+    obr::proc::free(home, ptr, oldCap * 8L);
+  }
+  *outCap = next;
+  return block;
 }
 
 deRfun writeErr(long home, string text): void {
@@ -46,33 +152,23 @@ deRfun writeErr(long home, string text): void {
 }
 
 deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+  if (obr::print::flush(home) != 0L) {
+    writeErr(home, "comm: write error\n");
+    return (int)obr::exit::once(1L);
+  }
   return (int)obr::exit::once(code);
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: comm [-1] [-2] [-3] [-d text] [-z] file1 file2\n");
-  obr::print::text(home, "-h, --help  print this help and exit\n");
-  obr::print::text(home, "-1          suppress lines unique to file1\n");
-  obr::print::text(home, "-2          suppress lines unique to file2\n");
-  obr::print::text(home, "-3          suppress lines common to both\n");
-  obr::print::text(home, "-d text     column delimiter, default tab\n");
-  obr::print::text(home, "-z          delimit lines with a zero byte\n");
+deRfun tryText(): string {
+  return "Try 'comm --help' for more information.\n";
 }
 
-deRfun tail(array[string] args, int start): array[string] {
-  int count = length(args);
-  int n = count - start;
-  if (n < 0) {
-    n = 0;
-  }
-  array[string] ops = new array[string](n);
-  int index = 0;
-  while (index < n) {
-    ops[index] = args[start + index];
-    index = index + 1;
-  }
-  return ops;
+deRfun usageText(): string {
+  return "Usage: comm [OPTION]... FILE1 FILE2\nCompare sorted files FILE1 and FILE2 line by line.\n\nWhen FILE1 or FILE2 (not both) is -, read standard input.\n\nWith no options, produce three-column output.  Column one contains\nlines unique to FILE1, column two contains lines unique to FILE2,\nand column three contains lines common to both files.\n\n  -1              suppress column 1 (lines unique to FILE1)\n  -2              suppress column 2 (lines unique to FILE2)\n  -3              suppress column 3 (lines that appear in both files)\n\n  --check-order     check that the input is correctly sorted, even\n                      if all input lines are pairable\n  --nocheck-order   do not check that the input is correctly sorted\n  --output-delimiter=STR  separate columns with STR\n  --total           output a summary\n  -z, --zero-terminated    line delimiter is NUL, not newline\n      --help     display this help and exit\n      --version  output version information and exit\n\nNote, comparisons honor the rules specified by 'LC_COLLATE'.\n\nExamples:\n  comm -12 file1 file2  Print only lines present in both file1 and file2.\n  comm -3 file1 file2  Print lines in file1 not in file2, and vice versa.\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/comm>\nor available locally via: info '(coreutils) comm invocation'\n";
+}
+
+deRfun versionText(): string {
+  return "comm (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Richard M. Stallman and David MacKenzie.\n";
 }
 
 deRfun say(long home, string text): long {
@@ -83,45 +179,213 @@ deRfun say(long home, string text): long {
   return 0L;
 }
 
-deRfun openRead(long home, string path, long* fd): long {
-  if (path == "-") {
-    *fd = 0L;
-    return 0L;
-  }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    writeErr(home, "comm: " + path + ": No such file or directory\n");
+deRfun putByte(long home, long value): long {
+  if (obr::print::byte(home, value) != 0L) {
+    writeErr(home, "comm: write error\n");
     return 1L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    writeErr(home, "comm: " + path + ": No such file or directory\n");
-    return 1L;
-  }
-  *fd = obr::proc::slot(home, 192L);
   return 0L;
 }
 
-deRfun shut(long home, long fd): void {
-  if (fd != 0L) {
-    obr::proc::close(home, fd);
+deRfun putBytes(long home, long addr, long count): long {
+  if (count < 1L) {
+    return 0L;
+  }
+  if (obr::print::out(home, addr, count) != 0L) {
+    writeErr(home, "comm: write error\n");
+    return 1L;
+  }
+  return 0L;
+}
+
+/* 把内核状态收成 GNU 的错误短语；正负两套旧/新编号都认。 */
+deRfun reason(long status): string {
+  if (status == -1L || status == 1L || status == -13L) { return "Permission denied"; }
+  if (status == 2L || status == -2L) { return "No such file or directory"; }
+  if (status == 3L || status == -3L || status == -20L) { return "Not a directory"; }
+  if (status == 4L || status == -4L || status == -21L) { return "Is a directory"; }
+  if (status == 6L || status == 7L || status == -36L) { return "File name too long"; }
+  if (status == 11L || status == -17L) { return "File exists"; }
+  if (status == 12L || status == -39L) { return "Directory not empty"; }
+  if (status == 13L || status == -22L) { return "Invalid argument"; }
+  if (status == 5L || status == 8L || status == -5L || status == -6L || status == -8L) { return "Input/output error"; }
+  if (status == -28L) { return "No space left on device"; }
+  if (status == -38L) { return "Function not implemented"; }
+  if (status == -9L) { return "Bad file descriptor"; }
+  return "Input/output error";
+}
+
+/* 长选项名匹配：全部长选项首字母各不相同，空名字与任意前缀一样算歧义。
+   返回 1..7 是选项，0 不认识，-1 有歧义。 */
+deRfun longMatch(string name): long {
+  int n = length(name);
+  long hits = 0L;
+  long code = 0L;
+  if (n <= length("check-order") && "check-order".sub(0, n) == name) {
+    hits = hits + 1L;
+    code = 1L;
+  }
+  if (n <= length("nocheck-order") && "nocheck-order".sub(0, n) == name) {
+    hits = hits + 1L;
+    code = 2L;
+  }
+  if (n <= length("output-delimiter") && "output-delimiter".sub(0, n) == name) {
+    hits = hits + 1L;
+    code = 3L;
+  }
+  if (n <= length("total") && "total".sub(0, n) == name) {
+    hits = hits + 1L;
+    code = 4L;
+  }
+  if (n <= length("zero-terminated") && "zero-terminated".sub(0, n) == name) {
+    hits = hits + 1L;
+    code = 5L;
+  }
+  if (n <= length("help") && "help".sub(0, n) == name) {
+    hits = hits + 1L;
+    code = 6L;
+  }
+  if (n <= length("version") && "version".sub(0, n) == name) {
+    hits = hits + 1L;
+    code = 7L;
+  }
+  if (hits == 1L) {
+    return code;
+  }
+  if (hits > 1L) {
+    return -1L;
+  }
+  return 0L;
+}
+
+deRfun lineAt(Reader* r, long index): long {
+  if (index == 1L) {
+    return r.line1;
+  }
+  if (index == 2L) {
+    return r.line2;
+  }
+  return r.line0;
+}
+
+deRfun capAt(Reader* r, long index): long {
+  if (index == 1L) {
+    return r.cap1;
+  }
+  if (index == 2L) {
+    return r.cap2;
+  }
+  return r.cap0;
+}
+
+deRfun setAt(Reader* r, long index, long ptr, long cap): void {
+  if (index == 1L) {
+    r.line1 = ptr;
+    r.cap1 = cap;
+  } else if (index == 2L) {
+    r.line2 = ptr;
+    r.cap2 = cap;
+  } else {
+    r.line0 = ptr;
+    r.cap0 = cap;
   }
 }
 
-deRfun readChunk(long home, long fd, long stage, long* fileOff, long* got): long {
-  if (obr::proc::read(home, fd, *fileOff, chunkMax()) != 0L) {
-    writeErr(home, "comm: read error\n");
+deRfun inputOpen(long home, Input* in, long fd, long end, string name): long {
+  in.fd = fd;
+  in.fileOff = 0L;
+  in.hold = 0L;
+  in.cursor = 0L;
+  in.end = end;
+  in.name = name;
+  in.stage = obr::proc::alloc(home, chunkMax() * 8L);
+  if (in.stage == 0L || in.stage < home) {
+    writeErr(home, "comm: out of memory\n");
     return 1L;
   }
-  long n = obr::proc::slot(home, 320L);
-  if (n < 0L) {
-    writeErr(home, "comm: read error\n");
+  return 0L;
+}
+
+/* 读取下一条记录到三块环形缓冲中的指定一块。返回值 0 成功，1 失败；
+   *outLen 为 -1 表示没有下一行，0 可以是空行。 */
+deRfun readOne(long home, Input* in, Reader* r, long index, long* outLen): long {
+  *outLen = -1L;
+  long line = lineAt(r, index);
+  long cap = capAt(r, index);
+  long len = 0L;
+  while (1L == 1L) {
+    if (in.cursor >= in.hold) {
+      long status = obr::proc::readInto(home, in.fd, in.fileOff, in.stage, chunkMax());
+      if (status != 0L) {
+        writeErr(home, "comm: " + in.name + ": " + reason(status) + "\n");
+        return 1L;
+      }
+      long got = obr::proc::slot(home, 320L);
+      if (got < 0L) {
+        writeErr(home, "comm: " + in.name + ": " + reason(got) + "\n");
+        return 1L;
+      }
+      if (got > chunkMax()) {
+        got = chunkMax();
+      }
+      if (got == 0L) {
+        if (len > 0L) {
+          *outLen = len;
+        }
+        return 0L;
+      }
+      in.fileOff = in.fileOff + got;
+      in.hold = got;
+      in.cursor = 0L;
+    }
+    long bit = u8(in.stage + in.cursor * 8L);
+    in.cursor = in.cursor + 1L;
+    if (bit == in.end) {
+      *outLen = len;
+      return 0L;
+    }
+    if (len >= cap) {
+      long nextCap = cap;
+      long grown = growBytes(home, line, cap, len, len + 1L, &nextCap);
+      if (grown == 0L) {
+        writeErr(home, "comm: out of memory\n");
+        return 1L;
+      }
+      line = grown;
+      cap = nextCap;
+      setAt(r, index, line, cap);
+    }
+    memory::storeOctet(bit, line + len * 8L);
+    len = len + 1L;
+  }
+  return 0L;
+}
+
+deRfun readerOpen(long home, Input* in, Reader* r): long {
+  r.line0 = 0L;
+  r.cap0 = 0L;
+  r.line1 = 0L;
+  r.cap1 = 0L;
+  r.line2 = 0L;
+  r.cap2 = 0L;
+  r.cur = 0L;
+  r.prev = 0L;
+  r.prev2 = 0L;
+  r.lenCur = 0L;
+  r.lenPrev = 0L;
+  r.lenPrev2 = 0L;
+  r.hasCur = 0L;
+  r.hasPrev = 0L;
+  r.hasPrev2 = 0L;
+  r.warned = 0L;
+  long len = -1L;
+  if (readOne(home, in, r, 0L, &len) != 0L) {
     return 1L;
   }
-  if (n > chunkMax()) {
-    n = chunkMax();
+  if (len >= 0L) {
+    r.hasCur = 1L;
+    r.lenCur = len;
   }
-  obr::oct::copy(obr::proc::bytes(home), stage, n);
-  *fileOff = *fileOff + n;
-  *got = n;
   return 0L;
 }
 
@@ -151,226 +415,375 @@ deRfun order(long a, long aLen, long b, long bLen): long {
   return 0L;
 }
 
-deRfun nextLine(long home, long fd, long buf, long* fileOff, long* hold, long* cursor, long* lineLen, long* has, long end): long {
-  long stage = buf + lineMax() * 8L;
-  *lineLen = 0L;
-  long more = 1L;
-  while (more == 1L) {
-    if (*cursor >= *hold) {
-      long got = 0L;
-      if (readChunk(home, fd, stage, fileOff, &got) != 0L) {
-        return 1L;
-      }
-      *hold = got;
-      *cursor = 0L;
-      if (got == 0L) {
-        if (*lineLen > 0L) {
-          *has = 1L;
-        } else {
-          *has = 0L;
-        }
-        return 0L;
-      }
+/* 与 GNU 相同的相邻行检查。--check-order 发现乱序当场失败；
+   默认模式只在见过不可配对行后警告一次并让调用方在结尾失败。 */
+deRfun checkOrder(long home, Job* job, Reader* r, long prevPtr, long prevLen, long curPtr, long curLen, long fileNo): long {
+  if (job.check == 2L) {
+    return 0L;
+  }
+  if (job.check == 0L && job.unpairable == 0L) {
+    return 0L;
+  }
+  if (r.warned == 1L) {
+    return 0L;
+  }
+  if (order(prevPtr, prevLen, curPtr, curLen) > 0L) {
+    if (fileNo == 1L) {
+      writeErr(home, "comm: file 1 is not in sorted order\n");
+    } else {
+      writeErr(home, "comm: file 2 is not in sorted order\n");
     }
-    long bit = u8(stage + *cursor * 8L);
-    *cursor = *cursor + 1L;
-    if (bit == end) {
-      *has = 1L;
-      return 0L;
-    }
-    if (*lineLen >= lineMax()) {
-      writeErr(home, "comm: line too long\n");
+    if (job.check == 1L) {
       return 1L;
     }
-    obr::oct::put(buf + *lineLen * 8L, 0L, bit);
-    *lineLen = *lineLen + 1L;
+    r.warned = 1L;
   }
   return 0L;
 }
 
-deRfun lead(long column, long hide1, long hide2): long {
-  long tabs = 0L;
-  if (column > 1L && hide1 == 0L) {
-    tabs = tabs + 1L;
+/* 轮转三块缓冲并读取下一行；读完文件时按 GNU 重查前两行的顺序。 */
+deRfun advance(long home, Input* in, Reader* r, long fileNo, Job* job): long {
+  r.prev2 = r.prev;
+  r.lenPrev2 = r.lenPrev;
+  r.hasPrev2 = r.hasPrev;
+  r.prev = r.cur;
+  r.lenPrev = r.lenCur;
+  r.hasPrev = r.hasCur;
+  r.cur = r.cur + 1L;
+  if (r.cur >= 3L) {
+    r.cur = 0L;
   }
-  if (column > 2L && hide2 == 0L) {
-    tabs = tabs + 1L;
+  long len = -1L;
+  if (readOne(home, in, r, r.cur, &len) != 0L) {
+    return 1L;
   }
-  return tabs;
-}
-
-deRfun emitLine(long home, string delim, long tabs, long addr, long len, long zero): long {
-  long n = 0L;
-  while (n < tabs) {
-    if (say(home, delim) != 0L) {
-      return 1L;
-    }
-    n = n + 1L;
-  }
-  if (len > 0L) {
-    long ok = 0L;
-    string body = obr::text::decode(addr, len, &ok);
-    if (ok == 1L) {
-      if (say(home, body) != 0L) {
+  if (len >= 0L) {
+    r.hasCur = 1L;
+    r.lenCur = len;
+    if (r.hasPrev == 1L) {
+      if (checkOrder(home, job, r, lineAt(r, r.prev), r.lenPrev, lineAt(r, r.cur), len, fileNo) != 0L) {
         return 1L;
       }
-    } else if (obr::print::out(home, addr, len) != 0L) {
-      writeErr(home, "comm: write error\n");
-      return 1L;
+    }
+  } else {
+    r.hasCur = 0L;
+    r.lenCur = 0L;
+    if (r.hasPrev2 == 1L) {
+      if (checkOrder(home, job, r, lineAt(r, r.prev2), r.lenPrev2, lineAt(r, r.prev), r.lenPrev, fileNo) != 0L) {
+        return 1L;
+      }
     }
   }
-  if (zero == 1L) {
-    if (obr::print::byte(home, 0L) != 0L) {
-      writeErr(home, "comm: write error\n");
-      return 1L;
+  return 0L;
+}
+
+/* 按 GNU 的列省略规则写一行；输出永远是原始八位组加记录分隔符。 */
+deRfun showLine(long home, Job* job, long cls, long ptr, long len): long {
+  if (cls == 1L) {
+    if (job.hide1 == 1L) {
+      return 0L;
     }
-    return 0L;
+  } else if (cls == 2L) {
+    if (job.hide2 == 1L) {
+      return 0L;
+    }
+    if (job.hide1 == 0L) {
+      if (putBytes(home, job.delim, job.delimCol) != 0L) {
+        return 1L;
+      }
+    }
+  } else {
+    if (job.hide3 == 1L) {
+      return 0L;
+    }
+    if (job.hide1 == 0L) {
+      if (putBytes(home, job.delim, job.delimCol) != 0L) {
+        return 1L;
+      }
+    }
+    if (job.hide2 == 0L) {
+      if (putBytes(home, job.delim, job.delimCol) != 0L) {
+        return 1L;
+      }
+    }
   }
-  return say(home, "\n");
-}
-
-deRfun show(long home, long column, long hide1, long hide2, long hide3, string delim, long addr, long len, long zero): long {
-  if (column == 1L && hide1 == 1L) {
-    return 0L;
-  }
-  if (column == 2L && hide2 == 1L) {
-    return 0L;
-  }
-  if (column == 3L && hide3 == 1L) {
-    return 0L;
-  }
-  return emitLine(home, delim, lead(column, hide1, hide2), addr, len, zero);
-}
-
-deRfun merge(long home, long fd1, long buf1, long fd2, long buf2, long hide1, long hide2, long hide3, string delim, long end): long {
-  long off1 = 0L;
-  long hold1 = 0L;
-  long at1 = 0L;
-  long len1 = 0L;
-  long has1 = 0L;
-  long off2 = 0L;
-  long hold2 = 0L;
-  long at2 = 0L;
-  long len2 = 0L;
-  long has2 = 0L;
-  long zero = 0L;
-  if (end == 0L) {
-    zero = 1L;
-  }
-  if (nextLine(home, fd1, buf1, &off1, &hold1, &at1, &len1, &has1, end) != 0L) {
+  if (len > 0L && putBytes(home, ptr, len) != 0L) {
     return 1L;
   }
-  if (nextLine(home, fd2, buf2, &off2, &hold2, &at2, &len2, &has2, end) != 0L) {
-    return 1L;
-  }
-  while (has1 == 1L && has2 == 1L) {
-    long rel = order(buf1, len1, buf2, len2);
+  return putByte(home, job.terminator);
+}
+
+deRfun merge(long home, Input* inA, Input* inB, Reader* a, Reader* b, Job* job): long {
+  while (a.hasCur == 1L || b.hasCur == 1L) {
+    long rel = 0L;
+    if (a.hasCur == 0L) {
+      rel = 1L;
+    } else if (b.hasCur == 0L) {
+      rel = -1L;
+    } else {
+      rel = order(lineAt(a, a.cur), a.lenCur, lineAt(b, b.cur), b.lenCur);
+    }
     if (rel == 0L) {
-      if (show(home, 3L, hide1, hide2, hide3, delim, buf1, len1, zero) != 0L) {
+      job.count2 = job.count2 + 1L;
+      if (showLine(home, job, 3L, lineAt(b, b.cur), b.lenCur) != 0L) {
         return 1L;
       }
-      if (nextLine(home, fd1, buf1, &off1, &hold1, &at1, &len1, &has1, end) != 0L) {
+      if (advance(home, inA, a, 1L, job) != 0L) {
         return 1L;
       }
-      if (nextLine(home, fd2, buf2, &off2, &hold2, &at2, &len2, &has2, end) != 0L) {
-        return 1L;
-      }
-    } else if (rel < 0L) {
-      if (show(home, 1L, hide1, hide2, hide3, delim, buf1, len1, zero) != 0L) {
-        return 1L;
-      }
-      if (nextLine(home, fd1, buf1, &off1, &hold1, &at1, &len1, &has1, end) != 0L) {
+      if (advance(home, inB, b, 2L, job) != 0L) {
         return 1L;
       }
     } else {
-      if (show(home, 2L, hide1, hide2, hide3, delim, buf2, len2, zero) != 0L) {
-        return 1L;
+      job.unpairable = 1L;
+      if (rel < 0L) {
+        job.count0 = job.count0 + 1L;
+        if (showLine(home, job, 1L, lineAt(a, a.cur), a.lenCur) != 0L) {
+          return 1L;
+        }
+        if (advance(home, inA, a, 1L, job) != 0L) {
+          return 1L;
+        }
+      } else {
+        job.count1 = job.count1 + 1L;
+        if (showLine(home, job, 2L, lineAt(b, b.cur), b.lenCur) != 0L) {
+          return 1L;
+        }
+        if (advance(home, inB, b, 2L, job) != 0L) {
+          return 1L;
+        }
       }
-      if (nextLine(home, fd2, buf2, &off2, &hold2, &at2, &len2, &has2, end) != 0L) {
-        return 1L;
-      }
-    }
-  }
-  while (has1 == 1L) {
-    if (show(home, 1L, hide1, hide2, hide3, delim, buf1, len1, zero) != 0L) {
-      return 1L;
-    }
-    if (nextLine(home, fd1, buf1, &off1, &hold1, &at1, &len1, &has1, end) != 0L) {
-      return 1L;
-    }
-  }
-  while (has2 == 1L) {
-    if (show(home, 2L, hide1, hide2, hide3, delim, buf2, len2, zero) != 0L) {
-      return 1L;
-    }
-    if (nextLine(home, fd2, buf2, &off2, &hold2, &at2, &len2, &has2, end) != 0L) {
-      return 1L;
     }
   }
   return 0L;
+}
+
+deRfun totalSep(long home, Job* job): long {
+  if (job.delimRaw == 0L) {
+    return 0L;
+  }
+  return putBytes(home, job.delim, job.delimRaw);
+}
+
+deRfun printTotal(long home, Job* job): long {
+  if (say(home, obr::num::text(job.count0)) != 0L) {
+    return 1L;
+  }
+  if (totalSep(home, job) != 0L) {
+    return 1L;
+  }
+  if (say(home, obr::num::text(job.count1)) != 0L) {
+    return 1L;
+  }
+  if (totalSep(home, job) != 0L) {
+    return 1L;
+  }
+  if (say(home, obr::num::text(job.count2)) != 0L) {
+    return 1L;
+  }
+  if (totalSep(home, job) != 0L) {
+    return 1L;
+  }
+  if (say(home, "total") != 0L) {
+    return 1L;
+  }
+  return putByte(home, job.terminator);
+}
+
+deRfun openRead(long home, string path, long* fd): long {
+  if (path == "-") {
+    *fd = 0L;
+    return 0L;
+  }
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    writeErr(home, "comm: " + path + ": " + reason(6L) + "\n");
+    return 1L;
+  }
+  long opened = obr::proc::open(home, 0L);
+  if (opened != 0L) {
+    writeErr(home, "comm: " + path + ": " + reason(opened) + "\n");
+    return 1L;
+  }
+  *fd = obr::proc::slot(home, 192L);
+  return 0L;
+}
+
+deRfun shut(long home, long fd): void {
+  if (fd != 0L) {
+    obr::proc::close(home, fd);
+  }
 }
 
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long hide1 = 0L;
-  long hide2 = 0L;
-  long hide3 = 0L;
-  long zero = 0L;
-  string delim = "\t";
-  int index = 1;
+  Job job;
+  job.hide1 = 0L;
+  job.hide2 = 0L;
+  job.hide3 = 0L;
+  job.terminator = 10L;
+  job.delim = 0L;
+  job.delimCol = 1L;
+  job.delimRaw = 0L;
+  job.total = 0L;
+  job.check = 0L;
+  job.unpairable = 0L;
+  job.count0 = 0L;
+  job.count1 = 0L;
+  job.count2 = 0L;
+  long haveDelim = 0L;
+  string delimText = "\t";
   int count = length(args);
+  array[string] ops = new array[string](count);
+  int nops = 0;
+  int index = 1;
   long ended = 0L;
-  while (index < count && ended == 0L) {
+  while (index < count) {
     string item = args[index];
-    if (item == "--") {
+    if (ended == 1L) {
+      ops[nops] = item;
+      nops = nops + 1;
       index = index + 1;
-      ended = 1L;
-    } else if (item == "-h" || item == "--help") {
-      usage(home);
-      return stop(home, 0L);
-    } else if (item == "-1") {
-      hide1 = 1L;
-      index = index + 1;
-    } else if (item == "-2") {
-      hide2 = 1L;
-      index = index + 1;
-    } else if (item == "-3") {
-      hide3 = 1L;
-      index = index + 1;
-    } else if (item == "-z") {
-      zero = 1L;
-      index = index + 1;
-    } else if (item == "-d") {
-      index = index + 1;
-      if (index >= count) {
-        writeErr(home, "comm: option requires an argument\n");
-        return stop(home, 1L);
-      }
-      delim = args[index];
-      index = index + 1;
-    } else if (length(item) >= 2 && item[0] == '-') {
-      writeErr(home, "comm: invalid option\n");
-      return stop(home, 1L);
-    } else {
-      ended = 1L;
+      continue;
     }
+    if (item == "--") {
+      ended = 1L;
+      index = index + 1;
+      continue;
+    }
+    int itemLen = length(item);
+    if (itemLen > 1 && item[0] == '-') {
+      if (item[1] == '-') {
+        string rest = item.sub(2, itemLen - 2);
+        int eq = -1;
+        int cursor = 0;
+        while (cursor < length(rest)) {
+          if (rest[cursor] == '=') {
+            eq = cursor;
+            cursor = length(rest);
+          } else {
+            cursor = cursor + 1;
+          }
+        }
+        string name = rest;
+        string value = "";
+        long hasEq = 0L;
+        if (eq >= 0) {
+          name = rest.sub(0, eq);
+          value = rest.sub(eq + 1, length(rest) - eq - 1);
+          hasEq = 1L;
+        }
+        long which = longMatch(name);
+        if (which == -1L) {
+          writeErr(home, "comm: ambiguous option -- " + name + "\n" + tryText());
+          return stop(home, 1L);
+        }
+        if (which == 0L) {
+          writeErr(home, "comm: unknown option -- " + rest + "\n" + tryText());
+          return stop(home, 1L);
+        }
+        long consumed = 0L;
+        if (which == 3L) {
+          string arg = value;
+          if (hasEq == 0L) {
+            if (index + 1 >= count) {
+              writeErr(home, "comm: option requires an argument -- " + name + "\n" + tryText());
+              return stop(home, 1L);
+            }
+            consumed = 1L;
+            arg = args[index + 1];
+          }
+          if (haveDelim == 1L && delimText != arg) {
+            writeErr(home, "comm: multiple output delimiters specified\n");
+            return stop(home, 1L);
+          }
+          delimText = arg;
+          haveDelim = 1L;
+        } else {
+          if (hasEq == 1L) {
+            writeErr(home, "comm: option doesn't take an argument -- " + name + "\n" + tryText());
+            return stop(home, 1L);
+          }
+          if (which == 1L) {
+            job.check = 1L;
+          } else if (which == 2L) {
+            job.check = 2L;
+          } else if (which == 4L) {
+            job.total = 1L;
+          } else if (which == 5L) {
+            job.terminator = 0L;
+          } else if (which == 6L) {
+            if (say(home, usageText()) != 0L) {
+              return stop(home, 1L);
+            }
+            return stop(home, 0L);
+          } else if (which == 7L) {
+            if (say(home, versionText()) != 0L) {
+              return stop(home, 1L);
+            }
+            return stop(home, 0L);
+          }
+        }
+        index = index + 1 + consumed;
+        continue;
+      }
+      int cursor = 1;
+      while (cursor < itemLen) {
+        char flag = item[cursor];
+        if (flag == '1') {
+          job.hide1 = 1L;
+        } else if (flag == '2') {
+          job.hide2 = 1L;
+        } else if (flag == '3') {
+          job.hide3 = 1L;
+        } else if (flag == 'z') {
+          job.terminator = 0L;
+        } else {
+          writeErr(home, "comm: unknown option -- " + item.sub(cursor, 1) + "\n" + tryText());
+          return stop(home, 1L);
+        }
+        cursor = cursor + 1;
+      }
+      index = index + 1;
+      continue;
+    }
+    ops[nops] = item;
+    nops = nops + 1;
+    index = index + 1;
   }
-  array[string] ops = tail(args, index);
-  int files = length(ops);
-  if (files < 2) {
-    writeErr(home, "comm: missing operand\n");
+  if (nops < 2) {
+    if (nops == 0) {
+      writeErr(home, "comm: missing operand\n" + tryText());
+    } else {
+      writeErr(home, "comm: missing operand after '" + ops[nops - 1] + "'\n" + tryText());
+    }
     return stop(home, 1L);
   }
-  if (files > 2) {
-    writeErr(home, "comm: too many arguments\n");
+  if (nops > 2) {
+    writeErr(home, "comm: extra operand '" + ops[2] + "'\n" + tryText());
     return stop(home, 1L);
   }
   string name1 = ops[0];
   string name2 = ops[1];
-  if (name1 == "-" && name2 == "-") {
-    writeErr(home, "comm: standard input used twice\n");
+  long rawLen = obr::text::span(delimText);
+  long colLen = rawLen;
+  if (colLen == 0L) {
+    colLen = 1L;
+  }
+  long delimCap = 0L;
+  long delim = growBytes(home, 0L, 0L, 0L, colLen, &delimCap);
+  if (delim == 0L) {
+    writeErr(home, "comm: out of memory\n");
     return stop(home, 1L);
   }
+  if (rawLen == 0L) {
+    memory::storeOctet(0L, delim);
+  } else if (obr::text::encode(delim, delimCap, delimText) != rawLen) {
+    writeErr(home, "comm: out of memory\n");
+    return stop(home, 1L);
+  }
+  job.delim = delim;
+  job.delimCol = colLen;
+  job.delimRaw = rawLen;
   long fd1 = 0L;
   long fd2 = 0L;
   if (openRead(home, name1, &fd1) != 0L) {
@@ -380,23 +793,63 @@ deRfun main(array[string] args): int {
     shut(home, fd1);
     return stop(home, 1L);
   }
-  long span = (lineMax() + chunkMax()) * 8L;
-  long buf1 = obr::proc::alloc(home, span);
-  long buf2 = obr::proc::alloc(home, span);
-  if (buf1 == 0L || buf2 == 0L) {
-    writeErr(home, "comm: out of memory\n");
-    shut(home, fd1);
-    shut(home, fd2);
-    return stop(home, 1L);
+  Input inA;
+  Input inB;
+  Reader readA;
+  Reader readB;
+  Input* second = &inB;
+  if (name1 == "-" && name2 == "-") {
+    second = &inA;
+    if (inputOpen(home, &inA, 0L, job.terminator, name1) != 0L) {
+      shut(home, fd1);
+      shut(home, fd2);
+      return stop(home, 1L);
+    }
+    if (readerOpen(home, &inA, &readA) != 0L) {
+      shut(home, fd1);
+      shut(home, fd2);
+      return stop(home, 1L);
+    }
+    if (readerOpen(home, &inA, &readB) != 0L) {
+      shut(home, fd1);
+      shut(home, fd2);
+      return stop(home, 1L);
+    }
+  } else {
+    if (inputOpen(home, &inA, fd1, job.terminator, name1) != 0L) {
+      shut(home, fd1);
+      shut(home, fd2);
+      return stop(home, 1L);
+    }
+    if (inputOpen(home, &inB, fd2, job.terminator, name2) != 0L) {
+      shut(home, fd1);
+      shut(home, fd2);
+      return stop(home, 1L);
+    }
+    if (readerOpen(home, &inA, &readA) != 0L) {
+      shut(home, fd1);
+      shut(home, fd2);
+      return stop(home, 1L);
+    }
+    if (readerOpen(home, &inB, &readB) != 0L) {
+      shut(home, fd1);
+      shut(home, fd2);
+      return stop(home, 1L);
+    }
   }
-  long end = 10L;
-  if (zero == 1L) {
-    end = 0L;
-  }
-  long status = merge(home, fd1, buf1, fd2, buf2, hide1, hide2, hide3, delim, end);
+  long status = merge(home, &inA, second, &readA, &readB, &job);
   shut(home, fd1);
   shut(home, fd2);
   if (status != 0L) {
+    return stop(home, 1L);
+  }
+  if (job.total == 1L) {
+    if (printTotal(home, &job) != 0L) {
+      return stop(home, 1L);
+    }
+  }
+  if (readA.warned == 1L || readB.warned == 1L) {
+    writeErr(home, "comm: input is not in sorted order\n");
     return stop(home, 1L);
   }
   return stop(home, 0L);
