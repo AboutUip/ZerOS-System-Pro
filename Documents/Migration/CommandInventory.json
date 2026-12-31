@@ -64,7 +64,7 @@
       "ioOctets": 262144
     },
     "commandsWithOptions": 196,
-    "commandOptions": 1531,
+    "commandOptions": 1549,
     "commandsWithCorpus": 198
   },
   "sourceTree": [
@@ -1409,8 +1409,8 @@
       "ext": ".obr",
       "source": true,
       "kind": "command-source",
-      "bytes": 6838,
-      "sha256": "8134b2adf64cc28a3e31a633a17707a928ae88016d1606d5e6e791abbf0649f2"
+      "bytes": 13316,
+      "sha256": "3b87c8c5fb1bd464b3bdf895de563ec9fea1130e9b8a844196a49abe0108eb9a"
     },
     {
       "path": "ZerOS-PRO/Resource/Bin/sync.obr",
@@ -14163,13 +14163,32 @@
       "sources": [
         "ZerOS-PRO/Resource/Bin/sudo.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
+        "Compiler/ObrCompiler/lib/obr/text/text.obr",
         "Compiler/ObrCompiler/lib/obr/proc/exit.obr",
         "ZerOS-PRO/Resource/Bin/lib/userlib.obr"
       ],
       "mainSource": "ZerOS-PRO/Resource/Bin/sudo.obr",
       "options": [
         "--help",
-        "-h"
+        "--list",
+        "--login",
+        "--non-interactive",
+        "--set-home",
+        "--shell",
+        "--stdin",
+        "--user",
+        "--validate",
+        "--version",
+        "-H",
+        "-S",
+        "-V",
+        "-h",
+        "-i",
+        "-l",
+        "-n",
+        "-s",
+        "-u",
+        "-v"
       ],
       "output": "ZerOS-PRO/Hardware/Nas/Root/bin/sudo",
       "temporary": false,
@@ -14181,12 +14200,12 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 57556,
+        "sourceBytes": 68566,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
-        "optionCount": 2,
-        "sourceCount": 4
+        "optionCount": 20,
+        "sourceCount": 5
       },
       "positive": {
         "kind": "ztrace-corpus",
@@ -14204,7 +14223,7 @@
         "kind": "option-contract-negative",
         "probe": "sudo --definitely-invalid-option",
         "expect": "nonzero usage/error before side effects (Documents/Protocol/Software/CommandInterface.md §1/§3)",
-        "declaredOptionCount": 2,
+        "declaredOptionCount": 20,
         "historicalHelpAvailable": true
       }
     },
