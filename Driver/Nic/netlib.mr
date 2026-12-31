@@ -313,4 +313,68 @@ deRfun httpRead(long handle, long outBody, long capacity, long timeoutMs): long;
 deRfun httpsRead(long handle, long outBody, long capacity, long timeoutMs): long;
 deRfun httpClose(long handle): long;
 deRfun httpsClose(long handle): long;
+
+/* ------------------------------------------------------------------ */
+/* HTTP/HTTPS v2 additions (ABI-compatible additive API)              */
+/* ------------------------------------------------------------------ */
+
+/* Additive API version.  Existing ABI 1 exports and struct layouts are
+   frozen; new features use these new symbols only. */
+const long ApiVersion = 2L;
+const long ErrVerify = -13L;
+const long ErrNotFound = -14L;
+
+/* Per-process HTTP client options (process is single-threaded):
+   HttpOptVerifyTls (long, default 1): verify TLS certificate chain/hostname.
+   HttpOptProxy (text, default ""): "host:port" HTTP proxy; https uses CONNECT.
+   HttpOptProxyAuth (text, default ""): "user:pass" for Basic proxy auth.
+   HttpOptCaBundle (text, default ""): CA bundle path; empty means
+     /etc/ssl/certs/ca-bundle.pem. */
+const long HttpOptVerifyTls = 1L;
+const long HttpOptProxy = 2L;
+const long HttpOptProxyAuth = 3L;
+const long HttpOptCaBundle = 4L;
+
+deRfun apiVersion(): long;
+deRfun setOption(long option, long value): long;
+deRfun setTextOption(long option, string value): long;
+
+/* Generic streaming request over http:// or https://.  method is a valid
+   HTTP method token (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS/etc.).
+   Queued header() entries, keyName/keyValue and body are sent.  Returns a
+   positive handle after response headers have been parsed and fills
+   out->status with the final HTTP status (1xx interim responses skipped).
+   Response headers remain queryable until httpClose.  Body is read with
+   httpRead; headers are stored in arrival order with their original names. */
+deRfun httpOpenEx(string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs, HttpResult* out): long;
+
+/* Streaming upload: connects and sends request headers only.  contentLength
+   >= 0 sends Content-Length and requires exactly that many bytes via
+   httpWrite; contentLength < 0 sends Transfer-Encoding: chunked.  Call
+   httpWrite one or more times, then httpFinish to send the terminating
+   chunk (if any) and read the response headers.  out->status is 0 until
+   httpFinish; out->peerIp/port are filled when known. */
+deRfun httpOpenUpload(string method, string url, string keyName, string keyValue, long contentLength, long timeoutMs, HttpResult* out): long;
+
+/* Send request body bytes.  Returns 0 on success, negative error. */
+deRfun httpWrite(long handle, long data, long length, long timeoutMs): long;
+
+/* Finish upload and read response headers; returns HTTP status or negative. */
+deRfun httpFinish(long handle, long timeoutMs): long;
+
+/* Response accessors for handles returned by httpOpenEx/httpOpenUpload or
+   legacy httpOpen/httpsOpen (if available). */
+deRfun httpStatus(long handle): long;
+deRfun httpHeaderCount(long handle): long;
+/* Copies header name/value bytes to caller buffer, returns byte length,
+   ErrTooLarge when capacity is insufficient, ErrArg on bad handle/index. */
+deRfun httpHeaderName(long handle, long index, long buffer, long capacity): long;
+deRfun httpHeaderValue(long handle, long index, long buffer, long capacity): long;
+/* Case-insensitive lookup of first matching header; returns byte length,
+   ErrNotFound if absent, ErrTooLarge if buffer too small. */
+deRfun httpHeaderGet(long handle, string name, long buffer, long capacity): long;
+
+/* Abort/close a streaming request handle (equivalent to httpClose for new
+   handles; closes TCP/TLS and frees the handle). */
+deRfun httpAbort(long handle): long;
 }

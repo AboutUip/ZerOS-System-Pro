@@ -14,6 +14,8 @@ const long FailArg = -7L;
 const long FailRecord = -8L;
 const long FailCrypto = -9L;
 const long FailAlert = -11L;
+/* Certificate chain/hostname/CertificateVerify signature verification failed. */
+const long FailVerify = -13L;
 
 /* 自检或握手写到这里的两个字：阶段，以及最近一次对照失败的字节下标。不影响返回值。 */
 const long StageAt = 2490368L;
@@ -51,6 +53,14 @@ deRfun prepare(long home): long;
    一条握手消息可以拆在多条记录里，拼齐再写入抄本，再核对 Finished。
    0 表示应用密钥已经装上，可以 send / recv。失败是负数，连接仍由调用方关闭。 */
 deRfun handshake(long home, long conn, string host, long timeoutMs): long;
+
+/* Same handshake with optional TLS 1.3 certificate verification.  When
+   verify==0 this is identical to handshake().  When verify!=0 the server
+   Certificate/CertificateVerify messages are validated against caPath
+   (empty path means /etc/ssl/certs/ca-bundle.pem), including chain
+   signatures, validity, hostname/SAN and CertificateVerify signature.
+   Verification failure returns FailVerify. */
+deRfun handshakeEx(long home, long conn, string host, long timeoutMs, long verify, string caPath): long;
 
 /* 把 data 的 length 个八位组按 TLS 记录上限 2^14 分条加密后交给 tcp::send。
    0 成功。length 为 0 时不发送，返回 0。 */
