@@ -106,14 +106,14 @@ for (const needle of [
   "const long DynBookAt = 32448L;",
   "const long DynMainAt = 32512L;",
   "const long DynCycleError = -40L;",
-  "deRfun dynDiscover(",
+  "deRfun dynKeepStage(", "deRfun dynDiscover(",
   "deRfun dynSort(",
   "deRfun dynAddEdge(",
   "deRfun dynFindName(",
   "deRfun dynPzb1ScanDeps(",
   "deRfun dynZbinScanDeps(",
   "deRfun dynVerifyMainPzb1(",
-  "deRfun dynVerifyLibraries(",
+  "deRfun dynVerifyLibraries(", "mainBase = dynKeepStage(mainBase, mainBytes)", "mBase = dynKeepStage(mBase, mBytes)",
 ]) {
   assert.ok(dynbindSource.includes(needle), `dynbind missing ${needle}`);
 }

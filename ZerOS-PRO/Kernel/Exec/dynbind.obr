@@ -159,6 +159,27 @@ deRfun dynMatches(long left, long right, long len): boolean {
   return memory::load64(left + tail) == memory::load64(right + tail);
 }
 
+/* Large libraries (>1 MiB) load through the shared 64 MiB loader stage.
+   During recursive preflight two large images are needed at once, so keep a
+   temporary copy of the first image at the top of the stage; the stage reader
+   always writes at the bottom.  Images <=1 MiB live in cache slots and stay
+   untouched.  Returns the preserved base, or the original base when no copy
+   is possible. */
+deRfun dynKeepStage(long base, long bytes): long {
+  if (base != loaderImageAt() || bytes <= 0L) {
+    return base;
+  }
+  if (bytes * 16L > MachineImageStageBits) {
+    return base;
+  }
+  long dest = loaderImageAt() + MachineImageStageBits - bytes * 8L;
+  if (dest < base + bytes * 8L) {
+    return base;
+  }
+  memory::move(dest, base, bytes);
+  return dest;
+}
+
 deRfun dynEdgeTotal(long size): long {
   return memory::load64(dynScratch(size) + DynBookAt);
 }
@@ -739,6 +760,7 @@ deRfun dynSort(long size): long {
 
 deRfun dynVerifyMainPzb1(long size, long mainBase, long mainBytes): long {
   long mainCount = memory::load64(dynScratch(size) + DynMainAt);
+  mainBase = dynKeepStage(mainBase, mainBytes);
   long index = 0L;
   while (index < mainCount) {
     if (mainBase > 0L) {
@@ -758,8 +780,12 @@ deRfun dynVerifyMainPzb1(long size, long mainBase, long mainBytes): long {
     if (checked != 0L) {
       return checked == ImagecheckSizeError ? -7L : -8L;
     }
-    if (mainBase == base && loaderCacheSlotOf(mainBase) < 0L) {
-      return -12L;
+    if (loaderCacheSlotOf(mainBase) < 0L && loaderCacheSlotOf(base) < 0L) {
+      long mainEnd = mainBase + mainBytes * 8L;
+      long depEnd = base + bytes * 8L;
+      if (mainBase < depEnd && base < mainEnd) {
+        return -12L;
+      }
     }
     long item = dynRawEntry(size, index);
     long verify = dynPzb1VerifyImports(size, mainBase, mainBytes, base, bytes, item + 64L, dynLen(item));
@@ -793,6 +819,7 @@ deRfun dynVerifyLibraries(long size): long {
       if (checked != 0L) {
         return checked == ImagecheckSizeError ? -7L : -8L;
       }
+      mBase = dynKeepStage(mBase, mBytes);
       long start = dynEdgeStart(size, index);
       long cursor = 0L;
       while (cursor < deps) {
@@ -817,8 +844,12 @@ deRfun dynVerifyLibraries(long size): long {
         if (dChecked != 0L) {
           return dChecked == ImagecheckSizeError ? -7L : -8L;
         }
-        if (mBase == dBase && loaderCacheSlotOf(mBase) < 0L) {
-          return -12L;
+        if (loaderCacheSlotOf(mBase) < 0L && loaderCacheSlotOf(dBase) < 0L) {
+          long mEnd = mBase + mBytes * 8L;
+          long dEnd = dBase + dBytes * 8L;
+          if (mBase < dEnd && dBase < mEnd) {
+            return -12L;
+          }
         }
         long depItem = dynRawEntry(size, dep);
         long verify = dynImageVerifyImports(
@@ -1254,7 +1285,8 @@ deRfun dynbindAfterAt(long core, long size, long base): long {
   }
   memory::store64(kept, dynScratch(size));
   memory::store64(kept, dynScratch(size) + DynMainAt);
-  long discovered = dynDiscover(size, base, size);
+  long mainSafe = dynKeepStage(base, size);
+  long discovered = dynDiscover(size, mainSafe, size);
   if (discovered != 0L) {
     return discovered;
   }
@@ -1262,7 +1294,7 @@ deRfun dynbindAfterAt(long core, long size, long base): long {
   if (ordered != 0L) {
     return ordered;
   }
-  long mainChecked = dynVerifyMainPzb1(size, base, size);
+  long mainChecked = dynVerifyMainPzb1(size, mainSafe, size);
   if (mainChecked != 0L) {
     return mainChecked;
   }
