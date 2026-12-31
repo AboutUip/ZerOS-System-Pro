@@ -118,7 +118,7 @@ function readU64(bytes, at) {
 /* Mock ZNC2 server for host-side radio configuration negotiation.
    It verifies the query wire text, speaks the real ZNC2 binary replies, and
    never opens a real WiFi interface. */
-async function startMockZnc2Server(scanFrame) {
+async function startMockZnc2Server(scanFrame, radioLinkFrames = null) {
   const observed = [];
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await new Promise((resolve) => server.once("listening", resolve));
@@ -154,7 +154,8 @@ async function startMockZnc2Server(scanFrame) {
       }
       if (op === Wire.NicOpRx || op === Wire.NicOpRxQueue) {
         const queue = op === Wire.NicOpRxQueue ? Number(readU64(bytes, 8)) : 1;
-        const batch = Wire.encodeNicBatch([scanFrame]);
+        const frames = wire === "radio:link" && radioLinkFrames !== null ? radioLinkFrames : [scanFrame];
+        const batch = Wire.encodeNicBatch(frames);
         observed.push({ op, queue, wire });
         socket.send(Wire.encodeNicRxReply(batch));
         return;
@@ -378,10 +379,21 @@ async function main() {
        The mock server speaks ZNC2 binary replies, so no host WiFi is required. */
     {
       const scanFrame = new Uint8Array([1, 0, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 6, 0xd8, 3, 0x6c, 0x61, 0x62]);
-      const mock = await startMockZnc2Server(scanFrame);
+      /* radio:link queues link + station control frames in one RX reply; both
+         are shorter than an Ethernet header and must survive the fresh-session
+         pending handoff. */
+      const radioLinkFrame = new Uint8Array([3, 0, 0x82, 0x5a, 0xc4, 0x59, 0xa7, 0xa8]);
+      const radioStationFrame = new Uint8Array([4, 0, 0x40, 0xc7, 0x3c, 0x17, 0x9b, 0x43]);
+      const mock = await startMockZnc2Server(scanFrame, [radioLinkFrame, radioStationFrame]);
       runtime.setNicServiceUrl(mock.url);
       try {
         assert.equal(runtime.configureWire("radio:link"), 0);
+        const linkControl = await runtime.receiveFrame(512, 1000);
+        assert.equal(linkControl.status, 0);
+        assert.equal(sameBytes(linkControl.bytes, radioLinkFrame), true);
+        const stationControl = await runtime.receiveFrame(512, 1000);
+        assert.equal(stationControl.status, 0);
+        assert.equal(sameBytes(stationControl.bytes, radioStationFrame), true);
         const info = await runtime.readInfo();
         assert.equal(info.status, 0);
         assert.equal(info.wireKind, 3);

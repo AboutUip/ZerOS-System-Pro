@@ -528,17 +528,20 @@ export namespace ZerOS {
         }
         const wait = waitMs === undefined ? 0 : Math.min(waitMs, 60000);
         const capacity = Math.min(limit, FrameMax);
-        const pending = pendingFor(queue);
-        const queued = pending.shift();
-        if (queued !== undefined) {
-          if (queued.length > capacity) {
-            pending.unshift(queued);
-            return { status: NicStatusTooLong, bytes: empty() };
-          }
-          return { status: NicStatusOk, bytes: queued };
-        }
         try {
+          /* Opening a session clears pending frames; take the queue reference
+             only after ensureSession so extra frames from this reply stay in
+             the live per-queue list instead of an orphaned array. */
           const current = await ensureSession();
+          const pending = pendingFor(queue);
+          const queued = pending.shift();
+          if (queued !== undefined) {
+            if (queued.length > capacity) {
+              pending.unshift(queued);
+              return { status: NicStatusTooLong, bytes: empty() };
+            }
+            return { status: NicStatusOk, bytes: queued };
+          }
           const reply = queue === 1
             ? await current.receive(8 + capacity, wait > 0 ? wait : undefined)
             : await current.receiveQueue(queue, 8 + capacity, wait > 0 ? wait : undefined);
