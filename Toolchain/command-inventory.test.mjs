@@ -3,7 +3,7 @@
  *
  * Verifies the union of real guest build targets (224), the full Resource/Bin
  * source tree (214 sources + 2 non-source files), 198 top-level commands,
- * 1549 option literals, 176 historical help samples, per-artifact metadata
+ * 1593 option literals, 176 historical help samples, per-artifact metadata
  * (caller/link/options/output/status/boundaries/positive/negative), the L02
  * direct-4096L sweep, stale detection and negative validator mutations.
  */
@@ -40,7 +40,7 @@ assert.equal(s.buildTargets, 224);
 assert.equal(s.commandsBuilt, 198);
 assert.equal(s.commandsWithCorpus, 198);
 assert.equal(s.commandsWithOptions, 196);
-assert.equal(s.commandOptions, 1549);
+assert.equal(s.commandOptions, 1593);
 assert.equal(s.historicalHelpSamples, 176);
 assert.equal(s.historicalHelpMatched, 176);
 assert.deepEqual(s.historicalHelpRemoved, []);

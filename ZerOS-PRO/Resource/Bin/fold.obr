@@ -1,59 +1,80 @@
-/* POSIX fold。形式是 fold [-b|--bytes] [-s|--spaces] [-w|--width width] [-h|--help] [--] [file...]。
-   缺省宽度 80。把超过宽度的行拆开，拆开处补一个字节 10。原来的换行保留，并且列号回到 0。
-   没有 -b 时：普通字节占 1 列；制表（9）把列号推进到下一个 8 的倍数（已经在倍数上就再加 8）；退格（8）列号减 1，到 0 就停；回车（13）列号回到 0，这个字节本身要写出；换行（10）写出并回到 0。
-   -b 按字节计。制表、退格、回车这时都只占 1 列，不再改列号。换行仍写出并回到 0。
-   -s：这一段里如果有空格（32）或制表，就在最后一个这种空白之后拆开。没有空白才在刚好到宽度的那个字节之后拆开。
-   一项一个参数。-bs、-bw80、-w80 都不认。--width=80 也不认。-w 和 --width 的宽度是下一项。
-   宽度是正十进制整数，不要正负号。0、负数、空缺、不是纯数字，以及大于 4096，都写 fold: invalid width，立刻退出 1。后面的 -w 覆盖前面的。
-   -h 和 --help 把用法写到标准输出，然后退出 0。
-   不认识的旗标写 fold: invalid option，立刻退出 1。
-   单独一项 -- 之后都是操作数。第一个不是旗标的参数也结束旗标，后面的 -b 是文件名。
-   没有文件就读标准输入。单独一个 - 也读标准输入，并且不关闭描述符 0。
-   多个文件按顺序接在一起，不写 ==> 标题。列号和还没拆开的那段跨文件留着，最后才把这段写出，末尾不另补换行。
-   打开失败写 fold: 路径: No such file or directory，继续后面的文件，最终退出 1。
-   读失败写 fold: read error，继续后面的文件。写失败写 fold: write error，立刻退出 1。
-   还没决定拆点的那段留在 obr::proc::alloc 的块里。宽度最大按 4096 列，块按 4096 个八位组留。
-   移位先收成 32 位，列号可以到 4096，制表停靠除法，不用 1L << n。
-   做不到的：按终端列数当缺省宽度。obr.term.win 能读列数，这一条仍用 80，避免没给 -w 时改掉原来的宽度。
-   --version 没有版本字符串。 */
+/* fold：按指定显示列宽折行，对齐 GNU coreutils 8.32（LC_ALL=C）实测与源码。
+   文件职责：只解析本命令的选项、读文件或标准输入、按 GNU fold 的缩进算法把长行拆开并写标准输出。
+   不解析区域设置，不做字符集转换，不读终端宽度，不读环境变量，也不做多字节/宽字符列宽计算。
+
+   选项与操作数（GNU 8.32 的 shortopts 是 "bsw:0::1::2::3::4::5::6::7::8::9::"）：
+   -b/--bytes、-s/--spaces、-w/--width、--help、--version；长选项接受唯一前缀（--b/--s/--w/--h/--v）。
+   -w 的值可紧跟（-w80）或取下一项（-w 80）；其它短选项可与 -w 的粘连值同项（-bs、-sw40、-bw80）。
+   旧式数字短选项 -0..-9 等同 -wN：-52 是宽 52，-5w3 不是宽 5 加旗标，而是非法宽度 "5w3"（GNU 实测）。
+   GNU fold 没有 -h 短选项；-h 按未知选项报错。
+   选项按 getopt 置换处理：选项可出现在操作数之间，-- 之后全是操作数；单独的 - 仍是标准输入。
+   选项按出现顺序处理；--help/--version 或在解析阶段遇到非法宽度会立即结束，不再读任何文件。
+   宽度按 GNU xdectoumax：十进制、可带开头空白和一个正号；0、负号、空串、尾随字符非法；
+   合法范围 1..SIZE_MAX-TAB_WIDTH-1（64 位为 1..18446744073709551606）。超过有符号 long 的合法值
+   视为很大的宽度，实际不可能触发行溢出。非法宽度写与 GNU 一致的 invalid number of columns 诊断，退出 1。
+
+   折行规则（与 GNU fold.c 的 adjust_column / fold_file 一一对应）：
+   不用 -b 时，普通八位组列号加 1；TAB 推进到下一个 8 的倍数（已在倍数上再加 8）；
+   BS 在列号大于 0 时减 1；CR 把列号重置为 0；换行把当前缓冲连同换行写出后列号归 0。
+   -b 时除换行外每个八位组（包括 TAB/BS/CR）都只让列号加 1。
+   收下一个八位组后若列号大于宽度：-s 时先从当前行缓冲里（不含这个刚收的八位组）往回找最后一个
+   空格或 TAB；找到就把到该空白为止（含空白）的一段写出并补换行，剩余后缀移到行首、按列规则重算列号，
+   然后重新处理当前八位组；没有空白（或没开 -s）时，若当前缓冲非空，把缓冲写出并补换行，当前八位组
+   从列号 0 重新处理；若缓冲为空，即使这个八位组（例如宽 1 的 TAB）本身超过宽度也先单独收下。
+   这样一条输出行最多只在“空缓冲里单独一个制表符”时超过宽度，和 GNU 相同。
+   每个文件（含每个 - 操作数）开始时列号与行缓冲都重置，文件结束时把残留缓冲原样写出，不补换行；
+   所以折行状态不跨文件保留，但多个 - 操作数共用标准输入的当前位置（和 GNU 的同一个 FILE* 一致）。
+
+   流式与缓冲：
+   输入按 obr.proc.ioOctets() 分块读，不一次读完整文件；当前等待决定折点的行放在堆缓冲里，
+   初始 1024 个八位组，需要时倍增，去掉旧实现的 4096 字节宽度上限和固定 4096 八位组行缓冲。
+   每一行长度所需的堆空间以实际输入为界，内存不足写 fold: memory exhausted 并退出 1，不静默截断。
+   读打开/读取失败沿用 GNU 的 fold: 文件名: 原因，继续处理后面的文件，最终退出 1；
+   读取失败前尚未折完的缓冲也按 GNU 先写出再报错。标准输出失败立即写 fold: write error 并退出 1。
+   文件名诊断用近似 GNU quotearg 的条件加引号（简单路径不加，空白等加引号）。
+   标准输入不关闭，避免抢走外壳共享的描述符 0。
+
+   与 GNU 8.32 的剩余差异：
+   - getopt 层的短/长选项诊断文字按本机 Git Bash 的 GNU 8.32 实测（unknown option -- / option requires an
+     argument --），Linux glibc getopt 的措辞不同（invalid option -- 'x' 等）；退出码和 Try 提示一致。
+   - 极端文件名（控制字符、非 ASCII、同时含多种需转义字符）的引号形式可能和 gnulib quotearg 不完全相同。
+   - 不按 --help 文本里的程序绝对路径改写程序名，固定为 fold；不随 LC_ALL 翻译。
+   - 不读 POSIXLY_CORRECT，始终按 GNU 默认的 getopt 置换处理选项。
+   - 错误原因映射覆盖常见 errno；罕见 errno 的英文文案可能与宿主 libc strerror 不同。
+   - 标准输入读完后不调用 close(0)，因此不会复现 GNU 在关闭 stdin 失败时追加的 -: 原因 诊断。
+   本文件公开的选项字面量："-b" "--bytes" "-s" "--spaces" "-w" "--width" "--help" "--version"。 */
 #VERSION 2
 #DYN
 import obr.proc.exit;
 import obr.proc.proc;
 import obr.sys.oct;
 import obr.sys.print;
-import obr.text.num;
 import obr.text.text;
 
-/* 跨文件保留的折行状态。hold 是还没决定拆点的那段，八位组相邻隔 8 位。
-   anchor 为 1 时，最后一个空白已经写到标准输出，hold 里只剩它后面的后缀。
-   这段放不下时，换行要补在后缀前面，而不是补在后缀后面。 */
+/* 折行器状态。width 是已校验的宽度；超过 long 正上界的合法宽度记成 -1（视为极大）。
+   buf/cap/len 是当前未决行；stage/chunk 是一次输入读块；column 是当前缓冲的列号；
+   stdinAt 是标准输入跨多个 - 操作数共享的文件偏移。 */
 struct Fold {
   long width;
   long byByte;
   long breakSpace;
   long column;
-  long hold;
-  long holdLen;
-  long anchor;
-  long outAt;
+  long buf;
+  long cap;
+  long len;
+  long stage;
+  long chunk;
+  long stdinAt;
 }
 
-/* 待拆的一段、一次读、一次写，都不超过这个数。宽度再大，普通字节在拆开之前就放不进这块。 */
-deRfun room(): long {
-  return 4096L;
-}
+/* 堆块容量按八位组计；上限避免 next * 8 位换算溢出有符号 long。 */
+const long MaxFoldBytes = 1152921504606846975L;
 
-deRfun u8(long addr): long {
+deRfun getU8(long addr): long {
   return obr::oct::get(addr);
 }
 
-/* 源在目的后面，从前向后拷。用于把后缀挪回段首。 */
-deRfun moveTail(long buf, long drop, long keep): void {
-  obr::oct::copy(buf + drop * 8L, buf, keep);
-}
-
-/* 诊断走描述符 2。标准输出只走 obr.sys.print，不和这一路混用。 */
+/* 诊断写描述符 2。text 是 Unicode 标量串，按 UTF-8 分块编码后写出；标准输出只走 print。 */
 deRfun err(long home, string text): void {
   int total = length(text);
   int at = 0;
@@ -70,66 +91,186 @@ deRfun err(long home, string text): void {
   }
 }
 
-deRfun miss(long home, string path): void {
-  string head = "fold: " + path;
-  err(home, head + ": No such file or directory\n");
+deRfun tryText(): string {
+  return "Try 'fold --help' for more information.\n";
 }
 
-/* 标准输出走 print。print 自己的缓冲满了才写描述符 1，调用方结束前要 flush。
-   返回 2 表示写失败，诊断已经写过。 */
-deRfun emitAt(long home, Fold* run, long addr, long count): long {
-  if (count < 1L) {
-    return 0L;
+/* GNU coreutils 8.32 fold --help 的 C 区域正文。 */
+deRfun usageText(): string {
+  return "Usage: fold [OPTION]... [FILE]...\n" +
+    "Wrap input lines in each FILE, writing to standard output.\n" +
+    "\n" +
+    "With no FILE, or when FILE is -, read standard input.\n" +
+    "\n" +
+    "Mandatory arguments to long options are mandatory for short options too.\n" +
+    "  -b, --bytes         count bytes rather than columns\n" +
+    "  -s, --spaces        break at spaces\n" +
+    "  -w, --width=WIDTH   use WIDTH columns instead of 80\n" +
+    "      --help     display this help and exit\n" +
+    "      --version  output version information and exit\n" +
+    "\n" +
+    "GNU coreutils online help: <https://www.gnu.org/software/coreutils/>\n" +
+    "Report any translation bugs to <https://translationproject.org/team/>\n" +
+    "Full documentation <https://www.gnu.org/software/coreutils/fold>\n" +
+    "or available locally via: info '(coreutils) fold invocation'\n";
+}
+
+/* GNU coreutils 8.32 fold --version 的 C 区域正文。 */
+deRfun versionText(): string {
+  return "fold (GNU coreutils) 8.32\n" +
+    "Copyright (C) 2020 Free Software Foundation, Inc.\n" +
+    "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n" +
+    "This is free software: you are free to change and redistribute it.\n" +
+    "There is NO WARRANTY, to the extent permitted by law.\n" +
+    "\n" +
+    "Written by David MacKenzie.\n";
+}
+
+/* GNU quote() 对参数的单引号形式：包单引号，反斜杠风格的 \'、\t、\n 转义。
+   宽度诊断用这一份，始终带引号，和 GNU 的 invalid number of columns: '...' 对齐。 */
+deRfun quoteAlways(string text): string {
+  string out = "'";
+  int index = 0;
+  while (index < length(text)) {
+    char c = text[index];
+    if (c == '\'') {
+      out = out + "\\'";
+    } else if (c == '\t') {
+      out = out + "\\t";
+    } else if (c == '\n') {
+      out = out + "\\n";
+    } else {
+      out = out + c;
+    }
+    index = index + 1;
   }
-  if (obr::print::out(home, addr, count) != 0L) {
-    err(home, "fold: write error\n");
-    return 2L;
-  }
-  run.outAt = run.outAt + count;
+  return out + "'";
+}
+
+/* GNU quotef 在 C 区域的常用形态：shell 安全字符原样，其它加单引号；
+   只含单引号、又没有会被双引号解释的字符时改用双引号（如 q'uote -> "q'uote"）。
+   这是常见路径的近似，不复制 gnulib 的全部转义规则。 */
+deRfun plainNameChar(long c): long {
+  if (c >= 48L && c <= 57L) { return 1L; }
+  if (c >= 65L && c <= 90L) { return 1L; }
+  if (c >= 97L && c <= 122L) { return 1L; }
+  if (c == 46L || c == 47L || c == 95L || c == 45L) { return 1L; }
+  if (c == 43L || c == 44L || c == 37L || c == 35L || c == 64L || c == 126L) { return 1L; }
   return 0L;
 }
 
-deRfun emitNl(long home, Fold* run): long {
-  if (obr::print::byte(home, 10L) != 0L) {
-    err(home, "fold: write error\n");
-    return 2L;
-  }
-  run.outAt = run.outAt + 1L;
-  return 0L;
-}
-
-/* 整段都必须是 0 到 9。前导 0 可以。值必须是 1 到 4096。
-   减号、正号、空串和别的字符都拒绝。obr.text.num 会认正负号，所以先看是不是纯数字。
-   成功写成 *out 并返回 1，否则返回 0，不改 *out。 */
-deRfun takeWidth(string text, long* out): long {
+deRfun quoteName(string text): string {
   int n = length(text);
   if (n < 1) {
-    return 0L;
+    return "''";
   }
-  int cursor = 0;
-  while (cursor < n) {
-    long bit = (long)text[cursor];
-    if (bit < 48L || bit > 57L) {
-      return 0L;
+  long need = 0L;
+  long hasSingle = 0L;
+  long hasDoubleSpecial = 0L;
+  long hasControl = 0L;
+  int index = 0;
+  while (index < n) {
+    long c = (long)text[index];
+    if (plainNameChar(c) == 0L) {
+      need = 1L;
     }
-    cursor = cursor + 1;
+    if (c == 39L) { hasSingle = 1L; }
+    if (c == 34L || c == 36L || c == 96L || c == 92L || c == 33L) { hasDoubleSpecial = 1L; }
+    if (c < 32L || c == 127L) { hasControl = 1L; }
+    index = index + 1;
   }
-  long value = 0L;
-  try {
-    value = obr::num::parse(text);
-  } catch (fail bad) {
-    return 0L;
+  if (need == 0L) {
+    return text;
   }
-  if (value < 1L || value > room()) {
-    return 0L;
+  if (hasSingle == 1L && hasDoubleSpecial == 0L && hasControl == 0L) {
+    return "\"" + text + "\"";
   }
-  *out = value;
+  return quoteAlways(text);
+}
+
+/* 把内核或旧接口的状态收成 GNU strerror 的常见英文短语。旧正数和新负数编号都认。 */
+deRfun reason(long status): string {
+  if (status == -1L || status == 1L || status == -13L) { return "Permission denied"; }
+  if (status == 2L || status == -2L) { return "No such file or directory"; }
+  if (status == 3L || status == -3L || status == -20L) { return "Not a directory"; }
+  if (status == 4L || status == -4L || status == -21L) { return "Is a directory"; }
+  if (status == 6L || status == 7L || status == -36L) { return "File name too long"; }
+  if (status == 11L || status == -17L) { return "File exists"; }
+  if (status == 12L || status == -39L) { return "Directory not empty"; }
+  if (status == 13L || status == -22L) { return "Invalid argument"; }
+  if (status == 5L || status == 8L || status == -5L || status == -6L || status == -8L) { return "Input/output error"; }
+  if (status == -28L) { return "No space left on device"; }
+  if (status == -38L) { return "Function not implemented"; }
+  if (status == -9L) { return "Bad file descriptor"; }
+  return "Input/output error";
+}
+
+/* 文件名打开/读取/关闭错误：fold: 路径: 原因。 */
+deRfun fileError(long home, string path, long status): void {
+  err(home, "fold: " + quoteName(path) + ": " + reason(status) + "\n");
+}
+
+/* 输出失败统一诊断；返回 1，调用方据此立刻退出。 */
+deRfun writeError(long home): long {
+  err(home, "fold: write error\n");
   return 1L;
 }
 
-/* 没有 -b 时按列。有 -b 时每个字节都加 1，制表、退格、回车不再特殊。
-   制表的下一站是 (列号 / 8 + 1) * 8。已经站在 8 的倍数上，商再加 1，正好再走 8 列。
-   这里不用移位：移位先把值收成 32 位，列号允许到 4096。 */
+/* 写当前缓冲的前 count 个八位组。count<=0 不调用 print。返回 1 表示写失败，诊断已写。 */
+deRfun emit(long home, long buf, long count): long {
+  if (count < 1L) {
+    return 0L;
+  }
+  if (obr::print::out(home, buf, count) != 0L) {
+    return writeError(home);
+  }
+  return 0L;
+}
+
+/* 把容量扩到严格大于 need 个八位组，保留前 used 个；旧块释放。成功 1，内存不足 0。 */
+deRfun reserve(Fold* run, long home, long need): long {
+  if (run.cap > need) {
+    return 1L;
+  }
+  if (need < 0L || need >= MaxFoldBytes) {
+    return 0L;
+  }
+  long next = run.cap;
+  if (next < 1024L) {
+    next = 1024L;
+  }
+  while (next <= need) {
+    if (next > MaxFoldBytes / 2L) {
+      next = need + 1L;
+      break;
+    }
+    next = next * 2L;
+  }
+  if (next <= need || next > MaxFoldBytes) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, next * 8L);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  if (run.len > 0L && run.buf != 0L && run.buf >= home) {
+    obr::oct::copy(run.buf, block, run.len);
+  }
+  if (run.buf != 0L && run.buf >= home && run.cap > 0L) {
+    obr::proc::free(home, run.buf, run.cap * 8L);
+  }
+  run.buf = block;
+  run.cap = next;
+  return 1L;
+}
+
+deRfun putHold(Fold* run, long b): void {
+  obr::oct::put(run.buf, run.len, b);
+  run.len = run.len + 1L;
+}
+
+/* 按 GNU adjust_column：-b 时所有非换行字节都 +1；否则 TAB 到下一 8 列、BS 减一（到 0 停）、
+   CR 归 0、其它字节 +1。换行不经过这里。 */
 deRfun columnAfter(long column, long b, long byByte): long {
   if (byByte != 0L) {
     return column + 1L;
@@ -144,28 +285,28 @@ deRfun columnAfter(long column, long b, long byByte): long {
     return 0L;
   }
   if (b == 9L) {
-    return (column / 8L + 1L) * 8L;
+    return column + 8L - (column % 8L);
   }
   return column + 1L;
 }
 
-/* 从列号 0 把这一段重新量一遍。拆在空白后面时，后缀换到新行，旧列号不再算数。 */
-deRfun measure(long buf, long count, long byByte): long {
-  long column = 0L;
-  long index = 0L;
-  while (index < count) {
-    column = columnAfter(column, u8(buf + index * 8L), byByte);
-    index = index + 1L;
+/* 宽度超过有符号 long 的合法值记成负哨兵，按 GNU 的极大 size_t 处理：永不触发溢出折行。 */
+deRfun tooWide(long column, long width): long {
+  if (width < 0L) {
+    return 0L;
   }
-  return column;
+  if (column > width) {
+    return 1L;
+  }
+  return 0L;
 }
 
-/* 从段尾往回找最后一个空格或制表。没有就返回 -1。退格和回车不是这种空白。 */
+/* 从缓冲尾往回找最后一个空白；C 区域 isblank 只认空格和 TAB。没有返回 -1。 */
 deRfun findBlank(long buf, long count): long {
   long index = count;
   while (index > 0L) {
     index = index - 1L;
-    long b = u8(buf + index * 8L);
+    long b = getU8(buf + index * 8L);
     if (b == 32L || b == 9L) {
       return index;
     }
@@ -173,226 +314,329 @@ deRfun findBlank(long buf, long count): long {
   return -1L;
 }
 
-deRfun putHold(Fold* run, long b): void {
-  obr::oct::put(run.hold + run.holdLen * 8L, 0L, b);
-  run.holdLen = run.holdLen + 1L;
+/* 后缀移到新行后，从列号 0 按当前模式重新量；GNU 在 -s 折行后正是这样做的。 */
+deRfun measure(long buf, long count, long byByte): long {
+  long column = 0L;
+  long index = 0L;
+  while (index < count) {
+    column = columnAfter(column, getU8(buf + index * 8L), byByte);
+    index = index + 1L;
+  }
+  return column;
 }
 
-/* 还要再放一个放得下的字节，但块已经满了。
-   没有空白：整段都会留在当前行，先写出去，列号不动。
-   有空白：空白之前的可以写走。空白还占着段首并且块仍满时，先写走这一个空白，记到 anchor。
-   anchor 已经记着、后缀又把块撑满：这一行在那个空白处拆开，调用方要按新列号重看这个字节。
-   返回 0 可以收下当前字节，3 要重看，2 是写失败。 */
-deRfun makeRoom(long home, Fold* run): long {
-  if (run.holdLen < room()) {
-    return 0L;
-  }
-  long blankAt = -1L;
-  if (run.breakSpace != 0L) {
-    blankAt = findBlank(run.hold, run.holdLen);
-  }
-  if (blankAt >= 0L) {
-    if (blankAt > 0L) {
-      if (emitAt(home, run, run.hold, blankAt) != 0L) {
-        return 2L;
-      }
-      long keep = run.holdLen - blankAt;
-      moveTail(run.hold, blankAt, keep);
-      run.holdLen = keep;
-    }
-    run.anchor = 0L;
-    if (run.holdLen >= room()) {
-      if (emitAt(home, run, run.hold, 1L) != 0L) {
-        return 2L;
-      }
-      long keep = run.holdLen - 1L;
-      moveTail(run.hold, 1L, keep);
-      run.holdLen = keep;
-      run.anchor = 1L;
-    }
-    return 0L;
-  }
-  if (run.anchor != 0L) {
-    if (emitNl(home, run) != 0L) {
-      return 2L;
-    }
-    run.column = measure(run.hold, run.holdLen, run.byByte);
-    run.anchor = 0L;
-    if (run.holdLen >= room()) {
-      if (emitAt(home, run, run.hold, run.holdLen) != 0L) {
-        return 2L;
-      }
-      run.holdLen = 0L;
-    }
-    return 3L;
-  }
-  if (emitAt(home, run, run.hold, run.holdLen) != 0L) {
-    return 2L;
-  }
-  run.holdLen = 0L;
-  return 0L;
-}
-
-/* 收下 b。换行立刻把这段和这个 10 写出，列号回到 0，不另插一个 10。
-   别的字节先看收下之后的列号。超过宽度时：
-   -s 且这段里有空格或制表，就在最后一个这种空白之后补 10，后缀留在下一段。
-   anchor 记着已经写出的空白时，10 补在后缀前面。
-   否则整段写出再补 10。空行上这一字节本身就超宽时先收下，否则会停在同一处。
-   块满了还放得下，先把已经确定的前缀写走。返回 2 表示写失败。 */
-deRfun push(long home, Fold* run, long b): long {
+/* 收下一个八位组，必要时折行。返回 0 正常，1 内存不足，2 写失败。
+   新行首先把当前缓冲加换行写出；-s 找到空白时写出到空白为止并保留后缀；
+   没有空白时把旧缓冲写出补换行后从列号 0 重新看当前字节；
+   空缓冲里超宽的单个字节先收下，等下一个字节再决定折点。 */
+deRfun pushByte(long home, Fold* run, long b): long {
   long again = 1L;
   while (again == 1L) {
     again = 0L;
     if (b == 10L) {
-      if (run.holdLen > 0L) {
-        if (emitAt(home, run, run.hold, run.holdLen) != 0L) {
-          return 2L;
-        }
+      if (reserve(run, home, run.len + 1L) == 0L) {
+        return 1L;
       }
-      if (emitNl(home, run) != 0L) {
+      putHold(run, b);
+      if (emit(home, run.buf, run.len) != 0L) {
         return 2L;
       }
-      run.holdLen = 0L;
+      run.len = 0L;
       run.column = 0L;
-      run.anchor = 0L;
-      return 0L;
+      continue;
     }
     long next = columnAfter(run.column, b, run.byByte);
-    if (next > run.width) {
+    if (tooWide(next, run.width) != 0L) {
       long blankAt = -1L;
       if (run.breakSpace != 0L) {
-        blankAt = findBlank(run.hold, run.holdLen);
+        blankAt = findBlank(run.buf, run.len);
       }
       if (blankAt >= 0L) {
         long head = blankAt + 1L;
-        if (emitAt(home, run, run.hold, head) != 0L) {
+        if (emit(home, run.buf, head) != 0L) {
           return 2L;
         }
-        if (emitNl(home, run) != 0L) {
+        if (obr::print::byte(home, 10L) != 0L) {
+          writeError(home);
           return 2L;
         }
-        long keep = run.holdLen - head;
-        moveTail(run.hold, head, keep);
-        run.holdLen = keep;
-        run.column = measure(run.hold, run.holdLen, run.byByte);
-        run.anchor = 0L;
+        long keep = run.len - head;
+        obr::oct::copy(run.buf + head * 8L, run.buf, keep);
+        run.len = keep;
+        run.column = measure(run.buf, keep, run.byByte);
         again = 1L;
-      } else if (run.anchor != 0L) {
-        if (emitNl(home, run) != 0L) {
-          return 2L;
+        continue;
+      }
+      if (run.len == 0L) {
+        if (reserve(run, home, run.len + 1L) == 0L) {
+          return 1L;
         }
-        run.column = measure(run.hold, run.holdLen, run.byByte);
-        run.anchor = 0L;
-        again = 1L;
-      } else if (run.holdLen == 0L && run.column == 0L) {
         putHold(run, b);
         run.column = next;
-      } else if (run.holdLen == 0L) {
-        if (emitNl(home, run) != 0L) {
-          return 2L;
-        }
-        run.column = 0L;
-        run.anchor = 0L;
-        again = 1L;
-      } else {
-        if (emitAt(home, run, run.hold, run.holdLen) != 0L) {
-          return 2L;
-        }
-        if (emitNl(home, run) != 0L) {
-          return 2L;
-        }
-        run.holdLen = 0L;
-        run.column = 0L;
-        run.anchor = 0L;
-        again = 1L;
+        continue;
       }
-    } else {
-      long roomed = makeRoom(home, run);
-      if (roomed == 2L) {
+      if (reserve(run, home, run.len + 1L) == 0L) {
+        return 1L;
+      }
+      putHold(run, 10L);
+      if (emit(home, run.buf, run.len) != 0L) {
         return 2L;
       }
-      if (roomed == 3L) {
-        again = 1L;
-      } else {
-        putHold(run, b);
-        run.column = next;
-      }
+      run.len = 0L;
+      run.column = 0L;
+      again = 1L;
+      continue;
     }
+    if (reserve(run, home, run.len + 1L) == 0L) {
+      return 1L;
+    }
+    putHold(run, b);
+    run.column = next;
   }
   return 0L;
 }
 
-/* 文件结束时还留着的那段原样写出，不补 10。输入自己的换行已经在 push 里写出。 */
-deRfun seal(long home, Fold* run): long {
-  if (run.holdLen > 0L) {
-    if (emitAt(home, run, run.hold, run.holdLen) != 0L) {
-      return 2L;
+/* 文件结束或读失败时把未决缓冲原样写出，不补换行。返回 1 写失败，否则 0。 */
+deRfun flushTail(long home, Fold* run): long {
+  if (run.len > 0L) {
+    if (emit(home, run.buf, run.len) != 0L) {
+      return 1L;
     }
-    run.holdLen = 0L;
   }
+  run.len = 0L;
+  run.column = 0L;
   return 0L;
 }
 
-/* 读偏移从这次打开的 0 起，按 slot 320 的实际个数累加。0 个是结束。一次最多 4096。
-   读进字节区开头之后，先抄到第 4096 个八位组之后。写出也用字节区开头，不能把还没看的输入盖掉。
-   返回 0 成功，1 读失败，2 写失败。 */
-deRfun pour(long home, Fold* run, long fd): long {
+/* 读取一个已打开描述符。fd==0 用跨操作数共享的 stdinAt，文件从 0 起。
+   返回 0 成功，1 读取/关闭失败（已报诊断），2 写失败（已报诊断），3 内存不足。 */
+deRfun pourFd(long home, Fold* run, long fd, string path): long {
   long offset = 0L;
-  long reading = 1L;
-  while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, room()) != 0L) {
-      err(home, "fold: read error\n");
-      return 1L;
+  if (fd == 0L) {
+    offset = run.stdinAt;
+  }
+  long failed = 0L;
+  while (1L == 1L) {
+    long status = obr::proc::readInto(home, fd, offset, run.stage, run.chunk);
+    if (status != 0L) {
+      fileError(home, path, status);
+      failed = 1L;
+      break;
     }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 0L) {
-      err(home, "fold: read error\n");
-      return 1L;
+    long got = obr::proc::slot(home, 320L);
+    if (got < 0L) {
+      fileError(home, path, got);
+      failed = 1L;
+      break;
     }
-    if (n == 0L) {
-      reading = 0L;
-    } else {
-      if (n > room()) {
-        n = room();
+    if (got == 0L) {
+      break;
+    }
+    if (got > run.chunk) {
+      got = run.chunk;
+    }
+    long index = 0L;
+    while (index < got) {
+      long pushed = pushByte(home, run, getU8(run.stage + index * 8L));
+      if (pushed == 1L) {
+        return 3L;
       }
-      long base = obr::proc::bytes(home);
-      long stash = base + room() * 8L;
-      obr::oct::copy(base, stash, n);
-      long index = 0L;
-      while (index < n) {
-        if (push(home, run, u8(stash + index * 8L)) != 0L) {
-          return 2L;
-        }
-        index = index + 1L;
+      if (pushed == 2L) {
+        return 2L;
       }
-      offset = offset + n;
+      index = index + 1L;
+    }
+    offset = offset + got;
+    if (fd == 0L) {
+      run.stdinAt = offset;
     }
   }
-  return 0L;
-}
-
-/* 只读打开。成功时描述符在 +192，必须在下一次 read 之前取走。描述符 0 不关。 */
-deRfun pourFile(long home, Fold* run, string path): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    miss(home, path);
+  /* GNU 在读错误后仍先把最后一段未决缓冲写出，再返回失败。 */
+  if (flushTail(home, run) != 0L) {
+    return 2L;
+  }
+  if (failed != 0L) {
     return 1L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    miss(home, path);
+  if (fd != 0L) {
+    long closed = obr::proc::close(home, fd);
+    if (closed != 0L) {
+      fileError(home, path, closed);
+      return 1L;
+    }
+  }
+  return 0L;
+}
+
+/* 打开一个文件再读。path 已是操作数，不是 "-"。返回值与 pourFd 相同。 */
+deRfun pourFile(long home, Fold* run, string path): long {
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    fileError(home, path, 6L);
+    return 1L;
+  }
+  long opened = obr::proc::open(home, 0L);
+  if (opened != 0L) {
+    fileError(home, path, opened);
     return 1L;
   }
   long fd = obr::proc::slot(home, 192L);
-  long status = pour(home, run, fd);
-  if (fd != 0L) {
-    obr::proc::close(home, fd);
-  }
-  return status;
+  return pourFd(home, run, fd, path);
 }
 
-deRfun stop(long home, long code): int {
+/* 长选项名匹配：bytes/spaces/width/help/version。空前缀会匹配全部，按 GNU 视为歧义。
+   返回 1 bytes、2 spaces、3 width、4 help、5 version；0 不认识；-1 歧义。 */
+deRfun longMatch(string name): long {
+  int n = length(name);
+  long hits = 0L;
+  long code = 0L;
+  if (n <= length("bytes") && "bytes".sub(0, n) == name) {
+    hits = hits + 1L;
+    code = 1L;
+  }
+  if (n <= length("spaces") && "spaces".sub(0, n) == name) {
+    hits = hits + 1L;
+    code = 2L;
+  }
+  if (n <= length("width") && "width".sub(0, n) == name) {
+    hits = hits + 1L;
+    code = 3L;
+  }
+  if (n <= length("help") && "help".sub(0, n) == name) {
+    hits = hits + 1L;
+    code = 4L;
+  }
+  if (n <= length("version") && "version".sub(0, n) == name) {
+    hits = hits + 1L;
+    code = 5L;
+  }
+  if (hits == 1L) {
+    return code;
+  }
+  if (hits > 1L) {
+    return -1L;
+  }
+  return 0L;
+}
+
+/* 空白按 C isspace：TAB/LF/VT/FF/CR/空格。 */
+deRfun spaceChar(long c): long {
+  if (c == 32L || c == 9L || c == 10L || c == 11L || c == 12L || c == 13L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+/* 按十进制解析宽度。返回 1 成功；2 为零（小于 1，GNU 带 ERANGE 文字）；3 超过 GNU 上界
+   （EOVERFLOW 文字）；0 语法非法（无后缀）。成功值在 *out；超过 long 正上界的合法值写 -1。 */
+deRfun takeWidth(string text, long* out): long {
+  int n = length(text);
+  int at = 0;
+  while (at < n && spaceChar((long)text[at]) != 0L) {
+    at = at + 1;
+  }
+  if (at < n && text[at] == '+') {
+    at = at + 1;
+  }
+  int start = at;
+  if (start >= n) {
+    return 0L;
+  }
+  if ((long)text[start] < 48L || (long)text[start] > 57L) {
+    return 0L;
+  }
+  while (at < n && (long)text[at] >= 48L && (long)text[at] <= 57L) {
+    at = at + 1;
+  }
+  if (at != n) {
+    return 0L;
+  }
+  int first = start;
+  while (first < at && text[first] == '0') {
+    first = first + 1;
+  }
+  if (first >= at) {
+    return 2L;
+  }
+  int digits = at - first;
+  if (digits > 20) {
+    return 3L;
+  }
+  if (digits == 20) {
+    string top = "18446744073709551606";
+    int index = 0;
+    long smaller = 0L;
+    while (index < 20) {
+      long a = (long)text[first + index];
+      long b = (long)top[index];
+      if (a < b) {
+        smaller = 1L;
+        break;
+      }
+      if (a > b) {
+        return 3L;
+      }
+      index = index + 1;
+    }
+    if (smaller == 0L) {
+      /* 等于 GNU 上界本身也合法。 */
+      *out = -1L;
+      return 1L;
+    }
+    *out = -1L;
+    return 1L;
+  }
+  if (digits == 19) {
+    string limit = "9223372036854775807";
+    int index = 0;
+    long fits = 1L;
+    while (index < 19) {
+      long a = (long)text[first + index];
+      long b = (long)limit[index];
+      if (a < b) {
+        break;
+      }
+      if (a > b) {
+        fits = 0L;
+        break;
+      }
+      index = index + 1;
+    }
+    if (fits == 0L) {
+      *out = -1L;
+      return 1L;
+    }
+  }
+  long value = 0L;
+  int index = 0;
+  while (index < digits) {
+    value = value * 10L + ((long)text[first + index] - 48L);
+    index = index + 1;
+  }
+  *out = value;
+  return 1L;
+}
+
+deRfun widthBad(long home, long kind, string text): int {
+  string line = "fold: invalid number of columns: " + quoteAlways(text);
+  if (kind == 2L) {
+    line = line + ": Numerical result out of range";
+  } else if (kind == 3L) {
+    line = line + ": Value too large for defined data type";
+  }
+  err(home, line + "\n");
   obr::print::flush(home);
+  obr::exit::once(1L);
+  return 1;
+}
+
+/* 停止：先 flush 标准输出，flush 失败按 GNU close_stdout 写 fold: write error 并改成退出 1。 */
+deRfun stop(long home, long code): int {
+  if (obr::print::flush(home) != 0L) {
+    err(home, "fold: write error\n");
+    code = 1L;
+  }
   obr::exit::once(code);
-  return 0;
+  return (int)code;
 }
 
 deRfun main(array[string] args): int {
@@ -402,82 +646,223 @@ deRfun main(array[string] args): int {
   run.byByte = 0L;
   run.breakSpace = 0L;
   run.column = 0L;
-  run.hold = 0L;
-  run.holdLen = 0L;
-  run.anchor = 0L;
-  run.outAt = 0L;
-  long index = 1L;
-  long count = (long)length(args);
-  long ended = 0L;
-  while (index < count && ended == 0L) {
-    string word = args[(int)index];
-    if (word == "--") {
-      index = index + 1L;
-      ended = 1L;
-    } else if (word == "-h" || word == "--help") {
-      obr::print::text(home, "usage: fold [-b|--bytes] [-s|--spaces] [-w|--width width] [-h|--help] [--] [file...]\n");
-      return stop(home, 0L);
-    } else if (word == "-b" || word == "--bytes") {
-      run.byByte = 1L;
-      index = index + 1L;
-    } else if (word == "-s" || word == "--spaces") {
-      run.breakSpace = 1L;
-      index = index + 1L;
-    } else if (word == "-w" || word == "--width") {
-      index = index + 1L;
-      if (index >= count) {
-        err(home, "fold: invalid width\n");
-        return stop(home, 1L);
-      }
-      string widthText = args[(int)index];
-      long width = 0L;
-      if (takeWidth(widthText, &width) == 0L) {
-        err(home, "fold: invalid width\n");
-        return stop(home, 1L);
-      }
-      run.width = width;
-      index = index + 1L;
-    } else if (length(word) >= 2 && (long)word[0] == 45L) {
-      err(home, "fold: invalid option\n");
-      return stop(home, 1L);
-    } else {
-      ended = 1L;
-    }
+  run.buf = 0L;
+  run.cap = 0L;
+  run.len = 0L;
+  run.stage = 0L;
+  run.chunk = obr::proc::ioOctets();
+  if (run.chunk < 1L) {
+    run.chunk = 4096L;
   }
-  /* 分配单位是位。4096 个八位组，相邻隔 8 位。 */
-  run.hold = obr::proc::alloc(home, room() * 8L);
-  if (run.hold == 0L) {
+  run.stdinAt = 0L;
+
+  long count = (long)length(args);
+  array[string] ops = new array[string]((int)count);
+  long nops = 0L;
+  long index = 1L;
+  long ended = 0L;
+  while (index < count) {
+    string item = args[(int)index];
+    if (ended == 1L) {
+      ops[(int)nops] = item;
+      nops = nops + 1L;
+      index = index + 1L;
+      continue;
+    }
+    if (item == "--") {
+      ended = 1L;
+      index = index + 1L;
+      continue;
+    }
+    int itemLen = length(item);
+    if (itemLen > 1 && item[0] == '-') {
+      if (item[1] == '-') {
+        string rest = item.sub(2, itemLen - 2);
+        int eq = -1;
+        int cursor = 0;
+        while (cursor < length(rest)) {
+          if (rest[cursor] == '=') {
+            eq = cursor;
+            cursor = length(rest);
+          } else {
+            cursor = cursor + 1;
+          }
+        }
+        string name = rest;
+        string value = "";
+        long hasEq = 0L;
+        if (eq >= 0) {
+          name = rest.sub(0, eq);
+          value = rest.sub(eq + 1, length(rest) - eq - 1);
+          hasEq = 1L;
+        }
+        long which = longMatch(name);
+        if (which == -1L) {
+          err(home, "fold: ambiguous option -- " + name + "\n" + tryText());
+          return stop(home, 1L);
+        }
+        if (which == 0L) {
+          err(home, "fold: unknown option -- " + rest + "\n" + tryText());
+          return stop(home, 1L);
+        }
+        long consumed = 0L;
+        if (which == 3L) {
+          string arg = value;
+          if (hasEq == 0L) {
+            if (index + 1L >= count) {
+              err(home, "fold: option requires an argument -- " + name + "\n" + tryText());
+              return stop(home, 1L);
+            }
+            consumed = 1L;
+            arg = args[(int)(index + 1L)];
+          }
+          long width = 0L;
+          long kind = takeWidth(arg, &width);
+          if (kind == 0L) {
+            return widthBad(home, 0L, arg);
+          }
+          if (kind == 2L) {
+            return widthBad(home, 2L, arg);
+          }
+          if (kind == 3L) {
+            return widthBad(home, 3L, arg);
+          }
+          run.width = width;
+        } else {
+          if (hasEq == 1L) {
+            err(home, "fold: option doesn't take an argument -- " + name + "\n" + tryText());
+            return stop(home, 1L);
+          }
+          if (which == 1L) {
+            run.byByte = 1L;
+          } else if (which == 2L) {
+            run.breakSpace = 1L;
+          } else if (which == 4L) {
+            if (obr::print::text(home, usageText()) != 0L) {
+              return stop(home, 1L);
+            }
+            return stop(home, 0L);
+          } else if (which == 5L) {
+            if (obr::print::text(home, versionText()) != 0L) {
+              return stop(home, 1L);
+            }
+            return stop(home, 0L);
+          }
+        }
+        index = index + 1L + consumed;
+        continue;
+      }
+      int cursor = 1;
+      while (cursor < itemLen) {
+        char flag = item[cursor];
+        if (flag == 'b') {
+          run.byByte = 1L;
+          cursor = cursor + 1;
+        } else if (flag == 's') {
+          run.breakSpace = 1L;
+          cursor = cursor + 1;
+        } else if (flag == 'w') {
+          string arg = "";
+          if (cursor + 1 < itemLen) {
+            arg = item.sub(cursor + 1, itemLen - cursor - 1);
+          } else {
+            if (index + 1L >= count) {
+              err(home, "fold: option requires an argument -- w\n" + tryText());
+              return stop(home, 1L);
+            }
+            index = index + 1L;
+            arg = args[(int)index];
+          }
+          long width = 0L;
+          long kind = takeWidth(arg, &width);
+          if (kind == 0L) {
+            return widthBad(home, 0L, arg);
+          }
+          if (kind == 2L) {
+            return widthBad(home, 2L, arg);
+          }
+          if (kind == 3L) {
+            return widthBad(home, 3L, arg);
+          }
+          run.width = width;
+          cursor = itemLen;
+        } else if (flag >= '0' && flag <= '9') {
+          /* GNU shortopts 的旧式数字选项带可选参数：有粘连就吃掉整个余段（含数字本身），
+             没有粘连就只用这一个数字。因此 -52 宽 52，-5w3 的宽度是非法串 "5w3"。 */
+          string arg = item.sub(cursor, itemLen - cursor);
+          long width = 0L;
+          long kind = takeWidth(arg, &width);
+          if (kind == 0L) {
+            return widthBad(home, 0L, arg);
+          }
+          if (kind == 2L) {
+            return widthBad(home, 2L, arg);
+          }
+          if (kind == 3L) {
+            return widthBad(home, 3L, arg);
+          }
+          run.width = width;
+          cursor = itemLen;
+        } else {
+          err(home, "fold: unknown option -- " + item.sub(cursor, 1) + "\n" + tryText());
+          return stop(home, 1L);
+        }
+      }
+      index = index + 1L;
+      continue;
+    }
+    ops[(int)nops] = item;
+    nops = nops + 1L;
+    index = index + 1L;
+  }
+
+  run.stage = obr::proc::alloc(home, run.chunk * 8L);
+  if (run.stage == 0L || run.stage < home) {
+    err(home, "fold: memory exhausted\n");
     return stop(home, 1L);
   }
+
   long failed = 0L;
-  if (index >= count) {
-    long status = pour(home, &run, 0L);
+  if (nops == 0L) {
+    long status = pourFd(home, &run, 0L, "-");
     if (status == 2L) {
+      return stop(home, 1L);
+    }
+    if (status == 3L) {
+      err(home, "fold: memory exhausted\n");
       return stop(home, 1L);
     }
     if (status != 0L) {
       failed = 1L;
     }
   }
-  while (index < count) {
-    string path = args[(int)index];
+  long at = 0L;
+  while (at < nops) {
+    string path = ops[(int)at];
+    run.len = 0L;
+    run.column = 0L;
     long status = 0L;
     if (path == "-") {
-      status = pour(home, &run, 0L);
+      status = pourFd(home, &run, 0L, "-");
     } else {
       status = pourFile(home, &run, path);
     }
     if (status == 2L) {
       return stop(home, 1L);
     }
+    if (status == 3L) {
+      err(home, "fold: memory exhausted\n");
+      return stop(home, 1L);
+    }
     if (status != 0L) {
       failed = 1L;
     }
-    index = index + 1L;
+    at = at + 1L;
   }
-  if (seal(home, &run) != 0L) {
-    return stop(home, 1L);
+  if (run.buf != 0L && run.buf >= home && run.cap > 0L) {
+    obr::proc::free(home, run.buf, run.cap * 8L);
   }
+  obr::proc::free(home, run.stage, run.chunk * 8L);
   if (failed != 0L) {
     return stop(home, 1L);
   }

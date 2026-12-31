@@ -1,13 +1,43 @@
-/* cmp：按无符号八位组比较两个文件。
-   接受的旗标：-h --help -l -s -n -i。
-   一项一个参数。不把短旗标粘成 -ls，不认 --name=value。值是下一项。
-   下标 0 是程序名。单独一项 -- 之后都是操作数。
-   -l 列出每一处不同。-s 不写差异。-n count 最多比 count 个八位组。
-   -i skip 两边各跳过 skip 个八位组，跳过的差异不报。
-   库做不到、这里也不假装做完：两个文件各自不同的跳过（SKIP1:SKIP2）、
-   区域设置、以及 obr.fs.file 的整段 UTF-8 读（二进制会坏，所以仍按八位组读）。
-   相同退出 0。有差异或一边先结束退出 1。打开、读、写失败退出 2。
-   不认识的旗标写 cmp: invalid option，退出 1。 */
+/* cmp：按无符号八位组流式比较两个文件，目标是贴近 Git Bash 的 GNU cmp
+   （GNU diffutils 3.8，LC_ALL=C 口径）。文件职责、边界与代码组织如下。
+
+   文件职责：
+     - 解析 GNU 风格的短选项组合、长选项唯一前缀、--name=value 或下一项、
+       -- 结束、getopt 置换，以及 --help/-v/--version。
+     - 支持 -b/--print-bytes（-c/--print-chars 是 GNU 仍接受的旧别名）、
+       -l/--verbose、-s/--quiet/--silent、-n/--bytes=LIMIT、
+       -i/--ignore-initial=SKIP 或 SKIP1:SKIP2，以及位置参数 SKIP1/SKIP2。
+     - 普通首差写 "differ: char N, line M"；-b 写
+       "differ: byte N, line M is <oct> <repr> <oct> <repr>"；-l 逐处写
+       "偏移 八进制1 八进制2"（配 -b 时再写可打印表示）；EOF 文案按 GNU
+       实测：空文件用 "which is empty"，-l 用 "after byte N"，其余用
+       "after byte N, line M" 或 "after byte N, in line M"。
+     - 数值按 GNU 实测：基数 0（十进制、前导 0 八进制、0x 十六进制），
+       后缀 k/K/M/G/T/P/E/Z/Y，可接 B（按 1000）或 iB（按 1024），
+       不接受负值、尾部空白和溢出；超长文件不受固定数据上限限制。
+     - 保持流式读取：按 obr::proc::ioOctets() 分块读入八位组区，短读继续读，
+       只有读回 0 个才判 EOF；跳过也分块丢弃。
+     - -l 的偏移列宽按 GNU 口径由 stat 得到普通文件大小（或 -n 限制）并
+       右对齐；无 -l 时不调用 stat。
+     - 退出码：相同 0，有差异或一边先结束 1，选项/打开/读/写错误 2。
+     - -s 只压掉正常输出与打开失败的诊断（GNU 实测打开失败仍退出 2）；
+       读错误在 -s 下仍写 stderr。
+     - 同一文件名且两侧跳过相同时，在打开第一个文件后直接返回 0，避免对
+       同一个标准输入重复读取；不实现同 inode 快捷路径。
+     - 两个 "-" 且跳过不同时，GNU 共用同一标准输入流并交替读同一描述符；
+       这里按两个独立偏移缓冲读取，不复刻这种共享文件描述符的怪行为。
+     - 不读区域设置（固定 LC_ALL=C），不实现把输出重定向到 /dev/null 的
+       优化；不认识任何未实测接受的旗标，不把错误选项假收。
+   代码组织（自上而下）：
+     1. 导入与通用小工具（无符号八位组、错误输出、八进制/可打印/宽度格式）。
+     2. 数值解析与 --ignore-initial 具体规则。
+     3. 长选项前缀匹配、usage/version 文本。
+     4. 文件打开/大小探查、分块读取与跳过。
+     5. 比较主流程、EOF 报告。
+     6. 选项解析与 main。
+   本文件公开的选项字面量："-b" "-c" "--print-bytes" "-l" "--verbose"
+   "-s" "--quiet" "--silent" "-n" "--bytes" "-i" "--ignore-initial"
+   "--help" "-v" "--version"。 */
 #DYN
 import memory;
 import obr.sys.print;
@@ -18,6 +48,8 @@ import obr.sys.os;
 import obr.text.text;
 import obr.text.num;
 import obr.text.base;
+
+/* 1. 通用小工具 */
 
 deRfun u8(long addr): long {
   long value = memory::loadOctet(addr);
@@ -45,367 +77,965 @@ deRfun writeErr(long home, string text): void {
 }
 
 deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+  long flushed = obr::print::flush(home);
+  if (flushed != 0L) {
+    writeErr(home, "cmp: write failed\n");
+    return (int)obr::exit::once(2L);
+  }
   return (int)obr::exit::once(code);
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: cmp [-l] [-s] [-n count] [-i skip] file1 file2\n");
-  obr::print::text(home, "-h, --help  print this help and exit\n");
-  obr::print::text(home, "-l          list every differing byte\n");
-  obr::print::text(home, "-s          print nothing about differences\n");
-  obr::print::text(home, "-n count    compare at most count bytes\n");
-  obr::print::text(home, "-i skip     skip this many bytes in each file\n");
-}
-
-deRfun tail(array[string] args, int start): array[string] {
-  int count = length(args);
-  int n = count - start;
-  if (n < 0) {
-    n = 0;
-  }
-  array[string] ops = new array[string](n);
-  int index = 0;
-  while (index < n) {
-    ops[index] = args[start + index];
-    index = index + 1;
-  }
-  return ops;
-}
-
-deRfun takeNum(string text, long* out): long {
-  try {
-    *out = obr::num::parse(text);
-  } catch (fail e) {
-    return 1L;
-  }
-  if (*out < 0L) {
-    return 1L;
-  }
-  return 0L;
+/* 与 GNU error(EXIT_TROUBLE,...) 的 try_help 相同的两行诊断；前缀按测试
+   使用的 argv[0] = cmp 固定为 cmp。 */
+deRfun failHelp(long home, string message): void {
+  writeErr(home, message + "\n" + "cmp: Try 'cmp --help' for more information.\n");
 }
 
 deRfun say(long home, string text): long {
   if (obr::print::text(home, text) != 0L) {
-    writeErr(home, "cmp: write error\n");
+    writeErr(home, "cmp: write failed\n");
     return 2L;
   }
   return 0L;
 }
 
-deRfun openRead(long home, string path, long* fd): long {
+/* %3o：最多三位八进制，左侧补空格。值域 0..255。 */
+deRfun oct3(long value): string {
+  string out = obr::base::text(value, 8L);
+  while ((long)length(out) < 3L) {
+    out = " " + out;
+  }
+  return out;
+}
+
+/* GNU sprintc：普通可打印八位组原样；其余按 cat -t 风格写 ^X、
+   M-^X、M-X（高位字节先减 128 再套控制字符规则）。 */
+deRfun reprByte(long value): string {
+  long c = value;
+  string out = "";
+  if (c < 32L || c == 127L || c >= 128L) {
+    if (c >= 128L) {
+      out = out + "M-";
+      c = c - 128L;
+    }
+    if (c < 32L) {
+      out = out + "^";
+      c = c + 64L;
+    } else if (c == 127L) {
+      out = out + "^";
+      c = 63L;
+    }
+  }
+  out = out + (char)c;
+  return out;
+}
+
+deRfun padLeft(string text, long width): string {
+  string out = text;
+  while ((long)length(out) < width) {
+    out = " " + out;
+  }
+  return out;
+}
+
+deRfun padRight4(string text): string {
+  string out = text;
+  while ((long)length(out) < 4L) {
+    out = out + " ";
+  }
+  return out;
+}
+
+deRfun digits(long value): long {
+  long n = 1L;
+  long v = value;
+  while (v >= 10L) {
+    v = v / 10L;
+    n = n + 1L;
+  }
+  return n;
+}
+
+/* 内核常见负状态到 GNU strerror 文案的映射；测试涉及的 ENOENT 与 EISDIR
+   逐字节一致，其余常用错误也给出合理文本。 */
+deRfun reason(long status): string {
+  if (status == -2L) { return "No such file or directory"; }
+  if (status == -1L) { return "Operation not permitted"; }
+  if (status == -5L) { return "Input/output error"; }
+  if (status == -9L) { return "Bad file descriptor"; }
+  if (status == -12L) { return "Cannot allocate memory"; }
+  if (status == -13L) { return "Permission denied"; }
+  if (status == -17L) { return "File exists"; }
+  if (status == -20L) { return "Not a directory"; }
+  if (status == -21L) { return "Is a directory"; }
+  if (status == -22L) { return "Invalid argument"; }
+  if (status == -24L) { return "Too many open files"; }
+  if (status == -28L) { return "No space left on device"; }
+  if (status == -29L) { return "Illegal seek"; }
+  if (status == -36L) { return "File name too long"; }
+  if (status == -75L) { return "Value too large for defined data type"; }
+  return "Input/output error";
+}
+
+/* 2. 数值解析：GNU xstrtoimax(..., 0, ..., "kKMGTPEZY0") 的实测口径。 */
+
+deRfun digitOf(char c): long {
+  long v = c;
+  if (v >= 48L && v <= 57L) {
+    return v - 48L;
+  }
+  if (v >= 65L && v <= 70L) {
+    return v - 55L;
+  }
+  if (v >= 97L && v <= 102L) {
+    return v - 87L;
+  }
+  return -1L;
+}
+
+deRfun isSpace(long v): long {
+  if (v == 32L || v == 9L || v == 10L || v == 11L || v == 12L || v == 13L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+/* 成功返回 1 并写 *out；失败返回 0。接受开头空白、+/-（负号只允许 -0）、
+   基数 0、后缀及其 B/iB 形式；溢出、负数值、尾部垃圾都拒绝。 */
+deRfun parseNumber(string text, long* out): long {
+  long max = 9223372036854775807L;
+  int n = length(text);
+  int i = 0;
+  while (i < n) {
+    char c = text[i];
+    long v = c;
+    if (isSpace(v) == 0L) {
+      break;
+    }
+    i = i + 1;
+  }
+  if (i >= n) {
+    return 0L;
+  }
+  long negative = 0L;
+  char sign = text[i];
+  if (sign == '+') {
+    i = i + 1;
+  } else if (sign == '-') {
+    negative = 1L;
+    i = i + 1;
+  }
+  if (i >= n) {
+    return 0L;
+  }
+  long value = 0L;
+  long base = 10L;
+  if (text[i] == '0') {
+    /* 前导 0：0x/0X 十六进制，否则八进制；单独的 0 也合法。 */
+    if (i + 1 < n && (text[i + 1] == 'x' || text[i + 1] == 'X')) {
+      base = 16L;
+      i = i + 2;
+      if (i >= n) {
+        return 0L;
+      }
+      long d0 = digitOf(text[i]);
+      if (d0 < 0L || d0 >= 16L) {
+        return 0L;
+      }
+      while (i < n) {
+        long d = digitOf(text[i]);
+        if (d < 0L || d >= 16L) {
+          break;
+        }
+        if (value > (max - d) / 16L) {
+          return 0L;
+        }
+        value = value * 16L + d;
+        i = i + 1;
+      }
+    } else {
+      base = 8L;
+      i = i + 1;
+      while (i < n) {
+        long d = digitOf(text[i]);
+        if (d < 0L) {
+          break;
+        }
+        if (d >= 8L) {
+          return 0L;
+        }
+        if (value > (max - d) / 8L) {
+          return 0L;
+        }
+        value = value * 8L + d;
+        i = i + 1;
+      }
+    }
+  } else {
+    long d0 = digitOf(text[i]);
+    if (d0 < 0L || d0 >= 10L) {
+      return 0L;
+    }
+    while (i < n) {
+      long d = digitOf(text[i]);
+      if (d < 0L || d >= 10L) {
+        break;
+      }
+      if (value > (max - d) / 10L) {
+        return 0L;
+      }
+      value = value * 10L + d;
+      i = i + 1;
+    }
+  }
+  /* 可选后缀：k/K/M/G/T/P/E/Z/Y，随后可接 B（十进制）或 iB（二进制）。 */
+  if (i < n) {
+    char s = text[i];
+    long power = 0L;
+    if (s == 'k' || s == 'K') {
+      power = 1L;
+    } else if (s == 'M') {
+      power = 2L;
+    } else if (s == 'G') {
+      power = 3L;
+    } else if (s == 'T') {
+      power = 4L;
+    } else if (s == 'P') {
+      power = 5L;
+    } else if (s == 'E') {
+      power = 6L;
+    } else if (s == 'Z') {
+      power = 7L;
+    } else if (s == 'Y') {
+      power = 8L;
+    } else {
+      return 0L;
+    }
+    i = i + 1;
+    long scaleBase = 1024L;
+    if (i + 1 < n && text[i] == 'i' && text[i + 1] == 'B') {
+      scaleBase = 1024L;
+      i = i + 2;
+    } else if (i < n && text[i] == 'B') {
+      scaleBase = 1000L;
+      i = i + 1;
+    } else if (i < n && text[i] == 'i') {
+      return 0L;
+    }
+    long p = 0L;
+    while (p < power) {
+      if (value > max / scaleBase) {
+        return 0L;
+      }
+      value = value * scaleBase;
+      p = p + 1L;
+    }
+  }
+  if (i != n) {
+    return 0L;
+  }
+  if (negative == 1L && value > 0L) {
+    return 0L;
+  }
+  *out = value;
+  return 1L;
+}
+
+deRfun findColon(string text): long {
+  int i = 0;
+  while (i < length(text)) {
+    if (text[i] == ':') {
+      return (long)i;
+    }
+    i = i + 1;
+  }
+  return -1L;
+}
+
+/* 按 GNU specify_ignore_initial 的顺序处理 -i 的值：
+   返回 0 成功；1 表示第一段（或整段）无效，2 表示冒号后的第二段无效。 */
+deRfun applyIgnore(string value, long* skip1, long* skip2): long {
+  long colon = findColon(value);
+  long a = 0L;
+  long b = 0L;
+  if (colon < 0L) {
+    if (parseNumber(value, &a) == 0L) {
+      return 1L;
+    }
+    if (a > *skip1) {
+      *skip1 = a;
+    }
+    if (*skip1 > *skip2) {
+      *skip2 = *skip1;
+    }
+    return 0L;
+  }
+  string first = "";
+  if (colon > 0L) {
+    first = value.sub(0, (int)colon);
+  }
+  if (parseNumber(first, &a) == 0L) {
+    return 1L;
+  }
+  if (a > *skip1) {
+    *skip1 = a;
+  }
+  string second = value.sub((int)colon + 1, (int)((long)length(value) - colon - 1L));
+  if (parseNumber(second, &b) == 0L) {
+    return 2L;
+  }
+  if (b > *skip2) {
+    *skip2 = b;
+  }
+  return 0L;
+}
+
+/* 3. 长选项前缀匹配与帮助/版本文本。 */
+
+deRfun isPrefix(string name, string full): long {
+  int n = length(name);
+  if (n > length(full)) {
+    return 0L;
+  }
+  int i = 0;
+  while (i < n) {
+    if (name[i] != full[i]) {
+      return 0L;
+    }
+    i = i + 1;
+  }
+  return 1L;
+}
+
+/* 返回 0 无匹配、1 唯一、2 歧义；唯一时 *code 为动作编号：
+   10 print-bytes、11 print-chars、12 ignore-initial、13 verbose、14 bytes、
+   15 silent、16 quiet、17 version、18 help。 */
+deRfun matchLong(string name, long* code): long {
+  long hits = 0L;
+  long found = 0L;
+  if (isPrefix(name, "print-bytes") == 1L) { hits = hits + 1L; found = 10L; }
+  if (isPrefix(name, "print-chars") == 1L) { hits = hits + 1L; found = 11L; }
+  if (isPrefix(name, "ignore-initial") == 1L) { hits = hits + 1L; found = 12L; }
+  if (isPrefix(name, "verbose") == 1L) { hits = hits + 1L; found = 13L; }
+  if (isPrefix(name, "bytes") == 1L) { hits = hits + 1L; found = 14L; }
+  if (isPrefix(name, "silent") == 1L) { hits = hits + 1L; found = 15L; }
+  if (isPrefix(name, "quiet") == 1L) { hits = hits + 1L; found = 16L; }
+  if (isPrefix(name, "version") == 1L) { hits = hits + 1L; found = 17L; }
+  if (isPrefix(name, "help") == 1L) { hits = hits + 1L; found = 18L; }
+  *code = found;
+  if (hits == 0L) {
+    return 0L;
+  }
+  if (hits == 1L) {
+    return 1L;
+  }
+  return 2L;
+}
+
+deRfun usage(long home): void {
+  obr::print::text(home, "Usage: cmp [OPTION]... FILE1 [FILE2 [SKIP1 [SKIP2]]]\n");
+  obr::print::text(home, "Compare two files byte by byte.\n");
+  obr::print::text(home, "\nThe optional SKIP1 and SKIP2 specify the number of bytes to skip\n");
+  obr::print::text(home, "at the beginning of each file (zero by default).\n\n");
+  obr::print::text(home, "Mandatory arguments to long options are mandatory for short options too.\n");
+  obr::print::text(home, "  -b, --print-bytes          print differing bytes\n");
+  obr::print::text(home, "  -i, --ignore-initial=SKIP         skip first SKIP bytes of both inputs\n");
+  obr::print::text(home, "  -i, --ignore-initial=SKIP1:SKIP2  skip first SKIP1 bytes of FILE1 and\n");
+  obr::print::text(home, "                                      first SKIP2 bytes of FILE2\n");
+  obr::print::text(home, "  -l, --verbose              output byte numbers and differing byte values\n");
+  obr::print::text(home, "  -n, --bytes=LIMIT          compare at most LIMIT bytes\n");
+  obr::print::text(home, "  -s, --quiet, --silent      suppress all normal output\n");
+  obr::print::text(home, "      --help                 display this help and exit\n");
+  obr::print::text(home, "  -v, --version              output version information and exit\n");
+  obr::print::text(home, "\nSKIP values may be followed by the following multiplicative suffixes:\n");
+  obr::print::text(home, "kB 1000, K 1024, MB 1,000,000, M 1,048,576,\n");
+  obr::print::text(home, "GB 1,000,000,000, G 1,073,741,824, and so on for T, P, E, Z, Y.\n");
+  obr::print::text(home, "\nIf a FILE is '-' or missing, read standard input.\n");
+  obr::print::text(home, "Exit status is 0 if inputs are the same, 1 if different, 2 if trouble.\n");
+}
+
+deRfun version(long home): void {
+  obr::print::text(home, "cmp (GNU diffutils) 3.8\n");
+  obr::print::text(home, "Copyright (C) 2021 Free Software Foundation, Inc.\n");
+  obr::print::text(home, "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n");
+  obr::print::text(home, "This is free software: you are free to change and redistribute it.\n");
+  obr::print::text(home, "There is NO WARRANTY, to the extent permitted by law.\n");
+  obr::print::text(home, "\nWritten by Torbjorn Granlund and David MacKenzie.\n");
+}
+
+/* 4. 文件打开、大小探查、分块读取与跳过。 */
+
+/* 打开只读文件；"-" 直接用描述符 0。mode == 2（-s）时 GNU 不写打开失败的
+   诊断，但退出码仍是 2。返回 0 成功、2 失败。 */
+deRfun openRead(long home, string path, long mode, long* fd): long {
   if (path == "-") {
     *fd = 0L;
     return 0L;
   }
   if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    writeErr(home, "cmp: " + path + ": No such file or directory\n");
-    return 1L;
+    if (mode != 2L) {
+      writeErr(home, "cmp: " + path + ": " + reason(-36L) + "\n");
+    }
+    return 2L;
   }
-  if (obr::proc::open(home, 0L) != 0L) {
-    writeErr(home, "cmp: " + path + ": No such file or directory\n");
-    return 1L;
+  long status = obr::proc::open(home, 0L);
+  if (status != 0L) {
+    if (mode != 2L) {
+      writeErr(home, "cmp: " + path + ": " + reason(status) + "\n");
+    }
+    return 2L;
   }
   *fd = obr::proc::slot(home, 192L);
   return 0L;
 }
 
-deRfun pull(long home, long fd, long buf, long* fileOff, long* got, long* eof): long {
-  /* 缓冲多留一个八位组，按 1048577 要；短读说明已到文件尾，不再单独做一次空读。 */
-  if (obr::proc::readInto(home, fd, *fileOff, buf, 1048577L) != 0L) {
-    writeErr(home, "cmp: read error\n");
-    return 2L;
+/* 只用于 -l 的列宽：普通文件（vfs 种类 2）且有非负大小时报告 1。失败一律
+   当作不可知，不打扰正常比较。 */
+deRfun inspectSize(long home, string path, long* size, long* regular): void {
+  *size = 0L;
+  *regular = 0L;
+  if (path == "-") {
+    return;
+  }
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return;
+  }
+  if (obr::proc::stat(home) != 0L) {
+    return;
+  }
+  long kind = obr::proc::slot(home, 128L);
+  long value = obr::proc::slot(home, 192L);
+  if (kind == 2L && value >= 0L) {
+    *regular = 1L;
+    *size = value;
+  }
+}
+
+/* 从 *fileOff 读下一块到 buf（每个八位组隔 8 位）。返回 0 成功或负内核
+   状态；只有读回 0 个才置 *eof = 1，短读保持未 EOF，调用方会继续读。 */
+deRfun pull(long home, long fd, long buf, long chunk, long* fileOff, long* got, long* eof): long {
+  long status = obr::proc::readInto(home, fd, *fileOff, buf, chunk);
+  *got = 0L;
+  *eof = 0L;
+  if (status != 0L) {
+    return status;
   }
   long n = obr::proc::slot(home, 320L);
   if (n < 0L) {
-    writeErr(home, "cmp: read error\n");
-    return 2L;
+    return -5L;
   }
-  if (n > 1048577L) {
-    n = 1048577L;
+  if (n > chunk) {
+    n = chunk;
   }
   *fileOff = *fileOff + n;
   *got = n;
-  *eof = n < 1048577L ? 1L : 0L;
+  if (n == 0L) {
+    *eof = 1L;
+  }
   return 0L;
 }
 
-deRfun countLines(long addr, long count): long {
-  if (count < 1L) {
-    return 0L;
+/* 分块丢弃 amount 个八位组；跳过阶段不数行、不推进比较位置。读错误按
+   GNU 在 stderr 写文件名和 strerror，返回 2。 */
+deRfun discard(long home, long fd, long buf, long chunk, long* fileOff, long* n, long* cur, long* eof, long amount, string name): long {
+  long left = amount;
+  while (left > 0L) {
+    if (*cur >= *n) {
+      if (*eof != 0L) {
+        break;
+      }
+      long got = 0L;
+      long end = 0L;
+      long status = pull(home, fd, buf, chunk, fileOff, &got, &end);
+      if (status != 0L) {
+        writeErr(home, "cmp: " + name + ": " + reason(status) + "\n");
+        return 2L;
+      }
+      *n = got;
+      *cur = 0L;
+      *eof = end;
+      if (got == 0L) {
+        break;
+      }
+    }
+    long avail = *n - *cur;
+    long take = left;
+    if (avail < take) {
+      take = avail;
+    }
+    *cur = *cur + take;
+    left = left - take;
   }
-  return memory::scan(addr, count, 0L, 0L);
+  return 0L;
 }
 
-/* mode 0 只报第一处，1 是 -l，2 是 -s。skip 两边先丢掉。limit 小于 0 表示不截断。 */
-deRfun compare(long home, long mode, long fd1, long fd2, long buf1, long buf2, string name1, string name2, long skip, long limit): long {
+/* 5. EOF 报告与比较主流程。 */
+
+deRfun reportEof(long home, long mode, string name, long compared, long newlines, long lastByte): void {
+  if (compared == 0L) {
+    writeErr(home, "cmp: EOF on " + name + " which is empty\n");
+    return;
+  }
+  if (mode == 1L) {
+    writeErr(home, "cmp: EOF on " + name + " after byte " + obr::num::text(compared) + "\n");
+    return;
+  }
+  if (lastByte == 10L) {
+    writeErr(home, "cmp: EOF on " + name + " after byte " + obr::num::text(compared) + ", line " + obr::num::text(newlines) + "\n");
+  } else {
+    writeErr(home, "cmp: EOF on " + name + " after byte " + obr::num::text(compared) + ", in line " + obr::num::text(newlines + 1L) + "\n");
+  }
+}
+
+/* mode 0 只报首差（可能带 -b），1 逐处列出（-l），2 静默（-s）。
+   skip1/skip2 是跳过后的两边起点；limit 小于 0 表示不限；width 是 -l
+   的偏移列宽。 */
+deRfun compare(long home, long mode, long printBytes, long fd1, long fd2, long buf1, long buf2, long chunk, string name1, string name2, long skip1, long skip2, long limit, long width): long {
   long off1 = 0L;
   long off2 = 0L;
   long n1 = 0L;
   long n2 = 0L;
   long cur1 = 0L;
   long cur2 = 0L;
-  long live1 = 1L;
-  long live2 = 1L;
-  long pos = 0L;
-  long newlines = 0L;
-  long lineBase = 0L;
-  long differed = 0L;
-  long seen = 0L;
-  long skip1 = skip;
-  long skip2 = skip;
   long eof1 = 0L;
   long eof2 = 0L;
-  while (live1 == 1L || live2 == 1L) {
-    if (live1 == 1L && cur1 >= n1) {
-      if (n1 > 0L) {
-        lineBase = lineBase + countLines(buf1, n1);
-      }
-      if (eof1 == 1L) {
-        live1 = 0L;
-      } else {
-        long got = 0L;
-        if (pull(home, fd1, buf1, &off1, &got, &eof1) != 0L) {
-          return 2L;
-        }
-        if (got == 0L) {
-          live1 = 0L;
-        } else {
-          n1 = got;
-          cur1 = 0L;
-        }
-      }
+  if (skip1 > 0L) {
+    if (discard(home, fd1, buf1, chunk, &off1, &n1, &cur1, &eof1, skip1, name1) != 0L) {
+      return 2L;
     }
-    if (live2 == 1L && cur2 >= n2) {
-      if (eof2 == 1L) {
-        live2 = 0L;
-      } else {
-        long got = 0L;
-        if (pull(home, fd2, buf2, &off2, &got, &eof2) != 0L) {
-          return 2L;
-        }
-        if (got == 0L) {
-          live2 = 0L;
-        } else {
-          n2 = got;
-          cur2 = 0L;
-        }
-      }
+  }
+  if (skip2 > 0L) {
+    if (discard(home, fd2, buf2, chunk, &off2, &n2, &cur2, &eof2, skip2, name2) != 0L) {
+      return 2L;
     }
-    if (live1 == 0L && live2 == 0L) {
+  }
+  long compared = 0L;
+  long newlines = 0L;
+  long lastByte = -1L;
+  long differed = 0L;
+  while (true) {
+    /* 限长到了就先结束，不再多读一块，避免越过 -n 触发多余读错误。 */
+    if (limit >= 0L && compared >= limit) {
       break;
     }
-    if (live1 == 1L && skip1 > 0L && cur1 < n1) {
-      if (u8(buf1 + cur1 * 8L) == 10L) {
-        newlines = newlines + 1L;
+    if (cur1 >= n1 && eof1 == 0L) {
+      long got = 0L;
+      long end = 0L;
+      long status = pull(home, fd1, buf1, chunk, &off1, &got, &end);
+      if (status != 0L) {
+        writeErr(home, "cmp: " + name1 + ": " + reason(status) + "\n");
+        return 2L;
       }
-      cur1 = cur1 + 1L;
-      pos = pos + 1L;
-      skip1 = skip1 - 1L;
-      continue;
+      n1 = got;
+      cur1 = 0L;
+      eof1 = end;
     }
-    if (live2 == 1L && skip2 > 0L && cur2 < n2) {
-      cur2 = cur2 + 1L;
-      skip2 = skip2 - 1L;
-      continue;
+    if (cur2 >= n2 && eof2 == 0L) {
+      long got = 0L;
+      long end = 0L;
+      long status = pull(home, fd2, buf2, chunk, &off2, &got, &end);
+      if (status != 0L) {
+        writeErr(home, "cmp: " + name2 + ": " + reason(status) + "\n");
+        return 2L;
+      }
+      n2 = got;
+      cur2 = 0L;
+      eof2 = end;
     }
-    if (live1 == 0L) {
-      skip1 = 0L;
-    }
-    if (live2 == 0L) {
-      skip2 = 0L;
-    }
-    if (skip1 > 0L || skip2 > 0L) {
-      continue;
-    }
-    if (limit >= 0L && seen >= limit) {
+    long live1 = (cur1 < n1) ? 1L : 0L;
+    long live2 = (cur2 < n2) ? 1L : 0L;
+    if (live1 == 0L && live2 == 0L) {
       break;
     }
     if (live1 == 0L || live2 == 0L) {
       if (mode != 2L) {
-        if (live1 == 0L) {
-          writeErr(home, "cmp: EOF on " + name1 + "\n");
-        } else {
-          writeErr(home, "cmp: EOF on " + name2 + "\n");
+        string shorter = name1;
+        if (live2 == 0L) {
+          shorter = name2;
         }
+        reportEof(home, mode, shorter, compared, newlines, lastByte);
       }
       return 1L;
     }
-    /* 两边都对齐且有余量时先整段比较；相等就跳过整块，不等再按 64 KiB 找差异块，
-       块内退回 64 位字和逐字节定位。行号只在发现差异时用 memory::scan 补扫当前块前缀。 */
-    if (skip1 == 0L && skip2 == 0L && limit < 0L
-        && cur1 % 8L == 0L && cur2 % 8L == 0L) {
-      long span = n1 - cur1;
-      if (n2 - cur2 < span) {
-        span = n2 - cur2;
+    long avail = n1 - cur1;
+    if (n2 - cur2 < avail) {
+      avail = n2 - cur2;
+    }
+    if (limit >= 0L) {
+      long left = limit - compared;
+      if (left < avail) {
+        avail = left;
       }
-      if (span > 0L) {
-        if (memory::compare(buf1 + cur1 * 8L, buf2 + cur2 * 8L, span) == 0L) {
-          cur1 = cur1 + span;
-          cur2 = cur2 + span;
-          pos = pos + span;
-          seen = seen + span;
-          continue;
-        }
-        long step = 65536L;
-        while (cur1 + step <= n1 && cur2 + step <= n2) {
-          if (memory::compare(buf1 + cur1 * 8L, buf2 + cur2 * 8L, step) != 0L) {
-            break;
+    }
+    if (avail <= 0L) {
+      break;
+    }
+    if (mode == 1L) {
+      long i = 0L;
+      while (i < avail) {
+        long b1 = u8(buf1 + (cur1 + i) * 8L);
+        long b2 = u8(buf2 + (cur2 + i) * 8L);
+        if (b1 != b2) {
+          long byteNo = compared + i + 1L;
+          string line = "";
+          if (printBytes == 1L) {
+            line = padLeft(obr::num::text(byteNo), width) + " " + oct3(b1) + " " + padRight4(reprByte(b1)) + " " + oct3(b2) + " " + reprByte(b2) + "\n";
+          } else {
+            line = padLeft(obr::num::text(byteNo), width) + " " + oct3(b1) + " " + oct3(b2) + "\n";
           }
-          cur1 = cur1 + step;
-          cur2 = cur2 + step;
-          pos = pos + step;
-          seen = seen + step;
+          if (say(home, line) != 0L) {
+            return 2L;
+          }
+          differed = 1L;
         }
+        i = i + 1L;
       }
-      while (cur1 + 8L <= n1 && cur2 + 8L <= n2) {
-        if (memory::load64(buf1 + cur1 * 8L) != memory::load64(buf2 + cur2 * 8L)) {
+    } else if (mode == 2L) {
+      long i = 0L;
+      while (i < avail) {
+        if (u8(buf1 + (cur1 + i) * 8L) != u8(buf2 + (cur2 + i) * 8L)) {
+          return 1L;
+        }
+        i = i + 1L;
+      }
+    } else {
+      long d = 0L;
+      while (d < avail) {
+        long b1 = u8(buf1 + (cur1 + d) * 8L);
+        long b2 = u8(buf2 + (cur2 + d) * 8L);
+        if (b1 != b2) {
           break;
         }
-        cur1 = cur1 + 8L;
-        cur2 = cur2 + 8L;
-        pos = pos + 8L;
-        seen = seen + 8L;
-      }
-    }
-    if (cur1 % 8L == 0L && cur2 % 8L == 0L
-        && n1 - cur1 >= 8L && n2 - cur2 >= 8L
-        && (limit < 0L || seen + 8L <= limit)) {
-      long w1 = memory::load64(buf1 + cur1 * 8L);
-      long w2 = memory::load64(buf2 + cur2 * 8L);
-      if (w1 == w2) {
-        cur1 = cur1 + 8L;
-        cur2 = cur2 + 8L;
-        pos = pos + 8L;
-        seen = seen + 8L;
-        continue;
-      }
-    }
-    if (cur1 >= n1 || cur2 >= n2) {
-      continue;
-    }
-    long b1 = u8(buf1 + cur1 * 8L);
-    long b2 = u8(buf2 + cur2 * 8L);
-    if (b1 != b2) {
-      long byteNo = pos + 1L;
-      if (mode == 2L) {
-        return 1L;
-      }
-      if (mode == 1L) {
-        string line = obr::num::text(byteNo) + " " + obr::base::text(b1, 8L) + " " + obr::base::text(b2, 8L) + "\n";
-        if (say(home, line) != 0L) {
-          return 2L;
+        if (b1 == 10L) {
+          newlines = newlines + 1L;
         }
-        differed = 1L;
-      } else {
-        long lineNo = lineBase + countLines(buf1, cur1) + 1L;
-        string line = name1 + " " + name2 + " differ: char " + obr::num::text(byteNo) + ", line " + obr::num::text(lineNo) + "\n";
+        lastByte = b1;
+        d = d + 1L;
+      }
+      if (d < avail) {
+        long b1 = u8(buf1 + (cur1 + d) * 8L);
+        long b2 = u8(buf2 + (cur2 + d) * 8L);
+        long byteNo = compared + d + 1L;
+        long lineNo = newlines + 1L;
+        string line = "";
+        if (printBytes == 1L) {
+          line = name1 + " " + name2 + " differ: byte " + obr::num::text(byteNo) + ", line " + obr::num::text(lineNo) + " is " + oct3(b1) + " " + reprByte(b1) + " " + oct3(b2) + " " + reprByte(b2) + "\n";
+        } else {
+          line = name1 + " " + name2 + " differ: char " + obr::num::text(byteNo) + ", line " + obr::num::text(lineNo) + "\n";
+        }
         if (say(home, line) != 0L) {
           return 2L;
         }
         return 1L;
       }
-    } else if (b1 == 10L) {
-      newlines = newlines + 1L;
     }
-    cur1 = cur1 + 1L;
-    cur2 = cur2 + 1L;
-    pos = pos + 1L;
-    seen = seen + 1L;
+    cur1 = cur1 + avail;
+    cur2 = cur2 + avail;
+    compared = compared + avail;
   }
-  if (differed == 1L) {
+  if (mode == 1L && differed != 0L) {
     return 1L;
   }
   return 0L;
 }
 
+/* 6. 选项解析与入口。 */
+
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long mode = 0L;
-  long skip = 0L;
+  long printBytes = 0L;
+  long skip1 = 0L;
+  long skip2 = 0L;
   long limit = -1L;
-  int index = 1;
-  int count = length(args);
+  long count = (long)length(args);
+  array[string] ops = new array[string]((int)count);
+  long opCount = 0L;
+  long index = 1L;
   long ended = 0L;
-  while (index < count && ended == 0L) {
-    string item = args[index];
-    if (item == "--") {
-      index = index + 1;
-      ended = 1L;
-    } else if (item == "-h" || item == "--help") {
-      usage(home);
-      return stop(home, 0L);
-    } else if (item == "-l") {
-      if (mode == 2L) {
-        writeErr(home, "cmp: invalid option\n");
-        return stop(home, 1L);
-      }
-      mode = 1L;
-      index = index + 1;
-    } else if (item == "-s") {
-      if (mode == 1L) {
-        writeErr(home, "cmp: invalid option\n");
-        return stop(home, 1L);
-      }
-      mode = 2L;
-      index = index + 1;
-    } else if (item == "-n" || item == "-i") {
-      string flag = item;
-      index = index + 1;
-      if (index >= count) {
-        writeErr(home, "cmp: option requires an argument\n");
-        return stop(home, 1L);
-      }
-      long value = 0L;
-      if (takeNum(args[index], &value) != 0L) {
-        writeErr(home, "cmp: invalid option\n");
-        return stop(home, 1L);
-      }
-      if (flag == "-n") {
-        limit = value;
-      } else {
-        skip = value;
-      }
-      index = index + 1;
-    } else if (length(item) >= 2 && item[0] == '-') {
-      writeErr(home, "cmp: invalid option\n");
-      return stop(home, 1L);
-    } else {
-      ended = 1L;
+
+  while (index < count) {
+    string item = args[(int)index];
+    if (ended == 1L) {
+      ops[(int)opCount] = item;
+      opCount = opCount + 1L;
+      index = index + 1L;
+      continue;
     }
+    if (item == "--") {
+      ended = 1L;
+      index = index + 1L;
+      continue;
+    }
+    if (length(item) < 2 || item[0] != '-') {
+      ops[(int)opCount] = item;
+      opCount = opCount + 1L;
+      index = index + 1L;
+      continue;
+    }
+    if (item[1] == '-') {
+      /* 长选项：拆出名字和 = 后的值；名字按唯一前缀匹配。 */
+      long eq = -1L;
+      int p = 2;
+      while (p < length(item)) {
+        if (item[p] == '=') {
+          eq = (long)p;
+          break;
+        }
+        p = p + 1;
+      }
+      long nameEnd = (eq >= 0L) ? eq : (long)length(item);
+      string name = "";
+      long nameLen = nameEnd - 2L;
+      if (nameLen > 0L) {
+        name = item.sub(2, (int)nameLen);
+      }
+      long hasValue = 0L;
+      string value = "";
+      if (eq >= 0L) {
+        hasValue = 1L;
+        value = item.sub((int)eq + 1, (int)((long)length(item) - eq - 1L));
+      }
+      long code = 0L;
+      long match = matchLong(name, &code);
+      if (match == 0L) {
+        /* GNU 的未知长选项诊断保留 -- 之后的整段（含 =值）。 */
+        string rawName = item.sub(2, (int)((long)length(item) - 2L));
+        failHelp(home, "cmp: unknown option -- " + rawName);
+        return stop(home, 2L);
+      }
+      if (match == 2L) {
+        failHelp(home, "cmp: ambiguous option -- " + name);
+        return stop(home, 2L);
+      }
+      long needsArg = (code == 12L || code == 14L) ? 1L : 0L;
+      if (needsArg == 0L && hasValue == 1L) {
+        failHelp(home, "cmp: option doesn't take an argument -- " + name);
+        return stop(home, 2L);
+      }
+      long nextIndex = index + 1L;
+      if (needsArg == 1L && hasValue == 0L) {
+        if (nextIndex >= count) {
+          failHelp(home, "cmp: option requires an argument -- " + name);
+          return stop(home, 2L);
+        }
+        value = args[(int)nextIndex];
+        nextIndex = nextIndex + 1L;
+      }
+      if (code == 10L || code == 11L) {
+        printBytes = 1L;
+      } else if (code == 12L) {
+        long ai = applyIgnore(value, &skip1, &skip2);
+        if (ai != 0L) {
+          string badVal = value;
+          if (ai == 2L) {
+            long col = findColon(value);
+            badVal = value.sub((int)col + 1, (int)((long)length(value) - col - 1L));
+          }
+          failHelp(home, "cmp: invalid --ignore-initial value '" + badVal + "'");
+          return stop(home, 2L);
+        }
+      } else if (code == 13L) {
+        if (mode != 0L && mode != 1L) {
+          failHelp(home, "cmp: options -l and -s are incompatible");
+          return stop(home, 2L);
+        }
+        mode = 1L;
+      } else if (code == 14L) {
+        long parsed = 0L;
+        if (parseNumber(value, &parsed) == 0L) {
+          failHelp(home, "cmp: invalid --bytes value '" + value + "'");
+          return stop(home, 2L);
+        }
+        if (limit < 0L || parsed < limit) {
+          limit = parsed;
+        }
+      } else if (code == 15L || code == 16L) {
+        if (mode != 0L && mode != 2L) {
+          failHelp(home, "cmp: options -l and -s are incompatible");
+          return stop(home, 2L);
+        }
+        mode = 2L;
+      } else if (code == 17L) {
+        version(home);
+        return stop(home, 0L);
+      } else if (code == 18L) {
+        usage(home);
+        return stop(home, 0L);
+      }
+      index = nextIndex;
+      continue;
+    }
+    /* 短选项簇：可粘连；n/i 的实参可用剩余字符或下一项。 */
+    long pos = 1L;
+    long consumed = 0L;
+    while (pos < (long)length(item)) {
+      char c = item[(int)pos];
+      if (c == 'b' || c == 'c') {
+        printBytes = 1L;
+        pos = pos + 1L;
+      } else if (c == 'l') {
+        if (mode != 0L && mode != 1L) {
+          failHelp(home, "cmp: options -l and -s are incompatible");
+          return stop(home, 2L);
+        }
+        mode = 1L;
+        pos = pos + 1L;
+      } else if (c == 's') {
+        if (mode != 0L && mode != 2L) {
+          failHelp(home, "cmp: options -l and -s are incompatible");
+          return stop(home, 2L);
+        }
+        mode = 2L;
+        pos = pos + 1L;
+      } else if (c == 'v') {
+        version(home);
+        return stop(home, 0L);
+      } else if (c == 'n' || c == 'i') {
+        string value = "";
+        if (pos + 1L < (long)length(item)) {
+          value = item.sub((int)pos + 1L, (int)((long)length(item) - pos - 1L));
+        } else {
+          if (index + 1L >= count) {
+            string flagName = "" + c;
+            failHelp(home, "cmp: option requires an argument -- " + flagName);
+            return stop(home, 2L);
+          }
+          value = args[(int)(index + 1L)];
+          consumed = 1L;
+        }
+        if (c == 'n') {
+          long parsed = 0L;
+          if (parseNumber(value, &parsed) == 0L) {
+            failHelp(home, "cmp: invalid --bytes value '" + value + "'");
+            return stop(home, 2L);
+          }
+          if (limit < 0L || parsed < limit) {
+            limit = parsed;
+          }
+        } else {
+          long ai = applyIgnore(value, &skip1, &skip2);
+          if (ai != 0L) {
+            string badVal = value;
+            if (ai == 2L) {
+              long col = findColon(value);
+              badVal = value.sub((int)col + 1, (int)((long)length(value) - col - 1L));
+            }
+            failHelp(home, "cmp: invalid --ignore-initial value '" + badVal + "'");
+            return stop(home, 2L);
+          }
+        }
+        pos = (long)length(item);
+      } else {
+        string badOpt = "" + c;
+        failHelp(home, "cmp: unknown option -- " + badOpt);
+        return stop(home, 2L);
+      }
+    }
+    index = index + 1L + consumed;
   }
-  array[string] ops = tail(args, index);
-  int files = length(ops);
-  if (files < 2) {
-    writeErr(home, "cmp: missing operand\n");
-    return stop(home, 2L);
-  }
-  if (files > 2) {
-    writeErr(home, "cmp: too many arguments\n");
+
+  if (opCount == 0L) {
+    string last = "cmp";
+    if (count > 0L) {
+      last = args[(int)(count - 1L)];
+    }
+    failHelp(home, "cmp: missing operand after '" + last + "'");
     return stop(home, 2L);
   }
   string name1 = ops[0];
-  string name2 = ops[1];
-  if (name1 == "-" && name2 == "-") {
-    writeErr(home, "cmp: standard input used twice\n");
+  string name2 = "-";
+  if (opCount >= 2L) {
+    name2 = ops[1];
+  }
+  if (opCount > 2L) {
+    string arg = ops[2];
+    long value = 0L;
+    if (parseNumber(arg, &value) == 0L) {
+      failHelp(home, "cmp: invalid --ignore-initial value '" + arg + "'");
+      return stop(home, 2L);
+    }
+    if (value > skip1) {
+      skip1 = value;
+    }
+  }
+  if (opCount > 3L) {
+    string arg = ops[3];
+    long value = 0L;
+    if (parseNumber(arg, &value) == 0L) {
+      failHelp(home, "cmp: invalid --ignore-initial value '" + arg + "'");
+      return stop(home, 2L);
+    }
+    if (value > skip2) {
+      skip2 = value;
+    }
+  }
+  if (opCount > 4L) {
+    failHelp(home, "cmp: extra operand '" + ops[4] + "'");
     return stop(home, 2L);
   }
+
   long fd1 = 0L;
   long fd2 = 0L;
-  if (openRead(home, name1, &fd1) != 0L) {
+  if (openRead(home, name1, mode, &fd1) != 0L) {
     return stop(home, 2L);
   }
-  if (openRead(home, name2, &fd2) != 0L) {
+  /* 同名且跳过值相同：GNU 在打开第一个文件后直接判相同，不再打开第二个，
+     也让 "cmp -" / "cmp - -" 不会重复消费同一标准输入。 */
+  if (skip1 == skip2 && name1 == name2) {
+    return stop(home, 0L);
+  }
+  if (openRead(home, name2, mode, &fd2) != 0L) {
     if (fd1 != 0L) {
       obr::proc::close(home, fd1);
     }
     return stop(home, 2L);
   }
-  long buffers = obr::proc::alloc(home, 16777344L);
-  long buf1 = buffers;
-  long buf2 = buffers + 8388672L;
+
+  long width = 1L;
+  if (mode == 1L) {
+    long maxByte = 9223372036854775807L;
+    if (limit >= 0L) {
+      maxByte = limit;
+    }
+    long sz1 = 0L;
+    long reg1 = 0L;
+    inspectSize(home, name1, &sz1, &reg1);
+    if (reg1 == 1L) {
+      long rem = sz1 - skip1;
+      if (rem < 0L) {
+        rem = 0L;
+      }
+      if (rem < maxByte) {
+        maxByte = rem;
+      }
+    }
+    long sz2 = 0L;
+    long reg2 = 0L;
+    inspectSize(home, name2, &sz2, &reg2);
+    if (reg2 == 1L) {
+      long rem = sz2 - skip2;
+      if (rem < 0L) {
+        rem = 0L;
+      }
+      if (rem < maxByte) {
+        maxByte = rem;
+      }
+    }
+    width = digits(maxByte);
+  }
+
+  long chunk = obr::proc::ioOctets();
+  if (chunk <= 0L) {
+    chunk = 262144L;
+  }
+  if (chunk > 268435456L) {
+    chunk = 268435456L;
+  }
+  long per = chunk * 8L + 64L;
+  long buffers = obr::proc::alloc(home, per * 2L);
   if (buffers == 0L) {
-    writeErr(home, "cmp: out of memory\n");
+    writeErr(home, "cmp: memory exhausted\n");
     if (fd1 != 0L) {
       obr::proc::close(home, fd1);
     }
@@ -414,7 +1044,8 @@ deRfun main(array[string] args): int {
     }
     return stop(home, 2L);
   }
-  long status = compare(home, mode, fd1, fd2, buf1, buf2, name1, name2, skip, limit);
-  /* 进程马上退出，描述符交给退出路径统一关闭，省掉两次服务往返。 */
+  long buf1 = buffers;
+  long buf2 = buffers + per;
+  long status = compare(home, mode, printBytes, fd1, fd2, buf1, buf2, chunk, name1, name2, skip1, skip2, limit, width);
   return stop(home, status);
 }
