@@ -1,0 +1,27 @@
+/* X.509 / DER / CA bundle verification used by tls::handshakeEx.
+   Certificate parsing, chain/signature validation, hostname/SAN and validity
+   checks are in x509.obr.  No external library is used. */
+namespace x509 {
+/* Allocate verification state for one handshake.  host is the expected server
+   hostname (or IP literal); caPath is the PEM CA bundle path, empty selects
+   /etc/ssl/certs/ca-bundle.pem.  Returns 0 on argument/allocation failure. */
+deRfun create(long home, string host, string caPath): long;
+
+/* Release state returned by create. */
+deRfun destroy(long home, long state): void;
+
+/* Validate a TLS 1.3 server Certificate message body (request_context,
+   certificate_list) against the CA bundle, hostname and current clock.
+   On success copies the leaf SubjectPublicKeyInfo into state for
+   verifyCertVerify.  Returns 0 or FailVerify (-13). */
+deRfun verifyChain(long home, long state, long bodyAt, long bodyLen): long;
+
+/* Store the 32-byte transcript hash taken immediately after the Certificate
+   handshake message (before CertificateVerify) for CertificateVerify. */
+deRfun setTranscriptHash(long state, long hashAt): void;
+
+/* Verify a TLS 1.3 CertificateVerify signature against the stored leaf key
+   and transcript hash.  scheme is the 16-bit TLS SignatureScheme.
+   Returns 0 or FailVerify (-13). */
+deRfun verifyCertVerify(long state, long scheme, long sigAt, long sigLen): long;
+}
