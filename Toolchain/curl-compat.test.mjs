@@ -22,7 +22,10 @@ import {
 function findHostCurl() {
   const candidates = ["curl", "curl.exe"];
   if (process.platform === "win32") {
-    candidates.push("C:\\Windows\\System32\\curl.exe", "C:\\Program Files\\Git\\mingw64\\bin\\curl.exe");
+    const systemRoot = process.env.SystemRoot ?? process.env.windir;
+    if (systemRoot) candidates.push(path.join(systemRoot, "System32", "curl.exe"));
+    const programFiles = process.env.ProgramFiles;
+    if (programFiles) candidates.push(path.join(programFiles, "Git", "mingw64", "bin", "curl.exe"));
   }
   for (const candidate of candidates) {
     const probe = spawnSync(candidate, ["--version"], { encoding: "utf8", windowsHide: true, timeout: 10000 });
