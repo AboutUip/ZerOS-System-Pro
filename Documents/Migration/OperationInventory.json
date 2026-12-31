@@ -30,7 +30,7 @@
     "platformDevices": 1,
     "protocolEndpoints": 20,
     "commands": 198,
-    "commandOptions": 1531,
+    "commandOptions": 1549,
     "dispositions": {
       "new-operation": 109,
       "guest-combination": 900,
@@ -27075,14 +27075,86 @@
       "kind": "command",
       "name": "sudo",
       "source": "ZerOS-PRO/Resource/Bin/sudo.obr",
-      "sourceSha256": "8134b2adf64cc28a3e31a633a17707a928ae88016d1606d5e6e791abbf0649f2",
+      "sourceSha256": "3b87c8c5fb1bd464b3bdf895de563ec9fea1130e9b8a844196a49abe0108eb9a",
       "options": [
         {
           "token": "--help",
           "disposition": "guest-combination"
         },
         {
+          "token": "--list",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--login",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--non-interactive",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--set-home",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--shell",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--stdin",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--user",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--validate",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--version",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-H",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-S",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-V",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "-h",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-i",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-l",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-n",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-s",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-u",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-v",
           "disposition": "guest-combination"
         }
       ],

@@ -16,7 +16,7 @@
 | commands | 198 |
 | commands with corpus | 198 |
 | commands with options | 196 |
-| command option literals | 1531 |
+| command option literals | 1549 |
 | historical help samples | 176 |
 |   matched current commands | 176 |
 |   removed | 0 |
@@ -207,7 +207,7 @@ target 类型：app=6，command=198，driver=5，kernel=1，shared-library=8，s
 | `bin/strip` | command | relocatable program/driver: -pie -slot 0 | 10 | `ZerOS-PRO/Hardware/Nas/Root/bin/strip` | exit 0 | corpus: `strip /bin/echo` | `strip --definitely-invalid-option` -> nonzero |
 | `bin/stty` | command | relocatable program/driver: -pie -slot 0 | 11 | `ZerOS-PRO/Hardware/Nas/Root/bin/stty` | exit 0 | corpus: `stty -a` | `stty --definitely-invalid-option` -> nonzero |
 | `bin/su` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/su` | exit 0 | corpus: `su --help` | `su --definitely-invalid-option` -> nonzero |
-| `bin/sudo` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/sudo` | exit 0 | corpus: `sudo --help` | `sudo --definitely-invalid-option` -> nonzero |
+| `bin/sudo` | command | relocatable program/driver: -pie -slot 0 | 20 | `ZerOS-PRO/Hardware/Nas/Root/bin/sudo` | exit 0 | corpus: `sudo --help` | `sudo --definitely-invalid-option` -> nonzero |
 | `bin/sync` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/sync` | exit 0 | corpus: `sync` | `sync --definitely-invalid-option` -> nonzero |
 | `bin/syslog` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/syslog` | exit 0 | corpus: `syslog` | `syslog --definitely-invalid-option` -> nonzero |
 | `bin/tabs` | command | relocatable program/driver: -pie -slot 0 | 12 | `ZerOS-PRO/Hardware/Nas/Root/bin/tabs` | exit 0 | corpus: `tabs` | `tabs --definitely-invalid-option` -> nonzero |
