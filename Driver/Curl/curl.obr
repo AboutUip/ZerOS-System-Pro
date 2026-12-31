@@ -1,0 +1,5660 @@
+/* ZerOS curl 库：完整 HTTP/HTTPS 命令行客户端实现（单文件）。
+   编译为 /lib/curl.zdll（#DYN，只动态导入 netlib），/bin/curl 只调用 curl::run()。
+   设计约束：
+   - 命令行由本库自己从进程参数块读取（obr::proc::args(home)），命令本身极薄；
+   - 网络只经 netlib v2 高层 API（httpOpenEx/httpOpenUpload/httpWrite/httpFinish/
+     httpHeaderCount/Name/Value/Get 与 httpRead/httpClose、setOption/setTextOption、
+     header/clearHeaders）；
+   - 响应体、上传、multipart、gzip/deflate 解压都按块流式处理，不整段缓存大响应；
+   - 不支持的选项/协议/编码明确报错并退 2（协议为 1，编码为 61），绝不静默忽略；
+   - 只在允许的静态库源（proc/text/num）范围内工作；obr.sys.os 只用于内建 dwell 指令。
+
+   目录：
+   1. 常量/数据结构/小工具/字节缓冲
+   2. 选项解析（短选项粘写组合、长选项 --opt=value、--）
+   3. URL 解析/相对重定向/百分号编码/Base64
+   4. Cookie jar（Netscape 文件与内存会话 Cookie）
+   5. 请求头构造与 netlib 调用
+   6. 重定向、重试、超时、输出/统计/write-out/trace
+   7. gzip/deflate 流式解压
+   8. 上传（-T）与 multipart（-F）
+   9. curl::run 主流程与公开入口
+*/
+
+#VERSION 2
+#DYN
+import netlib;
+import memory;
+import obr.proc.proc;
+import obr.text.text;
+import obr.text.num;
+import obr.sys.os;
+
+/* ------------------------------------------------------------------ */
+/* 1. 常量与数据结构                                                   */
+/* ------------------------------------------------------------------ */
+
+const long ExitOk = 0L;
+const long ExitUnsupportedProtocol = 1L;
+const long ExitUsage = 2L;
+const long ExitUrlMalformat = 3L;
+const long ExitResolveHost = 6L;
+const long ExitConnect = 7L;
+const long ExitHttpError = 22L;
+const long ExitWriteError = 23L;
+const long ExitReadError = 26L;
+const long ExitOutOfMemory = 27L;
+const long ExitTimeout = 28L;
+const long ExitSslConnect = 35L;
+const long ExitBadArgument = 43L;
+const long ExitTooManyRedirects = 47L;
+const long ExitEmptyReply = 52L;
+const long ExitSendError = 55L;
+const long ExitRecvError = 56L;
+const long ExitSslCertProblem = 60L;
+const long ExitBadEncoding = 61L;
+const long ExitCaCertProblem = 77L;
+
+const long DataKindForm = 1L;
+const long DataKindRaw = 2L;
+const long DataKindBinary = 3L;
+const long DataKindUrlEncode = 4L;
+const long DataKindJson = 5L;
+
+const long ActionContinue = 0L;
+const long ActionHelp = 100L;
+const long ActionVersion = 101L;
+
+const long ConnReadChunk = 8192L;
+const long OutChunk = 16384L;
+const long FileChunk = 16384L;
+const long HeaderBufCap = 16384L;
+const long NameBufCap = 1024L;
+const long TextBufCap = 8192L;
+const long JsonHeaderBuf = 8192L;
+
+struct Buf {
+  long addr;     /* ZMP2 位地址（每八位组隔 8 位） */
+  long cap;      /* 容量（八位组） */
+  long len;      /* 已用（八位组） */
+}
+
+struct Opts {
+  long silent;
+  long showError;
+  long verbose;
+  long progressBar;
+  long noProgress;
+  long traceTime;
+  long include;
+  long head;
+  long getMode;
+  long globoff;
+  long failMode;
+  long failWithBody;
+  long failEarly;
+  long compressed;
+  long location;
+  long insecure;
+  long createDirs;
+  long removeOnError;
+  long remoteName;
+  long remoteHeaderName;
+  long junkSession;
+  long noBuffer;
+  long disable;
+  long retryConnrefused;
+  long retryAllErrors;
+  long hasRequest;
+  string request;
+  long hasUserAgent;
+  string userAgent;
+  long hasReferer;
+  long refererAuto;
+  string referer;
+  long hasUser;
+  string user;
+  long hasBearer;
+  string bearer;
+  long hasProxy;
+  string proxy;
+  long hasProxyUser;
+  string proxyUser;
+  long hasNoproxy;
+  string noproxy;
+  long hasCacert;
+  string cacert;
+  long maxRedirs;
+  long maxTimeMs;
+  long connectTimeoutMs;
+  long retryCount;
+  long retryDelayMs;
+  long retryDelaySet;
+  long retryMaxTimeMs;
+  long rangeSet;
+  string range;
+  long continueAtSet;
+  long continueAt;
+  long continueDash;
+  long limitRate;
+  long speedLimit;
+  long speedTimeMs;
+  string outputDir;
+  long hasDumpHeader;
+  string dumpHeader;
+  long hasCookieJar;
+  string cookieJar;
+  long traceMode;       /* 0 关，1 hex，2 ascii */
+  string traceFile;
+  long hasWriteOut;
+  string writeOut;
+  long protoSet;
+  string protoAllow;
+  long protoRedirSet;
+  string protoRedirAllow;
+  long traceFd;
+  long traceFailed;
+  list[string] urls;
+  list[string] outputs;
+  list[long] dataKinds;
+  list[string] dataVals;
+  list[string] forms;
+  list[string] formsString;
+  list[string] headersAdd;     /* 规范化后的 "Name: value" 或 "Name:" */
+  list[string] headersRemove;  /* 小写头名，用于压掉默认头 */
+  list[string] cookieSpecs;    /* -b 原始值（字符串或文件） */
+  list[string] cookieInline;   /* -b name=value 形式 */
+  list[string] cookies;        /* 内部 jar：domain\tail\tpath\tsecure\texpires\tname\tvalue */
+}
+
+struct Url {
+  string scheme;      /* 小写 http/https */
+  string host;        /* 原样主机名（不含 userinfo/端口） */
+  string hostLower;
+  long port;
+  long explicitPort;
+  string target;      /* 请求目标：/path?query */
+  string pathOnly;    /* 不含 query 的路径（至少 "/"） */
+  string query;       /* 不含 '?'，可为空 */
+  long valid;
+  long errorCode;
+  string errorMsg;
+  string userinfo;
+}
+
+struct Xfer {
+  long home;
+  long index;
+  long code;
+  string errMsg;
+  long status;
+  long connectStatus;
+  long methodDone;
+  string method;
+  string urlEffective;
+  string scheme;
+  long sizeDownload;
+  long sizeUpload;
+  long sizeHeader;
+  long sizeRequest;
+  long numRedirects;
+  long numConnects;
+  long remoteIp;
+  long remotePort;
+  string contentType;
+  long contentLength;      /* -1 未知 */
+  long hasContentLength;
+  string filenameEffective;
+  long startMs;
+  long firstBodyMs;
+  long openDoneMs;
+  long appConnectMs;
+  long totalMs;
+  long outFd;
+  long outIsStdout;
+  long outOpened;
+  long outFailed;
+  string outPath;
+  long removeOnErrorArmed;
+  long dumpFd;
+  long dumpIsStdout;
+  long dumpOpened;
+  long bodyBytesWritten;
+  long redirectTargetSet;
+  string redirectTarget;
+  long retryAfterSet;
+  long retryAfterMs;
+  long headerBlockWritten;
+  long skipBody;
+  long uploadContentLength;
+  long traceEnabled;
+  long handle;
+  long resumeOffset;
+  long resumeAppend;
+  long restartOutput;
+  long outputSpecSet;
+  string outputSpec;
+  long contentEncodingKind; /* 0 none, 1 gzip, 2 deflate */
+  long wantRetry;
+  long retryHttp;
+  long retryAfterHdrSet;
+  long retryAfterHdrMs;
+  long pendingRemoteName;
+  long usedMethodExplicit;
+  long prevUrlSet;
+  string prevUrl;
+  long redirectDropSensitive;
+  long statusFinalSeen;
+  long failBodySuppressed;
+  long attemptStartMs;
+  long attemptOpenMs;
+}
+
+struct FormPart {
+  long valid;
+  long kind;        /* 0 值，1 @文件，2 <文件内容 */
+  string name;
+  string value;
+  string path;
+  string filename;
+  long hasFilename;
+  string ctype;
+  long hasType;
+}
+
+struct Ctx {
+  long home;
+  long readBuf;     /* 8192 */
+  long outBuf;      /* 16384 */
+  long winBuf;      /* 32768 */
+  long inflateIn;   /* 8192 */
+  long hdrBuf;      /* 16384 */
+  long nameBuf;     /* 1024 */
+  long fileBuf;     /* 16384 */
+  long failAlloc;
+}
+
+struct Inflate {
+  Ctx* ctx;
+  Opts* opts;
+  Xfer* xf;
+  long home;
+  long handle;
+  long deadlineStart;
+  long maxTimeMs;
+  long inLen;
+  long inPos;
+  long preLen;
+  long prePos;
+  long pre0;
+  long pre1;
+  long bitBuf;
+  long bitCount;
+  long eof;
+  long mode;        /* 1 gzip, 2 zlib */
+  long stage;       /* 0 block header, 1 stored, 2 huffman, 3 match, 4 done */
+  long lastBlock;
+  long storedRemain;
+  long matchRemain;
+  long matchDist;
+  long outLen;
+  long totalOut;
+  long crc;
+  long adlerA;
+  long adlerB;
+  long winPos;
+  long winFilled;
+  long err;
+  array[long] litCount;
+  array[long] litSyms;
+  array[long] distCount;
+  array[long] distSyms;
+  array[long] clCount;
+  array[long] clSyms;
+  array[long] lens;
+  array[long] clLens;
+  array[long] offs;
+  array[long] crcTable;
+}
+
+deRfun octAt(long addr, long index): long {
+  long v = memory::loadOctet(addr + index * 8L);
+  if (v < 0L) { v = v + 256L; }
+  return band(v, 255L);
+}
+
+deRfun putOct(long addr, long index, long value): void {
+  long v = band(value, 255L);
+  memory::storeOctet(v, addr + index * 8L);
+}
+
+deRfun band(long a, long b): long { return a & b; }
+deRfun bor(long a, long b): long { return a | b; }
+deRfun bxor(long a, long b): long { return a ^ b; }
+deRfun shl(long a, long b): long { return a << b; }
+deRfun shr(long a, long b): long { return a >> b; }
+
+deRfun nowMs(long home): long {
+  if (obr::proc::clock(home) == 0L) {
+    return obr::proc::slot(home, 128L);
+  }
+  return 0L;
+}
+
+deRfun sleepMs(long ms): void {
+  long left = ms;
+  while (left > 0L) {
+    long chunk = left;
+    if (chunk > 1000L) { chunk = 1000L; }
+    obr::os::dwell(chunk);
+    left = left - chunk;
+  }
+}
+
+deRfun charAt(string s, long i): long {
+  if (i < 0L || i >= (long)length(s)) { return -1L; }
+  return (long)s[(int)i];
+}
+
+deRfun startsWith(string s, string prefix): long {
+  long n = (long)length(prefix);
+  if ((long)length(s) < n) { return 0L; }
+  long i = 0L;
+  while (i < n) {
+    if ((long)s[(int)i] != (long)prefix[(int)i]) { return 0L; }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun endsWith(string s, string suffix): long {
+  long n = (long)length(s);
+  long m = (long)length(suffix);
+  if (n < m) { return 0L; }
+  long i = 0L;
+  while (i < m) {
+    if ((long)s[(int)(n - m + i)] != (long)suffix[(int)i]) { return 0L; }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun containsText(string s, string needle): long {
+  long n = (long)length(s);
+  long m = (long)length(needle);
+  if (m == 0L) { return 1L; }
+  if (m > n) { return 0L; }
+  long i = 0L;
+  while (i + m <= n) {
+    long j = 0L;
+    long ok = 1L;
+    while (j < m) {
+      if ((long)s[(int)(i + j)] != (long)needle[(int)j]) { ok = 0L; j = m; }
+      else { j = j + 1L; }
+    }
+    if (ok == 1L) { return 1L; }
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+deRfun indexOfChar(string s, long ch, long from): long {
+  long n = (long)length(s);
+  long i = from;
+  if (i < 0L) { i = 0L; }
+  while (i < n) {
+    if ((long)s[(int)i] == ch) { return i; }
+    i = i + 1L;
+  }
+  return -1L;
+}
+
+deRfun indexOfTextFrom(string s, string needle, long from): long {
+  long n = (long)length(s);
+  long m = (long)length(needle);
+  if (m == 0L) { return from; }
+  long i = from;
+  if (i < 0L) { i = 0L; }
+  while (i + m <= n) {
+    long j = 0L;
+    long ok = 1L;
+    while (j < m) {
+      if ((long)s[(int)(i + j)] != (long)needle[(int)j]) { ok = 0L; j = m; }
+      else { j = j + 1L; }
+    }
+    if (ok == 1L) { return i; }
+    i = i + 1L;
+  }
+  return -1L;
+}
+
+deRfun lowerAscii(string s): string {
+  long n = (long)length(s);
+  string out = "";
+  long i = 0L;
+  while (i < n) {
+    long c = (long)s[(int)i];
+    if (c >= 65L && c <= 90L) { c = c + 32L; }
+    out = out + (char)c;
+    i = i + 1L;
+  }
+  return out;
+}
+
+deRfun trimWs(string s): string {
+  long n = (long)length(s);
+  long a = 0L;
+  while (a < n) {
+    long c = (long)s[(int)a];
+    if (c != 32L && c != 9L && c != 13L && c != 10L) { break; }
+    a = a + 1L;
+  }
+  long b = n;
+  while (b > a) {
+    long c = (long)s[(int)(b - 1L)];
+    if (c != 32L && c != 9L && c != 13L && c != 10L) { break; }
+    b = b - 1L;
+  }
+  if (b <= a) { return ""; }
+  return s.sub((int)a, (int)(b - a));
+}
+
+deRfun eqCI(string a, string b): long {
+  if ((long)length(a) != (long)length(b)) { return 0L; }
+  long n = (long)length(a);
+  long i = 0L;
+  while (i < n) {
+    long x = (long)a[(int)i];
+    long y = (long)b[(int)i];
+    if (x >= 65L && x <= 90L) { x = x + 32L; }
+    if (y >= 65L && y <= 90L) { y = y + 32L; }
+    if (x != y) { return 0L; }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun hasGlobChar(string s): long {
+  long n = (long)length(s);
+  long i = 0L;
+  while (i < n) {
+    long c = (long)s[(int)i];
+    if (c == 123L || c == 125L || c == 91L || c == 93L) { return 1L; }
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+deRfun tokenChar(long c): long {
+  if (c >= 48L && c <= 57L) { return 1L; }
+  if (c >= 65L && c <= 90L) { return 1L; }
+  if (c >= 97L && c <= 122L) { return 1L; }
+  if (c == 33L || c == 35L || c == 36L || c == 37L || c == 38L || c == 39L) { return 1L; }
+  if (c == 42L || c == 43L || c == 45L || c == 46L) { return 1L; }
+  if (c == 94L || c == 95L || c == 96L || c == 124L || c == 126L) { return 1L; }
+  return 0L;
+}
+
+deRfun methodValid(string m): long {
+  long n = (long)length(m);
+  if (n < 1L || n > 32L) { return 0L; }
+  long i = 0L;
+  while (i < n) {
+    if (tokenChar((long)m[(int)i]) == 0L) { return 0L; }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun headerNameValid(string m): long {
+  long n = (long)length(m);
+  if (n < 1L || n > 96L) { return 0L; }
+  long i = 0L;
+  while (i < n) {
+    if (tokenChar((long)m[(int)i]) == 0L) { return 0L; }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun headerValueValid(string v): long {
+  long n = (long)length(v);
+  long i = 0L;
+  while (i < n) {
+    long c = (long)v[(int)i];
+    if (c == 10L || c == 13L || c == 0L) { return 0L; }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun isDigits(string s): long {
+  long n = (long)length(s);
+  if (n < 1L) { return 0L; }
+  long i = 0L;
+  while (i < n) {
+    long c = (long)s[(int)i];
+    if (c < 48L || c > 57L) { return 0L; }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+/* 解析有符号十进制整数；成功写 *out 返回 1，失败返回 0。 */
+deRfun parseLongText(string s, long minV, long maxV, long* out): long {
+  long n = (long)length(s);
+  if (n < 1L) { return 0L; }
+  long i = 0L;
+  long neg = 0L;
+  long first = (long)s[0];
+  if (first == 43L) { i = 1L; }
+  else if (first == 45L) { neg = 1L; i = 1L; }
+  if (i >= n) { return 0L; }
+  long acc = 0L;
+  while (i < n) {
+    long c = (long)s[(int)i];
+    if (c < 48L || c > 57L) { return 0L; }
+    long d = c - 48L;
+    if (acc > 922337203685477580L) { return 0L; }
+    if (acc == 922337203685477580L && d > 7L) { return 0L; }
+    acc = acc * 10L + d;
+    i = i + 1L;
+  }
+  if (neg == 1L) {
+    if (acc == 0L) { return 0L; }
+    acc = 0L - acc;
+  }
+  if (acc < minV || acc > maxV) { return 0L; }
+  *out = acc;
+  return 1L;
+}
+
+/* 解析非负十进制秒（可带小数）为毫秒；失败返回 0。 */
+deRfun parseSecondsMs(string s, long* outMs): long {
+  long n = (long)length(s);
+  if (n < 1L) { return 0L; }
+  long i = 0L;
+  long whole = 0L;
+  long digits = 0L;
+  while (i < n) {
+    long c = (long)s[(int)i];
+    if (c < 48L || c > 57L) { break; }
+    long d = c - 48L;
+    if (whole > 1000000000000L) { return 0L; }
+    whole = whole * 10L + d;
+    digits = digits + 1L;
+    i = i + 1L;
+  }
+  if (digits == 0L) { return 0L; }
+  long fracMs = 0L;
+  if (i < n && (long)s[(int)i] == 46L) {
+    i = i + 1L;
+    long fracDigits = 0L;
+    long nextDigit = 0L;
+    while (i < n) {
+      long c = (long)s[(int)i];
+      if (c < 48L || c > 57L) { return 0L; }
+      long d = c - 48L;
+      if (fracDigits == 0L) { fracMs = d * 100L; }
+      else if (fracDigits == 1L) { fracMs = fracMs + d * 10L; }
+      else if (fracDigits == 2L) { fracMs = fracMs + d; }
+      else if (fracDigits == 3L) { nextDigit = d; }
+      fracDigits = fracDigits + 1L;
+      i = i + 1L;
+    }
+    if (fracDigits == 0L) { return 0L; }
+    if (nextDigit >= 5L) { fracMs = fracMs + 1L; }
+  }
+  if (i != n) { return 0L; }
+  if (whole > 9223372036854775L) { return 0L; }
+  long ms = whole * 1000L + fracMs;
+  if (ms < 0L) { return 0L; }
+  *outMs = ms;
+  return 1L;
+}
+
+/* 解析速率/大小：数字 + 可选 k/m/g 后缀（1024 进制）。 */
+deRfun parseRateText(string s, long* out): long {
+  long n = (long)length(s);
+  if (n < 1L) { return 0L; }
+  long i = 0L;
+  long acc = 0L;
+  long digits = 0L;
+  while (i < n) {
+    long c = (long)s[(int)i];
+    if (c < 48L || c > 57L) { break; }
+    long d = c - 48L;
+    if (acc > 922337203685477580L) { return 0L; }
+    acc = acc * 10L + d;
+    digits = digits + 1L;
+    i = i + 1L;
+  }
+  if (digits == 0L) { return 0L; }
+  long mult = 1L;
+  if (i < n) {
+    long c = (long)s[(int)i];
+    if (c == 107L || c == 75L) { mult = 1024L; i = i + 1L; }
+    else if (c == 109L || c == 77L) { mult = 1048576L; i = i + 1L; }
+    else if (c == 103L || c == 71L) { mult = 1073741824L; i = i + 1L; }
+  }
+  if (i != n) { return 0L; }
+  if (acc > 9223372036854775807L / mult) { return 0L; }
+  long v = acc * mult;
+  if (v <= 0L) { return 0L; }
+  *out = v;
+  return 1L;
+}
+
+deRfun padNum(long value, long width): string {
+  if (value < 0L) { value = 0L; }
+  string s = obr::num::text(value);
+  while ((long)length(s) < width) {
+    s = "0" + s;
+  }
+  return s;
+}
+
+deRfun secondsText(long ms): string {
+  if (ms < 0L) { ms = 0L; }
+  long sec = ms / 1000L;
+  long frac = ms % 1000L;
+  return obr::num::text(sec) + "." + padNum(frac * 1000L, 6L);
+}
+
+deRfun ipText(long value): string {
+  long a = (value / 16777216L) % 256L;
+  long b = (value / 65536L) % 256L;
+  long c = (value / 256L) % 256L;
+  long d = value % 256L;
+  return obr::num::text(a) + "." + obr::num::text(b) + "." + obr::num::text(c) + "." + obr::num::text(d);
+}
+
+deRfun statusReason(long status): string {
+  if (status == 100L) { return "Continue"; }
+  if (status == 101L) { return "Switching Protocols"; }
+  if (status == 200L) { return "OK"; }
+  if (status == 201L) { return "Created"; }
+  if (status == 202L) { return "Accepted"; }
+  if (status == 204L) { return "No Content"; }
+  if (status == 206L) { return "Partial Content"; }
+  if (status == 300L) { return "Multiple Choices"; }
+  if (status == 301L) { return "Moved Permanently"; }
+  if (status == 302L) { return "Found"; }
+  if (status == 303L) { return "See Other"; }
+  if (status == 304L) { return "Not Modified"; }
+  if (status == 307L) { return "Temporary Redirect"; }
+  if (status == 308L) { return "Permanent Redirect"; }
+  if (status == 400L) { return "Bad Request"; }
+  if (status == 401L) { return "Unauthorized"; }
+  if (status == 403L) { return "Forbidden"; }
+  if (status == 404L) { return "Not Found"; }
+  if (status == 405L) { return "Method Not Allowed"; }
+  if (status == 408L) { return "Request Timeout"; }
+  if (status == 409L) { return "Conflict"; }
+  if (status == 413L) { return "Payload Too Large"; }
+  if (status == 416L) { return "Range Not Satisfiable"; }
+  if (status == 429L) { return "Too Many Requests"; }
+  if (status == 500L) { return "Internal Server Error"; }
+  if (status == 501L) { return "Not Implemented"; }
+  if (status == 502L) { return "Bad Gateway"; }
+  if (status == 503L) { return "Service Unavailable"; }
+  if (status == 504L) { return "Gateway Timeout"; }
+  return "Unknown";
+}
+
+/* 原始写 fd：返回 0 成功，负值失败。offset 传 0，由内核 OFD 顺序推进。 */
+deRfun writeFdBytes(long home, long fd, long addr, long count): long {
+  long done = 0L;
+  long tries = 0L;
+  while (done < count) {
+    long chunk = count - done;
+    if (chunk > 16384L) { chunk = 16384L; }
+    long status = obr::proc::writeFrom(home, fd, 0L, addr + done * 8L, chunk);
+    if (status == 14L) {
+      tries = tries + 1L;
+      if (tries > 100000L) { return -1L; }
+    } else if (status != 0L) {
+      return -1L;
+    } else {
+      long wrote = obr::proc::slot(home, 320L);
+      if (wrote < 1L || wrote > chunk) { return -1L; }
+      done = done + wrote;
+      tries = 0L;
+    }
+  }
+  return 0L;
+}
+
+deRfun writeFdText(long home, long fd, string text): long {
+  long total = (long)length(text);
+  long at = 0L;
+  if (total == 0L) { return 0L; }
+  while (at < total) {
+    long roomText = total - at;
+    if (roomText > 2048L) { roomText = 2048L; }
+    string part = text.sub((int)at, (int)roomText);
+    long bytes = (long)obr::text::span(part);
+    if (bytes < 1L) { return -1L; }
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote != bytes) { return -1L; }
+    if (writeFdBytes(home, fd, obr::proc::bytes(home), wrote) != 0L) { return -1L; }
+    at = at + roomText;
+  }
+  return 0L;
+}
+
+deRfun stderrWrite(long home, string text): void {
+  writeFdText(home, 2L, text);
+}
+
+deRfun errMsgText(long code, string msg): string {
+  return "curl: (" + obr::num::text(code) + ") " + msg + "\n";
+}
+
+deRfun emitRuntimeError(long home, Opts* o, long code, string msg): void {
+  if (o.silent == 1L && o.showError == 0L) { return; }
+  stderrWrite(home, errMsgText(code, msg));
+}
+
+deRfun finish(long home, long code): long {
+  obr::proc::exit(home, code);
+  return code;
+}
+
+/* -------------------------- 字节缓冲 -------------------------- */
+
+deRfun bufInit(Buf* b): void {
+  b.addr = 0L;
+  b.cap = 0L;
+  b.len = 0L;
+}
+
+deRfun bufClear(Buf* b): void {
+  b.len = 0L;
+}
+
+deRfun bufFree(long home, Buf* b): void {
+  if (b.addr > 0L && b.cap > 0L) {
+    obr::proc::free(home, b.addr, b.cap * 8L);
+  }
+  b.addr = 0L;
+  b.cap = 0L;
+  b.len = 0L;
+}
+
+deRfun bufGrow(long home, Buf* b, long need): long {
+  if (need <= b.cap) { return 1L; }
+  if (need > 16777216L) { return 0L; }
+  long cap = b.cap;
+  if (cap < 64L) { cap = 64L; }
+  while (cap < need) {
+    if (cap > 8388608L) { cap = need; }
+    else { cap = cap * 2L; }
+  }
+  long addr = obr::proc::alloc(home, cap * 8L);
+  if (addr <= 0L) { return 0L; }
+  if (b.len > 0L && b.addr > 0L) {
+    memory::move(addr, b.addr, b.len);
+  }
+  if (b.addr > 0L && b.cap > 0L) {
+    obr::proc::free(home, b.addr, b.cap * 8L);
+  }
+  b.addr = addr;
+  b.cap = cap;
+  return 1L;
+}
+
+deRfun bufAppendBytes(long home, Buf* b, long src, long count): long {
+  if (count <= 0L) { return 1L; }
+  if (bufGrow(home, b, b.len + count) == 0L) { return 0L; }
+  memory::move(b.addr + b.len * 8L, src, count);
+  b.len = b.len + count;
+  return 1L;
+}
+
+deRfun bufAppendOctet(long home, Buf* b, long value): long {
+  if (bufGrow(home, b, b.len + 1L) == 0L) { return 0L; }
+  memory::storeOctet(band(value, 255L), b.addr + b.len * 8L);
+  b.len = b.len + 1L;
+  return 1L;
+}
+
+deRfun bufAppendText(long home, Buf* b, string text): long {
+  long bytes = (long)obr::text::span(text);
+  if (bytes < 0L) { return 0L; }
+  if (bytes == 0L) { return 1L; }
+  if (bufGrow(home, b, b.len + bytes) == 0L) { return 0L; }
+  if (obr::text::encode(b.addr + b.len * 8L, bytes, text) != bytes) { return 0L; }
+  b.len = b.len + bytes;
+  return 1L;
+}
+
+deRfun bufAppendDec(long home, Buf* b, long value): long {
+  return bufAppendText(home, b, obr::num::text(value));
+}
+
+deRfun bytesToText(long addr, long count): string {
+  if (count <= 0L) { return ""; }
+  long ok = 0L;
+  string s = obr::text::decode(addr, count, &ok);
+  if (ok == 1L) { return s; }
+  string out = "";
+  long i = 0L;
+  while (i < count) {
+    long c = octAt(addr, i);
+    if (c > 127L) { c = 63L; }
+    out = out + (char)c;
+    i = i + 1L;
+  }
+  return out;
+}
+
+deRfun bufText(Buf* b, long start, long count): string {
+  if (start < 0L) { start = 0L; }
+  if (count < 0L || start + count > b.len) { return ""; }
+  return bytesToText(b.addr + start * 8L, count);
+}
+
+/* -------------------------- 文件读取辅助 -------------------------- */
+
+deRfun readFileBytes(long home, string path, Buf* out, long maxHint): long {
+  /* 成功返回 0，失败返回负的 curl 风格不直接使用：返回 1 成功/0 失败 */
+  long planted = obr::text::put(obr::proc::path(home), path);
+  if (planted != 0L) { return 0L; }
+  if (obr::proc::open(home, 0L) != 0L) { return 0L; }
+  long fd = obr::proc::slot(home, 192L);
+  long offset = 0L;
+  long scratchCap = 16384L;
+  long scratch = obr::proc::alloc(home, scratchCap * 8L);
+  if (scratch <= 0L) {
+    obr::proc::close(home, fd);
+    return 0L;
+  }
+  long ok = 1L;
+  while (1L == 1L) {
+    long st = obr::proc::readInto(home, fd, offset, scratch, scratchCap);
+    if (st != 0L) { ok = 0L; break; }
+    long n = obr::proc::slot(home, 320L);
+    if (n < 0L) { ok = 0L; break; }
+    if (n == 0L) { break; }
+    if (n > scratchCap) { n = scratchCap; }
+    if (bufAppendBytes(home, out, scratch, n) == 0L) { ok = 0L; break; }
+    offset = offset + n;
+    if (maxHint > 0L && offset >= maxHint) { break; }
+  }
+  obr::proc::free(home, scratch, scratchCap * 8L);
+  obr::proc::close(home, fd);
+  return ok;
+}
+
+deRfun readFileText(long home, string path, string* out): long {
+  Buf b;
+  bufInit(&b);
+  long ok = readFileBytes(home, path, &b, 0L);
+  if (ok == 1L) {
+    *out = bufText(&b, 0L, b.len);
+  }
+  bufFree(home, &b);
+  return ok;
+}
+
+deRfun fileSizeKind(long home, string path, long* kind, long* size): long {
+  if (obr::text::put(obr::proc::path(home), path) != 0L) { return 0L; }
+  if (obr::proc::stat(home) != 0L) { return 0L; }
+  *kind = obr::proc::slot(home, 128L);
+  *size = obr::proc::slot(home, 192L);
+  return 1L;
+}
+
+deRfun ensureParentDirs(long home, string path): long {
+  long n = (long)length(path);
+  long i = 1L;
+  while (i < n) {
+    if ((long)path[(int)i] == 47L) {
+      string dir = path.sub(0, (int)i);
+      if ((long)length(dir) > 0L) {
+        if (obr::text::put(obr::proc::path(home), dir) != 0L) { return 0L; }
+        if (obr::proc::stat(home) != 0L) {
+          if (obr::proc::mkdir(home) != 0L) {
+            /* 可能是并发/已存在，或父层刚失败；再 stat 确认 */
+            if (obr::text::put(obr::proc::path(home), dir) != 0L) { return 0L; }
+            if (obr::proc::stat(home) != 0L) { return 0L; }
+          }
+        } else {
+          long kind = obr::proc::slot(home, 128L);
+          if (kind != 2L) { return 0L; }
+        }
+      }
+    }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+/* ------------------------------------------------------------------ */
+/* 2. 选项解析                                                         */
+/* ------------------------------------------------------------------ */
+
+deRfun initOpts(Opts* o): void {
+  o.silent = 0L;
+  o.showError = 0L;
+  o.verbose = 0L;
+  o.progressBar = 0L;
+  o.noProgress = 0L;
+  o.traceTime = 0L;
+  o.include = 0L;
+  o.head = 0L;
+  o.getMode = 0L;
+  o.globoff = 0L;
+  o.failMode = 0L;
+  o.failWithBody = 0L;
+  o.failEarly = 0L;
+  o.compressed = 0L;
+  o.location = 0L;
+  o.insecure = 0L;
+  o.createDirs = 0L;
+  o.removeOnError = 0L;
+  o.remoteName = 0L;
+  o.remoteHeaderName = 0L;
+  o.junkSession = 0L;
+  o.noBuffer = 0L;
+  o.disable = 0L;
+  o.retryConnrefused = 0L;
+  o.retryAllErrors = 0L;
+  o.hasRequest = 0L;
+  o.request = "";
+  o.hasUserAgent = 0L;
+  o.userAgent = "";
+  o.hasReferer = 0L;
+  o.refererAuto = 0L;
+  o.referer = "";
+  o.hasUser = 0L;
+  o.user = "";
+  o.hasBearer = 0L;
+  o.bearer = "";
+  o.hasProxy = 0L;
+  o.proxy = "";
+  o.hasProxyUser = 0L;
+  o.proxyUser = "";
+  o.hasNoproxy = 0L;
+  o.noproxy = "";
+  o.hasCacert = 0L;
+  o.cacert = "";
+  o.maxRedirs = 50L;
+  o.maxTimeMs = 0L;
+  o.connectTimeoutMs = 0L;
+  o.retryCount = 0L;
+  o.retryDelayMs = 0L;
+  o.retryDelaySet = 0L;
+  o.retryMaxTimeMs = 0L;
+  o.rangeSet = 0L;
+  o.range = "";
+  o.continueAtSet = 0L;
+  o.continueAt = 0L;
+  o.continueDash = 0L;
+  o.limitRate = 0L;
+  o.speedLimit = 0L;
+  o.speedTimeMs = 0L;
+  o.outputDir = "";
+  o.hasDumpHeader = 0L;
+  o.dumpHeader = "";
+  o.hasCookieJar = 0L;
+  o.cookieJar = "";
+  o.traceMode = 0L;
+  o.traceFile = "";
+  o.hasWriteOut = 0L;
+  o.writeOut = "";
+  o.protoSet = 0L;
+  o.protoAllow = "http,https";
+  o.protoRedirSet = 0L;
+  o.protoRedirAllow = "http,https";
+  o.traceFd = -1L;
+  o.traceFailed = 0L;
+  o.urls = new list[string]();
+  o.outputs = new list[string]();
+  o.dataKinds = new list[long]();
+  o.dataVals = new list[string]();
+  o.forms = new list[string]();
+  o.formsString = new list[string]();
+  o.headersAdd = new list[string]();
+  o.headersRemove = new list[string]();
+  o.cookieSpecs = new list[string]();
+  o.cookieInline = new list[string]();
+  o.cookies = new list[string]();
+}
+
+deRfun usageError(string msg): long {
+  long home = obr::proc::home();
+  stderrWrite(home, "curl: " + msg + "\n");
+  stderrWrite(home, "curl: try 'curl --help' or 'curl --manual' for more information\n");
+  return ExitUsage;
+}
+
+deRfun optionUnknown(string opt): long {
+  long home = obr::proc::home();
+  stderrWrite(home, "curl: option " + opt + ": is unknown\n");
+  stderrWrite(home, "curl: try 'curl --help' or 'curl --manual' for more information\n");
+  return ExitUsage;
+}
+
+deRfun optionUnsupported(string opt): long {
+  long home = obr::proc::home();
+  stderrWrite(home, "curl: option " + opt + ": is not supported by this build\n");
+  return ExitUsage;
+}
+
+deRfun optionMissing(string opt): long {
+  long home = obr::proc::home();
+  stderrWrite(home, "curl: option " + opt + ": requires parameter\n");
+  stderrWrite(home, "curl: try 'curl --help' or 'curl --manual' for more information\n");
+  return ExitUsage;
+}
+
+deRfun optionBadValue(string opt, string val): long {
+  long home = obr::proc::home();
+  stderrWrite(home, "curl: option " + opt + ": expected a proper numerical parameter, got '" + val + "'\n");
+  return ExitUsage;
+}
+
+deRfun headerSpecAdd(Opts* o, string raw): long {
+  /* 返回 0 成功，否则 exit code（已打印诊断）。 */
+  long home = obr::proc::home();
+  string spec = raw;
+  if ((long)length(spec) > 0L && (long)spec[0] == 64L) {
+    /* -H @file：读文件每一行作为头；空行与 # 注释跳过 */
+    string path = spec.sub(1, (int)((long)length(spec) - 1L));
+    string body = "";
+    if (readFileText(home, path, &body) == 0L) {
+      stderrWrite(home, "curl: (26) Failed to read header file '" + path + "'\n");
+      return ExitReadError;
+    }
+    long n = (long)length(body);
+    long start = 0L;
+    while (start <= n) {
+      long nl = indexOfChar(body, 10L, start);
+      long end = (nl < 0L) ? n : nl;
+      if (end > start && (long)body[(int)(end - 1L)] == 13L) { end = end - 1L; }
+      if (end > start) {
+        string line = body.sub((int)start, (int)(end - start));
+        if ((long)length(line) > 0L && (long)line[0] != 35L) {
+          long rc = headerSpecOne(o, line);
+          if (rc != 0L) { return rc; }
+        }
+      }
+      if (nl < 0L) { break; }
+      start = nl + 1L;
+    }
+    return 0L;
+  }
+  return headerSpecOne(o, spec);
+}
+
+deRfun headerSpecOne(Opts* o, string spec): long {
+  long home = obr::proc::home();
+  long n = (long)length(spec);
+  if (n == 0L) { return 0L; }
+  long colon = indexOfChar(spec, 58L, 0L);
+  if (colon < 0L) {
+    /* Name; 形式发送空值头 */
+    if ((long)spec[(int)(n - 1L)] == 59L) {
+      string name = trimWs(spec.sub(0, (int)(n - 1L)));
+      if (headerNameValid(name) == 0L) {
+        stderrWrite(home, "curl: (2) Invalid header name in -H\n");
+        return ExitUsage;
+      }
+      o.headersAdd.push(name + ":");
+      return 0L;
+    }
+    stderrWrite(home, "curl: (2) Invalid header format in -H: " + spec + "\n");
+    return ExitUsage;
+  }
+  string name = trimWs(spec.sub(0, (int)colon));
+  if (headerNameValid(name) == 0L) {
+    stderrWrite(home, "curl: (2) Invalid header name in -H: " + spec + "\n");
+    return ExitUsage;
+  }
+  string val = trimWs(spec.sub((int)(colon + 1L), (int)(n - colon - 1L)));
+  if (headerValueValid(val) == 0L) {
+    stderrWrite(home, "curl: (2) Invalid header value in -H\n");
+    return ExitUsage;
+  }
+  if ((long)length(val) == 0L) {
+    o.headersRemove.push(lowerAscii(name));
+    return 0L;
+  }
+  o.headersAdd.push(name + ": " + val);
+  return 0L;
+}
+
+deRfun applyLongFlag(string name, Opts* o): long {
+  if (name == "help") { return ActionHelp; }
+  if (name == "version") { return ActionVersion; }
+  if (name == "silent") { o.silent = 1L; return ActionContinue; }
+  if (name == "no-silent") { o.silent = 0L; return ActionContinue; }
+  if (name == "show-error") { o.showError = 1L; return ActionContinue; }
+  if (name == "no-show-error") { o.showError = 0L; return ActionContinue; }
+  if (name == "verbose") { o.verbose = 1L; return ActionContinue; }
+  if (name == "no-verbose") { o.verbose = 0L; return ActionContinue; }
+  if (name == "progress-bar") { o.progressBar = 1L; o.noProgress = 0L; return ActionContinue; }
+  if (name == "no-progress-meter") { o.noProgress = 1L; o.progressBar = 0L; return ActionContinue; }
+  if (name == "trace-time") { o.traceTime = 1L; return ActionContinue; }
+  if (name == "no-trace-time") { o.traceTime = 0L; return ActionContinue; }
+  if (name == "include") { o.include = 1L; return ActionContinue; }
+  if (name == "no-include") { o.include = 0L; return ActionContinue; }
+  if (name == "head") { o.head = 1L; return ActionContinue; }
+  if (name == "no-head") { o.head = 0L; return ActionContinue; }
+  if (name == "get") { o.getMode = 1L; return ActionContinue; }
+  if (name == "no-get") { o.getMode = 0L; return ActionContinue; }
+  if (name == "globoff") { o.globoff = 1L; return ActionContinue; }
+  if (name == "no-globoff") { o.globoff = 0L; return ActionContinue; }
+  if (name == "fail") { o.failMode = 1L; o.failWithBody = 0L; return ActionContinue; }
+  if (name == "no-fail") { o.failMode = 0L; o.failWithBody = 0L; return ActionContinue; }
+  if (name == "fail-with-body") { o.failWithBody = 1L; o.failMode = 0L; return ActionContinue; }
+  if (name == "fail-early") { o.failEarly = 1L; return ActionContinue; }
+  if (name == "no-fail-early") { o.failEarly = 0L; return ActionContinue; }
+  if (name == "compressed") { o.compressed = 1L; return ActionContinue; }
+  if (name == "no-compressed") { o.compressed = 0L; return ActionContinue; }
+  if (name == "location") { o.location = 1L; return ActionContinue; }
+  if (name == "no-location") { o.location = 0L; return ActionContinue; }
+  if (name == "insecure") { o.insecure = 1L; return ActionContinue; }
+  if (name == "no-insecure") { o.insecure = 0L; return ActionContinue; }
+  if (name == "create-dirs") { o.createDirs = 1L; return ActionContinue; }
+  if (name == "no-create-dirs") { o.createDirs = 0L; return ActionContinue; }
+  if (name == "remove-on-error") { o.removeOnError = 1L; return ActionContinue; }
+  if (name == "no-remove-on-error") { o.removeOnError = 0L; return ActionContinue; }
+  if (name == "remote-name") { o.remoteName = 1L; return ActionContinue; }
+  if (name == "no-remote-name") { o.remoteName = 0L; return ActionContinue; }
+  if (name == "remote-header-name") { o.remoteHeaderName = 1L; return ActionContinue; }
+  if (name == "no-remote-header-name") { o.remoteHeaderName = 0L; return ActionContinue; }
+  if (name == "junk-session-cookies") { o.junkSession = 1L; return ActionContinue; }
+  if (name == "no-junk-session-cookies") { o.junkSession = 0L; return ActionContinue; }
+  if (name == "no-buffer") { o.noBuffer = 1L; return ActionContinue; }
+  if (name == "disable") { o.disable = 1L; return ActionContinue; }
+  if (name == "retry-connrefused") { o.retryConnrefused = 1L; return ActionContinue; }
+  if (name == "no-retry-connrefused") { o.retryConnrefused = 0L; return ActionContinue; }
+  if (name == "retry-all-errors") { o.retryAllErrors = 1L; return ActionContinue; }
+  if (name == "no-retry-all-errors") { o.retryAllErrors = 0L; return ActionContinue; }
+  if (name == "ipv4") { return ActionContinue; }
+  if (name == "http1.1") { return ActionContinue; }
+  if (name == "tlsv1.3") { return ActionContinue; }
+  if (name == "no-keepalive") { return ActionContinue; }
+  if (name == "keepalive") { return optionUnsupported("--keepalive"); }
+  if (name == "path-as-is") { return optionUnsupported("--path-as-is"); }
+  if (name == "next") { return optionUnsupported("--next"); }
+  if (name == "location-trusted") { return optionUnsupported("--location-trusted"); }
+  if (name == "http2" || name == "http2-prior-knowledge" || name == "http3" || name == "http3-only") {
+    return optionUnsupported("--" + name);
+  }
+  if (name == "ipv6") { return optionUnsupported("--ipv6"); }
+  if (name == "http1.0" || name == "http0.9") { return optionUnsupported("--" + name); }
+  if (name == "parallel" || name == "parallel-immediate") { return optionUnsupported("--" + name); }
+  if (name == "basic") { return ActionContinue; }
+  return optionUnknown("--" + name);
+}
+
+deRfun parseRateOpt(Opts* o, string optName, string val, long* field): long {
+  long v = 0L;
+  if (parseRateText(val, &v) == 0L) {
+    return optionBadValue(optName, val);
+  }
+  *field = v;
+  return ActionContinue;
+}
+
+deRfun applyLongValue(string name, string val, Opts* o): long {
+  long home = obr::proc::home();
+  if (name == "url") { o.urls.push(val); return ActionContinue; }
+  if (name == "request") {
+    if (methodValid(val) == 0L) { return usageError("invalid HTTP request method '" + val + "'"); }
+    o.request = val; o.hasRequest = 1L; return ActionContinue;
+  }
+  if (name == "user-agent") { o.userAgent = val; o.hasUserAgent = 1L; return ActionContinue; }
+  if (name == "referer") {
+    o.hasReferer = 1L; o.refererAuto = 0L;
+    if (endsWith(val, ";auto")) {
+      o.refererAuto = 1L;
+      o.referer = val.sub(0, (int)((long)length(val) - 5L));
+    } else {
+      o.referer = val;
+    }
+    return ActionContinue;
+  }
+  if (name == "user") { o.user = val; o.hasUser = 1L; return ActionContinue; }
+  if (name == "oauth2-bearer") { o.bearer = val; o.hasBearer = 1L; return ActionContinue; }
+  if (name == "cookie") { o.cookieSpecs.push(val); return ActionContinue; }
+  if (name == "cookie-jar") { o.cookieJar = val; o.hasCookieJar = 1L; return ActionContinue; }
+  if (name == "header") { return headerSpecAdd(o, val); }
+  if (name == "data") { o.dataKinds.push(DataKindForm); o.dataVals.push(val); return ActionContinue; }
+  if (name == "data-ascii") { o.dataKinds.push(DataKindForm); o.dataVals.push(val); return ActionContinue; }
+  if (name == "data-raw") { o.dataKinds.push(DataKindRaw); o.dataVals.push(val); return ActionContinue; }
+  if (name == "data-binary") { o.dataKinds.push(DataKindBinary); o.dataVals.push(val); return ActionContinue; }
+  if (name == "data-urlencode") { o.dataKinds.push(DataKindUrlEncode); o.dataVals.push(val); return ActionContinue; }
+  if (name == "json") { o.dataKinds.push(DataKindJson); o.dataVals.push(val); return ActionContinue; }
+  if (name == "form") { o.forms.push(val); return ActionContinue; }
+  if (name == "form-string") { o.formsString.push(val); return ActionContinue; }
+  if (name == "upload-file") { o.dataKinds.push(100L); o.dataVals.push(val); return ActionContinue; }
+  if (name == "output") { o.outputs.push(val); return ActionContinue; }
+  if (name == "output-dir") { o.outputDir = val; return ActionContinue; }
+  if (name == "dump-header") { o.dumpHeader = val; o.hasDumpHeader = 1L; return ActionContinue; }
+  if (name == "write-out") {
+    if (containsText(val, "%output{")) {
+      stderrWrite(home, "curl: (2) --write-out: %output{} is not supported by this build\n");
+      return ExitUsage;
+    }
+    o.writeOut = val; o.hasWriteOut = 1L; return ActionContinue;
+  }
+  if (name == "proxy") {
+    if (containsText(val, "://") && !startsWith(lowerAscii(val), "http://")) {
+      return optionUnsupported("--proxy with non-http scheme");
+    }
+    o.proxy = val; o.hasProxy = 1L; return ActionContinue;
+  }
+  if (name == "proxy-user") { o.proxyUser = val; o.hasProxyUser = 1L; return ActionContinue; }
+  if (name == "noproxy") { o.noproxy = val; o.hasNoproxy = 1L; return ActionContinue; }
+  if (name == "cacert") { o.cacert = val; o.hasCacert = 1L; return ActionContinue; }
+  if (name == "max-redirs") {
+    long v = 0L;
+    if (parseLongText(val, -1L, 100000L, &v) == 0L) { return optionBadValue("--max-redirs", val); }
+    o.maxRedirs = v; return ActionContinue;
+  }
+  if (name == "max-time") {
+    long v = 0L;
+    if (parseSecondsMs(val, &v) == 0L) { return optionBadValue("--max-time", val); }
+    o.maxTimeMs = v; return ActionContinue;
+  }
+  if (name == "connect-timeout") {
+    long v = 0L;
+    if (parseSecondsMs(val, &v) == 0L) { return optionBadValue("--connect-timeout", val); }
+    o.connectTimeoutMs = v; return ActionContinue;
+  }
+  if (name == "retry") {
+    long v = 0L;
+    if (parseLongText(val, 0L, 1000L, &v) == 0L) { return optionBadValue("--retry", val); }
+    o.retryCount = v; return ActionContinue;
+  }
+  if (name == "retry-delay") {
+    long v = 0L;
+    if (parseSecondsMs(val, &v) == 0L) { return optionBadValue("--retry-delay", val); }
+    o.retryDelayMs = v; o.retryDelaySet = 1L; return ActionContinue;
+  }
+  if (name == "retry-max-time") {
+    long v = 0L;
+    if (parseSecondsMs(val, &v) == 0L) { return optionBadValue("--retry-max-time", val); }
+    o.retryMaxTimeMs = v; return ActionContinue;
+  }
+  if (name == "range") {
+    if ((long)length(val) == 0L) { return usageError("empty --range value"); }
+    o.range = val; o.rangeSet = 1L; return ActionContinue;
+  }
+  if (name == "continue-at") {
+    if (val == "-") {
+      o.continueAtSet = 1L; o.continueDash = 1L; o.continueAt = 0L; return ActionContinue;
+    }
+    long v = 0L;
+    if (parseLongText(val, 0L, 9223372036854775807L, &v) == 0L) {
+      return optionBadValue("--continue-at", val);
+    }
+    o.continueAtSet = 1L; o.continueDash = 0L; o.continueAt = v; return ActionContinue;
+  }
+  if (name == "limit-rate") { return parseRateOpt(o, "--limit-rate", val, &o.limitRate); }
+  if (name == "speed-limit") { return parseRateOpt(o, "--speed-limit", val, &o.speedLimit); }
+  if (name == "speed-time") {
+    long v = 0L;
+    if (parseSecondsMs(val, &v) == 0L) { return optionBadValue("--speed-time", val); }
+    o.speedTimeMs = v; return ActionContinue;
+  }
+  if (name == "trace") { o.traceMode = 1L; o.traceFile = val; return ActionContinue; }
+  if (name == "trace-ascii") { o.traceMode = 2L; o.traceFile = val; return ActionContinue; }
+  if (name == "proto") {
+    o.protoAllow = lowerAscii(val);
+    long prc = validateProtoList(o.protoAllow);
+    if (prc != ActionContinue) { return prc; }
+    o.protoSet = 1L;
+    return ActionContinue;
+  }
+  if (name == "proto-redir") {
+    o.protoRedirAllow = lowerAscii(val);
+    long prc = validateProtoList(o.protoRedirAllow);
+    if (prc != ActionContinue) { return prc; }
+    o.protoRedirSet = 1L;
+    return ActionContinue;
+  }
+  return optionUnknown("--" + name);
+}
+
+deRfun validateProtoList(string list): long {
+  /* 只允许 http/https/all；含其它协议明确拒绝。 */
+  long home = obr::proc::home();
+  string s = list;
+  long start = 0L;
+  long n = (long)length(s);
+  while (start <= n) {
+    long comma = indexOfChar(s, 44L, start);
+    long end = (comma < 0L) ? n : comma;
+    string item = trimWs(s.sub((int)start, (int)(end - start)));
+    if ((long)length(item) > 0L) {
+      string low = lowerAscii(item);
+      if (low == "all") {
+      } else if (low == "http" || low == "https") {
+      } else if (low == "=http" || low == "=https") {
+      } else {
+        stderrWrite(home, "curl: (2) Unsupported protocol in --proto/--proto-redir: " + item + "\n");
+        return ExitUsage;
+      }
+    }
+    if (comma < 0L) { break; }
+    start = comma + 1L;
+  }
+  return ActionContinue;
+}
+
+deRfun protoAllows(string list, string scheme): long {
+  long n = (long)length(list);
+  long start = 0L;
+  while (start <= n) {
+    long comma = indexOfChar(list, 44L, start);
+    long end = (comma < 0L) ? n : comma;
+    string item = trimWs(list.sub((int)start, (int)(end - start)));
+    long neg = 0L;
+    if ((long)length(item) > 0L && (long)item[0] == 45L) { neg = 1L; item = trimWs(item.sub(1, (int)((long)length(item) - 1L))); }
+    if ((long)length(item) > 0L && (long)item[0] == 61L) { item = trimWs(item.sub(1, (int)((long)length(item) - 1L))); }
+    string low = lowerAscii(item);
+    if (low == "all") { return (neg == 1L) ? 0L : 1L; }
+    if (low == scheme) { return (neg == 1L) ? 0L : 1L; }
+    if (comma < 0L) { break; }
+    start = comma + 1L;
+  }
+  /* 没有显式列入：默认允许 http/https，除非列表只有正向项？curl 语义允许默认协议集合减被排除项。
+     这里保守：列表未出现该协议时不允许，除非出现 all。 */
+  return 0L;
+}
+
+deRfun applyShortValue(long ch, string val, Opts* o): long {
+  if (ch == 88L) { /* X */ return applyLongValue("request", val, o); }
+  if (ch == 72L) { /* H */ return applyLongValue("header", val, o); }
+  if (ch == 100L) { /* d */ return applyLongValue("data", val, o); }
+  if (ch == 70L) { /* F */ return applyLongValue("form", val, o); }
+  if (ch == 84L) { /* T */ return applyLongValue("upload-file", val, o); }
+  if (ch == 117L) { /* u */ return applyLongValue("user", val, o); }
+  if (ch == 65L) { /* A */ return applyLongValue("user-agent", val, o); }
+  if (ch == 101L) { /* e */ return applyLongValue("referer", val, o); }
+  if (ch == 98L) { /* b */ return applyLongValue("cookie", val, o); }
+  if (ch == 99L) { /* c */ return applyLongValue("cookie-jar", val, o); }
+  if (ch == 111L) { /* o */ return applyLongValue("output", val, o); }
+  if (ch == 68L) { /* D */ return applyLongValue("dump-header", val, o); }
+  if (ch == 119L) { /* w */ return applyLongValue("write-out", val, o); }
+  if (ch == 120L) { /* x */ return applyLongValue("proxy", val, o); }
+  if (ch == 85L) { /* U */ return applyLongValue("proxy-user", val, o); }
+  if (ch == 109L) { /* m */ return applyLongValue("max-time", val, o); }
+  if (ch == 67L) { /* C */ return applyLongValue("continue-at", val, o); }
+  if (ch == 114L) { /* r */ return applyLongValue("range", val, o); }
+  if (ch == 121L) { /* y */ return applyLongValue("speed-time", val, o); }
+  if (ch == 89L) { /* Y */ return applyLongValue("speed-limit", val, o); }
+  return optionUnsupported("-" + (char)ch);
+}
+
+deRfun applyShortFlag(long ch, Opts* o): long {
+  if (ch == 115L) { o.silent = 1L; return ActionContinue; }        /* s */
+  if (ch == 83L) { o.showError = 1L; return ActionContinue; }      /* S */
+  if (ch == 118L) { o.verbose = 1L; return ActionContinue; }       /* v */
+  if (ch == 76L) { o.location = 1L; return ActionContinue; }       /* L */
+  if (ch == 107L) { o.insecure = 1L; return ActionContinue; }      /* k */
+  if (ch == 105L) { o.include = 1L; return ActionContinue; }       /* i */
+  if (ch == 73L) { o.head = 1L; return ActionContinue; }           /* I */
+  if (ch == 71L) { o.getMode = 1L; return ActionContinue; }        /* G */
+  if (ch == 102L) { o.failMode = 1L; o.failWithBody = 0L; return ActionContinue; } /* f */
+  if (ch == 79L) { o.remoteName = 1L; return ActionContinue; }     /* O */
+  if (ch == 74L) { o.remoteHeaderName = 1L; return ActionContinue; } /* J */
+  if (ch == 103L) { o.globoff = 1L; return ActionContinue; }       /* g */
+  if (ch == 52L) { return ActionContinue; }                        /* 4 */
+  if (ch == 78L) { o.noBuffer = 1L; return ActionContinue; }       /* N */
+  if (ch == 113L) { o.disable = 1L; return ActionContinue; }       /* q */
+  if (ch == 106L) { o.junkSession = 1L; return ActionContinue; }   /* j */
+  if (ch == 35L) { o.progressBar = 1L; o.noProgress = 0L; return ActionContinue; } /* # */
+  if (ch == 104L) { return ActionHelp; }                           /* h */
+  if (ch == 86L) { return ActionVersion; }                         /* V */
+  if (ch == 54L) { return optionUnsupported("-6 (IPv6)"); }
+  if (ch == 48L || ch == 49L || ch == 50L || ch == 51L) { return optionUnsupported("-0/-1/-2/-3"); }
+  if (ch == 90L) { return optionUnsupported("-Z (--parallel)"); }
+  if (ch == 69L) { return optionUnsupported("-E (--cert)"); }      /* shouldn't reach */
+  if (ch == 75L) { return optionUnsupported("-K (--config)"); }
+  if (ch == 122L) { return optionUnsupported("-z (--time-cond)"); }
+  if (ch == 97L) { return optionUnsupported("-a (--append)"); }
+  if (ch == 66L) { return optionUnsupported("-B (--use-ascii)"); }
+  if (ch == 82L) { return optionUnsupported("-R (--remote-time)"); }
+  if (ch == 108L) { return optionUnsupported("-l (--list-only)"); }
+  if (ch == 112L) { return optionUnsupported("-p (--proxytunnel)"); }
+  if (ch == 110L) { return optionUnsupported("-n (--netrc)"); }
+  if (ch == 77L) { return optionUnsupported("-M (--manual)"); }
+  return optionUnknown("-" + (char)ch);
+}
+
+deRfun shortTakesValue(long ch): long {
+  if (ch == 88L || ch == 72L || ch == 100L || ch == 70L || ch == 84L) { return 1L; }
+  if (ch == 117L || ch == 65L || ch == 101L || ch == 98L || ch == 99L) { return 1L; }
+  if (ch == 111L || ch == 68L || ch == 119L || ch == 120L || ch == 85L) { return 1L; }
+  if (ch == 109L || ch == 67L || ch == 114L || ch == 121L || ch == 89L) { return 1L; }
+  return 0L;
+}
+
+deRfun longOptKind(string name): long {
+  /* 1 有值支持，0 开关支持，2 已知不支持，-1 未知 */
+  if (name == "url" || name == "request" || name == "user-agent" || name == "referer" ||
+      name == "user" || name == "oauth2-bearer" || name == "cookie" || name == "cookie-jar" ||
+      name == "header" || name == "data" || name == "data-ascii" || name == "data-raw" ||
+      name == "data-binary" || name == "data-urlencode" || name == "json" ||
+      name == "form" || name == "form-string" || name == "upload-file" ||
+      name == "output" || name == "output-dir" || name == "dump-header" ||
+      name == "write-out" || name == "proxy" || name == "proxy-user" || name == "noproxy" ||
+      name == "cacert" || name == "max-redirs" || name == "max-time" ||
+      name == "connect-timeout" || name == "retry" || name == "retry-delay" ||
+      name == "retry-max-time" || name == "range" || name == "continue-at" ||
+      name == "limit-rate" || name == "speed-limit" || name == "speed-time" ||
+      name == "trace" || name == "trace-ascii" || name == "proto" || name == "proto-redir") {
+    return 1L;
+  }
+  if (name == "help" || name == "version" || name == "silent" || name == "show-error" ||
+      name == "verbose" || name == "progress-bar" || name == "no-progress-meter" ||
+      name == "trace-time" || name == "include" || name == "head" || name == "get" ||
+      name == "globoff" || name == "fail" || name == "fail-with-body" || name == "fail-early" ||
+      name == "compressed" || name == "location" || name == "insecure" ||
+      name == "create-dirs" || name == "remove-on-error" || name == "remote-name" ||
+      name == "remote-header-name" || name == "junk-session-cookies" || name == "no-buffer" ||
+      name == "disable" || name == "retry-connrefused" || name == "retry-all-errors" ||
+      name == "ipv4" || name == "http1.1" || name == "tlsv1.3" || name == "no-keepalive" ||
+      name == "keepalive" || name == "path-as-is" || name == "next" || name == "location-trusted" ||
+      name == "http2" || name == "http2-prior-knowledge" || name == "http3" || name == "http3-only" ||
+      name == "ipv6" || name == "http1.0" || name == "http0.9" || name == "parallel" ||
+      name == "parallel-immediate" || name == "basic" ||
+      startsWith(name, "no-")) {
+    return 0L;
+  }
+  if (name == "cert" || name == "key" || name == "pass" || name == "capath" || name == "crlfile" ||
+      name == "pinnedpubkey" || name == "cert-type" || name == "key-type" || name == "interface" ||
+      name == "resolve" || name == "connect-to" || name == "unix-socket" ||
+      name == "abstract-unix-socket" || name == "proxy-pass" || name == "socks4" ||
+      name == "socks4a" || name == "socks5" || name == "socks5-hostname" || name == "preproxy" ||
+      name == "config" || name == "max-filesize" || name == "time-cond" || name == "proxy-header" ||
+      name == "dns-servers" || name == "local-port" || name == "stderr" || name == "parallel-max" ||
+      name == "trace-config" || name == "aws-sigv4" || name == "request-target" ||
+      name == "mail-from" || name == "mail-rcpt" || name == "quote" || name == "ftp-port" ||
+      name == "telnet-option" || name == "cert-status" || name == "proxy-cacert" ||
+      name == "proxy-capath" || name == "proxy-cert" || name == "proxy-key" ||
+      name == "proxy-cert-type" || name == "proxy-key-type" || name == "proxy-ciphers" ||
+      name == "proxy-tlsv1" || name == "proxy-tls13-ciphers" || name == "ciphers" ||
+      name == "tls13-ciphers" || name == "tls-max" || name == "tls-username" ||
+      name == "tls-password" || name == "ssl" || name == "sslv2" || name == "sslv3" ||
+      name == "tlsv1" || name == "tlsv1.0" || name == "tlsv1.1" || name == "tlsv1.2" ||
+      name == "digest" || name == "negotiate" || name == "ntlm" || name == "ntlm-wb" ||
+      name == "anyauth" || name == "proxy-digest" || name == "proxy-negotiate" ||
+      name == "proxy-ntlm" || name == "proxy-anyauth" || name == "proxy-basic" ||
+      name == "netrc" || name == "netrc-file" || name == "netrc-optional" ||
+      name == "globoff" || name == "remote-time" || name == "max-filesize" ||
+      name == "ftp-account" || name == "ftp-alternative-to-user" || name == "ftp-create-dirs" ||
+      name == "ftp-method" || name == "ftp-pasv" || name == "ftp-skip-pasv-ip" ||
+      name == "ftp-ssl-ccc" || name == "ftp-ssl-control" || name == "list-only" ||
+      name == "use-ascii" || name == "crlf" || name == "append" || name == "upload-flags" ||
+      name == "expect100-timeout" || name == "happy-eyeballs-timeout-ms" ||
+      name == "keepalive-time" || name == "tcp-nodelay" || name == "tcp-fastopen" ||
+      name == "tcp-keepalive" || name == "dns-interface" || name == "dns-ipv4-addr" ||
+      name == "dns-ipv6-addr" || name == "doh-url" || name == "doh-insecure" ||
+      name == "happy-eyeballs" || name == "trace-ids" || name == "trace-config" ||
+      name == "write-out" || name == "xattr" || name == "compressed-ssh" ||
+      name == "proxy-tls13-ciphers") {
+    return 2L;
+  }
+  return -1L;
+}
+
+/* 解析全部参数。返回 ActionContinue/Help/Version 或非零退出码（诊断已输出）。 */
+deRfun parseArgs(Opts* o, list[string] args, long home): long {
+  list[string] argv = args;
+  long count = (long)length(argv);
+  long index = 1L;
+  long ended = 0L;
+  /* 清空字符串默认已由 initOpts 完成；列表已建立 */
+  while (index < count) {
+    string tok = argv[(int)index];
+    long n = (long)length(tok);
+    if (ended == 0L && tok == "--") {
+      ended = 1L;
+      index = index + 1L;
+      continue;
+    }
+    if (ended == 0L && n >= 2L && (long)tok[0] == 45L && (long)tok[1] == 45L) {
+      /* 长选项 */
+      string body = tok.sub(2, (int)(n - 2L));
+      long eq = indexOfChar(body, 61L, 0L);
+      string name = body;
+      long hasEq = 0L;
+      string val = "";
+      if (eq >= 0L) {
+        name = body.sub(0, (int)eq);
+        val = body.sub((int)(eq + 1L), (int)((long)length(body) - eq - 1L));
+        hasEq = 1L;
+      }
+      long kind = longOptKind(name);
+      if (kind == 1L) {
+        if (hasEq == 0L) {
+          index = index + 1L;
+          if (index >= count) { return optionMissing("--" + name); }
+          val = argv[(int)index];
+        }
+        long rc = applyLongValue(name, val, o);
+        if (rc != ActionContinue) { return rc; }
+      } else if (kind == 0L) {
+        if (hasEq == 1L) {
+          stderrWrite(home, "curl: option --" + name + ": doesn't allow an argument\n");
+          return ExitUsage;
+        }
+        long rc = applyLongFlag(name, o);
+        if (rc != ActionContinue) { return rc; }
+      } else if (kind == 2L) {
+        long rc = optionUnsupported("--" + name);
+        if (rc != ActionContinue) { return rc; }
+      } else {
+        long rc = optionUnknown("--" + name);
+        if (rc != ActionContinue) { return rc; }
+      }
+      index = index + 1L;
+      continue;
+    }
+    if (ended == 0L && n >= 2L && (long)tok[0] == 45L && tok != "-") {
+      /* 短选项簇 */
+      long pos = 1L;
+      while (pos < n) {
+        long ch = (long)tok[(int)pos];
+        if (shortTakesValue(ch) == 1L) {
+          string val = "";
+          if (pos + 1L < n) {
+            val = tok.sub((int)(pos + 1L), (int)(n - pos - 1L));
+          } else {
+            index = index + 1L;
+            if (index >= count) { return optionMissing("-" + (char)ch); }
+            val = argv[(int)index];
+          }
+          long rc = applyShortValue(ch, val, o);
+          if (rc != ActionContinue) { return rc; }
+          pos = n;
+        } else {
+          if (ch == 69L || ch == 75L || ch == 122L) {
+            /* 已知不支持且带值的短选项：明确拒绝 */
+            return optionUnsupported("-" + (char)ch);
+          }
+          long rc = applyShortFlag(ch, o);
+          if (rc != ActionContinue) { return rc; }
+          pos = pos + 1L;
+        }
+      }
+      index = index + 1L;
+      continue;
+    }
+    o.urls.push(tok);
+    index = index + 1L;
+  }
+  return ActionContinue;
+}
+
+/* ------------------------------------------------------------------ */
+/* 3. URL / 编码工具                                                   */
+/* ------------------------------------------------------------------ */
+
+deRfun isHexDigit(long c): long {
+  if (c >= 48L && c <= 57L) { return 1L; }
+  if (c >= 65L && c <= 70L) { return 1L; }
+  if (c >= 97L && c <= 102L) { return 1L; }
+  return 0L;
+}
+
+deRfun hexVal(long c): long {
+  if (c >= 48L && c <= 57L) { return c - 48L; }
+  if (c >= 65L && c <= 70L) { return c - 55L; }
+  if (c >= 97L && c <= 102L) { return c - 87L; }
+  return -1L;
+}
+
+deRfun percentDecodeText(string s): string {
+  long n = (long)length(s);
+  string out = "";
+  long i = 0L;
+  while (i < n) {
+    long c = (long)s[(int)i];
+    if (c == 37L && i + 2L < n) {
+      long h1 = hexVal((long)s[(int)(i + 1L)]);
+      long h2 = hexVal((long)s[(int)(i + 2L)]);
+      if (h1 >= 0L && h2 >= 0L) {
+        out = out + (char)(h1 * 16L + h2);
+        i = i + 3L;
+      } else {
+        out = out + (char)c;
+        i = i + 1L;
+      }
+    } else {
+      out = out + (char)c;
+      i = i + 1L;
+    }
+  }
+  return out;
+}
+
+deRfun urlEncodeAppend(Buf* b, string s): void {
+  long home = obr::proc::home();
+  long n = (long)length(s);
+  long i = 0L;
+  while (i < n) {
+    long c = (long)s[(int)i];
+    if ((c >= 48L && c <= 57L) || (c >= 65L && c <= 90L) || (c >= 97L && c <= 122L) ||
+        c == 45L || c == 46L || c == 95L || c == 126L) {
+      bufAppendOctet(home, b, c);
+    } else {
+      long hi = (c / 16L) % 16L;
+      long lo = c % 16L;
+      bufAppendOctet(home, b, 37L);
+      if (hi < 10L) { bufAppendOctet(home, b, 48L + hi); } else { bufAppendOctet(home, b, 65L + hi - 10L); }
+      if (lo < 10L) { bufAppendOctet(home, b, 48L + lo); } else { bufAppendOctet(home, b, 65L + lo - 10L); }
+    }
+    i = i + 1L;
+  }
+}
+
+deRfun b64Value(long c): long {
+  if (c >= 65L && c <= 90L) { return c - 65L; }
+  if (c >= 97L && c <= 122L) { return c - 97L + 26L; }
+  if (c >= 48L && c <= 57L) { return c - 48L + 52L; }
+  if (c == 43L) { return 62L; }
+  if (c == 47L) { return 63L; }
+  return -1L;
+}
+
+deRfun base64Encode(string s): string {
+  long n = (long)length(s);
+  if (n == 0L) { return ""; }
+  string table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  string out = "";
+  long i = 0L;
+  while (i < n) {
+    long b0 = band((long)s[(int)i], 255L);
+    long b1 = 0L;
+    long b2 = 0L;
+    long have = 1L;
+    if (i + 1L < n) { b1 = band((long)s[(int)(i + 1L)], 255L); have = 2L; }
+    if (i + 2L < n) { b2 = band((long)s[(int)(i + 2L)], 255L); have = 3L; }
+    long triple = b0 * 65536L + b1 * 256L + b2;
+    long c0 = (triple / 262144L) % 64L;
+    long c1 = (triple / 4096L) % 64L;
+    long c2 = (triple / 64L) % 64L;
+    long c3 = triple % 64L;
+    out = out + table.sub((int)c0, 1);
+    out = out + table.sub((int)c1, 1);
+    if (have >= 2L) { out = out + table.sub((int)c2, 1); } else { out = out + "="; }
+    if (have >= 3L) { out = out + table.sub((int)c3, 1); } else { out = out + "="; }
+    i = i + 3L;
+  }
+  return out;
+}
+
+deRfun urlSetError(Url* u, long code, string msg): void {
+  u.valid = 0L;
+  u.errorCode = code;
+  u.errorMsg = msg;
+}
+
+/* 规范化路径（处理 . 与 ..，保留结尾斜杠）；输入不含 query。 */
+deRfun normalizePath(string path): string {
+  long n = (long)length(path);
+  if (n == 0L) { return "/"; }
+  list[string] segs = new list[string]();
+  long i = 0L;
+  long trailing = 0L;
+  if ((long)path[(int)(n - 1L)] == 47L) { trailing = 1L; }
+  while (i < n) {
+    while (i < n && (long)path[(int)i] == 47L) { i = i + 1L; }
+    if (i >= n) { break; }
+    long start = i;
+    while (i < n && (long)path[(int)i] != 47L) { i = i + 1L; }
+    string seg = path.sub((int)start, (int)(i - start));
+    if (seg == ".") {
+    } else if (seg == "..") {
+      if ((long)length(segs) > 0L) {
+        try {
+          var[string] removed = segs.pop();
+          if ((long)length(removed) < 0L) { return "/"; }
+        } catch (fail ignored) {
+          long unused = ignored.code;
+          if (unused == unused) { return "/"; }
+        }
+      }
+    } else {
+      segs.push(seg);
+    }
+  }
+  string out = "";
+  long k = 0L;
+  long cnt = (long)length(segs);
+  while (k < cnt) {
+    out = out + "/" + segs[(int)k];
+    k = k + 1L;
+  }
+  if ((long)length(out) == 0L) { out = "/"; }
+  if (trailing == 1L && (long)length(out) > 1L) { out = out + "/"; }
+  return out;
+}
+
+/* 解析并补全 URL；成功 u.valid=1，失败 u.errorCode/errorMsg。 */
+deRfun parseUrl(string input, Url* u): long {
+  u.valid = 0L;
+  u.errorCode = ExitUrlMalformat;
+  u.errorMsg = "URL rejected: Malformed input";
+  u.scheme = "";
+  u.host = "";
+  u.hostLower = "";
+  u.port = 0L;
+  u.explicitPort = 0L;
+  u.target = "/";
+  u.pathOnly = "/";
+  u.query = "";
+  u.userinfo = "";
+  long n = (long)length(input);
+  if (n < 1L) { return 0L; }
+  long i = 0L;
+  while (i < n) {
+    long c = (long)input[(int)i];
+    if (c < 32L || c == 127L || c == 32L) {
+      u.errorMsg = "URL rejected: Malformed input (space/control character)";
+      return 0L;
+    }
+    i = i + 1L;
+  }
+  string rest = input;
+  long sep = indexOfTextFrom(input, "://", 0L);
+  string scheme = "";
+  if (sep >= 0L) {
+    scheme = lowerAscii(input.sub(0, (int)sep));
+    rest = input.sub((int)(sep + 3L), (int)(n - sep - 3L));
+  } else {
+    /* 没有 ://：识别已知协议前缀，否则默认 http:// */
+    long colon = indexOfChar(input, 58L, 0L);
+    long slash = indexOfChar(input, 47L, 0L);
+    if (colon > 0L && (slash < 0L || colon < slash)) {
+      string pre = lowerAscii(input.sub(0, (int)colon));
+      if (pre == "ftp" || pre == "ftps" || pre == "sftp" || pre == "scp" || pre == "file" ||
+          pre == "ws" || pre == "wss" || pre == "smtp" || pre == "smtps" || pre == "ldap" ||
+          pre == "ldaps" || pre == "smb" || pre == "dict" || pre == "tftp" || pre == "gopher" ||
+          pre == "imap" || pre == "imaps" || pre == "pop3" || pre == "pop3s" || pre == "telnet" ||
+          pre == "mqtt" || pre == "rtsp" || pre == "rtmp") {
+        u.errorCode = ExitUnsupportedProtocol;
+        u.errorMsg = "Protocol \"" + pre + "\" not supported";
+        return 0L;
+      }
+    }
+    scheme = "http";
+  }
+  if (scheme != "http" && scheme != "https") {
+    u.errorCode = ExitUnsupportedProtocol;
+    u.errorMsg = "Protocol \"" + scheme + "\" not supported";
+    return 0L;
+  }
+  u.scheme = scheme;
+  u.port = (scheme == "https") ? 443L : 80L;
+  /* 拆 fragment */
+  long hash = indexOfChar(rest, 35L, 0L);
+  if (hash >= 0L) { rest = rest.sub(0, (int)hash); }
+  /* authority 到第一个 / 或 ? */
+  long rn = (long)length(rest);
+  long authEnd = 0L;
+  while (authEnd < rn) {
+    long c = (long)rest[(int)authEnd];
+    if (c == 47L || c == 63L) { break; }
+    authEnd = authEnd + 1L;
+  }
+  string authority = rest.sub(0, (int)authEnd);
+  string pathQuery = rest.sub((int)authEnd, (int)(rn - authEnd));
+  long at = -1L;
+  long k = (long)length(authority) - 1L;
+  while (k >= 0L) {
+    if ((long)authority[(int)k] == 64L) { at = k; break; }
+    k = k - 1L;
+  }
+  string hostPort = authority;
+  if (at >= 0L) {
+    u.userinfo = authority.sub(0, (int)at);
+    hostPort = authority.sub((int)(at + 1L), (int)((long)length(authority) - at - 1L));
+  }
+  if ((long)length(hostPort) == 0L) {
+    u.errorMsg = "URL rejected: No host part in the URL";
+    return 0L;
+  }
+  if ((long)hostPort[0] == 91L) {
+    u.errorMsg = "IPv6 literal URL is not supported";
+    return 0L;
+  }
+  long colon = indexOfChar(hostPort, 58L, 0L);
+  if (colon >= 0L) {
+    u.host = hostPort.sub(0, (int)colon);
+    string portText = hostPort.sub((int)(colon + 1L), (int)((long)length(hostPort) - colon - 1L));
+    if ((long)length(portText) > 0L) {
+      long p = 0L;
+      if (parseLongText(portText, 1L, 65535L, &p) == 0L) {
+        u.errorMsg = "URL rejected: Port number was not a decimal number between 1 and 65535";
+        return 0L;
+      }
+      u.port = p;
+      u.explicitPort = 1L;
+    }
+  } else {
+    u.host = hostPort;
+  }
+  if ((long)length(u.host) == 0L) {
+    u.errorMsg = "URL rejected: No host part in the URL";
+    return 0L;
+  }
+  /* 校验主机字符：不能有空格/控制/斜杠/反斜杠 */
+  long hi = 0L;
+  while (hi < (long)length(u.host)) {
+    long c = (long)u.host[(int)hi];
+    if (c == 92L || c == 47L || c == 63L || c == 35L || c < 33L || c > 126L) {
+      u.errorMsg = "URL rejected: Malformed input (host)";
+      return 0L;
+    }
+    hi = hi + 1L;
+  }
+  u.hostLower = lowerAscii(u.host);
+  /* 拆路径与 query */
+  string pq = pathQuery;
+  long q = indexOfChar(pq, 63L, 0L);
+  string path = pq;
+  if (q >= 0L) {
+    path = pq.sub(0, (int)q);
+    u.query = pq.sub((int)(q + 1L), (int)((long)length(pq) - q - 1L));
+  }
+  if ((long)length(path) == 0L) { path = "/"; }
+  if ((long)path[0] != 47L) {
+    u.errorMsg = "URL rejected: Malformed input (path)";
+    return 0L;
+  }
+  u.pathOnly = normalizePath(path);
+  u.target = u.pathOnly;
+  if (q >= 0L) { u.target = u.target + "?" + u.query; }
+  u.valid = 1L;
+  return 1L;
+}
+
+deRfun urlEffectiveText(Url* u): string {
+  string out = u.scheme + "://" + u.host;
+  if (u.explicitPort == 1L) { out = out + ":" + obr::num::text(u.port); }
+  return out + u.target;
+}
+
+/* 解析相对 Location。成功写 out 返回 1；失败返回 0（out.errorCode/errorMsg）。 */
+deRfun resolveLocation(Url* base, string locRaw, Url* out): long {
+  string loc = trimWs(locRaw);
+  if ((long)length(loc) == 0L) {
+    urlSetError(out, ExitUrlMalformat, "Malformed redirect URL (empty Location)");
+    return 0L;
+  }
+  long n = (long)length(loc);
+  if (startsWith(lowerAscii(loc), "http://") || startsWith(lowerAscii(loc), "https://")) {
+    return parseUrl(loc, out);
+  }
+  /* 非 http(s) 绝对形式（如 ftp://, file://, ftps://） */
+  long sep = indexOfTextFrom(loc, "://", 0L);
+  if (sep >= 0L && !startsWith(loc, "//")) {
+    string sch = lowerAscii(loc.sub(0, (int)sep));
+    urlSetError(out, ExitUnsupportedProtocol, "Protocol \"" + sch + "\" not supported");
+    return 0L;
+  }
+  string origin = base.scheme + "://" + base.host;
+  if (base.explicitPort == 1L) { origin = origin + ":" + obr::num::text(base.port); }
+  string candidate = "";
+  if (startsWith(loc, "//")) {
+    candidate = base.scheme + ":" + loc;
+  } else if ((long)loc[0] == 47L) {
+    candidate = origin + loc;
+  } else if ((long)loc[0] == 63L) {
+    candidate = origin + base.pathOnly + loc;
+  } else {
+    /* 相对路径：相对 base 目录 */
+    string basePath = base.pathOnly;
+    long slash = -1L;
+    long idx = (long)length(basePath) - 1L;
+    while (idx >= 0L) {
+      if ((long)basePath[(int)idx] == 47L) { slash = idx; break; }
+      idx = idx - 1L;
+    }
+    string dir = "/";
+    if (slash >= 0L) { dir = basePath.sub(0, (int)slash + 1); }
+    candidate = origin + dir + loc;
+  }
+  return parseUrl(candidate, out);
+}
+
+deRfun urlOriginSame(Url* a, Url* b): long {
+  if (a.scheme != b.scheme) { return 0L; }
+  if (a.hostLower != b.hostLower) { return 0L; }
+  if (a.port != b.port) { return 0L; }
+  return 1L;
+}
+
+/* ------------------------------------------------------------------ */
+/* 4. Cookie jar                                                       */
+/* ------------------------------------------------------------------ */
+
+deRfun cookieTrimLine(string s): string {
+  string t = s;
+  if ((long)length(t) > 0L && (long)t[(int)((long)length(t) - 1L)] == 13L) {
+    t = t.sub(0, (int)((long)length(t) - 1L));
+  }
+  if ((long)length(t) > 0L && (long)t[(int)((long)length(t) - 1L)] == 10L) {
+    t = t.sub(0, (int)((long)length(t) - 1L));
+  }
+  return t;
+}
+
+deRfun cookieRecord(string domain, long tail, string path, long secure, long expiresSec, string name, string value): string {
+  return domain + "\t" + obr::num::text(tail) + "\t" + path + "\t" + obr::num::text(secure)
+    + "\t" + obr::num::text(expiresSec) + "\t" + name + "\t" + value;
+}
+
+deRfun cookieGetField(string rec, long field): string {
+  long start = 0L;
+  long idx = 0L;
+  long n = (long)length(rec);
+  while (idx <= n) {
+    long tab = indexOfChar(rec, 9L, idx);
+    long end = (tab < 0L) ? n : tab;
+    if (start == field) {
+      return rec.sub((int)idx, (int)(end - idx));
+    }
+    if (tab < 0L) { break; }
+    idx = tab + 1L;
+    start = start + 1L;
+  }
+  return "";
+}
+
+deRfun cookieDomainMatch(string domain, long tail, string hostLower): long {
+  string dom = lowerAscii(domain);
+  if ((long)length(dom) > 0L && (long)dom[0] == 46L) {
+    dom = dom.sub(1, (int)((long)length(dom) - 1L));
+  }
+  if (tail == 1L) {
+    if (hostLower == dom) { return 1L; }
+    if (endsWith(hostLower, "." + dom)) { return 1L; }
+    return 0L;
+  }
+  return (hostLower == dom) ? 1L : 0L;
+}
+
+deRfun cookiePathMatch(string cookiePath, string reqPath): long {
+  long n = (long)length(cookiePath);
+  if (n == 0L) { return 1L; }
+  if ((long)length(reqPath) < n) { return 0L; }
+  if (reqPath.sub(0, (int)n) != cookiePath) { return 0L; }
+  if ((long)length(reqPath) == n) { return 1L; }
+  long last = (long)cookiePath[(int)(n - 1L)];
+  if (last == 47L) { return 1L; }
+  if ((long)reqPath[(int)n] == 47L) { return 1L; }
+  return 0L;
+}
+
+/* 读取 Netscape cookie 文件追加到 jar。返回 1 成功，0 失败。 */
+deRfun loadCookieFile(long home, Opts* o, string path): long {
+  string body = "";
+  if (readFileText(home, path, &body) == 0L) { return 0L; }
+  long n = (long)length(body);
+  long start = 0L;
+  long nowSec = nowMs(home) / 1000L;
+  while (start <= n) {
+    long nl = indexOfChar(body, 10L, start);
+    long end = (nl < 0L) ? n : nl;
+    string line = body.sub((int)start, (int)(end - start));
+    line = cookieTrimLine(line);
+    if ((long)length(line) > 0L) {
+      if (startsWith(line, "#HttpOnly_")) {
+        line = line.sub(10, (int)((long)length(line) - 10L));
+      }
+      if ((long)length(line) > 0L && (long)line[0] != 35L) {
+        /* 7 个 TAB 字段：domain, tail, path, secure, expires, name, value */
+        string domain = cookieGetField(line, 0L);
+        string tailS = cookieGetField(line, 1L);
+        string cpath = cookieGetField(line, 2L);
+        string secS = cookieGetField(line, 3L);
+        string expS = cookieGetField(line, 4L);
+        string cname = cookieGetField(line, 5L);
+        string cval = cookieGetField(line, 6L);
+        if ((long)length(domain) > 0L && (long)length(cname) > 0L) {
+          long tail = (lowerAscii(tailS) == "true") ? 1L : 0L;
+          if ((long)length(domain) > 0L && (long)domain[0] == 46L) { tail = 1L; }
+          long sec = (lowerAscii(secS) == "true") ? 1L : 0L;
+          long exp = 0L;
+          long expVal = 0L;
+          if (parseLongText(expS, 0L, 9223372036854775807L, &expVal) == 1L) { exp = expVal; }
+          if (o.junkSession == 1L && exp == 0L) {
+          } else {
+            if (exp > 0L && exp <= nowSec) {
+              /* 过期条目丢弃 */
+            } else {
+              o.cookies.push(cookieRecord(domain, tail, cpath, sec, exp, cname, cval));
+            }
+          }
+        }
+      }
+    }
+    if (nl < 0L) { break; }
+    start = nl + 1L;
+  }
+  return 1L;
+}
+
+/* 处理 Set-Cookie 响应头。 */
+deRfun cookieStoreSetCookie(Opts* o, string urlHost, string urlPath, string headerVal, long nowSec): void {
+  long n = (long)length(headerVal);
+  if (n < 1L) { return; }
+  long semi = indexOfChar(headerVal, 59L, 0L);
+  string pair = (semi < 0L) ? headerVal : headerVal.sub(0, (int)semi);
+  long eq = indexOfChar(pair, 61L, 0L);
+  if (eq <= 0L) { return; }
+  string cname = trimWs(pair.sub(0, (int)eq));
+  string cval = trimWs(pair.sub((int)(eq + 1L), (int)((long)length(pair) - eq - 1L)));
+  if ((long)length(cname) == 0L) { return; }
+  string domain = (long)length(urlHost) > 0L ? urlHost : "";
+  long tail = 0L;
+  string cpath = "/";
+  long secure = 0L;
+  long expires = 0L;
+  long maxAgeSet = 0L;
+  long pathSet = 0L;
+  long pos = semi;
+  while (pos >= 0L && pos < n) {
+    long next = indexOfChar(headerVal, 59L, pos + 1L);
+    long start = pos + 1L;
+    long end = (next < 0L) ? n : next;
+    string item = trimWs(headerVal.sub((int)start, (int)(end - start)));
+    long aeq = indexOfChar(item, 61L, 0L);
+    string aname = (aeq < 0L) ? item : trimWs(item.sub(0, (int)aeq));
+    string aval = (aeq < 0L) ? "" : trimWs(item.sub((int)(aeq + 1L), (int)((long)length(item) - aeq - 1L)));
+    string alow = lowerAscii(aname);
+    if (alow == "domain") {
+      string d = lowerAscii(aval);
+      if ((long)length(d) > 0L) {
+        tail = 1L;
+        if ((long)d[0] == 46L) { d = d.sub(1, (int)((long)length(d) - 1L)); }
+        domain = d;
+      }
+    } else if (alow == "path") {
+      if ((long)length(aval) > 0L && (long)aval[0] == 47L) { cpath = aval; pathSet = 1L; }
+    } else if (alow == "secure") {
+      secure = 1L;
+    } else if (alow == "max-age") {
+      long v = 0L;
+      if (parseLongText(aval, -9223372036854775807L, 9223372036854775807L, &v) == 1L) {
+        expires = nowSec + v;
+        maxAgeSet = 1L;
+        if (v <= 0L) { expires = 1L; }
+      }
+    } else if (alow == "expires") {
+      /* 只按简单日期解析；HTTP-date 解析见 retry-after 共用函数 */
+      long t = parseHttpDate(aval);
+      if (t > 0L && maxAgeSet == 0L) { expires = t; }
+    }
+    pos = next;
+  }
+  if (pathSet == 0L) {
+    long slash = -1L;
+    long pi = (long)length(urlPath) - 1L;
+    while (pi >= 0L) {
+      if ((long)urlPath[(int)pi] == 47L) { slash = pi; break; }
+      pi = pi - 1L;
+    }
+    if (slash > 0L) { cpath = urlPath.sub(0, (int)slash); }
+    else { cpath = "/"; }
+  }
+  /* 若 domain 与当前 host 不匹配（无效 Domain），忽略 */
+  string hlow = lowerAscii(urlHost);
+  if (!(domain == hlow || endsWith(hlow, "." + domain))) {
+    return;
+  }
+  /* 覆盖同名 cookie */
+  string rec = cookieRecord(domain, tail, cpath, secure, expires, cname, cval);
+  long i = 0L;
+  long found = 0L;
+  while (i < (long)length(o.cookies)) {
+    string old = o.cookies[(int)i];
+    if (cookieGetField(old, 0L) == domain && cookieGetField(old, 2L) == cpath && cookieGetField(old, 5L) == cname) {
+      o.cookies[(int)i] = rec;
+      found = 1L;
+      break;
+    }
+    i = i + 1L;
+  }
+  if (found == 0L) { o.cookies.push(rec); }
+}
+
+deRfun cookieHeaderFor(Opts* o, Url* u, long nowSec, long includeInline): string {
+  string out = "";
+  long i = 0L;
+  long cnt = (long)length(o.cookies);
+  while (i < cnt) {
+    string rec = o.cookies[(int)i];
+    string domain = cookieGetField(rec, 0L);
+    long tail = 0L;
+    long tv = 0L;
+    if (parseLongText(cookieGetField(rec, 1L), 0L, 1L, &tv) == 1L) { tail = tv; }
+    string cpath = cookieGetField(rec, 2L);
+    long secure = 0L;
+    long sv = 0L;
+    if (parseLongText(cookieGetField(rec, 3L), 0L, 1L, &sv) == 1L) { secure = sv; }
+    long expires = 0L;
+    long ev = 0L;
+    if (parseLongText(cookieGetField(rec, 4L), 0L, 9223372036854775807L, &ev) == 1L) { expires = ev; }
+    string cname = cookieGetField(rec, 5L);
+    string cval = cookieGetField(rec, 6L);
+    long ok = 1L;
+    if (expires > 0L && expires <= nowSec) { ok = 0L; }
+    if (secure == 1L && u.scheme != "https") { ok = 0L; }
+    if (cookieDomainMatch(domain, tail, u.hostLower) == 0L) { ok = 0L; }
+    if (cookiePathMatch(cpath, u.pathOnly) == 0L) { ok = 0L; }
+    if (ok == 1L) {
+      if ((long)length(out) > 0L) { out = out + "; "; }
+      out = out + cname + "=" + cval;
+    }
+    i = i + 1L;
+  }
+  if (includeInline == 1L) {
+    long j = 0L;
+    while (j < (long)length(o.cookieInline)) {
+      string piece = o.cookieInline[(int)j];
+      if ((long)length(piece) > 0L) {
+        if ((long)length(out) > 0L) { out = out + "; "; }
+        out = out + piece;
+      }
+      j = j + 1L;
+    }
+  }
+  return out;
+}
+
+deRfun writeCookieJar(long home, Opts* o, string path): long {
+  if (path == "-") {
+    /* 写 stdout：Netscape 头 + 条目 */
+  }
+  string text = "# Netscape HTTP Cookie File\n# https://curl.se/docs/http-cookies.html\n# This file was generated by libcurl! Edit at your own risk.\n\n";
+  long nowSec = nowMs(home) / 1000L;
+  long i = 0L;
+  while (i < (long)length(o.cookies)) {
+    string rec = o.cookies[(int)i];
+    string domain = cookieGetField(rec, 0L);
+    long tail = 0L;
+    long tv = 0L;
+    if (parseLongText(cookieGetField(rec, 1L), 0L, 1L, &tv) == 1L) { tail = tv; }
+    string cpath = cookieGetField(rec, 2L);
+    long secure = 0L;
+    long sv = 0L;
+    if (parseLongText(cookieGetField(rec, 3L), 0L, 1L, &sv) == 1L) { secure = sv; }
+    string expS = cookieGetField(rec, 4L);
+    string cname = cookieGetField(rec, 5L);
+    string cval = cookieGetField(rec, 6L);
+    long expV = 0L;
+    long expParsed = 0L;
+    if (parseLongText(expS, 0L, 9223372036854775807L, &expV) == 1L) { expParsed = expV; }
+    if (expParsed > 0L && expParsed <= nowSec) {
+      i = i + 1L;
+      continue;
+    }
+    string domOut = domain;
+    if (tail == 1L && !startsWith(domOut, ".")) { domOut = "." + domOut; }
+    string tailS = (tail == 1L) ? "TRUE" : "FALSE";
+    string secS = (secure == 1L) ? "TRUE" : "FALSE";
+    if ((long)length(expS) == 0L) { expS = "0"; }
+    text = text + domOut + "\t" + tailS + "\t" + cpath + "\t" + secS + "\t" + expS + "\t" + cname + "\t" + cval + "\n";
+    i = i + 1L;
+  }
+  if (path == "-") {
+    return (writeFdText(home, 1L, text) == 0L) ? 1L : 0L;
+  }
+  long planted = obr::text::put(obr::proc::path(home), path);
+  if (planted != 0L) { return 0L; }
+  if (obr::proc::open(home, 1L) != 0L) { return 0L; }
+  long fd = obr::proc::slot(home, 192L);
+  long ok = writeFdText(home, fd, text);
+  obr::proc::close(home, fd);
+  return (ok == 0L) ? 1L : 0L;
+}
+
+/* 解析 HTTP-date（IMF-fixdate 等）到 Unix 秒；失败返回 0。 */
+deRfun parseHttpDate(string s): long {
+  string t = trimWs(s);
+  /* 扫描数字与月份名；支持 "Sun, 06 Nov 1994 08:49:37 GMT" 与 "Sunday, 06-Nov-94 08:49:37 GMT" 的常见形态 */
+  long n = (long)length(t);
+  long i = 0L;
+  /* 跳过可选的 weekday 与逗号/空格 */
+  long comma = indexOfChar(t, 44L, 0L);
+  if (comma >= 0L) { i = comma + 1L; }
+  while (i < n && ((long)t[(int)i] == 32L || (long)t[(int)i] == 9L || (long)t[(int)i] == 45L)) { i = i + 1L; }
+  long day = 0L;
+  long digits = 0L;
+  while (i < n) {
+    long c = (long)t[(int)i];
+    if (c < 48L || c > 57L) { break; }
+    day = day * 10L + (c - 48L);
+    digits = digits + 1L;
+    i = i + 1L;
+  }
+  if (digits < 1L || digits > 2L) { return 0L; }
+  while (i < n && ((long)t[(int)i] == 32L || (long)t[(int)i] == 45L)) { i = i + 1L; }
+  if (i + 3L > n) { return 0L; }
+  string mon = lowerAscii(t.sub((int)i, 3));
+  long month = 0L;
+  if (mon == "jan") { month = 1L; }
+  else if (mon == "feb") { month = 2L; }
+  else if (mon == "mar") { month = 3L; }
+  else if (mon == "apr") { month = 4L; }
+  else if (mon == "may") { month = 5L; }
+  else if (mon == "jun") { month = 6L; }
+  else if (mon == "jul") { month = 7L; }
+  else if (mon == "aug") { month = 8L; }
+  else if (mon == "sep") { month = 9L; }
+  else if (mon == "oct") { month = 10L; }
+  else if (mon == "nov") { month = 11L; }
+  else if (mon == "dec") { month = 12L; }
+  else { return 0L; }
+  i = i + 3L;
+  while (i < n && ((long)t[(int)i] == 32L || (long)t[(int)i] == 45L)) { i = i + 1L; }
+  long year = 0L;
+  digits = 0L;
+  while (i < n) {
+    long c = (long)t[(int)i];
+    if (c < 48L || c > 57L) { break; }
+    year = year * 10L + (c - 48L);
+    digits = digits + 1L;
+    i = i + 1L;
+  }
+  if (digits == 2L) { year = (year < 70L) ? (2000L + year) : (1900L + year); }
+  else if (digits != 4L) { return 0L; }
+  while (i < n && ((long)t[(int)i] == 32L || (long)t[(int)i] == 45L)) { i = i + 1L; }
+  long hour = 0L;
+  long minute = 0L;
+  long second = 0L;
+  long hParsed = 0L;
+  long mParsed = 0L;
+  long sParsed = 0L;
+  long vi = 0L;
+  while (vi < 3L && i < n) {
+    long v = 0L;
+    long dg = 0L;
+    while (i < n) {
+      long c = (long)t[(int)i];
+      if (c < 48L || c > 57L) { break; }
+      v = v * 10L + (c - 48L);
+      dg = dg + 1L;
+      i = i + 1L;
+    }
+    if (dg < 1L) { return 0L; }
+    if (vi == 0L) { hParsed = v; }
+    else if (vi == 1L) { mParsed = v; }
+    else { sParsed = v; }
+    vi = vi + 1L;
+    if (i < n && (long)t[(int)i] == 58L) { i = i + 1L; }
+  }
+  if (vi < 3L) { return 0L; }
+  hour = hParsed; minute = mParsed; second = sParsed;
+  if (month < 1L || month > 12L || day < 1L || day > 31L || hour > 23L || minute > 59L || second > 60L) {
+    return 0L;
+  }
+  return daysFromCivil(year, month, day) * 86400L + hour * 3600L + minute * 60L + second;
+}
+
+deRfun daysFromCivil(long y, long m, long d): long {
+  long yy = y;
+  if (m <= 2L) { yy = yy - 1L; }
+  long era = (yy >= 0L ? yy : yy - 399L) / 400L;
+  long yoe = yy - era * 400L;
+  long mp = m + (m > 2L ? -3L : 9L);
+  long doy = (153L * mp + 2L) / 5L + d - 1L;
+  long doe = yoe * 365L + yoe / 4L - yoe / 100L + doy;
+  return era * 146097L + doe - 719468L;
+}
+
+/* 扫描响应头 Set-Cookie/Location 等时用到的主要头读取在传输部分实现。 */
+/* ------------------------------------------------------------------ */
+/* 5. 追踪、输出文件、请求头与响应头                                   */
+/* ------------------------------------------------------------------ */
+
+deRfun traceIsSensitive(string name): long {
+  string low = lowerAscii(trimWs(name));
+  if (low == "authorization") { return 1L; }
+  if (low == "proxy-authorization") { return 1L; }
+  if (low == "cookie") { return 1L; }
+  if (low == "set-cookie") { return 1L; }
+  return 0L;
+}
+
+deRfun traceTimePrefix(long home): string {
+  long ms = nowMs(home);
+  long dayMs = ms % 86400000L;
+  if (dayMs < 0L) { dayMs = dayMs + 86400000L; }
+  long hh = dayMs / 3600000L;
+  long mm = (dayMs / 60000L) % 60L;
+  long ss = (dayMs / 1000L) % 60L;
+  long frac = dayMs % 1000L;
+  return "[" + padNum(hh, 2L) + ":" + padNum(mm, 2L) + ":" + padNum(ss, 2L) + "." + padNum(frac * 1000L, 6L) + "] ";
+}
+
+deRfun traceLabel(long home, Opts* o, string line): void {
+  if (o.traceFd < 0L) { return; }
+  string p = (o.traceTime == 1L) ? traceTimePrefix(home) : "";
+  if (writeFdText(home, o.traceFd, p + line + "\n") != 0L) { o.traceFailed = 1L; }
+}
+
+deRfun traceHexDigit(long v): char {
+  string digits = "0123456789abcdef";
+  return digits[(int)band(v, 15L)];
+}
+
+deRfun traceDump(long home, Opts* o, long addr, long count): void {
+  if (o.traceFd < 0L) { return; }
+  long mode = o.traceMode;
+  long i = 0L;
+  while (i < count) {
+    string line = padNum(i, 4L) + ": ";
+    if (mode == 1L) {
+      long j = 0L;
+      while (j < 16L && i + j < count) {
+        long b = octAt(addr, i + j);
+        line = line + (char)traceHexDigit(b / 16L) + (char)traceHexDigit(b % 16L) + " ";
+        j = j + 1L;
+      }
+      while (j < 16L) {
+        line = line + "   ";
+        j = j + 1L;
+      }
+      line = line + " ";
+      j = 0L;
+      while (j < 16L && i + j < count) {
+        long b = octAt(addr, i + j);
+        if (b >= 32L && b <= 126L) { line = line + (char)b; } else { line = line + "."; }
+        j = j + 1L;
+      }
+      traceLabel(home, o, line);
+      i = i + 16L;
+    } else {
+      long j = 0L;
+      while (j < 64L && i + j < count) {
+        long b = octAt(addr, i + j);
+        if (b >= 32L && b <= 126L) { line = line + (char)b; } else { line = line + "."; }
+        j = j + 1L;
+      }
+      traceLabel(home, o, line);
+      i = i + 64L;
+    }
+  }
+}
+
+deRfun traceHeaderBlock(long home, Opts* o, long dir, Buf* block): void {
+  if (o.traceFd < 0L || block.len <= 0L) { return; }
+  /* 敏感头脱敏后输出 */
+  Buf masked;
+  bufInit(&masked);
+  long start = 0L;
+  long n = block.len;
+  while (start < n) {
+    long cr = -1L;
+    long k = start;
+    while (k < n) {
+      if (octAt(block.addr, k) == 13L && k + 1L < n && octAt(block.addr, k + 1L) == 10L) {
+        cr = k;
+        break;
+      }
+      k = k + 1L;
+    }
+    if (cr < 0L) {
+      bufAppendBytes(home, &masked, block.addr + start * 8L, n - start);
+      break;
+    }
+    long lineLen = cr - start;
+    /* 找冒号，判断敏感头 */
+    long colon = -1L;
+    long q = 0L;
+    while (q < lineLen) {
+      if (octAt(block.addr, start + q) == 58L) { colon = q; break; }
+      q = q + 1L;
+    }
+    long sensitive = 0L;
+    if (colon > 0L) {
+      string nm = bytesToText(block.addr + start * 8L, colon);
+      sensitive = traceIsSensitive(nm);
+    }
+    if (sensitive == 1L) {
+      bufAppendBytes(home, &masked, block.addr + start * 8L, colon + 1L);
+      bufAppendText(home, &masked, " [REDACTED]\r\n");
+    } else {
+      bufAppendBytes(home, &masked, block.addr + start * 8L, lineLen + 2L);
+    }
+    start = cr + 2L;
+  }
+  long bytes = masked.len;
+  string title = (dir == 1L) ? "Send header" : "Recv header";
+  string pre = (dir == 1L) ? "=> " : "<= ";
+  traceLabel(home, o, pre + title + ", " + obr::num::text(bytes) + " bytes (0x" + obr::num::text(bytes) + ")");
+  traceDump(home, o, masked.addr, masked.len);
+  bufFree(home, &masked);
+}
+
+deRfun traceInfo(long home, Opts* o, string msg): void {
+  if (o.traceFd < 0L) { return; }
+  traceLabel(home, o, "== Info: " + msg);
+}
+
+deRfun traceData(long home, Opts* o, long dir, long addr, long count): void {
+  if (o.traceFd < 0L || count <= 0L) { return; }
+  string pre = (dir == 1L) ? "=> " : "<= ";
+  string kind = (dir == 1L) ? "Send data" : "Recv data";
+  traceLabel(home, o, pre + kind + ", " + obr::num::text(count) + " bytes (0x" + obr::num::text(count) + ")");
+  traceDump(home, o, addr, count);
+}
+
+deRfun verboseLine(long home, Opts* o, string line): void {
+  if (o.verbose != 1L) { return; }
+  stderrWrite(home, line + "\n");
+}
+
+deRfun emitVerboseRecvBlock(long home, Opts* o, Buf* hb): void {
+  if (o.verbose != 1L) { return; }
+  long start = 0L;
+  long n = hb.len;
+  while (start < n) {
+    long cr = -1L;
+    long k = start;
+    while (k < n) {
+      if (octAt(hb.addr, k) == 13L && k + 1L < n && octAt(hb.addr, k + 1L) == 10L) {
+        cr = k;
+        break;
+      }
+      k = k + 1L;
+    }
+    if (cr < 0L) { break; }
+    long lineLen = cr - start;
+    string line = bytesToText(hb.addr + start * 8L, lineLen);
+    long colon = indexOfChar(line, 58L, 0L);
+    if (colon > 0L) {
+      string nm = line.sub(0, (int)colon);
+      if (traceIsSensitive(nm) == 1L) {
+        line = nm + ": [REDACTED]";
+      }
+    }
+    verboseLine(home, o, "< " + line);
+    start = cr + 2L;
+  }
+}
+
+deRfun netlibErrExit(long status, long phase): long {
+  /* phase 0=open/connect+headers, 1=read body, 2=write/finish, 3=start */
+  if (status == netlib::ErrUnresolved) { return ExitResolveHost; }
+  if (status == netlib::ErrTimeout) { return ExitTimeout; }
+  if (status == netlib::ErrVerify) { return ExitSslCertProblem; }
+  if (status == netlib::ErrCrypto || status == netlib::ErrAlert) { return ExitSslConnect; }
+  if (status == netlib::ErrIo) {
+    if (phase == 0L || phase == 3L) { return ExitConnect; }
+    if (phase == 1L) { return ExitRecvError; }
+    return ExitSendError;
+  }
+  if (status == netlib::ErrFormat) {
+    if (phase == 0L) { return ExitEmptyReply; }
+    return ExitRecvError;
+  }
+  if (status == netlib::ErrNotReady || status == netlib::ErrBusy) { return ExitConnect; }
+  if (status == netlib::ErrArg) { return (phase == 0L) ? ExitUrlMalformat : ExitBadArgument; }
+  if (status == netlib::ErrTooLarge) { return (phase == 2L) ? ExitSendError : ExitRecvError; }
+  return (phase == 1L) ? ExitRecvError : ((phase == 2L) ? ExitSendError : ExitConnect);
+}
+
+deRfun netlibErrText(long status, long phase): string {
+  if (status == netlib::ErrUnresolved) { return "Could not resolve host"; }
+  if (status == netlib::ErrTimeout) { return "Operation timed out"; }
+  if (status == netlib::ErrVerify) { return "SSL certificate problem: certificate verification failed"; }
+  if (status == netlib::ErrCrypto || status == netlib::ErrAlert) { return "SSL connect error"; }
+  if (status == netlib::ErrIo) {
+    if (phase == 0L || phase == 3L) { return "Failed to connect"; }
+    if (phase == 1L) { return "Failure when receiving data from the peer"; }
+    return "Failure when sending data";
+  }
+  if (status == netlib::ErrFormat) {
+    if (phase == 0L) { return "Empty reply from server"; }
+    return "Malformed HTTP response";
+  }
+  if (status == netlib::ErrNotReady) { return "Failed to connect: network is not ready"; }
+  if (status == netlib::ErrBusy) { return "Failed to connect: too many active handles"; }
+  if (status == netlib::ErrArg) { return (phase == 0L) ? "URL rejected or invalid argument" : "Invalid argument"; }
+  if (status == netlib::ErrTooLarge) { return "Buffer or message too large"; }
+  return "Network error (netlib status " + obr::num::text(status) + ")";
+}
+
+/* 是否用户已通过 -H 提供某个头（小写名） */
+deRfun headerSupplied(Opts* o, string lowName): long {
+  long i = 0L;
+  while (i < (long)length(o.headersAdd)) {
+    string line = o.headersAdd[(int)i];
+    long colon = indexOfChar(line, 58L, 0L);
+    if (colon > 0L) {
+      string nm = lowerAscii(trimWs(line.sub(0, (int)colon)));
+      if (nm == lowName) { return 1L; }
+    }
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+deRfun headerRemoved(Opts* o, string lowName): long {
+  long i = 0L;
+  while (i < (long)length(o.headersRemove)) {
+    if (o.headersRemove[(int)i] == lowName) { return 1L; }
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+deRfun hostHeaderText(Url* u): string {
+  long defPort = (u.scheme == "https") ? 443L : 80L;
+  if (u.port != defPort) {
+    return u.host + ":" + obr::num::text(u.port);
+  }
+  return u.host;
+}
+
+deRfun addRequestHeader(long home, Buf* preview, string name, string value, long sendToNetlib): long {
+  if (sendToNetlib == 1L) {
+    long st = netlib::header(name, value);
+    if (st < 0L) { return 0L; }
+  }
+  if (!bufAppendText(home, preview, name)) { return 0L; }
+  if ((long)length(value) == 0L) {
+    if (!bufAppendText(home, preview, ":\r\n")) { return 0L; }
+  } else {
+    if (!bufAppendText(home, preview, ": ") || !bufAppendText(home, preview, value) ||
+        !bufAppendText(home, preview, "\r\n")) { return 0L; }
+  }
+  return 1L;
+}
+
+deRfun basicAuthValue(string user): string {
+  string u = user;
+  if (indexOfChar(u, 58L, 0L) < 0L) { u = u + ":"; }
+  return "Basic " + base64Encode(u);
+}
+
+/* 构造并排队请求头；preview 含请求行+头+空行。成功 1；失败 0 且写 xf.code/errMsg。 */
+deRfun queueRequestHeaders(long home, Opts* o, Ctx* c, Url* u, Xfer* xf, string method,
+                           long bodyLen, long bodyKnown, string autoContentType,
+                           long isJson, string refererOverride, long dropSensitive,
+                           Buf* preview): long {
+  bufInit(preview);
+  netlib::clearHeaders();
+  if (!bufAppendText(home, preview, method) || !bufAppendText(home, preview, " ") ||
+      !bufAppendText(home, preview, u.target) || !bufAppendText(home, preview, " HTTP/1.1\r\nHost: ") ||
+      !bufAppendText(home, preview, hostHeaderText(u)) || !bufAppendText(home, preview, "\r\n")) {
+    xf.code = ExitOutOfMemory;
+    xf.errMsg = "Out of memory";
+    return 0L;
+  }
+  /* User-Agent */
+  if (headerRemoved(o, "user-agent") == 0L && headerSupplied(o, "user-agent") == 0L) {
+    string ua = "curl/8.0.0-z";
+    if (o.hasUserAgent == 1L) { ua = o.userAgent; }
+    if ((long)length(ua) > 0L) {
+      if (addRequestHeader(home, preview, "User-Agent", ua, 1L) == 0L) {
+        xf.code = ExitBadArgument;
+        xf.errMsg = "Failed to add request header (invalid or too many headers)";
+        return 0L;
+      }
+    }
+  }
+  /* Accept */
+  if (headerRemoved(o, "accept") == 0L && headerSupplied(o, "accept") == 0L) {
+    string acc = (isJson == 1L) ? "application/json" : "*/*";
+    if (addRequestHeader(home, preview, "Accept", acc, 1L) == 0L) {
+      xf.code = ExitBadArgument;
+      xf.errMsg = "Failed to add request header";
+      return 0L;
+    }
+  }
+  /* Accept-Encoding */
+  if (o.compressed == 1L && headerRemoved(o, "accept-encoding") == 0L &&
+      headerSupplied(o, "accept-encoding") == 0L) {
+    if (addRequestHeader(home, preview, "Accept-Encoding", "gzip, deflate", 1L) == 0L) {
+      xf.code = ExitBadArgument;
+      xf.errMsg = "Failed to add request header";
+      return 0L;
+    }
+  }
+  /* Content-Type */
+  if ((long)length(autoContentType) > 0L && headerRemoved(o, "content-type") == 0L &&
+      headerSupplied(o, "content-type") == 0L) {
+    if (addRequestHeader(home, preview, "Content-Type", autoContentType, 1L) == 0L) {
+      xf.code = ExitBadArgument;
+      xf.errMsg = "Failed to add request header";
+      return 0L;
+    }
+  }
+  /* Authorization */
+  if (dropSensitive == 0L && headerRemoved(o, "authorization") == 0L &&
+      headerSupplied(o, "authorization") == 0L) {
+    string auth = "";
+    if (o.hasUser == 1L) {
+      auth = basicAuthValue(o.user);
+    } else if (o.hasBearer == 1L) {
+      auth = "Bearer " + o.bearer;
+    } else if ((long)length(u.userinfo) > 0L) {
+      string ui = percentDecodeText(u.userinfo);
+      auth = basicAuthValue(ui);
+    }
+    if ((long)length(auth) > 0L) {
+      if (addRequestHeader(home, preview, "Authorization", auth, 1L) == 0L) {
+        xf.code = ExitBadArgument;
+        xf.errMsg = "Failed to add Authorization header";
+        return 0L;
+      }
+    }
+  }
+  /* Cookie */
+  if (dropSensitive == 0L && headerRemoved(o, "cookie") == 0L &&
+      headerSupplied(o, "cookie") == 0L) {
+    long nowSec = nowMs(home) / 1000L;
+    long inlineOk = (dropSensitive == 0L) ? 1L : 0L;
+    string ck = cookieHeaderFor(o, u, nowSec, inlineOk);
+    if ((long)length(ck) > 0L) {
+      if (addRequestHeader(home, preview, "Cookie", ck, 1L) == 0L) {
+        xf.code = ExitBadArgument;
+        xf.errMsg = "Failed to add Cookie header (header queue may be full)";
+        return 0L;
+      }
+    }
+  }
+  /* Referer */
+  if (o.hasReferer == 1L && headerRemoved(o, "referer") == 0L &&
+      headerSupplied(o, "referer") == 0L) {
+    string ref = o.referer;
+    if (o.refererAuto == 1L) { ref = refererOverride; }
+    if ((long)length(ref) > 0L) {
+      if (addRequestHeader(home, preview, "Referer", ref, 1L) == 0L) {
+        xf.code = ExitBadArgument;
+        xf.errMsg = "Failed to add Referer header";
+        return 0L;
+      }
+    }
+  }
+  /* Range */
+  if (headerRemoved(o, "range") == 0L && headerSupplied(o, "range") == 0L) {
+    string rng = "";
+    if (o.rangeSet == 1L) {
+      rng = o.range;
+      if (!startsWith(lowerAscii(rng), "bytes=")) { rng = "bytes=" + rng; }
+    } else if (xf.resumeOffset > 0L) {
+      rng = "bytes=" + obr::num::text(xf.resumeOffset) + "-";
+    }
+    if ((long)length(rng) > 0L) {
+      if (addRequestHeader(home, preview, "Range", rng, 1L) == 0L) {
+        xf.code = ExitBadArgument;
+        xf.errMsg = "Failed to add Range header";
+        return 0L;
+      }
+    }
+  }
+  /* 用户自定义头（含 -H @file 展开结果） */
+  long i = 0L;
+  while (i < (long)length(o.headersAdd)) {
+    string line = o.headersAdd[(int)i];
+    long colon = indexOfChar(line, 58L, 0L);
+    string nm = line;
+    string val = "";
+    if (colon >= 0L) {
+      nm = trimWs(line.sub(0, (int)colon));
+      val = trimWs(line.sub((int)(colon + 1L), (int)((long)length(line) - colon - 1L)));
+    }
+    string low = lowerAscii(nm);
+    long skip = 0L;
+    if (dropSensitive == 1L && traceIsSensitive(nm) == 1L) { skip = 1L; }
+    /* 用户显式提供的 Accept/UA/Content-Type 等已压掉默认，此处发送用户值；
+       用户自定义 Host 也发送（netlib 可能仍补默认 Host，已知限制）。 */
+    if (skip == 0L) {
+      if (addRequestHeader(home, preview, nm, val, 1L) == 0L) {
+        xf.code = ExitBadArgument;
+        xf.errMsg = "Failed to add request header '" + nm + "' (invalid or header queue full)";
+        return 0L;
+      }
+    }
+    i = i + 1L;
+  }
+  /* 预览中补充 netlib 自动加入的帧头，便于 verbose/trace/size_request 估计 */
+  if (bodyKnown == 1L) {
+    long showLen = 0L;
+    if (bodyLen > 0L) { showLen = 1L; }
+    if (bodyLen == 0L && (long)length(autoContentType) > 0L) { showLen = 1L; }
+    if (bodyLen > 0L || showLen == 1L) {
+      if (!bufAppendText(home, preview, "Content-Length: ") ||
+          !bufAppendDec(home, preview, bodyLen) ||
+          !bufAppendText(home, preview, "\r\n")) {
+        xf.code = ExitOutOfMemory;
+        xf.errMsg = "Out of memory";
+        return 0L;
+      }
+    }
+  } else if (bodyKnown == 2L) {
+    if (!bufAppendText(home, preview, "Transfer-Encoding: chunked\r\n")) {
+      xf.code = ExitOutOfMemory;
+      xf.errMsg = "Out of memory";
+      return 0L;
+    }
+  }
+  if (!bufAppendText(home, preview, "Connection: close\r\n\r\n")) {
+    xf.code = ExitOutOfMemory;
+    xf.errMsg = "Out of memory";
+    return 0L;
+  }
+  return 1L;
+}
+
+/* 读取 netlib 响应头 */
+deRfun nsHeaderName(long handle, long index, Ctx* c): string {
+  long n = netlib::httpHeaderName(handle, index, c.nameBuf, NameBufCap);
+  if (n < 0L) { return ""; }
+  if (n > NameBufCap) { n = NameBufCap; }
+  return bytesToText(c.nameBuf, n);
+}
+
+deRfun nsHeaderValue(long handle, long index, Ctx* c): string {
+  long n = netlib::httpHeaderValue(handle, index, c.hdrBuf, HeaderBufCap);
+  if (n < 0L) { return ""; }
+  if (n > HeaderBufCap) { n = HeaderBufCap; }
+  return bytesToText(c.hdrBuf, n);
+}
+
+deRfun nsHeaderGet(long handle, string name, Ctx* c): string {
+  if (handle <= 0L) { return ""; }
+  long n = netlib::httpHeaderGet(handle, name, c.hdrBuf, HeaderBufCap);
+  if (n < 0L) { return ""; }
+  if (n > HeaderBufCap) { n = HeaderBufCap; }
+  return bytesToText(c.hdrBuf, n);
+}
+
+deRfun sanitizeFilename(string raw): string {
+  string name = trimWs(raw);
+  if ((long)length(name) > 0L && (long)name[0] == 34L) {
+    long endq = indexOfChar(name, 34L, 1L);
+    if (endq >= 0L) { name = name.sub(1, (int)(endq - 1L)); } else { name = name.sub(1, (int)((long)length(name) - 1L)); }
+  } else {
+    long semi = indexOfChar(name, 59L, 0L);
+    if (semi >= 0L) { name = name.sub(0, (int)semi); }
+    name = trimWs(name);
+  }
+  /* 去掉路径分量与危险名字 */
+  long slash = -1L;
+  long i = 0L;
+  while (i < (long)length(name)) {
+    long ch = (long)name[(int)i];
+    if (ch == 47L || ch == 92L) { slash = i; }
+    i = i + 1L;
+  }
+  if (slash >= 0L) { name = name.sub((int)(slash + 1L), (int)((long)length(name) - slash - 1L)); }
+  if (name == "." || name == ".." || (long)length(name) == 0L) { name = ""; }
+  return name;
+}
+
+deRfun extractContentDispositionName(string val): string {
+  if ((long)length(val) == 0L) { return ""; }
+  string low = lowerAscii(val);
+  long pos = indexOfTextFrom(low, "filename*=", 0L);
+  if (pos >= 0L) {
+    long start = pos + 10L;
+    long end = indexOfChar(val, 59L, start);
+    if (end < 0L) { end = (long)length(val); }
+    string part = trimWs(val.sub((int)start, (int)(end - start)));
+    /* 形如 UTF-8''name */
+    long q1 = indexOfChar(part, 39L, 0L);
+    if (q1 >= 0L) {
+      long q2 = indexOfChar(part, 39L, q1 + 1L);
+      if (q2 >= 0L) { part = percentDecodeText(part.sub((int)(q2 + 1L), (int)((long)length(part) - q2 - 1L))); }
+    }
+    string nm = sanitizeFilename(part);
+    if ((long)length(nm) > 0L) { return nm; }
+  }
+  pos = indexOfTextFrom(low, "filename=", 0L);
+  if (pos >= 0L) {
+    long start = pos + 9L;
+    long end = (long)length(val);
+    long semi = indexOfChar(val, 59L, start);
+    string part = val.sub((int)start, (int)((semi >= 0L) ? (semi - start) : (end - start)));
+    return sanitizeFilename(part);
+  }
+  return "";
+}
+
+/* 响应头块生成 + 解析 Set-Cookie/位置/类型/重试等；返回 1 成功，0 失败（写 xf.code/errMsg）。 */
+deRfun processResponseHeaders(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, long handle,
+                              long status, Buf* hb, long isHeadOnly): long {
+  bufInit(hb);
+  if (!bufAppendText(home, hb, "HTTP/1.1 " + obr::num::text(status) + " " + statusReason(status) + "\r\n")) {
+    xf.code = ExitOutOfMemory;
+    xf.errMsg = "Out of memory";
+    return 0L;
+  }
+  long count = netlib::httpHeaderCount(handle);
+  if (count < 0L) { count = 0L; }
+  long i = 0L;
+  string location = "";
+  long locSet = 0L;
+  string contentType = "";
+  string contentEncoding = "";
+  string disposition = "";
+  long retryAfterSet = 0L;
+  long retryAfterMs = 0L;
+  long nowSec = nowMs(home) / 1000L;
+  while (i < count) {
+    string nm = nsHeaderName(handle, i, c);
+    string val = nsHeaderValue(handle, i, c);
+    if (!bufAppendText(home, hb, nm + ": " + val + "\r\n")) {
+      xf.code = ExitOutOfMemory;
+      xf.errMsg = "Out of memory";
+      return 0L;
+    }
+    string low = lowerAscii(nm);
+    if (low == "set-cookie") {
+      cookieStoreSetCookie(o, u.host, u.pathOnly, val, nowSec);
+    } else if (low == "location") {
+      location = val;
+      locSet = 1L;
+    } else if (low == "content-type") {
+      contentType = val;
+    } else if (low == "content-encoding") {
+      contentEncoding = val;
+    } else if (low == "content-disposition") {
+      disposition = val;
+    } else if (low == "retry-after") {
+      string t = trimWs(val);
+      if (isDigits(t) == 1L) {
+        long sec = 0L;
+        if (parseLongText(t, 0L, 2147483647L, &sec) == 1L) {
+          retryAfterSet = 1L;
+          retryAfterMs = sec * 1000L;
+        }
+      } else {
+        long when = parseHttpDate(t);
+        if (when > 0L) {
+          long nowS = nowMs(home) / 1000L;
+          retryAfterSet = 1L;
+          retryAfterMs = (when > nowS) ? ((when - nowS) * 1000L) : 0L;
+        }
+      }
+    }
+    i = i + 1L;
+  }
+  if (!bufAppendText(home, hb, "\r\n")) {
+    xf.code = ExitOutOfMemory;
+    xf.errMsg = "Out of memory";
+    return 0L;
+  }
+  xf.sizeHeader = xf.sizeHeader + hb.len;
+  xf.contentType = contentType;
+  xf.retryAfterSet = retryAfterSet;
+  xf.retryAfterMs = retryAfterMs;
+  xf.retryAfterHdrSet = retryAfterSet;
+  xf.retryAfterHdrMs = retryAfterMs;
+  xf.redirectTargetSet = locSet;
+  xf.redirectTarget = location;
+  /* Content-Encoding 分类（仅 --compressed 时生效） */
+  xf.contentEncodingKind = 0L;
+  if (o.compressed == 1L && (long)length(contentEncoding) > 0L) {
+    string enc = contentEncoding;
+    long comma = indexOfChar(enc, 44L, 0L);
+    if (comma >= 0L) { enc = enc.sub(0, (int)comma); }
+    string elow = lowerAscii(trimWs(enc));
+    if (elow == "identity" || (long)length(elow) == 0L) {
+      xf.contentEncodingKind = 0L;
+    } else if (elow == "gzip" || elow == "x-gzip") {
+      xf.contentEncodingKind = 1L;
+    } else if (elow == "deflate") {
+      xf.contentEncodingKind = 2L;
+    } else {
+      xf.code = ExitBadEncoding;
+      xf.errMsg = "Unrecognized content encoding type: " + elow;
+      return 0L;
+    }
+  }
+  /* Content-Disposition 文件名（-O -J） */
+  if (o.remoteHeaderName == 1L && o.remoteName == 1L && (long)length(disposition) > 0L &&
+      xf.outOpened == 0L) {
+    string dhName = extractContentDispositionName(disposition);
+    if ((long)length(dhName) > 0L) {
+      string p = dhName;
+      if ((long)length(o.outputDir) > 0L && (long)p[0] != 47L) {
+        p = o.outputDir;
+        if ((long)p[(int)((long)length(p) - 1L)] != 47L) { p = p + "/"; }
+        p = p + dhName;
+      }
+      xf.outPath = p;
+      xf.outputSpec = p;
+    }
+  }
+  /* 写 dump-header（-D） */
+  if (o.hasDumpHeader == 1L) {
+    if (ensureDumpOpen(home, o, xf) == 0L) { return 0L; }
+    if (writeFdBytes(home, xf.dumpFd, hb.addr, hb.len) != 0L) {
+      xf.code = ExitWriteError;
+      xf.errMsg = "Failed writing received data to disk/application";
+      return 0L;
+    }
+  }
+  /* -i / -I 输出响应头到正文输出目标 */
+  if (o.include == 1L || o.head == 1L || isHeadOnly == 1L) {
+    if (ensureOutputOpen(home, o, xf) == 0L) { return 0L; }
+    if (writeFdBytes(home, xf.outFd, hb.addr, hb.len) != 0L) {
+      xf.code = ExitWriteError;
+      xf.errMsg = "Failure writing output to destination";
+      return 0L;
+    }
+  }
+  emitVerboseRecvBlock(home, o, hb);
+  traceHeaderBlock(home, o, 0L, hb);
+  return 1L;
+}
+
+/* -------------------------- 输出目标 -------------------------- */
+
+deRfun ensureDumpOpen(long home, Opts* o, Xfer* xf): long {
+  if (xf.dumpOpened == 1L) { return 1L; }
+  if (o.hasDumpHeader == 0L) { xf.dumpOpened = 1L; xf.dumpFd = -1L; return 1L; }
+  if (o.dumpHeader == "-") {
+    xf.dumpFd = 1L;
+    xf.dumpIsStdout = 1L;
+    xf.dumpOpened = 1L;
+    return 1L;
+  }
+  if (obr::text::put(obr::proc::path(home), o.dumpHeader) != 0L ||
+      obr::proc::open(home, 1L) != 0L) {
+    xf.code = ExitWriteError;
+    xf.errMsg = "Failed to open dump header file '" + o.dumpHeader + "'";
+    return 0L;
+  }
+  xf.dumpFd = obr::proc::slot(home, 192L);
+  xf.dumpIsStdout = 0L;
+  xf.dumpOpened = 1L;
+  return 1L;
+}
+
+deRfun ensureOutputOpen(long home, Opts* o, Xfer* xf): long {
+  if (xf.outOpened == 1L) { return 1L; }
+  if (xf.outIsStdout == 1L || xf.outPath == "") {
+    xf.outFd = 1L;
+    xf.outIsStdout = 1L;
+    xf.outOpened = 1L;
+    xf.filenameEffective = "";
+    return 1L;
+  }
+  string path = xf.outPath;
+  if (o.createDirs == 1L) {
+    if (ensureParentDirs(home, path) == 0L) {
+      xf.code = ExitWriteError;
+      xf.errMsg = "Failed to create output directories for '" + path + "'";
+      return 0L;
+    }
+  }
+  long flags = 1L;
+  if (xf.resumeAppend == 1L) { flags = 3L; }
+  if (obr::text::put(obr::proc::path(home), path) != 0L ||
+      obr::proc::open(home, flags) != 0L) {
+    xf.code = ExitWriteError;
+    xf.errMsg = "Failed to open output file '" + path + "'";
+    return 0L;
+  }
+  xf.outFd = obr::proc::slot(home, 192L);
+  xf.outIsStdout = 0L;
+  xf.outOpened = 1L;
+  xf.outPath = path;
+  xf.filenameEffective = path;
+  if (xf.resumeOffset > 0L && xf.resumeAppend == 0L) {
+    obr::proc::seek(home, xf.outFd, xf.resumeOffset, 0L);
+  }
+  xf.removeOnErrorArmed = o.removeOnError;
+  return 1L;
+}
+
+deRfun closeOutput(long home, Xfer* xf): void {
+  if (xf.outOpened == 1L && xf.outIsStdout == 0L && xf.outFd >= 0L) {
+    obr::proc::close(home, xf.outFd);
+    xf.outFd = -1L;
+    xf.outOpened = 0L;
+  }
+  if (xf.dumpOpened == 1L && xf.dumpIsStdout == 0L && xf.dumpFd >= 0L) {
+    obr::proc::close(home, xf.dumpFd);
+    xf.dumpFd = -1L;
+    xf.dumpOpened = 0L;
+  }
+}
+
+deRfun removeOutputOnError(long home, Opts* o, Xfer* xf): void {
+  if (xf.code != 0L && o.removeOnError == 1L && xf.removeOnErrorArmed == 1L &&
+      xf.outPath != "" && xf.outIsStdout == 0L) {
+    if (obr::text::put(obr::proc::path(home), xf.outPath) == 0L) {
+      long st = obr::proc::unlink(home);
+      if (st != 0L) { /* 尽力删除 */ }
+    }
+  }
+}
+
+deRfun bodyWrite(long home, Opts* o, Xfer* xf, long addr, long count): long {
+  if (count <= 0L) { return 1L; }
+  if (ensureOutputOpen(home, o, xf) == 0L) { return 0L; }
+  if (writeFdBytes(home, xf.outFd, addr, count) != 0L) {
+    xf.code = ExitWriteError;
+    xf.errMsg = "Failure writing output to destination";
+    return 0L;
+  }
+  xf.sizeDownload = xf.sizeDownload + count;
+  xf.bodyBytesWritten = xf.bodyBytesWritten + count;
+  if (xf.firstBodyMs < 0L) { xf.firstBodyMs = nowMs(home); }
+  if (o.limitRate > 0L) {
+    long expected = xf.sizeDownload * 1000L / o.limitRate;
+    long elapsed = nowMs(home) - xf.startMs;
+    if (expected > elapsed) {
+      long wait = expected - elapsed;
+      if (wait > 0L) { sleepMs(wait); }
+    }
+  }
+  return 1L;
+}
+
+/* 计算输出规格；失败时返回 0 并设置 xf.code/errMsg。 */
+deRfun prepareOutput(long home, Opts* o, Xfer* xf, Url* u, long urlIndex): long {
+  string spec = "-";
+  long haveSpec = 0L;
+  if (urlIndex < (long)length(o.outputs)) {
+    spec = o.outputs[(int)urlIndex];
+    haveSpec = 1L;
+  } else if (o.remoteName == 1L) {
+    haveSpec = 1L;
+    spec = "";
+    string p = u.pathOnly;
+    long slash = -1L;
+    long i = (long)length(p) - 1L;
+    while (i >= 0L) {
+      if ((long)p[(int)i] == 47L) { slash = i; break; }
+      i = i - 1L;
+    }
+    if (slash + 1L < (long)length(p)) {
+      spec = p.sub((int)(slash + 1L), (int)((long)length(p) - slash - 1L));
+    }
+    if ((long)length(spec) == 0L) {
+      xf.code = ExitWriteError;
+      xf.errMsg = "Remote file name has no length";
+      return 0L;
+    }
+  }
+  xf.outputSpec = spec;
+  xf.outputSpecSet = haveSpec;
+  if (spec == "-") {
+    xf.outIsStdout = 1L;
+    xf.outFd = 1L;
+    xf.outOpened = 1L;
+    xf.outPath = "";
+    xf.filenameEffective = "";
+  } else {
+    string path = spec;
+    if ((long)length(o.outputDir) > 0L && (long)path[0] != 47L) {
+      string dir = o.outputDir;
+      if ((long)dir[(int)((long)length(dir) - 1L)] != 47L) { dir = dir + "/"; }
+      path = dir + path;
+    }
+    xf.outPath = path;
+    xf.outIsStdout = 0L;
+    xf.outOpened = 0L;
+    xf.filenameEffective = "";
+  }
+  /* 续传设置 */
+  xf.resumeOffset = 0L;
+  xf.resumeAppend = 0L;
+  if (o.continueAtSet == 1L) {
+    if (xf.outIsStdout == 1L) {
+      xf.code = ExitUsage;
+      xf.errMsg = "--continue-at requires a file output (-o/-O)";
+      return 0L;
+    }
+    if (o.continueDash == 1L) {
+      long kind = 0L;
+      long size = 0L;
+      if (fileSizeKind(home, xf.outPath, &kind, &size) == 1L && kind == 1L && size > 0L) {
+        xf.resumeOffset = size;
+        xf.resumeAppend = 1L;
+      }
+    } else if (o.continueAt > 0L) {
+      xf.resumeOffset = o.continueAt;
+      long kind = 0L;
+      long size = 0L;
+      if (fileSizeKind(home, xf.outPath, &kind, &size) == 1L && kind == 1L && size == xf.resumeOffset) {
+        xf.resumeAppend = 1L;
+      }
+    }
+  }
+  return 1L;
+}
+
+/* ------------------------------------------------------------------ */
+/* 7. gzip / deflate 流式解压（RFC 1950/1951/1952）                      */
+/* ------------------------------------------------------------------ */
+
+deRfun zGetByte(Inflate* z, long* outB): long {
+  if (z.prePos < z.preLen) {
+    long which = z.prePos;
+    z.prePos = z.prePos + 1L;
+    *outB = (which == 0L) ? z.pre0 : z.pre1;
+    return 1L;
+  }
+  if (z.inPos >= z.inLen) {
+    long timeout = 600000L;
+    if (z.maxTimeMs > 0L) {
+      long elapsed = nowMs(z.home) - z.deadlineStart;
+      timeout = z.maxTimeMs - elapsed;
+      if (timeout <= 0L) {
+        z.xf.code = ExitTimeout;
+        z.xf.errMsg = "Operation timed out";
+        z.err = 1L;
+        return 0L;
+      }
+    }
+    long n = netlib::httpRead(z.handle, z.ctx.inflateIn, ConnReadChunk, timeout);
+    if (n < 0L) {
+      z.xf.code = netlibErrExit(n, 1L);
+      z.xf.errMsg = netlibErrText(n, 1L);
+      z.err = 1L;
+      return 0L;
+    }
+    if (n == 0L) {
+      z.eof = 1L;
+      return 0L;
+    }
+    if (n > ConnReadChunk) { n = ConnReadChunk; }
+    z.inLen = n;
+    z.inPos = 0L;
+    traceData(z.home, z.opts, 0L, z.ctx.inflateIn, n);
+  }
+  *outB = octAt(z.ctx.inflateIn, z.inPos);
+  z.inPos = z.inPos + 1L;
+  return 1L;
+}
+
+deRfun zBits(Inflate* z, long need, long* outVal): long {
+  if (need <= 0L) { *outVal = 0L; return 1L; }
+  while (z.bitCount < need) {
+    long b = 0L;
+    if (zGetByte(z, &b) == 0L) {
+      if (z.eof == 1L) {
+        z.xf.code = ExitBadEncoding;
+        z.xf.errMsg = "Error while processing content unencoding: unexpected end of compressed data";
+        z.err = 1L;
+      }
+      return 0L;
+    }
+    z.bitBuf = bor(z.bitBuf, shl(b, z.bitCount));
+    z.bitCount = z.bitCount + 8L;
+  }
+  long mask = shl(1L, need) - 1L;
+  *outVal = band(z.bitBuf, mask);
+  z.bitBuf = shr(z.bitBuf, need);
+  z.bitCount = z.bitCount - need;
+  return 1L;
+}
+
+deRfun zAlignedByte(Inflate* z, long* outB): long {
+  long rem = z.bitCount % 8L;
+  if (rem != 0L) {
+    z.bitBuf = shr(z.bitBuf, rem);
+    z.bitCount = z.bitCount - rem;
+  }
+  if (z.bitCount >= 8L) {
+    *outB = band(z.bitBuf, 255L);
+    z.bitBuf = shr(z.bitBuf, 8L);
+    z.bitCount = z.bitCount - 8L;
+    return 1L;
+  }
+  return zGetByte(z, outB);
+}
+
+deRfun huffBuild(array[long] count, array[long] syms, array[long] offs,
+                 array[long] lens, long n, long maxBits): long {
+  long i = 0L;
+  while (i <= maxBits) { count[(int)i] = 0L; offs[(int)i] = 0L; i = i + 1L; }
+  i = 0L;
+  while (i < n) {
+    long l = lens[(int)i];
+    if (l < 0L || l > maxBits) { return 0L; }
+    count[(int)l] = count[(int)l] + 1L;
+    i = i + 1L;
+  }
+  if (count[0] == n) {
+    return 1L; /* 空树：没有符号，解码时自然失败 */
+  }
+  long left = 1L;
+  long len = 1L;
+  while (len <= maxBits) {
+    left = left * 2L;
+    left = left - count[(int)len];
+    if (left < 0L) { return 0L; }
+    len = len + 1L;
+  }
+  long off = 0L;
+  len = 1L;
+  while (len <= maxBits) {
+    offs[(int)len] = off;
+    off = off + count[(int)len];
+    len = len + 1L;
+  }
+  i = 0L;
+  while (i < n) {
+    long l = lens[(int)i];
+    if (l != 0L) {
+      long at = offs[(int)l];
+      syms[(int)at] = i;
+      offs[(int)l] = at + 1L;
+    }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun huffDecode(Inflate* z, array[long] count, array[long] syms,
+                  long maxBits, long* symOut): long {
+  long code = 0L;
+  long first = 0L;
+  long index = 0L;
+  long len = 1L;
+  while (len <= maxBits) {
+    long bit = 0L;
+    if (zBits(z, 1L, &bit) == 0L) { return 0L; }
+    code = bor(code, bit);
+    long cnt = count[(int)len];
+    if (code >= first && code - first < cnt) {
+      *symOut = syms[(int)(index + (code - first))];
+      return 1L;
+    }
+    index = index + cnt;
+    first = (first + cnt) * 2L;
+    code = code * 2L;
+    len = len + 1L;
+  }
+  return 0L;
+}
+
+deRfun lenBase(long sym): long {
+  if (sym == 257L) { return 3L; }
+  if (sym == 258L) { return 4L; }
+  if (sym == 259L) { return 5L; }
+  if (sym == 260L) { return 6L; }
+  if (sym == 261L) { return 7L; }
+  if (sym == 262L) { return 8L; }
+  if (sym == 263L) { return 9L; }
+  if (sym == 264L) { return 10L; }
+  if (sym == 265L) { return 11L; }
+  if (sym == 266L) { return 13L; }
+  if (sym == 267L) { return 15L; }
+  if (sym == 268L) { return 17L; }
+  if (sym == 269L) { return 19L; }
+  if (sym == 270L) { return 23L; }
+  if (sym == 271L) { return 27L; }
+  if (sym == 272L) { return 31L; }
+  if (sym == 273L) { return 35L; }
+  if (sym == 274L) { return 43L; }
+  if (sym == 275L) { return 51L; }
+  if (sym == 276L) { return 59L; }
+  if (sym == 277L) { return 67L; }
+  if (sym == 278L) { return 83L; }
+  if (sym == 279L) { return 99L; }
+  if (sym == 280L) { return 115L; }
+  if (sym == 281L) { return 131L; }
+  if (sym == 282L) { return 163L; }
+  if (sym == 283L) { return 195L; }
+  if (sym == 284L) { return 227L; }
+  if (sym == 285L) { return 258L; }
+  return 0L;
+}
+
+deRfun lenExtra(long sym): long {
+  if (sym <= 264L) { return 0L; }
+  if (sym <= 268L) { return 1L; }
+  if (sym <= 272L) { return 2L; }
+  if (sym <= 276L) { return 3L; }
+  if (sym <= 280L) { return 4L; }
+  if (sym <= 284L) { return 5L; }
+  return 0L;
+}
+
+deRfun distBase(long sym): long {
+  if (sym == 0L) { return 1L; }
+  if (sym == 1L) { return 2L; }
+  if (sym == 2L) { return 3L; }
+  if (sym == 3L) { return 4L; }
+  if (sym == 4L) { return 5L; }
+  if (sym == 5L) { return 7L; }
+  if (sym == 6L) { return 9L; }
+  if (sym == 7L) { return 13L; }
+  if (sym == 8L) { return 17L; }
+  if (sym == 9L) { return 25L; }
+  if (sym == 10L) { return 33L; }
+  if (sym == 11L) { return 49L; }
+  if (sym == 12L) { return 65L; }
+  if (sym == 13L) { return 97L; }
+  if (sym == 14L) { return 129L; }
+  if (sym == 15L) { return 193L; }
+  if (sym == 16L) { return 257L; }
+  if (sym == 17L) { return 385L; }
+  if (sym == 18L) { return 513L; }
+  if (sym == 19L) { return 769L; }
+  if (sym == 20L) { return 1025L; }
+  if (sym == 21L) { return 1537L; }
+  if (sym == 22L) { return 2049L; }
+  if (sym == 23L) { return 3073L; }
+  if (sym == 24L) { return 4097L; }
+  if (sym == 25L) { return 6145L; }
+  if (sym == 26L) { return 8193L; }
+  if (sym == 27L) { return 12289L; }
+  if (sym == 28L) { return 16385L; }
+  if (sym == 29L) { return 24577L; }
+  return 0L;
+}
+
+deRfun distExtra(long sym): long {
+  if (sym <= 3L) { return 0L; }
+  if (sym == 4L || sym == 5L) { return 1L; }
+  if (sym == 6L || sym == 7L) { return 2L; }
+  if (sym == 8L || sym == 9L) { return 3L; }
+  if (sym == 10L || sym == 11L) { return 4L; }
+  if (sym == 12L || sym == 13L) { return 5L; }
+  if (sym == 14L || sym == 15L) { return 6L; }
+  if (sym == 16L || sym == 17L) { return 7L; }
+  if (sym == 18L || sym == 19L) { return 8L; }
+  if (sym == 20L || sym == 21L) { return 9L; }
+  if (sym == 22L || sym == 23L) { return 10L; }
+  if (sym == 24L || sym == 25L) { return 11L; }
+  if (sym == 26L || sym == 27L) { return 12L; }
+  if (sym == 28L || sym == 29L) { return 13L; }
+  return 0L;
+}
+
+deRfun clOrder(long idx): long {
+  if (idx == 0L) { return 16L; }
+  if (idx == 1L) { return 17L; }
+  if (idx == 2L) { return 18L; }
+  if (idx == 3L) { return 0L; }
+  if (idx == 4L) { return 8L; }
+  if (idx == 5L) { return 7L; }
+  if (idx == 6L) { return 9L; }
+  if (idx == 7L) { return 6L; }
+  if (idx == 8L) { return 10L; }
+  if (idx == 9L) { return 5L; }
+  if (idx == 10L) { return 11L; }
+  if (idx == 11L) { return 4L; }
+  if (idx == 12L) { return 12L; }
+  if (idx == 13L) { return 3L; }
+  if (idx == 14L) { return 13L; }
+  if (idx == 15L) { return 2L; }
+  if (idx == 16L) { return 14L; }
+  if (idx == 17L) { return 1L; }
+  return 15L;
+}
+
+deRfun inflateFlush(Inflate* z): long {
+  if (z.outLen <= 0L) { return 1L; }
+  if (bodyWrite(z.home, z.opts, z.xf, z.ctx.outBuf, z.outLen) == 0L) {
+    z.err = 1L;
+    return 0L;
+  }
+  z.outLen = 0L;
+  return 1L;
+}
+
+deRfun inflatePutByte(Inflate* z, long b): void {
+  if (z.outLen >= OutChunk) {
+    if (inflateFlush(z) == 0L) { return; }
+  }
+  putOct(z.ctx.outBuf, z.outLen, b);
+  z.outLen = z.outLen + 1L;
+  putOct(z.ctx.winBuf, z.winPos, b);
+  z.winPos = (z.winPos + 1L) % 32768L;
+  if (z.winFilled < 32768L) { z.winFilled = z.winFilled + 1L; }
+  if (z.mode == 1L) {
+    z.crc = band(bxor(z.crc / 256L, z.crcTable[(int)band(bxor(z.crc, b), 255L)]), 4294967295L);
+  }
+  z.adlerA = z.adlerA + b;
+  if (z.adlerA >= 65521L) { z.adlerA = z.adlerA - 65521L; }
+  z.adlerB = z.adlerB + z.adlerA;
+  if (z.adlerB >= 65521L) { z.adlerB = z.adlerB - 65521L; }
+  z.totalOut = z.totalOut + 1L;
+}
+
+deRfun buildFixedTables(Inflate* z): long {
+  long i = 0L;
+  while (i < 144L) { z.lens[(int)i] = 8L; i = i + 1L; }
+  while (i < 256L) { z.lens[(int)i] = 9L; i = i + 1L; }
+  while (i < 280L) { z.lens[(int)i] = 7L; i = i + 1L; }
+  while (i < 288L) { z.lens[(int)i] = 8L; i = i + 1L; }
+  if (huffBuild(z.litCount, z.litSyms, z.offs, z.lens, 288L, 15L) == 0L) { return 0L; }
+  i = 0L;
+  while (i < 32L) { z.lens[(int)i] = 5L; i = i + 1L; }
+  return huffBuild(z.distCount, z.distSyms, z.offs, z.lens, 32L, 15L);
+}
+
+deRfun readDynamicTables(Inflate* z): long {
+  long hlit = 0L;
+  long hdist = 0L;
+  long hclen = 0L;
+  if (zBits(z, 5L, &hlit) == 0L) { return 0L; }
+  if (zBits(z, 5L, &hdist) == 0L) { return 0L; }
+  if (zBits(z, 4L, &hclen) == 0L) { return 0L; }
+  hlit = hlit + 257L;
+  hdist = hdist + 1L;
+  hclen = hclen + 4L;
+  if (hlit > 286L || hdist > 32L) { return 0L; }
+  long i = 0L;
+  while (i < 19L) { z.clLens[(int)i] = 0L; i = i + 1L; }
+  i = 0L;
+  while (i < hclen) {
+    long v = 0L;
+    if (zBits(z, 3L, &v) == 0L) { return 0L; }
+    z.clLens[(int)clOrder(i)] = v;
+    i = i + 1L;
+  }
+  if (huffBuild(z.clCount, z.clSyms, z.offs, z.clLens, 19L, 7L) == 0L) { return 0L; }
+  long total = hlit + hdist;
+  i = 0L;
+  while (i < total) { z.lens[(int)i] = 0L; i = i + 1L; }
+  i = 0L;
+  while (i < total) {
+    long sym = 0L;
+    if (huffDecode(z, z.clCount, z.clSyms, 7L, &sym) == 0L) { return 0L; }
+    if (sym < 16L) {
+      z.lens[(int)i] = sym;
+      i = i + 1L;
+    } else if (sym == 16L) {
+      if (i == 0L) { return 0L; }
+      long extra = 0L;
+      if (zBits(z, 2L, &extra) == 0L) { return 0L; }
+      long repeat = extra + 3L;
+      long prev = z.lens[(int)(i - 1L)];
+      long r = 0L;
+      while (r < repeat && i < total) {
+        z.lens[(int)i] = prev;
+        i = i + 1L;
+        r = r + 1L;
+      }
+      if (r < repeat) { return 0L; }
+    } else if (sym == 17L) {
+      long extra = 0L;
+      if (zBits(z, 3L, &extra) == 0L) { return 0L; }
+      long repeat = extra + 3L;
+      long r = 0L;
+      while (r < repeat && i < total) {
+        z.lens[(int)i] = 0L;
+        i = i + 1L;
+        r = r + 1L;
+      }
+      if (r < repeat) { return 0L; }
+    } else if (sym == 18L) {
+      long extra = 0L;
+      if (zBits(z, 7L, &extra) == 0L) { return 0L; }
+      long repeat = extra + 11L;
+      long r = 0L;
+      while (r < repeat && i < total) {
+        z.lens[(int)i] = 0L;
+        i = i + 1L;
+        r = r + 1L;
+      }
+      if (r < repeat) { return 0L; }
+    } else {
+      return 0L;
+    }
+  }
+  if (z.lens[256] == 0L) { return 0L; }
+  if (huffBuild(z.litCount, z.litSyms, z.offs, z.lens, hlit, 15L) == 0L) { return 0L; }
+  /* dist lens 在 lens[hlit..hlit+hdist-1]；复制到 lens[0..hdist-1] 再建表 */
+  i = 0L;
+  while (i < hdist) {
+    z.clLens[(int)(i % 19L)] = z.lens[(int)(hlit + i)];
+    z.lens[(int)i] = z.lens[(int)(hlit + i)];
+    i = i + 1L;
+  }
+  if (huffBuild(z.distCount, z.distSyms, z.offs, z.lens, hdist, 15L) == 0L) { return 0L; }
+  return 1L;
+}
+
+/* 解码 deflate 流直到结束；出错设置 z.err 与 xf.code/errMsg。 */
+deRfun inflateRun(Inflate* z): long {
+  while (z.stage != 4L && z.err == 0L) {
+    if (z.stage == 0L) {
+      long bfinal = 0L;
+      long btype = 0L;
+      if (zBits(z, 1L, &bfinal) == 0L) { return 0L; }
+      if (zBits(z, 2L, &btype) == 0L) { return 0L; }
+      z.lastBlock = bfinal;
+      if (btype == 0L) {
+        long rem = z.bitCount % 8L;
+        if (rem != 0L) {
+          z.bitBuf = shr(z.bitBuf, rem);
+          z.bitCount = z.bitCount - rem;
+        }
+        long len = 0L;
+        long nlen = 0L;
+        if (zBits(z, 16L, &len) == 0L) { return 0L; }
+        if (zBits(z, 16L, &nlen) == 0L) { return 0L; }
+        if ((len + nlen) % 65536L != 65535L) {
+          z.xf.code = ExitBadEncoding;
+          z.xf.errMsg = "Error while processing content unencoding: bad stored block length";
+          z.err = 1L;
+          return 0L;
+        }
+        z.storedRemain = len;
+        z.stage = 1L;
+      } else if (btype == 1L) {
+        if (buildFixedTables(z) == 0L) {
+          z.xf.code = ExitBadEncoding;
+          z.xf.errMsg = "Error while processing content unencoding: bad fixed tables";
+          z.err = 1L;
+          return 0L;
+        }
+        z.stage = 2L;
+      } else if (btype == 2L) {
+        if (readDynamicTables(z) == 0L) {
+          if (z.err == 0L) {
+            z.xf.code = ExitBadEncoding;
+            z.xf.errMsg = "Error while processing content unencoding: bad dynamic Huffman tables";
+            z.err = 1L;
+          }
+          return 0L;
+        }
+        z.stage = 2L;
+      } else {
+        z.xf.code = ExitBadEncoding;
+        z.xf.errMsg = "Error while processing content unencoding: invalid block type";
+        z.err = 1L;
+        return 0L;
+      }
+    } else if (z.stage == 1L) {
+      while (z.storedRemain > 0L && z.err == 0L) {
+        long b = 0L;
+        if (zBits(z, 8L, &b) == 0L) { return 0L; }
+        inflatePutByte(z, b);
+        z.storedRemain = z.storedRemain - 1L;
+      }
+      if (z.err != 0L) { return 0L; }
+      if (z.lastBlock == 0L) { z.stage = 0L; } else { z.stage = 4L; }
+    } else if (z.stage == 2L) {
+      long sym = 0L;
+      if (huffDecode(z, z.litCount, z.litSyms, 15L, &sym) == 0L) {
+        if (z.err == 0L) {
+          z.xf.code = ExitBadEncoding;
+          z.xf.errMsg = "Error while processing content unencoding: bad Huffman code";
+          z.err = 1L;
+        }
+        return 0L;
+      }
+      if (sym < 256L) {
+        inflatePutByte(z, sym);
+        if (z.err != 0L) { return 0L; }
+      } else if (sym == 256L) {
+        if (z.lastBlock == 0L) { z.stage = 0L; } else { z.stage = 4L; }
+      } else if (sym <= 285L) {
+        long extraN = lenExtra(sym);
+        long extraV = 0L;
+        if (extraN > 0L && zBits(z, extraN, &extraV) == 0L) { return 0L; }
+        long length = lenBase(sym) + extraV;
+        long dsym = 0L;
+        if (huffDecode(z, z.distCount, z.distSyms, 15L, &dsym) == 0L) {
+          if (z.err == 0L) {
+            z.xf.code = ExitBadEncoding;
+            z.xf.errMsg = "Error while processing content unencoding: bad distance code";
+            z.err = 1L;
+          }
+          return 0L;
+        }
+        if (dsym > 29L) {
+          z.xf.code = ExitBadEncoding;
+          z.xf.errMsg = "Error while processing content unencoding: invalid distance symbol";
+          z.err = 1L;
+          return 0L;
+        }
+        long dextraN = distExtra(dsym);
+        long dextraV = 0L;
+        if (dextraN > 0L && zBits(z, dextraN, &dextraV) == 0L) { return 0L; }
+        long dist = distBase(dsym) + dextraV;
+        if (dist > z.winFilled) {
+          z.xf.code = ExitBadEncoding;
+          z.xf.errMsg = "Error while processing content unencoding: invalid distance too far back";
+          z.err = 1L;
+          return 0L;
+        }
+        z.matchRemain = length;
+        z.matchDist = dist;
+        z.stage = 3L;
+      } else {
+        z.xf.code = ExitBadEncoding;
+        z.xf.errMsg = "Error while processing content unencoding: invalid length symbol";
+        z.err = 1L;
+        return 0L;
+      }
+    } else if (z.stage == 3L) {
+      while (z.matchRemain > 0L && z.err == 0L) {
+        long srcPos = z.winPos - z.matchDist;
+        while (srcPos < 0L) { srcPos = srcPos + 32768L; }
+        if (srcPos >= 32768L) { srcPos = srcPos % 32768L; }
+        long b = octAt(z.ctx.winBuf, srcPos);
+        inflatePutByte(z, b);
+        z.matchRemain = z.matchRemain - 1L;
+      }
+      if (z.err != 0L) { return 0L; }
+      z.stage = 2L;
+    }
+  }
+  return (z.err == 0L) ? 1L : 0L;
+}
+
+deRfun inflateInit(Inflate* z, long home, Ctx* c, Opts* o, Xfer* xf,
+                   long handle, long startMs, long mode): void {
+  z.ctx = c;
+  z.opts = o;
+  z.xf = xf;
+  z.home = home;
+  z.handle = handle;
+  z.deadlineStart = startMs;
+  z.maxTimeMs = o.maxTimeMs;
+  z.inLen = 0L;
+  z.inPos = 0L;
+  z.preLen = 0L;
+  z.prePos = 0L;
+  z.pre0 = 0L;
+  z.pre1 = 0L;
+  z.bitBuf = 0L;
+  z.bitCount = 0L;
+  z.eof = 0L;
+  z.mode = mode;
+  z.stage = 0L;
+  z.lastBlock = 0L;
+  z.storedRemain = 0L;
+  z.matchRemain = 0L;
+  z.matchDist = 0L;
+  z.outLen = 0L;
+  z.totalOut = 0L;
+  z.crc = 4294967295L;
+  z.adlerA = 1L;
+  z.adlerB = 0L;
+  z.winPos = 0L;
+  z.winFilled = 0L;
+  z.err = 0L;
+  z.litCount = new array[long](16);
+  z.litSyms = new array[long](288);
+  z.distCount = new array[long](16);
+  z.distSyms = new array[long](32);
+  z.clCount = new array[long](16);
+  z.clSyms = new array[long](20);
+  z.lens = new array[long](320);
+  z.clLens = new array[long](20);
+  z.offs = new array[long](16);
+  z.crcTable = new array[long](256);
+  long i = 0L;
+  while (i < 256L) {
+    long v = i;
+    long k = 0L;
+    while (k < 8L) {
+      if (v % 2L == 1L) { v = bxor(v / 2L, 3988292384L); } else { v = v / 2L; }
+      k = k + 1L;
+    }
+    z.crcTable[(int)i] = band(v, 4294967295L);
+    i = i + 1L;
+  }
+}
+
+deRfun inflateSetError(Inflate* z, long code, string msg): long {
+  z.xf.code = code;
+  z.xf.errMsg = msg;
+  z.err = 1L;
+  return 0L;
+}
+
+/* 解压一个 Content-Encoding 响应体；encKind 1=gzip, 2=deflate(auto zlib/raw)。 */
+deRfun inflateBody(long home, Opts* o, Ctx* c, Xfer* xf, long handle, long startMs, long encKind): long {
+  Inflate z;
+  long mode = encKind;
+  inflateInit(&z, home, c, o, xf, handle, startMs, mode);
+  long first = 0L;
+  if (zGetByte(&z, &first) == 0L) {
+    if (z.eof == 1L && z.err == 0L) {
+      /* 空正文：无需解压 */
+      return 1L;
+    }
+    return 0L;
+  }
+  z.pre0 = first;
+  z.preLen = 1L;
+  z.prePos = 0L;
+  if (mode == 1L) {
+    long b0 = 0L;
+    long b1 = 0L;
+    long b2 = 0L;
+    long b3 = 0L;
+    long b4 = 0L;
+    long b5 = 0L;
+    long b6 = 0L;
+    long b7 = 0L;
+    long b8 = 0L;
+    long b9 = 0L;
+    if (zGetByte(&z, &b0) == 0L || zGetByte(&z, &b1) == 0L || zGetByte(&z, &b2) == 0L ||
+        zGetByte(&z, &b3) == 0L || zGetByte(&z, &b4) == 0L || zGetByte(&z, &b5) == 0L ||
+        zGetByte(&z, &b6) == 0L || zGetByte(&z, &b7) == 0L || zGetByte(&z, &b8) == 0L ||
+        zGetByte(&z, &b9) == 0L) {
+      if (z.err == 0L) { return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: truncated gzip header"); }
+      return 0L;
+    }
+    if (b0 != 31L || b1 != 139L || b2 != 8L) {
+      return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: invalid gzip header");
+    }
+    long flg = b3;
+    if (band(flg, 224L) != 0L) {
+      return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: unsupported gzip flags");
+    }
+    if (band(flg, 4L) != 0L) {
+      long x0 = 0L;
+      long x1 = 0L;
+      if (zGetByte(&z, &x0) == 0L || zGetByte(&z, &x1) == 0L) {
+        if (z.err == 0L) { return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: truncated gzip extra"); }
+        return 0L;
+      }
+      long xlen = x0 + x1 * 256L;
+      if (xlen > 65535L) { return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: bad gzip extra"); }
+      long k = 0L;
+      while (k < xlen) {
+        long junk = 0L;
+        if (zGetByte(&z, &junk) == 0L) {
+          if (z.err == 0L) { return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: truncated gzip extra"); }
+          return 0L;
+        }
+        k = k + 1L;
+      }
+    }
+    if (band(flg, 8L) != 0L) {
+      while (1L == 1L) {
+        long ch = 0L;
+        if (zGetByte(&z, &ch) == 0L) {
+          if (z.err == 0L) { return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: truncated gzip name"); }
+          return 0L;
+        }
+        if (ch == 0L) { break; }
+      }
+    }
+    if (band(flg, 16L) != 0L) {
+      while (1L == 1L) {
+        long ch = 0L;
+        if (zGetByte(&z, &ch) == 0L) {
+          if (z.err == 0L) { return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: truncated gzip comment"); }
+          return 0L;
+        }
+        if (ch == 0L) { break; }
+      }
+    }
+    if (band(flg, 2L) != 0L) {
+      long h0 = 0L;
+      long h1 = 0L;
+      if (zGetByte(&z, &h0) == 0L || zGetByte(&z, &h1) == 0L) {
+        if (z.err == 0L) { return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: truncated gzip header crc"); }
+        return 0L;
+      }
+    }
+  } else {
+    /* deflate：先看是否 zlib 头，否则当作裸 deflate 并回退两字节 */
+    long b0 = 0L;
+    long b1 = 0L;
+    if (zGetByte(&z, &b0) == 0L || zGetByte(&z, &b1) == 0L) {
+      if (z.err == 0L) { return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: truncated deflate header"); }
+      return 0L;
+    }
+    long cmf = b0;
+    long flg = b1;
+    long isZlib = 0L;
+    if (band(cmf, 15L) == 8L && (cmf / 16L) <= 7L && ((cmf * 256L + flg) % 31L) == 0L) {
+      isZlib = 1L;
+    }
+    if (isZlib == 1L) {
+      if (band(flg, 32L) != 0L) {
+        return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: zlib preset dictionary not supported");
+      }
+      z.mode = 2L;
+    } else {
+      z.mode = 3L;
+      z.pre0 = b0;
+      z.pre1 = b1;
+      z.preLen = 2L;
+      z.prePos = 0L;
+    }
+  }
+  if (inflateRun(&z) == 0L) {
+    return 0L;
+  }
+  if (inflateFlush(&z) == 0L) {
+    return 0L;
+  }
+  if (z.mode == 1L) {
+    long c0 = 0L;
+    long c1 = 0L;
+    long c2 = 0L;
+    long c3 = 0L;
+    long s0 = 0L;
+    long s1 = 0L;
+    long s2 = 0L;
+    long s3 = 0L;
+    if (zAlignedByte(&z, &c0) == 0L || zAlignedByte(&z, &c1) == 0L ||
+        zAlignedByte(&z, &c2) == 0L || zAlignedByte(&z, &c3) == 0L ||
+        zAlignedByte(&z, &s0) == 0L || zAlignedByte(&z, &s1) == 0L ||
+        zAlignedByte(&z, &s2) == 0L || zAlignedByte(&z, &s3) == 0L) {
+      if (z.err == 0L) { return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: truncated gzip trailer"); }
+      return 0L;
+    }
+    long crcExp = c0 + c1 * 256L + c2 * 65536L + c3 * 16777216L;
+    long sizeExp = s0 + s1 * 256L + s2 * 65536L + s3 * 16777216L;
+    long crcGot = band(bxor(z.crc, 4294967295L), 4294967295L);
+    if (crcGot != crcExp) {
+      return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: gzip CRC mismatch");
+    }
+    if ((z.totalOut % 4294967296L) != sizeExp) {
+      return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: gzip length mismatch");
+    }
+  } else if (z.mode == 2L) {
+    long a0 = 0L;
+    long a1 = 0L;
+    long a2 = 0L;
+    long a3 = 0L;
+    if (zAlignedByte(&z, &a0) == 0L || zAlignedByte(&z, &a1) == 0L ||
+        zAlignedByte(&z, &a2) == 0L || zAlignedByte(&z, &a3) == 0L) {
+      if (z.err == 0L) { return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: truncated zlib trailer"); }
+      return 0L;
+    }
+    long adlerExp = a0 * 16777216L + a1 * 65536L + a2 * 256L + a3;
+    long adlerGot = z.adlerB * 65536L + z.adlerA;
+    if (adlerGot != adlerExp) {
+      return inflateSetError(&z, ExitBadEncoding, "Error while processing content unencoding: zlib checksum mismatch");
+    }
+  }
+  return 1L;
+}
+
+/* ------------------------------------------------------------------ */
+/* 8. 请求体 / 上传 / multipart                                        */
+/* ------------------------------------------------------------------ */
+
+deRfun timeoutRemaining(long home, long startMs, long maxTimeMs): long {
+  if (maxTimeMs <= 0L) { return 600000L; }
+  long elapsed = nowMs(home) - startMs;
+  long left = maxTimeMs - elapsed;
+  if (left < 0L) { left = 0L; }
+  return left;
+}
+
+deRfun openBudgetMs(long home, Opts* o, long startMs): long {
+  long chosen = 600000L;
+  if (o.maxTimeMs > 0L) { chosen = timeoutRemaining(home, startMs, o.maxTimeMs); }
+  if (o.connectTimeoutMs > 0L && chosen > o.connectTimeoutMs) { chosen = o.connectTimeoutMs; }
+  return chosen;
+}
+
+deRfun readFdAppend(long home, Ctx* c, long fd, Buf* out, long stripNL): long {
+  long offset = 0L;
+  while (1L == 1L) {
+    long st = obr::proc::readInto(home, fd, offset, c.fileBuf, FileChunk);
+    if (st != 0L) { return 0L; }
+    long n = obr::proc::slot(home, 320L);
+    if (n < 0L) { return 0L; }
+    if (n == 0L) { break; }
+    if (n > FileChunk) { n = FileChunk; }
+    offset = offset + n;
+    if (stripNL == 1L) {
+      long i = 0L;
+      while (i < n) {
+        long b = octAt(c.fileBuf, i);
+        if (b != 13L && b != 10L) {
+          if (bufAppendOctet(home, out, b) == 0L) { return -1L; }
+        }
+        i = i + 1L;
+      }
+    } else {
+      if (bufAppendBytes(home, out, c.fileBuf, n) == 0L) { return -1L; }
+    }
+  }
+  return 1L;
+}
+
+deRfun readSourceAppend(long home, Ctx* c, string path, Buf* out, long stripNL): long {
+  if (path == "-") {
+    return readFdAppend(home, c, 0L, out, stripNL);
+  }
+  if (obr::text::put(obr::proc::path(home), path) != 0L) { return 0L; }
+  if (obr::proc::open(home, 0L) != 0L) { return 0L; }
+  long fd = obr::proc::slot(home, 192L);
+  long rc = readFdAppend(home, c, fd, out, stripNL);
+  obr::proc::close(home, fd);
+  return rc;
+}
+
+deRfun urlEncodeOctetAppend(long home, Buf* b, long byte): long {
+  long c = band(byte, 255L);
+  if ((c >= 48L && c <= 57L) || (c >= 65L && c <= 90L) || (c >= 97L && c <= 122L) ||
+      c == 45L || c == 46L || c == 95L || c == 126L) {
+    return bufAppendOctet(home, b, c);
+  }
+  long hi = (c / 16L) % 16L;
+  long lo = c % 16L;
+  if (bufAppendOctet(home, b, 37L) == 0L) { return 0L; }
+  if (hi < 10L) { if (bufAppendOctet(home, b, 48L + hi) == 0L) { return 0L; } }
+  else { if (bufAppendOctet(home, b, 65L + hi - 10L) == 0L) { return 0L; } }
+  if (lo < 10L) { if (bufAppendOctet(home, b, 48L + lo) == 0L) { return 0L; } }
+  else { if (bufAppendOctet(home, b, 65L + lo - 10L) == 0L) { return 0L; } }
+  return 1L;
+}
+
+deRfun urlEncodeBytesAppend(long home, Buf* b, long addr, long count): long {
+  long i = 0L;
+  while (i < count) {
+    if (urlEncodeOctetAppend(home, b, octAt(addr, i)) == 0L) { return 0L; }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun urlEncodeTextAppend(long home, Buf* b, string s): long {
+  long n = (long)length(s);
+  long i = 0L;
+  while (i < n) {
+    long c = (long)s[(int)i];
+    if (c < 128L) {
+      if (urlEncodeOctetAppend(home, b, c) == 0L) { return 0L; }
+    } else if (c < 2048L) {
+      if (urlEncodeOctetAppend(home, b, 192L + c / 64L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(home, b, 128L + c % 64L) == 0L) { return 0L; }
+    } else if (c < 65536L) {
+      if (urlEncodeOctetAppend(home, b, 224L + c / 4096L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(home, b, 128L + (c / 64L) % 64L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(home, b, 128L + c % 64L) == 0L) { return 0L; }
+    } else {
+      if (urlEncodeOctetAppend(home, b, 240L + c / 262144L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(home, b, 128L + (c / 4096L) % 64L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(home, b, 128L + (c / 64L) % 64L) == 0L) { return 0L; }
+      if (urlEncodeOctetAppend(home, b, 128L + c % 64L) == 0L) { return 0L; }
+    }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun appendDataUrlEncode(long home, Ctx* c, Buf* body, string val): long {
+  long n = (long)length(val);
+  if (n > 0L && (long)val[0] == 64L) { /* @file */
+    string path = val.sub(1, (int)(n - 1L));
+    Buf tmp;
+    bufInit(&tmp);
+    long rc = readSourceAppend(home, c, path, &tmp, 0L);
+    if (rc != 1L) { bufFree(home, &tmp); return rc; }
+    long ok = urlEncodeBytesAppend(home, body, tmp.addr, tmp.len);
+    bufFree(home, &tmp);
+    return (ok == 1L) ? 1L : -1L;
+  }
+  if (n > 0L && (long)val[0] == 61L) { /* =content */
+    string content = val.sub(1, (int)(n - 1L));
+    return (urlEncodeTextAppend(home, body, content) == 1L) ? 1L : -1L;
+  }
+  long eq = indexOfChar(val, 61L, 0L);
+  if (eq > 0L) { /* name=content */
+    string name = val.sub(0, (int)eq);
+    string content = val.sub((int)(eq + 1L), (int)(n - eq - 1L));
+    if (!bufAppendText(home, body, name)) { return -1L; }
+    if (!bufAppendOctet(home, body, 61L)) { return -1L; }
+    return (urlEncodeTextAppend(home, body, content) == 1L) ? 1L : -1L;
+  }
+  /* name@file */
+  long at = indexOfChar(val, 64L, 0L);
+  if (at > 0L) {
+    string name = val.sub(0, (int)at);
+    string path = val.sub((int)(at + 1L), (int)(n - at - 1L));
+    Buf tmp;
+    bufInit(&tmp);
+    long rc = readSourceAppend(home, c, path, &tmp, 0L);
+    if (rc != 1L) { bufFree(home, &tmp); return rc; }
+    long ok = 1L;
+    if (ok == 1L && !bufAppendText(home, body, name)) { ok = 0L; }
+    if (ok == 1L && !bufAppendOctet(home, body, 61L)) { ok = 0L; }
+    if (ok == 1L) { ok = urlEncodeBytesAppend(home, body, tmp.addr, tmp.len); }
+    bufFree(home, &tmp);
+    return (ok == 1L) ? 1L : -1L;
+  }
+  return (urlEncodeTextAppend(home, body, val) == 1L) ? 1L : -1L;
+}
+
+deRfun appendDataPiece(long home, Ctx* c, Buf* body, long kind, string val): long {
+  if (kind == DataKindRaw) {
+    return bufAppendText(home, body, val) ? 1L : -1L;
+  }
+  if (kind == DataKindUrlEncode) {
+    return appendDataUrlEncode(home, c, body, val);
+  }
+  if ((long)length(val) > 0L && (long)val[0] == 64L) {
+    string path = val.sub(1, (int)((long)length(val) - 1L));
+    long strip = (kind == DataKindForm) ? 1L : 0L;
+    return readSourceAppend(home, c, path, body, strip);
+  }
+  return bufAppendText(home, body, val) ? 1L : -1L;
+}
+
+/* 返回 1 成功，0 本地读错误，-1 内存不足。 */
+deRfun buildDataBody(long home, Ctx* c, Opts* o, Buf* body, long* isJson, long* hasSpecs): long {
+  bufInit(body);
+  *isJson = 0L;
+  *hasSpecs = 0L;
+  long first = 1L;
+  long i = 0L;
+  while (i < (long)length(o.dataKinds)) {
+    long kind = o.dataKinds[(int)i];
+    if (kind != 100L) {
+      if (kind == DataKindJson) { *isJson = 1L; }
+      if (first == 0L) {
+        if (!bufAppendOctet(home, body, 38L)) { return -1L; }
+      }
+      long rc = appendDataPiece(home, c, body, kind, o.dataVals[(int)i]);
+      if (rc != 1L) { return rc; }
+      first = 0L;
+      *hasSpecs = 1L;
+    }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun countDataSpecs(Opts* o): long {
+  long n = 0L;
+  long i = 0L;
+  while (i < (long)length(o.dataKinds)) {
+    if (o.dataKinds[(int)i] != 100L) { n = n + 1L; }
+    i = i + 1L;
+  }
+  return n;
+}
+
+deRfun hasJsonSpec(Opts* o): long {
+  long i = 0L;
+  while (i < (long)length(o.dataKinds)) {
+    if (o.dataKinds[(int)i] == DataKindJson) { return 1L; }
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+deRfun uploadPathFromOpts(Opts* o): string {
+  long i = 0L;
+  while (i < (long)length(o.dataKinds)) {
+    if (o.dataKinds[(int)i] == 100L) { return o.dataVals[(int)i]; }
+    i = i + 1L;
+  }
+  return "";
+}
+
+deRfun boolSpec(Opts* o): long {
+  long i = 0L;
+  while (i < (long)length(o.dataKinds)) {
+    if (o.dataKinds[(int)i] == 100L) { return 1L; }
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+deRfun basenameText(string path): string {
+  long slash = -1L;
+  long n = (long)length(path);
+  long i = 0L;
+  while (i < n) {
+    long c = (long)path[(int)i];
+    if (c == 47L || c == 92L) { slash = i; }
+    i = i + 1L;
+  }
+  if (slash + 1L >= n) { return ""; }
+  return path.sub((int)(slash + 1L), (int)(n - slash - 1L));
+}
+
+deRfun quoteSafe(string s): string {
+  string out = "";
+  long n = (long)length(s);
+  long i = 0L;
+  while (i < n) {
+    long c = (long)s[(int)i];
+    if (c == 34L || c == 13L || c == 10L) { c = 95L; }
+    out = out + (char)c;
+    i = i + 1L;
+  }
+  return out;
+}
+
+deRfun parseFormPart(string spec, long literal): FormPart {
+  FormPart p;
+  p.valid = 0L;
+  p.kind = 0L;
+  p.name = "";
+  p.value = "";
+  p.path = "";
+  p.filename = "";
+  p.hasFilename = 0L;
+  p.ctype = "";
+  p.hasType = 0L;
+  long eq = indexOfChar(spec, 61L, 0L);
+  if (eq <= 0L) { return p; }
+  string name = trimWs(spec.sub(0, (int)eq));
+  if ((long)length(name) == 0L) { return p; }
+  string rest = spec.sub((int)(eq + 1L), (int)((long)length(spec) - eq - 1L));
+  p.name = name;
+  if (literal == 1L) {
+    p.kind = 0L;
+    p.value = rest;
+    p.valid = 1L;
+    return p;
+  }
+  if ((long)length(rest) == 0L) {
+    p.kind = 0L;
+    p.value = "";
+    p.valid = 1L;
+    return p;
+  }
+  long first = (long)rest[0];
+  if (first != 64L && first != 60L) {
+    /* 值形式；支持 ;type= 后缀（按 curl 习惯） */
+    long semi = indexOfTextFrom(rest, ";type=", 0L);
+    if (semi >= 0L) {
+      p.value = rest.sub(0, (int)semi);
+      string tv = trimWs(rest.sub((int)(semi + 6L), (int)((long)length(rest) - semi - 6L)));
+      p.ctype = tv;
+      p.hasType = 1L;
+    } else {
+      p.value = rest;
+    }
+    p.kind = 0L;
+    p.valid = 1L;
+    return p;
+  }
+  p.kind = (first == 64L) ? 1L : 2L;
+  string all = rest.sub(1, (int)((long)length(rest) - 1L));
+  long semi = indexOfChar(all, 59L, 0L);
+  string path = all;
+  if (semi >= 0L) {
+    path = all.sub(0, (int)semi);
+    string mods = all.sub((int)(semi + 1L), (int)((long)length(all) - semi - 1L));
+    long pos = 0L;
+    while (pos < (long)length(mods)) {
+      long next = indexOfChar(mods, 59L, pos);
+      long end = (next < 0L) ? (long)length(mods) : next;
+      string item = trimWs(mods.sub((int)pos, (int)(end - pos)));
+      long ieq = indexOfChar(item, 61L, 0L);
+      if (ieq > 0L) {
+        string key = lowerAscii(trimWs(item.sub(0, (int)ieq)));
+        string mv = trimWs(item.sub((int)(ieq + 1L), (int)((long)length(item) - ieq - 1L)));
+        if ((long)length(mv) > 0L && (long)mv[0] == 34L) {
+          long qend = indexOfChar(mv, 34L, 1L);
+          if (qend >= 0L) { mv = mv.sub(1, (int)(qend - 1L)); }
+        }
+        if (key == "type") { p.ctype = mv; p.hasType = 1L; }
+        else if (key == "filename") { p.filename = mv; p.hasFilename = 1L; }
+        else { return p; } /* 不支持的 part 修饰明确视为非法 */
+      }
+      if (next < 0L) { break; }
+      pos = next + 1L;
+    }
+  }
+  p.path = path;
+  if (p.hasFilename == 0L) {
+    p.filename = quoteSafe(basenameText(path));
+  }
+  p.valid = 1L;
+  return p;
+}
+
+deRfun formPartAt(Opts* o, long index): FormPart {
+  long formsN = (long)length(o.forms);
+  if (index < formsN) { return parseFormPart(o.forms[(int)index], 0L); }
+  return parseFormPart(o.formsString[(int)(index - formsN)], 1L);
+}
+
+deRfun formCount(Opts* o): long {
+  return (long)length(o.forms) + (long)length(o.formsString);
+}
+
+deRfun multipartBoundary(long home): string {
+  return "------------------------obrcurl" + obr::num::text(nowMs(home) % 100000000L);
+}
+
+deRfun multipartPartHeader(long home, Buf* b, string boundary, FormPart* p): long {
+  bufInit(b);
+  if (!bufAppendText(home, b, "--") || !bufAppendText(home, b, boundary) ||
+      !bufAppendText(home, b, "\r\nContent-Disposition: form-data; name=\"") ||
+      !bufAppendText(home, b, quoteSafe(p.name)) || !bufAppendText(home, b, "\"")) {
+    return 0L;
+  }
+  string fname = p.filename;
+  if (p.hasFilename == 1L) { fname = quoteSafe(p.filename); }
+  if (p.kind == 1L || p.hasFilename == 1L) {
+    if (!bufAppendText(home, b, "; filename=\"") || !bufAppendText(home, b, fname) ||
+        !bufAppendText(home, b, "\"")) {
+      return 0L;
+    }
+  }
+  if (!bufAppendText(home, b, "\r\n")) { return 0L; }
+  string ct = "";
+  if (p.hasType == 1L) { ct = p.ctype; }
+  else if (p.kind == 1L) { ct = "application/octet-stream"; }
+  if ((long)length(ct) > 0L) {
+    if (!bufAppendText(home, b, "Content-Type: ") || !bufAppendText(home, b, ct) ||
+        !bufAppendText(home, b, "\r\n")) {
+      return 0L;
+    }
+  }
+  if (!bufAppendText(home, b, "\r\n")) { return 0L; }
+  return 1L;
+}
+
+deRfun multipartPlan(long home, Opts* o, Xfer* xf, string boundary, long* allKnown, long* totalOut): long {
+  *allKnown = 1L;
+  long total = 0L;
+  long n = formCount(o);
+  long i = 0L;
+  Buf hb;
+  bufInit(&hb);
+  while (i < n) {
+    FormPart p = formPartAt(o, i);
+    if (p.valid == 0L) {
+      xf.code = ExitUsage;
+      xf.errMsg = "Invalid multipart form specification";
+      bufFree(home, &hb);
+      return 0L;
+    }
+    if (multipartPartHeader(home, &hb, boundary, &p) == 0L) {
+      xf.code = ExitOutOfMemory;
+      xf.errMsg = "Out of memory";
+      bufFree(home, &hb);
+      return 0L;
+    }
+    total = total + hb.len;
+    if (p.kind == 0L) {
+      long bytes = (long)obr::text::span(p.value);
+      if (bytes < 0L) {
+        xf.code = ExitUsage;
+        xf.errMsg = "Invalid multipart field value";
+        bufFree(home, &hb);
+        return 0L;
+      }
+      total = total + bytes;
+    } else {
+      if (p.path == "-") {
+        *allKnown = 0L;
+      } else {
+        long kind = 0L;
+        long size = 0L;
+        if (fileSizeKind(home, p.path, &kind, &size) == 0L || kind != 1L || size < 0L) {
+          xf.code = ExitReadError;
+          xf.errMsg = "Failed to open/read local data from file/application: " + p.path;
+          bufFree(home, &hb);
+          return 0L;
+        }
+        total = total + size;
+      }
+    }
+    total = total + 2L;
+    bufClear(&hb);
+    i = i + 1L;
+  }
+  total = total + (long)length(boundary) + 6L;
+  *totalOut = total;
+  bufFree(home, &hb);
+  return 1L;
+}
+
+deRfun writeUploadChunk(long home, Opts* o, Ctx* c, Xfer* xf, long handle, long addr, long count): long {
+  if (count <= 0L) { return 1L; }
+  long timeout = timeoutRemaining(home, xf.startMs, o.maxTimeMs);
+  if (timeout <= 0L) {
+    xf.code = ExitTimeout;
+    xf.errMsg = "Operation timed out";
+    return 0L;
+  }
+  long st = netlib::httpWrite(handle, addr, count, timeout);
+  if (st < 0L) {
+    xf.code = netlibErrExit(st, 2L);
+    xf.errMsg = netlibErrText(st, 2L);
+    return 0L;
+  }
+  traceData(home, o, 1L, addr, count);
+  xf.sizeUpload = xf.sizeUpload + count;
+  xf.sizeRequest = xf.sizeRequest + count;
+  return 1L;
+}
+
+deRfun multipartSend(long home, Opts* o, Ctx* c, Xfer* xf, long handle, string boundary): long {
+  long n = formCount(o);
+  long i = 0L;
+  Buf hb;
+  bufInit(&hb);
+  while (i < n) {
+    FormPart p = formPartAt(o, i);
+    if (p.valid == 0L) {
+      xf.code = ExitUsage;
+      xf.errMsg = "Invalid multipart form specification";
+      bufFree(home, &hb);
+      return 0L;
+    }
+    if (multipartPartHeader(home, &hb, boundary, &p) == 0L) {
+      xf.code = ExitOutOfMemory;
+      xf.errMsg = "Out of memory";
+      bufFree(home, &hb);
+      return 0L;
+    }
+    if (writeUploadChunk(home, o, c, xf, handle, hb.addr, hb.len) == 0L) {
+      bufFree(home, &hb);
+      return 0L;
+    }
+    if (p.kind == 0L) {
+      Buf vb;
+      bufInit(&vb);
+      if (!bufAppendText(home, &vb, p.value)) {
+        bufFree(home, &vb); bufFree(home, &hb);
+        xf.code = ExitOutOfMemory; xf.errMsg = "Out of memory";
+        return 0L;
+      }
+      if (writeUploadChunk(home, o, c, xf, handle, vb.addr, vb.len) == 0L) {
+        bufFree(home, &vb); bufFree(home, &hb);
+        return 0L;
+      }
+      bufFree(home, &vb);
+    } else {
+      long fd = 0L;
+      long closeIt = 0L;
+      if (p.path != "-") {
+        if (obr::text::put(obr::proc::path(home), p.path) != 0L ||
+            obr::proc::open(home, 0L) != 0L) {
+          xf.code = ExitReadError;
+          xf.errMsg = "Failed to open/read local data from file/application: " + p.path;
+          bufFree(home, &hb);
+          return 0L;
+        }
+        fd = obr::proc::slot(home, 192L);
+        closeIt = 1L;
+      }
+      long failed = 0L;
+      while (1L == 1L) {
+        long st = obr::proc::readInto(home, fd, 0L, c.fileBuf, FileChunk);
+        if (st != 0L) { failed = 1L; break; }
+        long got = obr::proc::slot(home, 320L);
+        if (got < 0L) { failed = 1L; break; }
+        if (got == 0L) { break; }
+        if (got > FileChunk) { got = FileChunk; }
+        if (writeUploadChunk(home, o, c, xf, handle, c.fileBuf, got) == 0L) {
+          bufFree(home, &hb);
+          if (closeIt == 1L) { obr::proc::close(home, fd); }
+          return 0L;
+        }
+      }
+      if (closeIt == 1L) { obr::proc::close(home, fd); }
+      if (failed == 1L) {
+        xf.code = ExitReadError;
+        xf.errMsg = "Failed to read local file: " + p.path;
+        bufFree(home, &hb);
+        return 0L;
+      }
+    }
+    putOct(c.fileBuf, 0L, 13L);
+    putOct(c.fileBuf, 1L, 10L);
+    if (writeUploadChunk(home, o, c, xf, handle, c.fileBuf, 2L) == 0L) {
+      bufFree(home, &hb);
+      return 0L;
+    }
+    bufClear(&hb);
+    i = i + 1L;
+  }
+  bufFree(home, &hb);
+  string closing = "--" + boundary + "--\r\n";
+  long cbytes = (long)obr::text::span(closing);
+  if (cbytes > 4096L) { xf.code = ExitOutOfMemory; xf.errMsg = "Boundary too long"; return 0L; }
+  obr::text::encode(c.fileBuf, 4096L, closing);
+  return writeUploadChunk(home, o, c, xf, handle, c.fileBuf, cbytes);
+}
+
+/* 从 path（或 "-" stdin）流式上传到 httpWrite；已知长度时校验字节数。 */
+deRfun uploadStreamFile(long home, Opts* o, Ctx* c, Xfer* xf, long handle, string path, long contentLen): long {
+  long fd = 0L;
+  long closeIt = 0L;
+  if (path != "-") {
+    if (obr::text::put(obr::proc::path(home), path) != 0L ||
+        obr::proc::open(home, 0L) != 0L) {
+      xf.code = ExitReadError;
+      xf.errMsg = "Failed to open/read local data from file/application: " + path;
+      return 0L;
+    }
+    fd = obr::proc::slot(home, 192L);
+    closeIt = 1L;
+  }
+  long sent = 0L;
+  long failed = 0L;
+  while (1L == 1L) {
+    long want = FileChunk;
+    if (contentLen >= 0L) {
+      long rem = contentLen - sent;
+      if (rem <= 0L) { break; }
+      if (want > rem) { want = rem; }
+    }
+    long st = obr::proc::readInto(home, fd, 0L, c.fileBuf, want);
+    if (st != 0L) { failed = 1L; break; }
+    long got = obr::proc::slot(home, 320L);
+    if (got < 0L) { failed = 1L; break; }
+    if (got == 0L) {
+      if (contentLen >= 0L && sent < contentLen) { failed = 1L; }
+      break;
+    }
+    if (got > want) { got = want; }
+    if (writeUploadChunk(home, o, c, xf, handle, c.fileBuf, got) == 0L) {
+      if (closeIt == 1L) { obr::proc::close(home, fd); }
+      return 0L;
+    }
+    sent = sent + got;
+    if (contentLen >= 0L && sent >= contentLen) { break; }
+  }
+  if (closeIt == 1L) { obr::proc::close(home, fd); }
+  if (failed == 1L) {
+    xf.code = ExitReadError;
+    xf.errMsg = "Failed to read local file: " + path;
+    return 0L;
+  }
+  return 1L;
+}
+
+/* 从当前 URL 解析结果中取出真正 host（去掉 IPv6 等）；已由 parseUrl 处理。 */
+deRfun emitRequestPreview(long home, Opts* o, Buf* preview): void {
+  if (o.verbose == 0L && o.traceFd < 0L) { return; }
+  if (o.verbose == 1L) {
+    long start = 0L;
+    long n = preview.len;
+    while (start < n) {
+      long cr = -1L;
+      long k = start;
+      while (k < n) {
+        if (octAt(preview.addr, k) == 13L && k + 1L < n && octAt(preview.addr, k + 1L) == 10L) {
+          cr = k;
+          break;
+        }
+        k = k + 1L;
+      }
+      if (cr < 0L) { break; }
+      string line = bytesToText(preview.addr + start * 8L, cr - start);
+      long colon = indexOfChar(line, 58L, 0L);
+      if (colon > 0L) {
+        string nm = line.sub(0, (int)colon);
+        if (traceIsSensitive(nm) == 1L) { line = nm + ": [REDACTED]"; }
+      }
+      verboseLine(home, o, "> " + line);
+      start = cr + 2L;
+    }
+  }
+  traceHeaderBlock(home, o, 1L, preview);
+}
+
+/* 发起一次请求并完成请求体发送/读取响应头。
+   成功返回 1 并设置 xf.handle/xf.status/xf.remoteIp/xf.remotePort；失败返回 0，xf.code/errMsg 已写。 */
+deRfun openRequest(long home, Opts* o, Ctx* c, Xfer* xf, Url* u, string method,
+                   long bodyAllowed, long dropSensitive): long {
+  long hasUpload = (bodyAllowed == 1L && boolSpec(o) == 1L) ? 1L : 0L;
+  long hasForm = (bodyAllowed == 1L && o.getMode == 0L && formCount(o) > 0L) ? 1L : 0L;
+  long hasData = (bodyAllowed == 1L && o.getMode == 0L && countDataSpecs(o) > 0L) ? 1L : 0L;
+  if (hasUpload == 1L && (hasForm == 1L || hasData == 1L)) {
+    xf.code = ExitUsage;
+    xf.errMsg = "Cannot combine --upload-file with --data/--form";
+    return 0L;
+  }
+  Buf body;
+  bufInit(&body);
+  Buf preview;
+  bufInit(&preview);
+  string boundary = "";
+  string autoCT = "";
+  long bodyLen = 0L;
+  long bodyKnown = 0L;
+  long isJsonAccept = (hasJsonSpec(o) == 1L) ? 1L : 0L;
+  long allKnown = 1L;
+  long totalForm = 0L;
+  long contentLenUpload = -1L;
+  string uploadPath = "";
+  if (hasData == 1L) {
+    long isJson = 0L;
+    long hasSpecs = 0L;
+    long rc = buildDataBody(home, c, o, &body, &isJson, &hasSpecs);
+    if (rc == 0L) {
+      xf.code = ExitReadError;
+      xf.errMsg = "Failed to open/read local data from file/application";
+      bufFree(home, &body);
+      return 0L;
+    }
+    if (rc < 0L) {
+      xf.code = ExitOutOfMemory;
+      xf.errMsg = "Out of memory";
+      bufFree(home, &body);
+      return 0L;
+    }
+    bodyLen = body.len;
+    bodyKnown = 1L;
+    if (isJson == 1L) { autoCT = "application/json"; }
+    else { autoCT = "application/x-www-form-urlencoded"; }
+  } else if (hasForm == 1L) {
+    boundary = multipartBoundary(home);
+    if (multipartPlan(home, o, xf, boundary, &allKnown, &totalForm) == 0L) {
+      bufFree(home, &body);
+      return 0L;
+    }
+    autoCT = "multipart/form-data; boundary=" + boundary;
+    if (allKnown == 1L) { bodyLen = totalForm; bodyKnown = 1L; }
+    else { bodyLen = -1L; bodyKnown = 2L; }
+  } else if (hasUpload == 1L) {
+    uploadPath = uploadPathFromOpts(o);
+    if ((long)length(uploadPath) == 0L) {
+      xf.code = ExitUsage;
+      xf.errMsg = "Missing --upload-file path";
+      bufFree(home, &body);
+      return 0L;
+    }
+    if (uploadPath == "-") {
+      contentLenUpload = -1L;
+      bodyKnown = 2L;
+      bodyLen = -1L;
+    } else {
+      long kind = 0L;
+      long size = 0L;
+      if (fileSizeKind(home, uploadPath, &kind, &size) == 0L || kind != 1L || size < 0L) {
+        xf.code = ExitReadError;
+        xf.errMsg = "Failed to open/read local data from file/application: " + uploadPath;
+        bufFree(home, &body);
+        return 0L;
+      }
+      contentLenUpload = size;
+      bodyLen = size;
+      bodyKnown = 1L;
+    }
+    autoCT = "";
+  }
+  string refererOverride = (o.refererAuto == 1L && xf.prevUrlSet == 1L) ? xf.prevUrl : "";
+  if (queueRequestHeaders(home, o, c, u, xf, method, bodyLen, bodyKnown, autoCT,
+                          isJsonAccept, refererOverride, dropSensitive, &preview) == 0L) {
+    bufFree(home, &body);
+    bufFree(home, &preview);
+    return 0L;
+  }
+  xf.sizeRequest = xf.sizeRequest + preview.len;
+  verboseLine(home, o, "*   Trying " + u.host + ":" + obr::num::text(u.port) + "...");
+  emitRequestPreview(home, o, &preview);
+  long budget = openBudgetMs(home, o, xf.startMs);
+  if (budget <= 0L) {
+    xf.code = ExitTimeout;
+    xf.errMsg = "Operation timed out";
+    bufFree(home, &body);
+    bufFree(home, &preview);
+    return 0L;
+  }
+  string urlText = urlEffectiveText(u);
+  HttpResult res;
+  res.status = 0L;
+  res.bodyLen = 0L;
+  res.truncated = 0L;
+  res.peerIp = 0L;
+  res.port = 0L;
+  long handle = 0L;
+  long status = 0L;
+  if (hasForm == 1L || hasUpload == 1L) {
+    long declaredLen = (hasForm == 1L) ? ((allKnown == 1L) ? totalForm : -1L) : contentLenUpload;
+    handle = netlib::httpOpenUpload(method, urlText, "", "", declaredLen, budget, &res);
+    if (handle <= 0L) {
+      long st = (handle < 0L) ? handle : res.status;
+      xf.code = netlibErrExit(st, 0L);
+      xf.errMsg = netlibErrText(st, 0L);
+      bufFree(home, &body);
+      bufFree(home, &preview);
+      return 0L;
+    }
+    long sendOk = 1L;
+    if (hasForm == 1L) {
+      sendOk = multipartSend(home, o, c, xf, handle, boundary);
+    } else {
+      sendOk = uploadStreamFile(home, o, c, xf, handle, uploadPath, contentLenUpload);
+    }
+    if (sendOk == 0L) {
+      netlib::httpAbort(handle);
+      bufFree(home, &body);
+      bufFree(home, &preview);
+      return 0L;
+    }
+    long finTimeout = timeoutRemaining(home, xf.startMs, o.maxTimeMs);
+    if (finTimeout <= 0L) {
+      xf.code = ExitTimeout;
+      xf.errMsg = "Operation timed out";
+      netlib::httpAbort(handle);
+      bufFree(home, &body);
+      bufFree(home, &preview);
+      return 0L;
+    }
+    long st = netlib::httpFinish(handle, finTimeout);
+    if (st <= 0L) {
+      xf.code = netlibErrExit(st, 2L);
+      xf.errMsg = netlibErrText(st, 2L);
+      netlib::httpAbort(handle);
+      bufFree(home, &body);
+      bufFree(home, &preview);
+      return 0L;
+    }
+    status = st;
+  } else {
+    handle = netlib::httpOpenEx(method, urlText, "", "", body.addr, body.len, budget, &res);
+    if (handle <= 0L) {
+      long st = (handle < 0L) ? handle : res.status;
+      xf.code = netlibErrExit(st, 0L);
+      xf.errMsg = netlibErrText(st, 0L);
+      bufFree(home, &body);
+      bufFree(home, &preview);
+      return 0L;
+    }
+    status = res.status;
+    if (status < 100L || status > 599L) {
+      status = netlib::httpStatus(handle);
+    }
+    xf.sizeUpload = xf.sizeUpload + body.len;
+    xf.sizeRequest = xf.sizeRequest + body.len;
+  }
+  if (status < 100L || status > 599L) {
+    /* 响应头未给出合法状态码：按空响应处理 */
+    xf.code = ExitEmptyReply;
+    xf.errMsg = "Empty reply from server";
+    netlib::httpAbort(handle);
+    bufFree(home, &body);
+    bufFree(home, &preview);
+    return 0L;
+  }
+  xf.handle = handle;
+  xf.status = status;
+  xf.remoteIp = res.peerIp;
+  xf.remotePort = (res.port > 0L) ? res.port : u.port;
+  xf.openDoneMs = nowMs(home);
+  xf.appConnectMs = (u.scheme == "https") ? (xf.openDoneMs - xf.startMs) : 0L;
+  xf.numConnects = xf.numConnects + 1L;
+  if (xf.remoteIp != 0L) {
+    verboseLine(home, o, "* Connected to " + u.host + " (" + ipText(xf.remoteIp) + ") port " + obr::num::text(xf.remotePort));
+    traceInfo(home, o, "Connected to " + u.host + " (" + ipText(xf.remoteIp) + ") port " + obr::num::text(xf.remotePort));
+  } else {
+    verboseLine(home, o, "* Connected to " + u.host + " port " + obr::num::text(xf.remotePort));
+    traceInfo(home, o, "Connected to " + u.host + " port " + obr::num::text(xf.remotePort));
+  }
+  bufFree(home, &body);
+  bufFree(home, &preview);
+  return 1L;
+}
+
+deRfun executeUrlAttempt(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex, long attemptIndex): long {
+  string urlStr = o.urls[(int)urlIndex];
+  if (o.globoff == 0L && hasGlobChar(urlStr) == 1L) {
+    xf.code = ExitUrlMalformat;
+    xf.errMsg = "URL globbing is not supported; use --globoff to pass literal []{}";
+    return 0L;
+  }
+  Url u;
+  if (parseUrl(urlStr, &u) == 0L) {
+    xf.code = u.errorCode;
+    xf.errMsg = u.errorMsg;
+    return 0L;
+  }
+  if (o.protoSet == 1L && protoAllows(o.protoAllow, u.scheme) == 0L) {
+    xf.code = ExitUnsupportedProtocol;
+    xf.errMsg = "Protocol \"" + u.scheme + "\" not supported";
+    return 0L;
+  }
+  long hasUpload = boolSpec(o);
+  long hasForm = (formCount(o) > 0L) ? 1L : 0L;
+  long hasData = (countDataSpecs(o) > 0L) ? 1L : 0L;
+  string method = "GET";
+  if (o.hasRequest == 1L) { method = o.request; }
+  else if (o.head == 1L) { method = "HEAD"; }
+  else if (hasUpload == 1L) { method = "PUT"; }
+  else if (o.getMode == 1L) { method = "GET"; }
+  else if (hasData == 1L || hasForm == 1L) { method = "POST"; }
+
+  /* 重置每次尝试的可变统计，保留 startMs/output 配置 */
+  xf.code = 0L;
+  xf.errMsg = "";
+  xf.status = 0L;
+  xf.connectStatus = 0L;
+  xf.sizeDownload = 0L;
+  xf.sizeUpload = 0L;
+  xf.sizeHeader = 0L;
+  xf.sizeRequest = 0L;
+  xf.numRedirects = 0L;
+  xf.numConnects = 0L;
+  xf.remoteIp = 0L;
+  xf.remotePort = 0L;
+  xf.contentType = "";
+  xf.firstBodyMs = -1L;
+  xf.openDoneMs = -1L;
+  xf.appConnectMs = 0L;
+  xf.redirectTargetSet = 0L;
+  xf.redirectTarget = "";
+  xf.retryAfterSet = 0L;
+  xf.retryAfterMs = 0L;
+  xf.wantRetry = 0L;
+  xf.retryHttp = 0L;
+  xf.prevUrlSet = 0L;
+  xf.prevUrl = "";
+  xf.bodyBytesWritten = 0L;
+  xf.handle = 0L;
+  xf.contentEncodingKind = 0L;
+  xf.attemptStartMs = nowMs(home);
+  if (attemptIndex > 0L) {
+    closeOutput(home, xf);
+    xf.outOpened = (xf.outIsStdout == 1L) ? 1L : 0L;
+    xf.outFd = (xf.outIsStdout == 1L) ? 1L : -1L;
+    xf.dumpOpened = 0L;
+    xf.dumpFd = -1L;
+    xf.dumpIsStdout = 0L;
+  }
+
+  /* -G：把 data 拼到初始 URL 查询串；重定向后的 Location 不再追加 */
+  if (o.getMode == 1L && hasData == 1L && hasUpload == 0L && hasForm == 0L) {
+    Buf q;
+    bufInit(&q);
+    long isJ = 0L;
+    long hasS = 0L;
+    long rc = buildDataBody(home, c, o, &q, &isJ, &hasS);
+    if (rc == 0L) {
+      xf.code = ExitReadError;
+      xf.errMsg = "Failed to open/read local data from file/application";
+      bufFree(home, &q);
+      return 0L;
+    }
+    if (rc < 0L) {
+      xf.code = ExitOutOfMemory;
+      xf.errMsg = "Out of memory";
+      bufFree(home, &q);
+      return 0L;
+    }
+    if (q.len > 0L) {
+      string qs = bytesToText(q.addr, q.len);
+      string base = urlEffectiveText(&u);
+      string sep = ((long)length(u.query) > 0L) ? "&" : "?";
+      Url nu;
+      if (parseUrl(base + sep + qs, &nu) == 0L) {
+        xf.code = nu.errorCode;
+        xf.errMsg = nu.errorMsg;
+        bufFree(home, &q);
+        return 0L;
+      }
+      u = nu;
+    }
+    bufFree(home, &q);
+  }
+
+  long dropSensitive = 0L;
+  long bodyAllowed = (method == "HEAD" || o.head == 1L) ? 0L : 1L;
+  long done = 0L;
+  while (done == 0L) {
+    xf.urlEffective = urlEffectiveText(&u);
+    xf.scheme = u.scheme;
+    xf.method = method;
+    if (configureProxy(home, o, &u, xf) == 0L) { done = 1L; break; }
+    if (openRequest(home, o, c, xf, &u, method, bodyAllowed, dropSensitive) == 0L) {
+      done = 1L; break;
+    }
+    long handle = xf.handle;
+    long status = xf.status;
+    long noBody = (o.head == 1L || method == "HEAD") ? 1L : 0L;
+    Buf hb;
+    bufInit(&hb);
+    if (processResponseHeaders(home, o, c, xf, &u, handle, status, &hb, noBody) == 0L) {
+      netlib::httpAbort(handle);
+      xf.handle = 0L;
+      bufFree(home, &hb);
+      done = 1L;
+      break;
+    }
+    if (status == 200L && xf.resumeAppend == 1L) {
+      /* 服务器忽略 Range：丢弃已有片段，从头重写输出文件 */
+      if (xf.outOpened == 1L && xf.outIsStdout == 0L && xf.outFd >= 0L) {
+        obr::proc::close(home, xf.outFd);
+        xf.outFd = -1L;
+        xf.outOpened = 0L;
+      }
+      xf.resumeAppend = 0L;
+      xf.resumeOffset = 0L;
+    }
+    long retryableHttp = (status == 408L || status == 429L || status == 500L ||
+                          status == 502L || status == 503L || status == 504L) ? 1L : 0L;
+    if (retryableHttp == 1L && attemptIndex < o.retryCount) {
+      xf.wantRetry = 1L;
+      xf.retryHttp = status;
+      netlib::httpAbort(handle);
+      xf.handle = 0L;
+      bufFree(home, &hb);
+      done = 1L;
+      break;
+    }
+    long isRedirStatus = (status == 301L || status == 302L || status == 303L ||
+                          status == 307L || status == 308L) ? 1L : 0L;
+    if (o.location == 1L && isRedirStatus == 1L && xf.redirectTargetSet == 1L &&
+        (long)length(xf.redirectTarget) > 0L) {
+      if (o.maxRedirs >= 0L && xf.numRedirects >= o.maxRedirs) {
+        xf.code = ExitTooManyRedirects;
+        xf.errMsg = "Maximum (" + obr::num::text(o.maxRedirs) + ") redirects followed";
+        netlib::httpAbort(handle);
+        xf.handle = 0L;
+        bufFree(home, &hb);
+        done = 1L;
+        break;
+      }
+      Url nu;
+      if (resolveLocation(&u, xf.redirectTarget, &nu) == 0L) {
+        xf.code = nu.errorCode;
+        xf.errMsg = nu.errorMsg;
+        netlib::httpAbort(handle);
+        xf.handle = 0L;
+        bufFree(home, &hb);
+        done = 1L;
+        break;
+      }
+      if (o.protoRedirSet == 1L && protoAllows(o.protoRedirAllow, nu.scheme) == 0L) {
+        xf.code = ExitUnsupportedProtocol;
+        xf.errMsg = "Protocol \"" + nu.scheme + "\" not supported";
+        netlib::httpAbort(handle);
+        xf.handle = 0L;
+        bufFree(home, &hb);
+        done = 1L;
+        break;
+      }
+      if (urlOriginSame(&u, &nu) == 0L) { dropSensitive = 1L; }
+      xf.prevUrl = xf.urlEffective;
+      xf.prevUrlSet = 1L;
+      if (status == 303L) {
+        if (method != "HEAD") { method = "GET"; }
+        bodyAllowed = 0L;
+      } else if (status == 301L || status == 302L) {
+        if (method == "POST") { method = "GET"; bodyAllowed = 0L; }
+      }
+      xf.numRedirects = xf.numRedirects + 1L;
+      netlib::httpAbort(handle);
+      xf.handle = 0L;
+      bufFree(home, &hb);
+      u = nu;
+      continue;
+    }
+    /* 最终响应 */
+    long failAfterBody = 0L;
+    if (o.failMode == 1L && status >= 400L) {
+      netlib::httpAbort(handle);
+      xf.handle = 0L;
+      bufFree(home, &hb);
+      xf.code = ExitHttpError;
+      xf.errMsg = "The requested URL returned error: " + obr::num::text(status);
+      done = 1L;
+      break;
+    }
+    if (o.failWithBody == 1L && status >= 400L) { failAfterBody = 1L; }
+    if (noBody == 1L) {
+      netlib::httpClose(handle);
+      xf.handle = 0L;
+      bufFree(home, &hb);
+      done = 1L;
+      break;
+    }
+    if (xf.contentEncodingKind != 0L) {
+      if (inflateBody(home, o, c, xf, handle, xf.startMs, xf.contentEncodingKind) == 0L) {
+        netlib::httpAbort(handle);
+        xf.handle = 0L;
+        bufFree(home, &hb);
+        done = 1L;
+        break;
+      }
+    } else {
+      long bodyOk = 1L;
+      while (1L == 1L) {
+        long timeout = timeoutRemaining(home, xf.startMs, o.maxTimeMs);
+        if (timeout <= 0L) {
+          xf.code = ExitTimeout;
+          xf.errMsg = "Operation timed out";
+          bodyOk = 0L;
+          break;
+        }
+        long n = netlib::httpRead(handle, c.readBuf, ConnReadChunk, timeout);
+        if (n < 0L) {
+          xf.code = netlibErrExit(n, 1L);
+          xf.errMsg = netlibErrText(n, 1L);
+          bodyOk = 0L;
+          break;
+        }
+        if (n == 0L) { break; }
+        if (n > ConnReadChunk) { n = ConnReadChunk; }
+        traceData(home, o, 0L, c.readBuf, n);
+        if (bodyWrite(home, o, xf, c.readBuf, n) == 0L) { bodyOk = 0L; break; }
+      }
+      if (bodyOk == 0L) {
+        netlib::httpAbort(handle);
+        xf.handle = 0L;
+        bufFree(home, &hb);
+        done = 1L;
+        break;
+      }
+    }
+    netlib::httpClose(handle);
+    xf.handle = 0L;
+    bufFree(home, &hb);
+    if (failAfterBody == 1L) {
+      xf.code = ExitHttpError;
+      xf.errMsg = "The requested URL returned error: " + obr::num::text(status);
+    }
+    done = 1L;
+    break;
+  }
+  if (xf.handle > 0L) {
+    netlib::httpAbort(xf.handle);
+    xf.handle = 0L;
+  }
+  return 1L;
+}
+
+/* ------------------------------------------------------------------ */
+/* 9. 环境/proxy、重试、write-out、主流程                              */
+/* ------------------------------------------------------------------ */
+
+deRfun envLookupText(long home, string name): string {
+  long base = obr::proc::args(home);
+  long count = memory::load64(base + 64L);
+  if (count < 0L) { count = 0L; }
+  if (count > 128L) { count = 128L; }
+  long nameLen = (long)length(name);
+  long at = base + 82176L;
+  long i = 0L;
+  while (i < count) {
+    long size = memory::load64(base + 8448L + i * 64L);
+    if (size < 0L) { size = 0L; }
+    if (size > nameLen && octAt(at, nameLen) == 61L) {
+      long j = 0L;
+      long ok = 1L;
+      while (j < nameLen) {
+        long c = (long)name[(int)j];
+        if (c > 127L) { c = 63L; }
+        if (octAt(at, j) != c) { ok = 0L; break; }
+        j = j + 1L;
+      }
+      if (ok == 1L) {
+        return bytesToText(at + (nameLen + 1L) * 8L, size - nameLen - 1L);
+      }
+    }
+    at = at + size * 8L;
+    i = i + 1L;
+  }
+  return "";
+}
+
+deRfun noproxyMatches(string list, string hostLower): long {
+  long n = (long)length(list);
+  if (n < 1L) { return 0L; }
+  long start = 0L;
+  while (start <= n) {
+    long comma = indexOfChar(list, 44L, start);
+    long end = (comma < 0L) ? n : comma;
+    string item = trimWs(list.sub((int)start, (int)(end - start)));
+    if (item == "*") { return 1L; }
+    if ((long)length(item) > 0L) {
+      long sep = indexOfTextFrom(item, "://", 0L);
+      if (sep >= 0L) { item = item.sub((int)(sep + 3L), (int)((long)length(item) - sep - 3L)); }
+      long slash = indexOfChar(item, 47L, 0L);
+      if (slash >= 0L) { item = item.sub(0, (int)slash); }
+      long colon = indexOfChar(item, 58L, 0L);
+      if (colon > 0L) { item = item.sub(0, (int)colon); }
+      item = lowerAscii(item);
+      if (startsWith(item, "*.")) { item = item.sub(2, (int)((long)length(item) - 2L)); }
+      if (startsWith(item, ".")) { item = item.sub(1, (int)((long)length(item) - 1L)); }
+      if (item == "*") { return 1L; }
+      if ((long)length(item) > 0L) {
+        if (hostLower == item) { return 1L; }
+        if (endsWith(hostLower, "." + item)) { return 1L; }
+      }
+    }
+    if (comma < 0L) { break; }
+    start = comma + 1L;
+  }
+  return 0L;
+}
+
+deRfun proxyCandidate(long home, Opts* o, Url* u): string {
+  if (o.hasProxy == 1L) { return o.proxy; }
+  string v = "";
+  if (u.scheme == "https") {
+    v = envLookupText(home, "https_proxy");
+    if ((long)length(v) == 0L) { v = envLookupText(home, "HTTPS_PROXY"); }
+  } else {
+    v = envLookupText(home, "http_proxy");
+    if ((long)length(v) == 0L) { v = envLookupText(home, "HTTP_PROXY"); }
+  }
+  if ((long)length(v) == 0L) { v = envLookupText(home, "all_proxy"); }
+  if ((long)length(v) == 0L) { v = envLookupText(home, "ALL_PROXY"); }
+  return v;
+}
+
+deRfun configureProxy(long home, Opts* o, Url* u, Xfer* xf): long {
+  string p = proxyCandidate(home, o, u);
+  if ((long)length(p) > 0L) {
+    string no = "";
+    if (o.hasNoproxy == 1L) { no = o.noproxy; }
+    else {
+      no = envLookupText(home, "no_proxy");
+      if ((long)length(no) == 0L) { no = envLookupText(home, "NO_PROXY"); }
+    }
+    if (noproxyMatches(no, u.hostLower) == 1L) { p = ""; }
+  }
+  if ((long)length(p) > 0L) {
+    string low = lowerAscii(p);
+    if (startsWith(low, "http://")) {
+      p = p.sub(7, (int)((long)length(p) - 7L));
+    } else if (containsText(p, "://")) {
+      xf.code = ExitUsage;
+      xf.errMsg = "Unsupported proxy scheme (only http:// proxy is supported)";
+      return 0L;
+    }
+    while ((long)length(p) > 0L && (long)p[(int)((long)length(p) - 1L)] == 47L) {
+      p = p.sub(0, (int)((long)length(p) - 1L));
+    }
+    if ((long)length(p) == 0L) {
+      xf.code = ExitUsage;
+      xf.errMsg = "Invalid proxy string";
+      return 0L;
+    }
+    if (indexOfChar(p, 58L, 0L) < 0L) { p = p + ":80"; }
+    long st = netlib::setTextOption(netlib::HttpOptProxy, p);
+    if (st < 0L) {
+      xf.code = ExitUsage;
+      xf.errMsg = "Failed to configure HTTP proxy (status " + obr::num::text(st) + ")";
+      return 0L;
+    }
+    string pa = "";
+    if (o.hasProxyUser == 1L) {
+      pa = o.proxyUser;
+      if ((long)length(pa) > 0L && indexOfChar(pa, 58L, 0L) < 0L) { pa = pa + ":"; }
+    }
+    st = netlib::setTextOption(netlib::HttpOptProxyAuth, pa);
+    if (st < 0L) {
+      xf.code = ExitUsage;
+      xf.errMsg = "Failed to configure proxy authentication (status " + obr::num::text(st) + ")";
+      return 0L;
+    }
+    verboseLine(home, o, "* Uses proxy " + p);
+  } else {
+    long st = netlib::setTextOption(netlib::HttpOptProxy, "");
+    if (st < 0L) {
+      xf.code = ExitUsage;
+      xf.errMsg = "Failed to clear proxy option (status " + obr::num::text(st) + ")";
+      return 0L;
+    }
+    st = netlib::setTextOption(netlib::HttpOptProxyAuth, "");
+    if (st < 0L) {
+      xf.code = ExitUsage;
+      xf.errMsg = "Failed to clear proxy auth option (status " + obr::num::text(st) + ")";
+      return 0L;
+    }
+  }
+  return 1L;
+}
+
+deRfun retryableCode(Opts* o, Xfer* xf, long code): long {
+  if (code == 0L) { return 0L; }
+  if (code == ExitTimeout || code == ExitEmptyReply || code == ExitSendError || code == ExitRecvError) {
+    return 1L;
+  }
+  if (code == ExitConnect && o.retryConnrefused == 1L) { return 1L; }
+  if (code == ExitHttpError) {
+    long st = xf.retryHttp;
+    if (st == 408L || st == 429L || (st >= 500L && st <= 599L)) { return 1L; }
+    if (st == 0L && (xf.status == 408L || xf.status == 429L || (xf.status >= 500L && xf.status <= 599L))) {
+      return 1L;
+    }
+  }
+  if (o.retryAllErrors == 1L) {
+    if (code == ExitUnsupportedProtocol || code == ExitUsage || code == ExitUrlMalformat ||
+        code == ExitWriteError || code == ExitReadError || code == ExitOutOfMemory ||
+        code == ExitBadArgument) {
+      return 0L;
+    }
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun retryDelayFor(Opts* o, Xfer* xf, long attempt): long {
+  if (xf.retryAfterSet == 1L) { return xf.retryAfterMs; }
+  if (o.retryDelaySet == 1L) { return o.retryDelayMs; }
+  long d = 1000L;
+  long i = 0L;
+  while (i < attempt) {
+    d = d * 2L;
+    if (d >= 60000L) { d = 60000L; break; }
+    i = i + 1L;
+  }
+  return d;
+}
+
+deRfun writeOutKnown(long home, Opts* o, Xfer* xf, string vname, long* known): string {
+  *known = 1L;
+  long start = xf.startMs;
+  if (vname == "http_code" || vname == "response_code") {
+    if (xf.status <= 0L) { return "000"; }
+    return padNum(xf.status, 3L);
+  }
+  if (vname == "http_connect") { return "000"; }
+  if (vname == "size_download") { return obr::num::text(xf.sizeDownload); }
+  if (vname == "size_upload") { return obr::num::text(xf.sizeUpload); }
+  if (vname == "size_header") { return obr::num::text(xf.sizeHeader); }
+  if (vname == "size_request") { return obr::num::text(xf.sizeRequest); }
+  if (vname == "time_total") { return secondsText(xf.totalMs); }
+  if (vname == "time_connect") {
+    if (xf.openDoneMs < 0L) { return secondsText(0L); }
+    long v = xf.openDoneMs - start;
+    if (v < 0L) { v = 0L; }
+    return secondsText(v);
+  }
+  if (vname == "time_appconnect") {
+    if (xf.scheme != "https") { return secondsText(0L); }
+    return secondsText(xf.appConnectMs);
+  }
+  if (vname == "time_starttransfer") {
+    long v = 0L;
+    if (xf.firstBodyMs >= 0L) { v = xf.firstBodyMs - start; }
+    else if (xf.openDoneMs >= 0L) { v = xf.openDoneMs - start; }
+    else { v = xf.totalMs; }
+    if (v < 0L) { v = 0L; }
+    return secondsText(v);
+  }
+  if (vname == "time_namelookup") { return secondsText(0L); }
+  if (vname == "num_redirects") { return obr::num::text(xf.numRedirects); }
+  if (vname == "num_connects") { return obr::num::text(xf.numConnects); }
+  if (vname == "url_effective" || vname == "url") { return xf.urlEffective; }
+  if (vname == "remote_ip") {
+    if (xf.remoteIp == 0L) { return "0.0.0.0"; }
+    return ipText(xf.remoteIp);
+  }
+  if (vname == "remote_port") { return obr::num::text(xf.remotePort); }
+  if (vname == "content_type") { return xf.contentType; }
+  if (vname == "filename_effective") { return xf.filenameEffective; }
+  if (vname == "method") { return xf.method; }
+  if (vname == "scheme") { return xf.scheme; }
+  if (vname == "exitcode") { return obr::num::text(xf.code); }
+  if (vname == "errormsg") { return xf.errMsg; }
+  if (vname == "http_version") { return "1.1"; }
+  if (vname == "ssl_verify_result") { return "0"; }
+  if (vname == "speed_download") {
+    if (xf.totalMs <= 0L) { return "0"; }
+    return obr::num::text((xf.sizeDownload * 1000L) / xf.totalMs);
+  }
+  if (vname == "speed_upload") {
+    if (xf.totalMs <= 0L) { return "0"; }
+    return obr::num::text((xf.sizeUpload * 1000L) / xf.totalMs);
+  }
+  if (vname == "redirect_url") {
+    if (xf.redirectTargetSet == 1L) { return xf.redirectTarget; }
+    return "";
+  }
+  *known = 0L;
+  return "";
+}
+
+deRfun writeWriteOut(long home, Opts* o, Xfer* xf): void {
+  string fmt = o.writeOut;
+  if (startsWith(fmt, "@")) {
+    string path = fmt.sub(1, (int)((long)length(fmt) - 1L));
+    string loaded = "";
+    if (readFileText(home, path, &loaded) == 1L) { fmt = loaded; }
+  }
+  Buf out;
+  bufInit(&out);
+  long n = (long)length(fmt);
+  long i = 0L;
+  while (i < n) {
+    long c = (long)fmt[(int)i];
+    if (c == 92L) { /* 反斜杠转义 */
+      if (i + 1L >= n) {
+        bufAppendText(home, &out, "\\");
+        i = i + 1L;
+      } else {
+        long nx = (long)fmt[(int)(i + 1L)];
+        if (nx == 110L) { bufAppendOctet(home, &out, 10L); }
+        else if (nx == 114L) { bufAppendOctet(home, &out, 13L); }
+        else if (nx == 116L) { bufAppendOctet(home, &out, 9L); }
+        else if (nx == 92L) { bufAppendOctet(home, &out, 92L); }
+        else {
+          bufAppendOctet(home, &out, 92L);
+          bufAppendText(home, &out, "" + (char)nx);
+        }
+        i = i + 2L;
+      }
+      continue;
+    }
+    if (c == 37L) { /* % */
+      if (i + 1L < n && (long)fmt[(int)(i + 1L)] == 37L) {
+        bufAppendOctet(home, &out, 37L);
+        i = i + 2L;
+        continue;
+      }
+      if (i + 1L < n && (long)fmt[(int)(i + 1L)] == 123L) { /* %{ */
+        long close = indexOfChar(fmt, 125L, i + 2L);
+        if (close < 0L) {
+          bufAppendText(home, &out, fmt.sub((int)i, (int)(n - i)));
+          i = n;
+          continue;
+        }
+        string vname = fmt.sub((int)(i + 2L), (int)(close - i - 2L));
+        long known = 0L;
+        string val = writeOutKnown(home, o, xf, vname, &known);
+        if (known == 1L) {
+          bufAppendText(home, &out, val);
+        } else {
+          bufAppendText(home, &out, "%{" + vname + "}");
+        }
+        i = close + 1L;
+        continue;
+      }
+    }
+    bufAppendText(home, &out, "" + (char)c);
+    i = i + 1L;
+  }
+  if (out.len > 0L) {
+    writeFdBytes(home, 1L, out.addr, out.len);
+  }
+  bufFree(home, &out);
+}
+
+deRfun initXfer(long home, Xfer* xf, long idx): void {
+  xf.home = home;
+  xf.index = idx;
+  xf.code = 0L;
+  xf.errMsg = "";
+  xf.status = 0L;
+  xf.connectStatus = 0L;
+  xf.methodDone = 0L;
+  xf.method = "GET";
+  xf.urlEffective = "";
+  xf.scheme = "";
+  xf.sizeDownload = 0L;
+  xf.sizeUpload = 0L;
+  xf.sizeHeader = 0L;
+  xf.sizeRequest = 0L;
+  xf.numRedirects = 0L;
+  xf.numConnects = 0L;
+  xf.remoteIp = 0L;
+  xf.remotePort = 0L;
+  xf.contentType = "";
+  xf.contentLength = -1L;
+  xf.hasContentLength = 0L;
+  xf.filenameEffective = "";
+  xf.startMs = nowMs(home);
+  xf.firstBodyMs = -1L;
+  xf.openDoneMs = -1L;
+  xf.appConnectMs = 0L;
+  xf.totalMs = 0L;
+  xf.outFd = -1L;
+  xf.outIsStdout = 0L;
+  xf.outOpened = 0L;
+  xf.outFailed = 0L;
+  xf.outPath = "";
+  xf.removeOnErrorArmed = 0L;
+  xf.dumpFd = -1L;
+  xf.dumpIsStdout = 0L;
+  xf.dumpOpened = 0L;
+  xf.bodyBytesWritten = 0L;
+  xf.redirectTargetSet = 0L;
+  xf.redirectTarget = "";
+  xf.retryAfterSet = 0L;
+  xf.retryAfterMs = 0L;
+  xf.headerBlockWritten = 0L;
+  xf.skipBody = 0L;
+  xf.uploadContentLength = -1L;
+  xf.traceEnabled = 0L;
+  xf.handle = 0L;
+  xf.resumeOffset = 0L;
+  xf.resumeAppend = 0L;
+  xf.restartOutput = 0L;
+  xf.outputSpecSet = 0L;
+  xf.outputSpec = "";
+  xf.contentEncodingKind = 0L;
+  xf.wantRetry = 0L;
+  xf.retryHttp = 0L;
+  xf.retryAfterHdrSet = 0L;
+  xf.retryAfterHdrMs = 0L;
+  xf.pendingRemoteName = 0L;
+  xf.usedMethodExplicit = 0L;
+  xf.prevUrlSet = 0L;
+  xf.prevUrl = "";
+  xf.redirectDropSensitive = 0L;
+  xf.statusFinalSeen = 0L;
+  xf.failBodySuppressed = 0L;
+  xf.attemptStartMs = 0L;
+  xf.attemptOpenMs = 0L;
+}
+
+deRfun ctxAlloc(long home, Ctx* c): long {
+  c.home = home;
+  c.failAlloc = 0L;
+  c.readBuf = obr::proc::alloc(home, ConnReadChunk * 8L);
+  c.outBuf = obr::proc::alloc(home, OutChunk * 8L);
+  c.winBuf = obr::proc::alloc(home, 32768L * 8L);
+  c.inflateIn = obr::proc::alloc(home, ConnReadChunk * 8L);
+  c.hdrBuf = obr::proc::alloc(home, HeaderBufCap * 8L);
+  c.nameBuf = obr::proc::alloc(home, NameBufCap * 8L);
+  c.fileBuf = obr::proc::alloc(home, FileChunk * 8L);
+  if (c.readBuf <= 0L || c.outBuf <= 0L || c.winBuf <= 0L || c.inflateIn <= 0L ||
+      c.hdrBuf <= 0L || c.nameBuf <= 0L || c.fileBuf <= 0L) {
+    c.failAlloc = 1L;
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun ctxFree(long home, Ctx* c): void {
+  if (c.readBuf > 0L) { obr::proc::free(home, c.readBuf, ConnReadChunk * 8L); c.readBuf = 0L; }
+  if (c.outBuf > 0L) { obr::proc::free(home, c.outBuf, OutChunk * 8L); c.outBuf = 0L; }
+  if (c.winBuf > 0L) { obr::proc::free(home, c.winBuf, 32768L * 8L); c.winBuf = 0L; }
+  if (c.inflateIn > 0L) { obr::proc::free(home, c.inflateIn, ConnReadChunk * 8L); c.inflateIn = 0L; }
+  if (c.hdrBuf > 0L) { obr::proc::free(home, c.hdrBuf, HeaderBufCap * 8L); c.hdrBuf = 0L; }
+  if (c.nameBuf > 0L) { obr::proc::free(home, c.nameBuf, NameBufCap * 8L); c.nameBuf = 0L; }
+  if (c.fileBuf > 0L) { obr::proc::free(home, c.fileBuf, FileChunk * 8L); c.fileBuf = 0L; }
+}
+
+deRfun runOneUrl(long home, Opts* o, Ctx* c, Xfer* xf, long urlIndex): long {
+  initXfer(home, xf, urlIndex);
+  string firstUrl = o.urls[(int)urlIndex];
+  Url u0;
+  long prepOk = 1L;
+  if (o.globoff == 0L && hasGlobChar(firstUrl) == 1L) {
+    xf.code = ExitUrlMalformat;
+    xf.errMsg = "URL globbing is not supported; use --globoff to pass literal []{}";
+    prepOk = 0L;
+  } else if (parseUrl(firstUrl, &u0) == 0L) {
+    xf.code = u0.errorCode;
+    xf.errMsg = u0.errorMsg;
+    prepOk = 0L;
+  } else if (o.protoSet == 1L && protoAllows(o.protoAllow, u0.scheme) == 0L) {
+    xf.code = ExitUnsupportedProtocol;
+    xf.errMsg = "Protocol \"" + u0.scheme + "\" not supported";
+    prepOk = 0L;
+  } else {
+    if (prepareOutput(home, o, xf, &u0, urlIndex) == 0L) { prepOk = 0L; }
+  }
+  if (prepOk == 1L) {
+    long attempt = 0L;
+    while (1L == 1L) {
+      executeUrlAttempt(home, o, c, xf, urlIndex, attempt);
+      long shouldRetry = 0L;
+      if (xf.wantRetry == 1L) { shouldRetry = 1L; }
+      else if (xf.code != 0L && attempt < o.retryCount && retryableCode(o, xf, xf.code) == 1L) {
+        shouldRetry = 1L;
+      }
+      if (shouldRetry == 1L && attempt < o.retryCount) {
+        long delay = retryDelayFor(o, xf, attempt);
+        long elapsed = nowMs(home) - xf.startMs;
+        long stop = 0L;
+        if (o.retryMaxTimeMs > 0L && elapsed + delay > o.retryMaxTimeMs) { stop = 1L; }
+        if (o.maxTimeMs > 0L && elapsed >= o.maxTimeMs) { stop = 1L; }
+        if (stop == 0L) {
+          if (o.verbose == 1L) {
+            verboseLine(home, o, "* Retrying in " + obr::num::text(delay) + " ms");
+          }
+          sleepMs(delay);
+          attempt = attempt + 1L;
+          continue;
+        }
+      }
+      if (xf.wantRetry == 1L) {
+        /* HTTP 429/5xx 达到重试预算：最后一轮按普通最终响应处理 */
+        executeUrlAttempt(home, o, c, xf, urlIndex, o.retryCount);
+      }
+      break;
+    }
+  }
+  xf.totalMs = nowMs(home) - xf.startMs;
+  if (xf.totalMs < 0L) { xf.totalMs = 0L; }
+  if (xf.code == 0L && o.speedLimit > 0L && o.speedTimeMs > 0L && xf.totalMs >= o.speedTimeMs) {
+    long rate = (xf.sizeDownload * 1000L) / xf.totalMs;
+    if (rate < o.speedLimit) {
+      xf.code = ExitTimeout;
+      xf.errMsg = "Operation too slow. Less than " + obr::num::text(o.speedLimit) + " bytes/sec transferred";
+    }
+  }
+  closeOutput(home, xf);
+  if (o.progressBar == 1L && o.silent == 0L && o.noProgress == 0L) {
+    stderrWrite(home, "\r######################################################################## 100.0%\n");
+  }
+  if (xf.code != 0L) {
+    removeOutputOnError(home, o, xf);
+    emitRuntimeError(home, o, xf.code, xf.errMsg);
+  }
+  if (o.hasWriteOut == 1L) {
+    writeWriteOut(home, o, xf);
+  }
+  return xf.code;
+}
+
+deRfun collectArgs(long home): list[string] {
+  list[string] out = new list[string]();
+  long base = obr::proc::args(home);
+  long count = memory::load64(base);
+  if (count < 0L) { count = 0L; }
+  if (count > 128L) { count = 128L; }
+  long at = base + 16640L;
+  long i = 0L;
+  while (i < count) {
+    long len = memory::load64(base + 256L + i * 64L);
+    if (len < 0L) { len = 0L; }
+    out.push(bytesToText(at, len));
+    at = at + len * 8L;
+    i = i + 1L;
+  }
+  return out;
+}
+
+deRfun versionText(): string {
+  return "curl 8.0.0-z (ZerOS) libcurl/8.0.0-z netlib/2\nProtocols: http https\nFeatures: IPv4 SSL gzip deflate\n";
+}
+
+deRfun helpText(): string {
+  return "Usage: curl [options...] <url>\n" +
+    " -d, --data <data>          HTTP POST data\n" +
+    " -f, --fail                 Fail fast with no output on HTTP errors\n" +
+    " -h, --help                 Get help for commands\n" +
+    " -i, --include              Include response headers in output\n" +
+    " -I, --head                 Show document info only (HEAD)\n" +
+    " -o, --output <file>        Write to file instead of stdout\n" +
+    " -O, --remote-name          Write output to a file named as the remote file\n" +
+    " -J, --remote-header-name   Use the header-provided filename with -O\n" +
+    " -s, --silent               Silent mode\n" +
+    " -S, --show-error           Show error even when -s is used\n" +
+    " -T, --upload-file <file>   Transfer local FILE to destination (PUT)\n" +
+    " -u, --user <user:password> Server user and password (Basic auth)\n" +
+    " -A, --user-agent <name>    Send User-Agent <name>\n" +
+    " -b, --cookie <data|file>   Send cookies from string/file\n" +
+    " -c, --cookie-jar <file>    Write cookies to <file> after operation\n" +
+    " -D, --dump-header <file>   Write the received headers to <file>\n" +
+    " -e, --referer <url>        Referrer URL\n" +
+    " -F, --form <name=content>  Specify multipart MIME data\n" +
+    " -G, --get                  Put the post data in the URL and use GET\n" +
+    " -H, --header <header>      Pass custom header(s) to server\n" +
+    " -k, --insecure             Allow insecure server connections\n" +
+    " -L, --location             Follow redirects\n" +
+    " -m, --max-time <seconds>   Maximum time allowed for the transfer\n" +
+    " -r, --range <range>        Retrieve only the bytes within a range\n" +
+    " -C, --continue-at <offset> Resumed transfer offset (- for auto)\n" +
+    " -v, --verbose              Make the operation more talkative\n" +
+    " -V, --version              Show version number and quit\n" +
+    " -w, --write-out <format>   Use output FORMAT after completion\n" +
+    " -X, --request <method>     Specify request method to use\n" +
+    " -x, --proxy <host:port>    Use this HTTP proxy\n" +
+    " --cacert <file>            CA certificate bundle to use\n" +
+    " --compressed               Request compressed response and decompress\n" +
+    " --connect-timeout <secs>   Maximum time for connection phase\n" +
+    " --create-dirs              Create necessary local directory hierarchy\n" +
+    " --data-raw/-binary/-ascii <data>, --data-urlencode <data>\n" +
+    " --json <data>              HTTP POST JSON (sets JSON headers)\n" +
+    " --form-string <name=string>  Literal multipart field\n" +
+    " --max-redirs <num>         Maximum number of redirects allowed\n" +
+    " --no-progress-meter        Do not show the progress meter\n" +
+    " --noproxy <no-proxy-list>  Hosts which do not use proxy\n" +
+    " --output-dir <dir>         Directory to save files in\n" +
+    " --oauth2-bearer <token>    OAuth 2 Bearer Token\n" +
+    " --proxy-user <user:pass>   Proxy user and password\n" +
+    " --proto/--proto-redir <list> Restrict allowed protocols (http,https)\n" +
+    " --remove-on-error          Remove output file on error\n" +
+    " --retry <num>              Retry request on transient errors\n" +
+    " --retry-delay <secs>       Wait time between retries\n" +
+    " --retry-max-time <secs>    Maximum time for retries\n" +
+    " --retry-connrefused        Retry on connection refused\n" +
+    " --retry-all-errors         Retry on any transfer error\n" +
+    " --limit-rate <speed>       Limit transfer speed (bytes/s, k/m/g)\n" +
+    " --speed-limit <speed>      Minimum allowed transfer speed\n" +
+    " --speed-time <secs>        Time window for speed-limit\n" +
+    " --trace <file>             Write a debug trace to FILE (- for stdout)\n" +
+    " --trace-ascii <file>       Like --trace, but ASCII only\n" +
+    " --trace-time               Add timestamps to trace output\n" +
+    " --url <url>                URL to work with\n" +
+    " --globoff                  Disable URL globbing interpretation\n" +
+    " -4, --ipv4                 Resolve names to IPv4 only (default)\n" +
+    " --http1.1                  Use HTTP/1.1 (default and supported version)\n" +
+    " --tlsv1.3                  Use TLS 1.3\n" +
+    " -g, -N, -q, -#, -j, --fail-with-body, --fail-early, --no-buffer\n" +
+    " --junk-session-cookies, --progress-bar, --disable, --basic\n" +
+    "\nUnsupported protocols (ftp/sftp/file/ws/...), HTTP/2, HTTP/3, IPv6,\n" +
+    "TLS client certificates, --config, --next and --parallel are rejected\n" +
+    "with a clear diagnostic and exit code 2 by this build.\n";
+}
+
+export deRfun curl::version(): string {
+  return versionText();
+}
+
+export deRfun curl::run(): long {
+  long home = obr::proc::home();
+  if (home <= 0L) { return ExitUsage; }
+  list[string] argv = collectArgs(home);
+  Opts o;
+  initOpts(&o);
+  long prc = parseArgs(&o, argv, home);
+  if (prc == ActionHelp) {
+    writeFdText(home, 1L, helpText());
+    return finish(home, ExitOk);
+  }
+  if (prc == ActionVersion) {
+    writeFdText(home, 1L, versionText());
+    return finish(home, ExitOk);
+  }
+  if (prc != ActionContinue) {
+    return finish(home, prc);
+  }
+  if ((long)length(o.urls) == 0L) {
+    stderrWrite(home, "curl: no URL specified\n");
+    stderrWrite(home, "curl: try 'curl --help' or 'curl --manual' for more information\n");
+    return finish(home, ExitUsage);
+  }
+  if (o.continueAtSet == 1L && boolSpec(&o) == 1L) {
+    stderrWrite(home, "curl: (2) Resuming uploads with --continue-at is not supported by this build\n");
+    return finish(home, ExitUsage);
+  }
+  /* 加载 -b cookie 输入 */
+  long ci = 0L;
+  while (ci < (long)length(o.cookieSpecs)) {
+    string spec = o.cookieSpecs[(int)ci];
+    if (containsText(spec, "=")) {
+      o.cookieInline.push(spec);
+    } else {
+      if (loadCookieFile(home, &o, spec) == 0L) {
+        emitRuntimeError(home, &o, ExitReadError, "Failed to read cookie file '" + spec + "'");
+        return finish(home, ExitReadError);
+      }
+    }
+    ci = ci + 1L;
+  }
+  /* 打开 trace 目标 */
+  if (o.traceMode != 0L) {
+    if (o.traceFile == "-") {
+      o.traceFd = 1L;
+    } else if (o.traceFile == "%") {
+      o.traceFd = 2L;
+    } else {
+      if (obr::text::put(obr::proc::path(home), o.traceFile) != 0L ||
+          obr::proc::open(home, 1L) != 0L) {
+        emitRuntimeError(home, &o, ExitWriteError, "Failed to open trace file '" + o.traceFile + "'");
+        return finish(home, ExitWriteError);
+      }
+      o.traceFd = obr::proc::slot(home, 192L);
+    }
+  }
+  long startRc = netlib::start(8000L);
+  if (startRc != 0L) {
+    NetState ns;
+    ns.ok = 0L; ns.status = 0L; ns.wire = 0L; ns.mac = 0L; ns.ip = 0L;
+    ns.prefix = 0L; ns.gateway = 0L; ns.dns = 0L; ns.dhcp = 0L; ns.stage = 0L;
+    netlib::snapshot(&ns);
+    long code = ExitConnect;
+    if (startRc == netlib::ErrArg) { code = ExitUsage; }
+    else if (startRc == netlib::ErrTimeout) { code = ExitTimeout; }
+    string detail = "Failed to initialize network: " + netlibErrText(startRc, 3L) +
+      " (status " + obr::num::text(startRc) + ", stage " + obr::num::text(ns.stage) + ")";
+    emitRuntimeError(home, &o, code, detail);
+    if (o.traceFd > 2L) { obr::proc::close(home, o.traceFd); }
+    return finish(home, code);
+  }
+  /* netlib v2 进程级 TLS 选项（在 start 初始化之后设置，避免被初始化重置） */
+  long optRc = netlib::setOption(netlib::HttpOptVerifyTls, (o.insecure == 1L) ? 0L : 1L);
+  if (optRc < 0L) {
+    emitRuntimeError(home, &o, ExitUsage, "Failed to configure TLS verification (status " + obr::num::text(optRc) + ")");
+    if (o.traceFd > 2L) { obr::proc::close(home, o.traceFd); }
+    return finish(home, ExitUsage);
+  }
+  if (o.hasCacert == 1L) {
+    optRc = netlib::setTextOption(netlib::HttpOptCaBundle, o.cacert);
+    if (optRc < 0L) {
+      emitRuntimeError(home, &o, ExitCaCertProblem, "Failed to configure CA certificate bundle (status " + obr::num::text(optRc) + ")");
+      if (o.traceFd > 2L) { obr::proc::close(home, o.traceFd); }
+      return finish(home, ExitCaCertProblem);
+    }
+  }
+  Ctx c;
+  c.home = home;
+  c.readBuf = 0L; c.outBuf = 0L; c.winBuf = 0L; c.inflateIn = 0L;
+  c.hdrBuf = 0L; c.nameBuf = 0L; c.fileBuf = 0L; c.failAlloc = 0L;
+  if (ctxAlloc(home, &c) == 0L) {
+    ctxFree(home, &c);
+    emitRuntimeError(home, &o, ExitOutOfMemory, "Out of memory");
+    if (o.traceFd > 2L) { obr::proc::close(home, o.traceFd); }
+    return finish(home, ExitOutOfMemory);
+  }
+  long overall = 0L;
+  long ui = 0L;
+  while (ui < (long)length(o.urls)) {
+    Xfer xf;
+    long code = runOneUrl(home, &o, &c, &xf, ui);
+    if (code != 0L) {
+      overall = code;
+      if (o.failEarly == 1L) { break; }
+    }
+    ui = ui + 1L;
+  }
+  if (o.hasCookieJar == 1L) {
+    if (writeCookieJar(home, &o, o.cookieJar) == 0L) {
+      emitRuntimeError(home, &o, ExitWriteError, "Failed writing cookies to file '" + o.cookieJar + "'");
+      if (overall == 0L) { overall = ExitWriteError; }
+    }
+  }
+  ctxFree(home, &c);
+  if (o.traceFd > 2L) {
+    obr::proc::close(home, o.traceFd);
+    o.traceFd = -1L;
+  }
+  return finish(home, overall);
+}
+

@@ -1,0 +1,9 @@
+/* /bin/curl：极薄包装；全部命令行解析与实现都在 /lib/curl.zdll。
+   以后升级 /lib/curl.zdll 即可获得新选项，不用重编本命令。 */
+#VERSION 2
+#DYN
+import curl;
+
+deRfun main(array[string] args): int {
+  return (int)curl::run();
+}

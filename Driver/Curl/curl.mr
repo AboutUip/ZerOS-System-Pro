@@ -1,0 +1,11 @@
+/* ZerOS curl: HTTP/HTTPS 客户端库（/lib/curl.zdll）。
+   公开入口只有 run() 与 version()：run() 自己读取进程参数块与环境块，
+   完成 curl 8.x 风格命令行解析并通过 netlib v2 高层 API 执行传输。
+   所有网络访问只经 #DYN import netlib；不接触 net/nic/tcp/tls 原始接口。 */
+namespace curl {
+/* 读取本进程参数块，解析 curl 选项并依次处理 URL；结束时经服务 28
+   交出状态并返回同一退出码。 */
+deRfun run(): long;
+/* curl 风格的版本、协议与特性文本（多行，末尾带换行）。 */
+deRfun version(): string;
+}
