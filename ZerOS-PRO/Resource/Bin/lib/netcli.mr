@@ -1,0 +1,6 @@
+deRfun cliNumber(string word, long limit): long;
+deRfun cliWrite(long home, long fd, long offset, long address, long count): long;
+deRfun cliMessage(long home, long fd, string msg): void;
+deRfun cliExit(long home, long code, string msg): int;
+deRfun cliConnect(long home, string host, long port, long timeout, long numeric): long;
+deRfun cliFailure(long status): string;

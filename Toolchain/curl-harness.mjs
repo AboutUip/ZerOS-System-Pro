@@ -787,7 +787,7 @@ class PeerServer {
       if (window <= 0) return;
       const head = conn.sendQueue[0];
       const remaining = head.length - conn.queueOffset;
-      const take = Math.min(1460, window, remaining);
+      const take = Math.min(this.maxSegmentBytes ?? 1460, window, remaining);
       if (take <= 0) { conn.sendQueue.shift(); conn.queueOffset = 0; continue; }
       const chunk = Uint8Array.from(head.subarray(conn.queueOffset, conn.queueOffset + take));
       conn.queueOffset += take;
@@ -1519,6 +1519,8 @@ function readFromOfd(guest, entry, explicitOffset, count) {
 function writeToOfd(guest, entry, explicitOffset, data) {
   const ofd = entry.ofd;
   if (ofd.kind === "stdout") {
+    if (guest.maxStdoutWrite === 0) return { status: -5 };
+    if (guest.maxStdoutWrite !== undefined) data = data.subarray(0, guest.maxStdoutWrite);
     guest.stdout.push(Buffer.from(data));
     ofd.pos += data.length;
     return { status: 0, wrote: data.length };
@@ -2387,6 +2389,7 @@ function makeGuest(name, imageBytes, options = {}) {
     fds: new Map(),
     cwd: options.cwd ?? "/",
     maxFileWrite: options.maxFileWrite,
+    maxStdoutWrite: options.maxStdoutWrite,
     fileCapacity: options.fileCapacity,
     stdin: Buffer.alloc(0),
     stdout: [],

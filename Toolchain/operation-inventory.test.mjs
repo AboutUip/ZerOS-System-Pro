@@ -53,15 +53,15 @@ assert.equal(s.bootFaultPaths, 12);
 assert.equal(s.legacyUserlandCopies, 62);
 assert.equal(s.platformDevices, 1);
 assert.equal(s.protocolEndpoints, 21);
-assert.equal(s.commands, 200);
-assert.equal(s.commandOptions, 1627);
+assert.equal(s.commands, 201);
+assert.equal(s.commandOptions, 1695);
 assert.equal(s.oldProtocolIdHitsInBuildSources, 0);
 assert.equal(s.legacyCopiesInBuildSources, 0);
 assert.equal(s.missingCapabilities, 0);
 assert.equal(s.dispositions["explicit-cancel"], 21 + 1 + 17);
 assert.equal(s.dispositions["new-operation"] + s.dispositions["guest-combination"] + s.dispositions["explicit-cancel"] > 0, true);
-assert.equal(inventory.buildTargets.targets, 229);
-assert.equal(inventory.buildTargets.sourceFiles.length, 403);
+assert.equal(inventory.buildTargets.targets, 230);
+assert.equal(inventory.buildTargets.sourceFiles.length, 405);
 for (const part of ['Core/keystore.obr', 'Core/locale.obr', 'UI/screen.obr']) {
   assert.ok(inventory.buildTargets.sourceFiles.includes('ZerOS-PRO/Resource/App/pi/' + part));
 }

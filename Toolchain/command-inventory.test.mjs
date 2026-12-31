@@ -32,32 +32,32 @@ assert.equal(check.status, 0, check.stderr || check.stdout);
 assert.match(check.stdout, /\[command-inventory\] archive ok/);
 
 const s = inventory.summary;
-assert.equal(s.sourceFilesTotal, 218);
-assert.equal(s.sourceFiles, 216);
-assert.equal(s.sourceFilesObr, 208);
-assert.equal(s.sourceFilesMr, 8);
+assert.equal(s.sourceFilesTotal, 221);
+assert.equal(s.sourceFiles, 219);
+assert.equal(s.sourceFilesObr, 210);
+assert.equal(s.sourceFilesMr, 9);
 assert.equal(s.nonSourceFiles, 2);
-assert.equal(s.buildTargets, 229);
-assert.equal(s.commandsBuilt, 200);
-assert.equal(s.commandsWithCorpus, 200);
-assert.equal(s.commandsWithOptions, 197);
-assert.equal(s.commandOptions, 1627);
+assert.equal(s.buildTargets, 230);
+assert.equal(s.commandsBuilt, 201);
+assert.equal(s.commandsWithCorpus, 201);
+assert.equal(s.commandsWithOptions, 198);
+assert.equal(s.commandOptions, 1695);
 assert.equal(s.historicalHelpSamples, 176);
 assert.equal(s.historicalHelpMatched, 176);
 assert.deepEqual(s.historicalHelpRemoved, []);
-assert.equal(s.newSinceHistorical.length, 24);
-assert.equal(s.blockSize.scannedSources, 216);
+assert.equal(s.newSinceHistorical.length, 25);
+assert.equal(s.blockSize.scannedSources, 219);
 assert.equal(s.blockSize.directIo4096Hits, 0);
 assert.equal(s.blockSize.ioOctets, 262144);
-assert.equal(s.sourceOnlyFiles, 11);
-assert.equal(s.binSourceFilesInBuild, 205);
-assert.equal(s.binSourceFilesNotInBuild, 11);
+assert.equal(s.sourceOnlyFiles, 12);
+assert.equal(s.binSourceFilesInBuild, 207);
+assert.equal(s.binSourceFilesNotInBuild, 12);
 assert.equal(s.buildOnlySourceFiles, 198);
 assert.ok(inventory.artifacts.some(item => item.id === 'app/pi' && item.kind === 'app'));
 assert.ok(!inventory.artifacts.some(item => item.id === 'bin/pi'));
 assert.deepEqual(s.targetKinds, {
   app: 7,
-  command: 200,
+  command: 201,
   driver: 5,
   kernel: 1,
   "shared-library": 10,
@@ -79,7 +79,7 @@ for (const item of helpSnapshot.commands) {
   assert.match(item.sha256, /^[0-9a-f]{64}$/);
   assert.equal(item.status, 0);
 }
-assert.deepEqual(s.newSinceHistorical.slice().sort(), ["crash", "curl", "display", "fdisk", "free", "groupadd", "groupdel", "groupmod", "hostsh", "lsblk", "lscpu", "lsof", "mount", "passwd", "service", "stat", "su", "syslog", "trapuser", "umount", "useradd", "userdel", "usermod", "wget"]);
+assert.deepEqual(s.newSinceHistorical.slice().sort(), ["crash", "curl", "display", "fdisk", "free", "groupadd", "groupdel", "groupmod", "hostsh", "lsblk", "lscpu", "lsof", "mount", "nc", "passwd", "service", "stat", "su", "syslog", "trapuser", "umount", "useradd", "userdel", "usermod", "wget"]);
 
 /* Source tree / build union completeness. */
 assert.equal(inventory.sourceTree.length, s.sourceFilesTotal);
@@ -91,8 +91,8 @@ for (const file of inventory.sourceTree) {
   assert.ok(fs.existsSync(path.join(repo, file.path)), `source tree file exists: ${file.path}`);
   assert.match(file.sha256, /^[0-9a-f]{64}$/);
 }
-assert.equal(inventory.buildUnion.sourceOnlyFiles.length, 11);
-assert.equal(inventory.buildUnion.sourceOnlyFiles.filter((rel) => rel.endsWith(".mr")).length, 8);
+assert.equal(inventory.buildUnion.sourceOnlyFiles.length, 12);
+assert.equal(inventory.buildUnion.sourceOnlyFiles.filter((rel) => rel.endsWith(".mr")).length, 9);
 assert.equal(inventory.buildUnion.sourceOnlyFiles.filter((rel) => rel.endsWith(".obr")).length, 3);
 assert.ok(inventory.buildUnion.buildOnlySourceCount > 0);
 

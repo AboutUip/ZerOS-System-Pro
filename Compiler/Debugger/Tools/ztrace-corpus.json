@@ -513,6 +513,11 @@
       "exit": 0
     },
     {
+      "name": "nc",
+      "command": "nc --help",
+      "exit": 0
+    },
+    {
       "name": "ncat",
       "command": "ncat /temp/test/test.txt",
       "exit": 0

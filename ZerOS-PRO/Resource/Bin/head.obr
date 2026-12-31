@@ -1,14 +1,22 @@
-/* head：输出每个文件开头的行或字节，对齐 GNU coreutils。
+/* head：输出每个文件开头的行或字节，以 GNU coreutils 8.32 的实测行为为规格。
    选项：-c/--bytes=[-]NUM、-n/--lines=[-]NUM、-q/--quiet/--silent、-v/--verbose、
-   -z/--zero-terminated、--help、--version；也接受旧写法 -NUM（等于 -n NUM）。
-   短选项可组合（-qv、-n5、-n -2、-c-3），长选项可用 = 或下一项取值；
-   GNU getopt 置换操作数；-- 结束选项；无文件或 - 读标准输入。
-   NUM 支持 GNU 后缀 b/kB/K/KiB/MB/M/MiB/GB/G/...（Z/Y 饱和到 long 上限）。
-   -n 负数表示输出除最后 N 行外的全部；-c 负数表示除最后 N 字节外的全部。
-   常规文件负数按 stat 大小 + 倒读定位，流（管道/标准输入）用动态环流式保留末尾 N 行/字节。
-   多文件（或 -v）输出 ==> 名字 <== 标题，标准输入标题为 ==> 'standard input' <==，
-   第一个标题前无空行，后续标题前多一个换行；打开失败不打印该文件标题。
-   打开/读失败继续后面的文件最终退出 1；写失败立刻退出 1；错误文案对齐 GNU。 */
+   -z/--zero-terminated、--help、--version，以及仅首参可用的旧式 -NUM
+   （数字后可跟进 c/b/k/m/l/q/v/z）。短选项可组合、参数可粘连；长选项接受唯一前缀、
+   = 或下一项取值；GNU getopt 置换操作数；-- 结束选项；- 读标准输入；
+   隐藏的 -presume-input-pipe 以 ---presume... 形式接受（强制走流式算法）。
+   数值按 GNU xstrtoumax：前导空白与 '+'、可省数字的后缀（如 k）、后缀集合
+   b/k/K/m/M/G/T/P/E/Z/Y（K/M/G... 后可接 B 或 D 表示 1000 进制，或 iB 表示 1024 进制）。
+   数字或缩放越过 uintmax 时报 invalid number ...: Value too large for defined data type，
+   不静默饱和；-c 负数超过 off_t 上限时也报该错误并显示十进制值。
+   输出：常规文件负数按 stat 大小 seek + 倒读定位；管道/标准输入用动态环保留末尾行/字节。
+   多文件（或 -v）打印 ==> 名字 <== 标题，标准输入标题为 ==> standard input <==（无引号），
+   第一个标题前无空行，后续标题前多一个空行；打开失败不打印该文件标题。
+   打开/读失败继续后面的文件最终退出 1；写失败立刻退出。
+   八位组缓冲按客程序位地址约定（相邻八位组隔 8 位）逐字节处理，不调用依赖编译期
+   bitMemory 步长的 memory::scan/memory::move 捷径，所以 Plan 的 ZBIN 构建与
+   --legacy 构建都按同一语义工作。选项错误文案取 GNU head 8.32 在 Git Bash 的实测。
+   本文件公开的选项字面量："-c" "--bytes" "-n" "--lines" "-q" "--quiet" "--silent"
+   "-v" "--verbose" "-z" "--zero-terminated" "--help" "--version"。 */
 #VERSION 2
 #DYN
 import memory;
@@ -111,6 +119,116 @@ deRfun lowOctet(long addr): long {
   return value;
 }
 
+deRfun isShellControl(char c): long {
+  long code = (long)c;
+  if (code < 32L || code == 127L) { return 1L; }
+  return 0L;
+}
+
+/* GNU quoteaf 选双引号时允许原样出现的可打印字符（单引号本身另行判断）。
+   !"#$&()*;<=>?[\]^`{|}~ 等会让 GNU 退回单引号并用 '\'' 断开。 */
+deRfun isDoubleSafe(char c): long {
+  long code = (long)c;
+  if ((code >= 48L && code <= 57L) || (code >= 65L && code <= 90L) || (code >= 97L && code <= 122L)) {
+    return 1L;
+  }
+  if (code == 32L || code == 37L || code == 43L || code == 44L || code == 45L || code == 46L) { return 1L; }
+  if (code == 47L || code == 58L || code == 64L || code == 93L || code == 95L) { return 1L; }
+  return 0L;
+}
+
+deRfun singleQuoted(string text): string {
+  int n = length(text);
+  string out = "'";
+  int at = 0;
+  while (at < n) {
+    char c = text[at];
+    if (c == '\'') {
+      out = out + "'\\''";
+    } else {
+      out = out + c;
+    }
+    at = at + 1;
+  }
+  return out + "'";
+}
+
+deRfun escapeControl(char c): string {
+  long code = (long)c;
+  if (code == 7L) { return "\\a"; }
+  if (code == 8L) { return "\\b"; }
+  if (code == 9L) { return "\\t"; }
+  if (code == 10L) { return "\\n"; }
+  if (code == 11L) { return "\\v"; }
+  if (code == 12L) { return "\\f"; }
+  if (code == 13L) { return "\\r"; }
+  long high = code / 64L;
+  long mid = (code / 8L) % 8L;
+  long low = code % 8L;
+  return "\\" + (char)(48L + high) + (char)(48L + mid) + (char)(48L + low);
+}
+
+/* GNU quoteaf（shell_escape_always）：普通名字用单引号；名字含单引号、且其余字符
+   都能安全放进双引号时用双引号；否则在单引号里用 '\'' 断开；控制字节改为 $'...'
+   段（相邻控制字节合并，\a\b\t\n\v\f\r 用短转义，其余用三位八进制）。 */
+deRfun quoteName(string name): string {
+  int n = length(name);
+  long hasSingle = 0L;
+  long hasControl = 0L;
+  long doubleOk = 1L;
+  int at = 0;
+  while (at < n) {
+    char c = name[at];
+    if (isShellControl(c) == 1L) { hasControl = 1L; }
+    if (c == '\'') {
+      hasSingle = 1L;
+    } else if (isShellControl(c) == 0L && isDoubleSafe(c) == 0L) {
+      doubleOk = 0L;
+    }
+    at = at + 1;
+  }
+  if (hasControl == 0L) {
+    if (hasSingle == 0L) { return "'" + name + "'"; }
+    if (doubleOk == 1L) { return "\"" + name + "\""; }
+    return singleQuoted(name);
+  }
+  string out = "";
+  string literal = "";
+  string escapes = "";
+  at = 0;
+  while (at < n) {
+    char c = name[at];
+    if (isShellControl(c) == 1L) {
+      if (length(literal) > 0) {
+        out = out + singleQuoted(literal);
+        literal = "";
+      }
+      escapes = escapes + escapeControl(c);
+    } else {
+      if (length(escapes) > 0) {
+        out = out + "$'" + escapes + "'";
+        escapes = "";
+      }
+      literal = literal + c;
+    }
+    at = at + 1;
+  }
+  if (length(literal) > 0) { out = out + singleQuoted(literal); }
+  if (length(escapes) > 0) { out = out + "$'" + escapes + "'"; }
+  return out;
+}
+
+/* 按客程序位地址约定搬 count 个八位组（相邻隔 8 位）。这里不调用 memory::move：
+   ZCP3 后端在未开 bitMemory 的 Plan 构建里把块指令的地址/计数当连续字节，
+   与本程序使用的位地址缓冲不一致；逐八位组循环在 ZBIN 与 legacy 下都正确。 */
+deRfun copyOctets(long to, long from, long count): void {
+  long at = 0L;
+  while (at < count) {
+    memory::storeOctet(lowOctet(from + at * 8L), to + at * 8L);
+    at = at + 1L;
+  }
+}
+
 deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
   *outCap = oldCap;
   if (need < 0L) { return 0L; }
@@ -126,7 +244,7 @@ deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long
   long block = obr::proc::alloc(home, next * 8L);
   if (block == 0L || block < home) { return 0L; }
   if (oldUsed > 0L && ptr != 0L && ptr >= home) {
-    memory::move(block, ptr, oldUsed);
+    copyOctets(block, ptr, oldUsed);
   }
   if (ptr != 0L && ptr >= home && oldCap > 0L) {
     obr::proc::free(home, ptr, oldCap * 8L);
@@ -141,91 +259,195 @@ deRfun freeOptional(long home, long block, long bytes): void {
   }
 }
 
-/* 解析 GNU 数字后缀；返回 1 成功。factor 饱和到 long 上限。 */
-deRfun suffixFactor(string suffix, long* factor): long {
-  int n = length(suffix);
-  *factor = 1L;
-  if (n == 0) { return 1L; }
-  if (n == 1 && suffix[0] == 'b') {
-    *factor = 512L;
-    return 1L;
-  }
-  char lead = suffix[0];
-  long exp = -1L;
-  if (lead == 'k' || lead == 'K') { exp = 1L; }
-  else if (lead == 'M' || lead == 'm') { exp = 2L; }
-  else if (lead == 'G' || lead == 'g') { exp = 3L; }
-  else if (lead == 'T' || lead == 't') { exp = 4L; }
-  else if (lead == 'P' || lead == 'p') { exp = 5L; }
-  else if (lead == 'E' || lead == 'e') { exp = 6L; }
-  else if (lead == 'Z' || lead == 'z') { exp = 7L; }
-  else if (lead == 'Y' || lead == 'y') { exp = 8L; }
-  if (exp < 1L) { return 0L; }
-  long base = 1024L;
-  if (n == 2 && suffix[1] == 'B') {
-    base = 1000L;
-  } else if (n == 3 && suffix[1] == 'i' && suffix[2] == 'B') {
-    base = 1024L;
-  } else if (n != 1) {
-    return 0L;
-  }
-  long value = 1L;
-  long i = 0L;
-  while (i < exp) {
-    if (value > 9223372036854775807L / base) {
-      value = 9223372036854775807L;
-    } else {
-      value = value * base;
-    }
-    i = i + 1L;
-  }
-  *factor = value;
-  return 1L;
+/* GNU xstrtoumax 在 C locale 下接受的空白（空格、\t、\n、\v、\f、\r）。 */
+deRfun isSpaceChar(char c): long {
+  long code = (long)c;
+  if (code == 32L) { return 1L; }
+  if (code >= 9L && code <= 13L) { return 1L; }
+  return 0L;
 }
 
-/* 成功返回 1；negative=1 表示带前导 '-'。溢出饱和到 long 上限。 */
-deRfun parseCount(string token, long* magnitude, long* negative): long {
-  int n = length(token);
+deRfun isDigitChar(char c): long {
+  long code = (long)c;
+  if (code >= 48L && code <= 57L) { return 1L; }
+  return 0L;
+}
+
+/* head 的合法后缀首字符（gnulib 的 "bkKmMGTPEZY0" 里 '0' 只是允许二级后缀的标志）。
+   小写 g/t/p/e/z/y 与单独的 B 都不接受。 */
+deRfun isSuffixLead(char c): long {
+  if (c == 'b') { return 1L; }
+  if (c == 'k' || c == 'K') { return 1L; }
+  if (c == 'm' || c == 'M') { return 1L; }
+  if (c == 'G') { return 1L; }
+  if (c == 'T') { return 1L; }
+  if (c == 'P') { return 1L; }
+  if (c == 'E') { return 1L; }
+  if (c == 'Z') { return 1L; }
+  if (c == 'Y') { return 1L; }
+  return 0L;
+}
+
+/* 两个无前导零的十进制串比较，a<b 返回 -1。 */
+deRfun compareDecimal(string a, string b): long {
+  int an = length(a);
+  int bn = length(b);
+  if (an < bn) { return -1L; }
+  if (an > bn) { return 1L; }
   int at = 0;
-  long neg = 0L;
-  if (n < 1) { return 0L; }
-  if (token[0] == '-') {
-    neg = 1L;
-    at = 1;
-  } else if (token[0] == '+') {
-    at = 1;
-  }
-  if (at >= n) { return 0L; }
-  long value = 0L;
-  long digits = 0L;
-  while (at < n) {
-    char ch = token[at];
-    long code = (long)ch;
-    if (code < 48L || code > 57L) { break; }
-    long digit = code - 48L;
-    if (value > 922337203685477580L || (value == 922337203685477580L && digit > 7L)) {
-      value = 9223372036854775807L;
-    } else {
-      value = value * 10L + digit;
-    }
-    digits = digits + 1L;
+  while (at < an) {
+    if (a[at] < b[at]) { return -1L; }
+    if (a[at] > b[at]) { return 1L; }
     at = at + 1;
   }
-  if (digits < 1L) { return 0L; }
-  string suffix = "";
-  if (at < n) {
-    suffix = token.sub(at, n - at);
+  return 0L;
+}
+
+deRfun stripZeros(string digits): string {
+  int n = length(digits);
+  int at = 0;
+  while (at < n && digits[at] == '0') { at = at + 1; }
+  if (at >= n) { return "0"; }
+  return digits.sub(at, n - at);
+}
+
+/* 十进制串乘一个不超过 1024 的因子；越过 uintmax 上限时置 overflow（GNU 8.32 的
+   bkm_scale 同样饱和并返回溢出，调用方据此报 EOVERFLOW）。 */
+deRfun mulDecimal(string digits, long factor, long* overflow): string {
+  int n = length(digits);
+  string out = "";
+  long carry = 0L;
+  int at = n - 1;
+  while (at >= 0) {
+    long digit = (long)digits[at] - 48L;
+    long product = digit * factor + carry;
+    long next = product % 10L;
+    carry = product / 10L;
+    out = (char)(48L + next) + out;
+    at = at - 1;
   }
-  long factor = 1L;
-  if (suffixFactor(suffix, &factor) == 0L) { return 0L; }
-  if (value > 0L && factor > 9223372036854775807L / value) {
-    value = 9223372036854775807L;
-  } else {
-    value = value * factor;
+  while (carry > 0L) {
+    out = (char)(48L + carry % 10L) + out;
+    carry = carry / 10L;
+  }
+  out = stripZeros(out);
+  if (compareDecimal(out, "18446744073709551615") > 0L) {
+    *overflow = 1L;
+  }
+  return out;
+}
+
+/* 按 GNU 8.32 的 xdectoumax（xstrtoumax，base 10，后缀 "bkKmMGTPEZY0"）解析数字。
+   token 已经去掉调用处的一个前导 '-'。kind：0 成功，1 无效，2 数值/缩放溢出（EOVERFLOW）。
+   成功时 normalized 是没有前导零的十进制值（供 -c 负数越界时报出 umaxtostr 的结果）；
+   magnitude 在超过 long 上限时饱和到 long 上限，beyondLong 标记这种饱和。 */
+deRfun parseGnuCount(string token, long* magnitude, long* kind, string* normalized, long* beyondLong): void {
+  *magnitude = 0L;
+  *kind = 1L;
+  *normalized = "";
+  *beyondLong = 0L;
+  int n = length(token);
+  int at = 0;
+  while (at < n && isSpaceChar(token[at]) == 1L) { at = at + 1; }
+  if (at < n && token[at] == '+') { at = at + 1; }
+  string digits = "";
+  while (at < n && isDigitChar(token[at]) == 1L) {
+    digits = digits + token[at];
+    at = at + 1;
+  }
+  int suffixStart = at;
+  if (length(digits) == 0) {
+    /* strtoumax 没有读出数字时，只有当原串第一个字符就是合法后缀才按 1 处理。
+       前导空白、'+' 后再跟后缀不算。 */
+    if (n > 0 && isSuffixLead(token[0]) == 1L) {
+      digits = "1";
+      suffixStart = 0;
+    } else {
+      return;
+    }
+  }
+
+  string suffix = "";
+  if (suffixStart < n) {
+    suffix = token.sub(suffixStart, n - suffixStart);
+  }
+  long base = 1024L;
+  long power = 0L;
+  long times512 = 0L;
+  int slen = length(suffix);
+  if (slen > 0) {
+    char lead = suffix[0];
+    if (lead == 'b') {
+      if (slen != 1) { return; }
+      times512 = 1L;
+    } else {
+      if (lead == 'k' || lead == 'K') { power = 1L; }
+      else if (lead == 'm' || lead == 'M') { power = 2L; }
+      else if (lead == 'G') { power = 3L; }
+      else if (lead == 'T') { power = 4L; }
+      else if (lead == 'P') { power = 5L; }
+      else if (lead == 'E') { power = 6L; }
+      else if (lead == 'Z') { power = 7L; }
+      else if (lead == 'Y') { power = 8L; }
+      else { return; }
+      int used = 1;
+      if (slen > 1) {
+        if (suffix[1] == 'i') {
+          if (slen == 3 && suffix[2] == 'B') { used = 3; }
+          else { return; }
+        } else if (suffix[1] == 'B' || suffix[1] == 'D') {
+          base = 1000L;
+          used = 2;
+        } else {
+          return;
+        }
+      }
+      if (slen != used) { return; }
+    }
+  }
+
+  digits = stripZeros(digits);
+  long overflow = 0L;
+  if (compareDecimal(digits, "18446744073709551615") > 0L) { overflow = 1L; }
+  if (overflow == 0L && times512 != 0L) {
+    digits = mulDecimal(digits, 512L, &overflow);
+  }
+  long step = 0L;
+  while (step < power && overflow == 0L) {
+    digits = mulDecimal(digits, base, &overflow);
+    step = step + 1L;
+  }
+  if (overflow != 0L) {
+    *kind = 2L;
+    *magnitude = 9223372036854775807L;
+    *normalized = digits;
+    return;
+  }
+  *kind = 0L;
+  *normalized = digits;
+  if (compareDecimal(digits, "9223372036854775807") > 0L) {
+    *magnitude = 9223372036854775807L;
+    *beyondLong = 1L;
+    return;
+  }
+  long value = 0L;
+  int index = 0;
+  while (index < length(digits)) {
+    value = value * 10L + ((long)digits[index] - 48L);
+    index = index + 1;
   }
   *magnitude = value;
-  *negative = neg;
-  return 1L;
+}
+
+deRfun numberFail(long home, long byteMode, string token, long kind): int {
+  string what = "lines";
+  if (byteMode == 1L) { what = "bytes"; }
+  string message = "head: invalid number of " + what + ": '" + token + "'";
+  if (kind == 2L) {
+    message = message + ": Value too large for defined data type";
+  }
+  writeErr(home, message + "\n");
+  return stop(home, 1L);
 }
 
 deRfun emitReady(long home, long side, long count): long {
@@ -243,13 +465,14 @@ deRfun reportReadError(long home, string name, long status): void {
   if (name == "") {
     writeErr(home, "head: error reading 'standard input': " + reason(status) + "\n");
   } else {
-    writeErr(home, "head: error reading '" + name + "': " + reason(status) + "\n");
+    writeErr(home, "head: error reading " + quoteName(name) + ": " + reason(status) + "\n");
   }
 }
 
 /* 字节 10 或 -z 的 0 结束一行。数满 lines 就停。返回 0 成功，1 读失败，2 写失败。
    直接从客堆侧缓冲读入，首块 4 KiB；不够 lines 才倍增到 256 KiB，普通文件前几行
-   不再为一次请求搬运整块 256 KiB。整块用 memory::scan 数分隔字节，不再逐字节执行。 */
+   不再为一次请求搬运整块 256 KiB。缓冲区是位地址布局（八位组隔 8 位），所以这里
+   按八位组循环数分隔符；数满目标即停，不读入多余输出。 */
 deRfun pourLines(long home, long side, long fd, long lines, long delim, string name): long {
   long offset = 0L;
   long left = lines;
@@ -274,18 +497,25 @@ deRfun pourLines(long home, long side, long fd, long lines, long delim, string n
     if (n > chunk) {
       n = chunk;
     }
-    /* 一次扫描同时拿到本块分隔符总数和第 left 个分隔符的前缀长度，不再二分重扫。 */
-    long scanLeft = left;
-    if (scanLeft > 36028797018963967L) {
-      scanLeft = 36028797018963967L;
+    /* 从块头数分隔符：找到第 left 个就只输出到该分隔符之后；否则整块输出，
+       left 减去本块的全部分隔符数。 */
+    long hits = 0L;
+    long found = 0L;
+    long at = 0L;
+    while (at < n) {
+      if (lowOctet(side + at * 8L) == delim) {
+        hits = hits + 1L;
+        if (hits == left) {
+          found = at + 1L;
+          break;
+        }
+      }
+      at = at + 1L;
     }
-    long packed = memory::scan(side, n, 6L, scanLeft * 256L + delim);
-    long found = packed % 4294967296L;
-    long count = packed / 4294967296L;
     long keep = 0L;
     if (found == 0L) {
       keep = n;
-      left = left - count;
+      left = left - hits;
     } else {
       keep = found;
       left = 0L;
@@ -382,15 +612,6 @@ deRfun copyAll(long home, long side, long fd, string name): long {
   return 0L;
 }
 
-/* 倒数第 target 个分隔符之后的偏移；找不到返回 0。 */
-deRfun findMarkAfter(long buf, long count, long target, long mark): long {
-  if (target < 1L || count < 1L) { return 0L; }
-  long packed = memory::scan(buf, count, 6L, target * 256L + mark);
-  long hits = packed / 4294967296L;
-  if (hits < target) { return 0L; }
-  return packed % 4294967296L;
-}
-
 /* 常规文件 -n -K：倒读定位“除最后 K 行外”的截止偏移。 */
 deRfun findHeadCut(long home, long fd, long side, long size, long count, long mark, string name): long {
   if (count == 0L) { return size; }
@@ -427,12 +648,18 @@ deRfun findHeadCut(long home, long fd, long side, long size, long count, long ma
       reportReadError(home, name, 5L);
       return -1L;
     }
-    long hits = memory::scan(side, got, 5L, mark);
-    if (seen + hits >= target) {
-      long needFromEnd = target - seen;
-      long rank = hits - needFromEnd + 1L;
-      long prefix = findMarkAfter(side, got, rank, mark);
-      return base + prefix;
+    /* 在本块里从尾往头数分隔符；累计到第 target 个（从文件尾数）时，
+       截止处就是该分隔符之后。 */
+    long hits = 0L;
+    long at = got;
+    while (at > 0L) {
+      at = at - 1L;
+      if (lowOctet(side + at * 8L) == mark) {
+        hits = hits + 1L;
+        if (seen + hits == target) {
+          return base + at + 1L;
+        }
+      }
     }
     seen = seen + hits;
     pos = base;
@@ -476,7 +703,7 @@ deRfun streamNegBytes(long home, long side, long fd, long count, string name): l
       }
       ring = grown;
       ringCap = nextCap;
-      memory::move(ring + ringUsed * 8L, side, n);
+      copyOctets(ring + ringUsed * 8L, side, n);
       ringUsed = ringUsed + n;
       offset = offset + n;
       if (ringUsed > count) {
@@ -485,7 +712,7 @@ deRfun streamNegBytes(long home, long side, long fd, long count, string name): l
           freeOptional(home, ring, ringCap);
           return 2L;
         }
-        memory::move(ring, ring + drop * 8L, count);
+        copyOctets(ring, ring + drop * 8L, count);
         ringUsed = count;
       }
     }
@@ -494,13 +721,16 @@ deRfun streamNegBytes(long home, long side, long fd, long count, string name): l
   return 0L;
 }
 
-/* 流式 -n -K：动态环保留最后 K 行，较早的整行边读边写出。 */
+/* 流式 -n -K：动态环保留最后 K 行，较早的整行边读边写出。
+   ringStart 是逻辑起点：写出前缀只推进它，不搬动整个尾部；只有容量不够时才把
+   仍保留的尾部压缩回环首。这样大输入的尾部保留是线性的，不会每行搬一遍剩余区。 */
 deRfun streamNegLines(long home, long side, long fd, long count, long mark, string name): long {
   if (count == 0L) {
     return copyAll(home, side, fd, name);
   }
   long ring = 0L;
   long ringCap = 0L;
+  long ringStart = 0L;
   long ringUsed = 0L;
   long ringMarks = 0L;
   long offset = 0L;
@@ -522,8 +752,13 @@ deRfun streamNegLines(long home, long side, long fd, long count, long mark, stri
       reading = 0L;
     } else {
       if (n > 262144L) { n = 262144L; }
+      if (ringStart > 0L && ringStart + ringUsed + n > ringCap) {
+        /* 环首的已写出前缀太多才压缩；保留区通常只有最后 K 行。 */
+        if (ringUsed > 0L) { copyOctets(ring, ring + ringStart * 8L, ringUsed); }
+        ringStart = 0L;
+      }
       long nextCap = ringCap;
-      long grown = growBytes(home, ring, ringCap, ringUsed, ringUsed + n, &nextCap);
+      long grown = growBytes(home, ring, ringCap, ringUsed, ringStart + ringUsed + n, &nextCap);
       if (grown == 0L) {
         freeOptional(home, ring, ringCap);
         writeErr(home, "head: out of memory\n");
@@ -531,30 +766,52 @@ deRfun streamNegLines(long home, long side, long fd, long count, long mark, stri
       }
       ring = grown;
       ringCap = nextCap;
-      memory::move(ring + ringUsed * 8L, side, n);
+      long added = 0L;
+      long at = 0L;
+      while (at < n) {
+        long value = lowOctet(side + at * 8L);
+        memory::storeOctet(value, ring + (ringStart + ringUsed + at) * 8L);
+        if (value == mark) { added = added + 1L; }
+        at = at + 1L;
+      }
       ringUsed = ringUsed + n;
       offset = offset + n;
-      ringMarks = ringMarks + memory::scan(side, n, 5L, mark);
+      ringMarks = ringMarks + added;
       long lines = ringMarks;
-      if (ringUsed > 0L && lowOctet(ring + (ringUsed - 1L) * 8L) != mark) {
+      long lastIsMark = 0L;
+      if (ringUsed > 0L && lowOctet(ring + (ringStart + ringUsed - 1L) * 8L) == mark) {
+        lastIsMark = 1L;
+      }
+      if (lastIsMark == 0L) {
         lines = lines + 1L;
       }
-      while (lines > count) {
-        long prefix = findMarkAfter(ring, ringUsed, 1L, mark);
-        if (prefix < 1L) { break; }
-        if (emitReady(home, ring, prefix) != 0L) {
-          freeOptional(home, ring, ringCap);
-          return 2L;
+      if (lines > count) {
+        /* 要保留 count 行：尾字节是分隔符时保留 count 个完整行，否则尾部的
+           不完整行占一行名额。一次数出要丢掉的 drop 个分隔符，只写出这段前缀。 */
+        long keepComplete = count;
+        if (lastIsMark == 0L) { keepComplete = count - 1L; }
+        long drop = ringMarks - keepComplete;
+        long cut = 0L;
+        long seen = 0L;
+        long scan = 0L;
+        while (scan < ringUsed) {
+          if (lowOctet(ring + (ringStart + scan) * 8L) == mark) {
+            seen = seen + 1L;
+            if (seen == drop) {
+              cut = scan + 1L;
+              break;
+            }
+          }
+          scan = scan + 1L;
         }
-        long remain = ringUsed - prefix;
-        if (remain > 0L) {
-          memory::move(ring, ring + prefix * 8L, remain);
-        }
-        ringUsed = remain;
-        if (ringMarks > 0L) { ringMarks = ringMarks - 1L; }
-        lines = ringMarks;
-        if (ringUsed > 0L && lowOctet(ring + (ringUsed - 1L) * 8L) != mark) {
-          lines = lines + 1L;
+        if (cut > 0L) {
+          if (emitReady(home, ring + ringStart * 8L, cut) != 0L) {
+            freeOptional(home, ring, ringCap);
+            return 2L;
+          }
+          ringStart = ringStart + cut;
+          ringUsed = ringUsed - cut;
+          ringMarks = ringMarks - drop;
         }
       }
     }
@@ -564,7 +821,6 @@ deRfun streamNegLines(long home, long side, long fd, long count, long mark, stri
 }
 
 deRfun title(long home, string label, long lead): long {
-  if (sayText(home, "") != 0L) { return 1L; }
   if (lead != 0L) {
     if (sayText(home, "\n") != 0L) {
       writeErr(home, "head: write error\n");
@@ -578,7 +834,7 @@ deRfun title(long home, string label, long lead): long {
   return 0L;
 }
 
-deRfun processInput(long home, long side, long fd, string path, long isStdin, long modeBytes, long magnitude, long negative, long delim): long {
+deRfun processInput(long home, long side, long fd, string path, long isStdin, long modeBytes, long magnitude, long negative, long delim, long presume): long {
   long name = 0L;
   long seekable = 0L;
   long size = -1L;
@@ -601,6 +857,11 @@ deRfun processInput(long home, long side, long fd, string path, long isStdin, lo
       size = probe;
       obr::proc::seek(home, fd, 0L, 0L);
     }
+  }
+  if (presume != 0L) {
+    /* GNU 的隐藏 --presume-input-pipe 让负数直接走流式算法，不看常规文件大小。 */
+    seekable = 0L;
+    size = -1L;
   }
   string errName = path;
   if (isStdin == 1L) { errName = ""; }
@@ -630,7 +891,8 @@ deRfun processInput(long home, long side, long fd, string path, long isStdin, lo
 }
 
 /* 1=bytes 2=lines 3=quiet 4=silent 5=verbose 6=zero-terminated 7=help 8=version
-   0 unknown -1 ambiguous */
+   9=-presume-input-pipe（表里带前导 '-'，命令行要写 ---presume...）
+   0 unknown -1 ambiguous。前缀匹配按 GNU getopt_long：精确匹配优先，否则唯一前缀。 */
 deRfun longMatch(string name): long {
   if (name == "bytes") { return 1L; }
   if (name == "lines") { return 2L; }
@@ -640,68 +902,117 @@ deRfun longMatch(string name): long {
   if (name == "zero-terminated") { return 6L; }
   if (name == "help") { return 7L; }
   if (name == "version") { return 8L; }
+  if (name == "-presume-input-pipe") { return 9L; }
   int nlen = length(name);
   long hits = 0L;
   long code = 0L;
-  if (nlen > 0) {
-    if (nlen < 6 && "bytes".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
-    if (nlen < 6 && "lines".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
-    if (nlen < 6 && "quiet".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
-    if (nlen < 7 && "silent".sub(0, nlen) == name) { hits = hits + 1L; code = 4L; }
-    if (nlen < 8 && "verbose".sub(0, nlen) == name) { hits = hits + 1L; code = 5L; }
-    if (nlen < 16 && "zero-terminated".sub(0, nlen) == name) { hits = hits + 1L; code = 6L; }
-    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 7L; }
-    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 8L; }
-  }
+  if (nlen < 6 && "bytes".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
+  if (nlen < 6 && "lines".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
+  if (nlen < 6 && "quiet".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
+  if (nlen < 7 && "silent".sub(0, nlen) == name) { hits = hits + 1L; code = 4L; }
+  if (nlen < 8 && "verbose".sub(0, nlen) == name) { hits = hits + 1L; code = 5L; }
+  if (nlen < 16 && "zero-terminated".sub(0, nlen) == name) { hits = hits + 1L; code = 6L; }
+  if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 7L; }
+  if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 8L; }
+  if (nlen < 20 && "-presume-input-pipe".sub(0, nlen) == name) { hits = hits + 1L; code = 9L; }
   if (hits == 1L) { return code; }
   if (hits > 1L) { return -1L; }
   return 0L;
-}
-
-deRfun numberErrorText(string text): void {
-  writeErr(obr::proc::home(), text);
 }
 
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long modeBytes = 0L;
   long magnitude = 10L;
-  long negative = 0L;
-  long quiet = 0L;
-  long verbose = 0L;
+  long elide = 0L;
+  long headerMode = 0L;
   long delim = 10L;
+  long presume = 0L;
+  string exactNorm = "10";
+  long tooLarge = 0L;
   int count = length(args);
   int index = 1;
   long ended = 0L;
   list[string] ops = new list[string]();
+  /* GNU head 的旧式 -NUM 只认 argv[1]；先吃数字，再逐个处理尾随选项字母。 */
+  if (count > 1) {
+    string first = args[1];
+    int firstLen = length(first);
+    if (firstLen > 1 && first[0] == '-' && isDigitChar(first[1]) == 1L) {
+      int at = 1;
+      while (at < firstLen && isDigitChar(first[at]) == 1L) { at = at + 1; }
+      string numberText = first.sub(1, at - 1);
+      char multiplier = (char)0;
+      long hasMultiplier = 0L;
+      while (at < firstLen) {
+        char ch = first[at];
+        if (ch == 'c') {
+          modeBytes = 1L;
+          hasMultiplier = 0L;
+        } else if (ch == 'b' || ch == 'k' || ch == 'm') {
+          modeBytes = 1L;
+          multiplier = ch;
+          hasMultiplier = 1L;
+        } else if (ch == 'l') {
+          modeBytes = 0L;
+        } else if (ch == 'q') {
+          headerMode = 1L;
+        } else if (ch == 'v') {
+          headerMode = 2L;
+        } else if (ch == 'z') {
+          delim = 0L;
+        } else {
+          return optionError(home, "invalid trailing option -- " + ch);
+        }
+        at = at + 1;
+      }
+      if (hasMultiplier == 1L) { numberText = numberText + multiplier; }
+      long mag = 0L;
+      long kind = 0L;
+      string norm = "";
+      long beyond = 0L;
+      parseGnuCount(numberText, &mag, &kind, &norm, &beyond);
+      if (kind != 0L) { return numberFail(home, modeBytes, numberText, kind); }
+      magnitude = mag;
+      elide = 0L;
+      exactNorm = norm;
+      tooLarge = beyond;
+      index = 2;
+    }
+  }
   while (index < count) {
     string item = args[index];
+    int itemLen = length(item);
     if (ended == 0L && item == "--") {
       ended = 1L;
       index = index + 1;
-    } else if (ended == 0L && length(item) > 2 && item[0] == '-' && item[1] == '-') {
+    } else if (ended == 0L && itemLen > 2 && item[0] == '-' && item[1] == '-') {
       int eq = -1;
       int pos = 2;
-      while (pos < length(item)) {
-        if (item[pos] == '=' && eq < 0) { eq = pos; }
+      while (pos < itemLen) {
+        if (item[pos] == '=') { eq = pos; break; }
         pos = pos + 1;
       }
-      string name = item.sub(2, (eq >= 0) ? eq - 2 : length(item) - 2);
+      string name = item.sub(2, (eq >= 0) ? eq - 2 : itemLen - 2);
       string attached = "";
       long hasAttached = 0L;
       if (eq >= 0) {
-        attached = item.sub(eq + 1, length(item) - (eq + 1));
+        attached = item.sub(eq + 1, itemLen - (eq + 1));
         hasAttached = 1L;
       }
       long which = longMatch(name);
-      if (which == 7L) {
-        if (hasAttached == 1L) { return optionError(home, "option '--help' doesn't allow an argument"); }
-        sayText(home, helpText());
-        return stop(home, 0L);
+      if (which == -1L) {
+        return optionError(home, "ambiguous option -- " + name);
       }
-      if (which == 8L) {
-        if (hasAttached == 1L) { return optionError(home, "option '--version' doesn't allow an argument"); }
-        sayText(home, versionText());
+      if (which == 0L) {
+        return optionError(home, "unknown option -- " + item.sub(2, itemLen - 2));
+      }
+      if (which == 7L || which == 8L) {
+        if (hasAttached == 1L) {
+          return optionError(home, "option doesn't take an argument -- " + name);
+        }
+        if (which == 7L) { sayText(home, helpText()); }
+        else { sayText(home, versionText()); }
         return stop(home, 0L);
       }
       if (which == 1L || which == 2L) {
@@ -709,107 +1020,92 @@ deRfun main(array[string] args): int {
         if (hasAttached == 0L) {
           index = index + 1;
           if (index >= count) {
-            if (which == 1L) { return optionError(home, "option '--bytes' requires an argument"); }
-            return optionError(home, "option '--lines' requires an argument");
+            return optionError(home, "option requires an argument -- " + name);
           }
           value = args[index];
         }
-        long mag = 0L;
+        long isBytes = (which == 1L) ? 1L : 0L;
+        string token = value;
         long neg = 0L;
-        if (parseCount(value, &mag, &neg) == 0L) {
-          string shown = value;
-          if (length(value) > 1 && value[0] == '-') {
-            shown = value.sub(1, length(value) - 1);
-          }
-          if (which == 1L) {
-            writeErr(home, "head: invalid number of bytes: '" + shown + "'\n");
-          } else {
-            writeErr(home, "head: invalid number of lines: '" + shown + "'\n");
-          }
-          return stop(home, 1L);
+        if (length(token) > 0 && token[0] == '-') {
+          neg = 1L;
+          token = token.sub(1, length(token) - 1);
         }
+        long mag = 0L;
+        long kind = 0L;
+        string norm = "";
+        long beyond = 0L;
+        parseGnuCount(token, &mag, &kind, &norm, &beyond);
+        if (kind != 0L) { return numberFail(home, isBytes, token, kind); }
+        modeBytes = isBytes;
+        elide = neg;
         magnitude = mag;
-        negative = neg;
-        modeBytes = (which == 1L) ? 1L : 0L;
-      } else if (which == 3L || which == 4L) {
+        exactNorm = norm;
+        tooLarge = beyond;
+        index = index + 1;
+      } else {
         if (hasAttached == 1L) {
-          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+          return optionError(home, "option doesn't take an argument -- " + name);
         }
-        quiet = 1L;
-        verbose = 0L;
-      } else if (which == 5L) {
-        if (hasAttached == 1L) { return optionError(home, "option '--verbose' doesn't allow an argument"); }
-        verbose = 1L;
-        quiet = 0L;
-      } else if (which == 6L) {
-        if (hasAttached == 1L) { return optionError(home, "option '--zero-terminated' doesn't allow an argument"); }
-        delim = 0L;
-      } else if (which < 0L) {
-        return optionError(home, "option '--" + name + "' is ambiguous");
-      } else {
-        return optionError(home, "unrecognized option '--" + name + "'");
+        if (which == 3L || which == 4L) {
+          headerMode = 1L;
+        } else if (which == 5L) {
+          headerMode = 2L;
+        } else if (which == 6L) {
+          delim = 0L;
+        } else {
+          presume = 1L;
+        }
+        index = index + 1;
       }
-      index = index + 1;
-    } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
-      if (item[1] >= '0' && item[1] <= '9') {
-        string token = item.sub(1, length(item) - 1);
-        long mag = 0L;
-        long neg = 0L;
-        if (parseCount(token, &mag, &neg) == 0L) {
-          writeErr(home, "head: invalid number of lines: '" + token + "'\n");
-          return stop(home, 1L);
-        }
-        magnitude = mag;
-        negative = 0L;
-        modeBytes = 0L;
-      } else {
-        int pos = 1;
-        long stopCluster = 0L;
-        while (pos < length(item) && stopCluster == 0L) {
-          char ch = item[pos];
-          if (ch == 'q') {
-            quiet = 1L;
-            verbose = 0L;
-            pos = pos + 1;
-          } else if (ch == 'v') {
-            verbose = 1L;
-            quiet = 0L;
-            pos = pos + 1;
-          } else if (ch == 'z') {
-            delim = 0L;
-            pos = pos + 1;
-          } else if (ch == 'n' || ch == 'c') {
-            string value = "";
-            if (pos + 1 < length(item)) {
-              value = item.sub(pos + 1, length(item) - (pos + 1));
-            } else {
-              index = index + 1;
-              if (index >= count) {
-                return optionError(home, "option requires an argument -- '" + (char)ch + "'");
-              }
-              value = args[index];
-            }
-            long mag = 0L;
-            long neg = 0L;
-            if (parseCount(value, &mag, &neg) == 0L) {
-              string shown = value;
-              if (length(value) > 1 && value[0] == '-') {
-                shown = value.sub(1, length(value) - 1);
-              }
-              if (ch == 'c') {
-                writeErr(home, "head: invalid number of bytes: '" + shown + "'\n");
-              } else {
-                writeErr(home, "head: invalid number of lines: '" + shown + "'\n");
-              }
-              return stop(home, 1L);
-            }
-            magnitude = mag;
-            negative = neg;
-            modeBytes = (ch == 'c') ? 1L : 0L;
-            stopCluster = 1L;
+    } else if (ended == 0L && itemLen > 1 && item[0] == '-') {
+      int pos = 1;
+      long stopCluster = 0L;
+      while (pos < itemLen && stopCluster == 0L) {
+        char ch = item[pos];
+        if (ch == 'q') {
+          headerMode = 1L;
+          pos = pos + 1;
+        } else if (ch == 'v') {
+          headerMode = 2L;
+          pos = pos + 1;
+        } else if (ch == 'z') {
+          delim = 0L;
+          pos = pos + 1;
+        } else if (ch == 'c' || ch == 'n') {
+          string value = "";
+          if (pos + 1 < itemLen) {
+            value = item.sub(pos + 1, itemLen - (pos + 1));
           } else {
-            return optionError(home, "invalid option -- '" + (char)ch + "'");
+            index = index + 1;
+            if (index >= count) {
+              return optionError(home, "option requires an argument -- " + ch);
+            }
+            value = args[index];
           }
+          long isBytes = (ch == 'c') ? 1L : 0L;
+          string token = value;
+          long neg = 0L;
+          if (length(token) > 0 && token[0] == '-') {
+            neg = 1L;
+            token = token.sub(1, length(token) - 1);
+          }
+          long mag = 0L;
+          long kind = 0L;
+          string norm = "";
+          long beyond = 0L;
+          parseGnuCount(token, &mag, &kind, &norm, &beyond);
+          if (kind != 0L) { return numberFail(home, isBytes, token, kind); }
+          modeBytes = isBytes;
+          elide = neg;
+          magnitude = mag;
+          exactNorm = norm;
+          tooLarge = beyond;
+          stopCluster = 1L;
+        } else if (isDigitChar(ch) == 1L) {
+          return optionError(home, "invalid trailing option -- " + ch);
+        } else {
+          return optionError(home, "unknown option -- " + ch);
         }
       }
       index = index + 1;
@@ -817,6 +1113,11 @@ deRfun main(array[string] args): int {
       ops.push(item);
       index = index + 1;
     }
+  }
+  /* GNU 在 getopt 循环之后才检查 -c 负数的 off_t 上限。 */
+  if (modeBytes == 1L && elide != 0L && tooLarge != 0L) {
+    writeErr(home, "head: invalid number of bytes: '" + exactNorm + "': Value too large for defined data type\n");
+    return stop(home, 1L);
   }
   long side = obr::proc::alloc(home, 262144L * 8L);
   if (side == 0L) {
@@ -826,17 +1127,17 @@ deRfun main(array[string] args): int {
   long failed = 0L;
   int files = length(ops);
   long headers = 0L;
-  if (quiet == 0L && (verbose == 1L || files >= 2)) {
+  if (headerMode == 2L || (headerMode == 0L && files >= 2)) {
     headers = 1L;
   }
   long shown = 0L;
   if (files < 1) {
     if (headers == 1L) {
-      if (title(home, "'standard input'", 0L) != 0L) {
+      if (title(home, "standard input", 0L) != 0L) {
         return stop(home, 1L);
       }
     }
-    long status = processInput(home, side, 0L, "", 1L, modeBytes, magnitude, negative, delim);
+    long status = processInput(home, side, 0L, "", 1L, modeBytes, magnitude, elide, delim, presume);
     if (status == 2L) { return stop(home, 1L); }
     if (status != 0L) { failed = 1L; }
   } else {
@@ -847,23 +1148,23 @@ deRfun main(array[string] args): int {
         if (headers == 1L) {
           long lead = 0L;
           if (shown > 0L) { lead = 1L; }
-          if (title(home, "'standard input'", lead) != 0L) {
+          if (title(home, "standard input", lead) != 0L) {
             return stop(home, 1L);
           }
           shown = shown + 1L;
         }
-        long status = processInput(home, side, 0L, "", 1L, modeBytes, magnitude, negative, delim);
+        long status = processInput(home, side, 0L, "", 1L, modeBytes, magnitude, elide, delim, presume);
         if (status == 2L) { return stop(home, 1L); }
         if (status != 0L) { failed = 1L; }
       } else {
         long planted = plantPath(home, path);
         if (planted != 0L) {
-          writeErr(home, "head: cannot open '" + path + "' for reading: " + reason(planted) + "\n");
+          writeErr(home, "head: cannot open " + quoteName(path) + " for reading: " + reason(planted) + "\n");
           failed = 1L;
         } else {
           long opened = obr::proc::open(home, 0L);
           if (opened != 0L) {
-            writeErr(home, "head: cannot open '" + path + "' for reading: " + reason(opened) + "\n");
+            writeErr(home, "head: cannot open " + quoteName(path) + " for reading: " + reason(opened) + "\n");
             failed = 1L;
           } else {
             long fd = obr::proc::slot(home, 192L);
@@ -876,7 +1177,7 @@ deRfun main(array[string] args): int {
               }
               shown = shown + 1L;
             }
-            long status = processInput(home, side, fd, path, 0L, modeBytes, magnitude, negative, delim);
+            long status = processInput(home, side, fd, path, 0L, modeBytes, magnitude, elide, delim, presume);
             if (fd != 0L) { obr::proc::close(home, fd); }
             if (status == 2L) { return stop(home, 1L); }
             if (status != 0L) { failed = 1L; }

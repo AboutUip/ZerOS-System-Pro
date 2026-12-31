@@ -197,7 +197,7 @@ try {
   assert.equal(indexText, formatDriversIndex(metaNames));
   /* Production /drivers only contains product drivers; Driver/Test fixtures
      are never part of the normal guest build plan or Root. */
-  assert.equal(targets.length, 229, "guest target count including /app/pi");
+  assert.equal(targets.length, 230, "guest target count including /app/pi and /bin/nc");
   const driverTargets = targets.filter((item) => item.id.startsWith("drivers/"));
   assert.deepEqual(
     driverTargets.map((item) => item.id).sort(),

@@ -4,11 +4,13 @@
  * 先在同卷临时目录完成整批编译和导入检查，失败不发布半套映像。
  */
 import { execFile } from "node:child_process";
+import console from "node:console";
+import process from "node:process";
 import { promisify } from "node:util";
 import { availableParallelism } from "node:os";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { guestTargets, paths } from "./Plan.mjs";
 import { copyFonts, installVim, seedProfile } from "../../ZerOS-PRO/Hardware/Nas/Server/provision.mjs";
 
@@ -25,7 +27,7 @@ const imports = file => [...source(file).matchAll(/^\s*import\s+([\w.]+)\s*;/gmu
 const lib = name => path.join(p.lib, ...name.split(".")) + ".obr";
 // 交互程序使用与整卷构建相同的源顺序、导入选择和链接参数。
 const planned = new Map(guestTargets(p.repoRoot)
-  .filter(t => ["os/sh", "bin/sh", "app/vim", "app/pi", "lib/obr.text.line", "lib/obr.proc.exit", "lib/netlib", "lib/curl"].includes(t.id))
+  .filter(t => ["os/sh", "bin/sh", "bin/nc", "bin/ps", "bin/top", "app/vim", "app/pi", "lib/obr.text.line", "lib/obr.proc.exit", "lib/netlib", "lib/curl"].includes(t.id))
   .map(t => [t.linkFlags.includes("-shared") ? t.id + ".zdll" : t.id, t]));
 const targets = new Map([...planned].map(([id, target]) => [id, target.sources]));
 for (const file of fs.readdirSync(bin).sort()) {

@@ -2,7 +2,7 @@
  * E2-command-inventory archive.
  *
  * Builds the union of the real guest build target list (Toolchain/Build/Plan.mjs),
- * the complete Resource/Bin source tree (208 .obr + 8 .mr = 216 source files,
+ * the complete Resource/Bin source tree (210 .obr + 9 .mr = 219 source files,
  * 2 non-source files) and the 176 historical help samples snapshot. For every
  * build artifact it records caller, link mode, options, output, status,
  * boundaries, business positive and business negative entries, plus the L02
@@ -321,11 +321,11 @@ function validateCommandInventory(inventory, root) {
   const errors = [];
   if (inventory.schema !== "zeros.migration.command-inventory/1") errors.push("schema mismatch");
   const s = inventory.summary;
-  if (s.sourceFilesTotal !== 218) errors.push("source files total must be 218");
-  if (s.sourceFiles !== 216 || s.sourceFilesObr !== 208 || s.sourceFilesMr !== 8) errors.push("source tree must be 216 (208 obr + 8 mr)");
+  if (s.sourceFilesTotal !== 221) errors.push("source files total must be 221");
+  if (s.sourceFiles !== 219 || s.sourceFilesObr !== 210 || s.sourceFilesMr !== 9) errors.push("source tree must be 219 (210 obr + 9 mr)");
   if (s.nonSourceFiles !== 2) errors.push("non-source files must be 2");
-  if (s.buildTargets !== 229) errors.push("build targets must be 229");
-  if (s.commandsBuilt !== 200) errors.push("commands must be 200");
+  if (s.buildTargets !== 230) errors.push("build targets must be 230");
+  if (s.commandsBuilt !== 201) errors.push("commands must be 201");
   if (s.commandsWithCorpus !== s.commandsBuilt) errors.push("every command must have ztrace corpus");
   if (s.historicalHelpSamples !== 176 || s.historicalHelpMatched !== 176 || s.historicalHelpRemoved.length !== 0 || s.newSinceHistorical.length !== s.commandsBuilt - s.historicalHelpMatched) errors.push("historical 176 help sample coverage mismatch");
   if (s.sourceOnlyFiles !== inventory.buildUnion.sourceOnlyFiles.length) errors.push("sourceOnlyFiles count mismatch");

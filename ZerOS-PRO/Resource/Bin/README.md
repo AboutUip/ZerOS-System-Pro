@@ -93,6 +93,28 @@ wget --spider -S --timeout=60 https://example.org/
 
 限制：只做 IPv4；不分片/重组（载荷 >1472 拒绝）；不做反向 DNS，没有 `-I`/源地址/接口选择；没有 socket 级 TOS/mark/timestamp/debug 选项。测试：`node Toolchain/ping-dyn.test.mjs`（Plan 构建与 `#DYN` 闭包）、`node Toolchain/ping-e2e.test.mjs`（原生 CPU + 虚拟网络/虚拟文件系统：CLI/选项/输出/统计/域名/DHCP DNS/回退/超时/截止/预发/洪泛/自适应/Ctrl+C/性能/错误）。
 
+## nc
+
+`nc` 使用客机 IPv4、TCP 和 DNS，读取 `/etc/network.conf`。静态网络栈需要配置可达的地址；使用虚拟网段时请显式设置 `wire=virtual`。超时单位为秒，默认每次网络操作 30 秒。
+
+以下例子在两台已连通的客机之间传送文件。先在地址为 10.0.0.3 的接收端执行第一行，在发送端执行第二行。
+
+```sh
+nc -ld -w 60 9000 > received.bin
+nc --send-only 10.0.0.3 9000 < file.bin
+```
+
+`nc` 支持单次 TCP 连接。`-l` 等待一个连接，`-d` 只接收，`-n` 只接受数字地址，`-v` 把连接信息写到标准错误。默认从标准输入分块发送、取出已排队的回复，在输入 EOF 后继续接收直到对端关闭或超时。标准输入阻塞期间不会并发接收，`-w` 不限制本地输入等待。当前没有 UDP 或独立的 TCP 半关闭模式。
+
+## dd
+
+```sh
+dd if=input.bin of=part.bin bs=1K skip=2 count=4 status=none
+dd if=input.bin of=output.bin ibs=512 obs=4K iflag=fullblock conv=swab
+```
+
+支持 GNU 风格的块大小后缀、记录换算、字节偏移、短读累积、大小写和字符集转换、稀疏输出等。默认会截断输出文件，输入和输出不要指向同一个文件。需要保留原有尾部时显式使用 `conv=notrunc`。无 ftruncate 时，seek 会暂存需要保留的文件前缀，读取不完整时在截断前退出。未实现 direct、fsync、fdatasync、信号触发统计和周期进度刷新。
+
 ## pwd
 
 规范页：`utilities/pwd.html`。状态：待测。

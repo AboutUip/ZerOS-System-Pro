@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { TextDecoder } from "node:util";
 
 /* Default ZBIN/ZCP3 kernel build flags shared by build-kernel and build-guest. */
 export const kernelZbinArgs = ["-zbin", "--heap-bytes", "33554432", "--bit-address-memory"];
@@ -11,7 +12,7 @@ export const driverMetaSchema = "obr-driver-meta 1";
 
 function metaToken(value, what) {
   const text = String(value ?? "");
-  if (text.length === 0 || /[\s\u0000]/.test(text)) {
+  if (text.length === 0 || /\s/u.test(text) || text.includes("\u0000")) {
     throw new Error(`driver metadata ${what} must be a single non-empty token`);
   }
   return text;
@@ -78,7 +79,14 @@ export function validateDriverMetaText(text, what = "driver metadata") {
   let haveModule = false;
   let haveVersion = false;
   let haveAbi = false;
-  const tokenOk = (value) => value.length > 0 && !/[\s\u0000-\u001f\u007f]/.test(value);
+  const tokenOk = (value) => {
+    if (value.length === 0 || /\s/u.test(value)) return false;
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      if (code < 32 || code === 127) return false;
+    }
+    return true;
+  };
   for (let index = 1; index < lines.length; index += 1) {
     const line = lines[index];
     if (line.length === 0) throw new Error(`${what} contains an empty line`);
@@ -457,9 +465,7 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
   const kernelBase = kernelTarget(repoRoot);
   const kernelIncludes = kernelBase.includes;
   const userIncludeDirs = [p.memory, p.board, p.nic, p.curl, p.time, p.lib];
-  const userIncludes = userIncludeDirs.flatMap((dir) => ["-I", dir]);
   const sharedIncludeDirs = [p.memory, p.board, p.lib];
-  const sharedIncludes = sharedIncludeDirs.flatMap((dir) => ["-I", dir]);
   const make = (id, sources, output, includeDirsList, linkFlags, extra = {}) => {
     const includes = [...new Set(includeDirsList)];
     targets.push({
@@ -640,6 +646,9 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     if (source.includes("import obr.text.text")) extra.push(text);
     if (source.includes("import obr.text.base")) extra.push(base);
     if (source.includes("import obr.text.fmt")) extra.push(path.join(p.lib, "obr", "text", "fmt.obr"), text);
+    if (/\bimport\s+netcli\s*;/u.test(source)) {
+      extra.push(path.join(p.nic, "tcp.obr"), path.join(p.nic, "dns.obr"), path.join(bin, "lib", "netcli.obr"));
+    }
     if (/\bimport\s+net\s*;/u.test(source)) extra.push(path.join(p.nic, "net.obr"), path.join(p.nic, "niclib.obr"));
     if (source.includes("import obr.sys.print")) extra.push(path.join(p.lib, "obr", "sys", "print.obr"));
     if (source.includes("import obr.sys.oct")) extra.push(path.join(p.lib, "obr", "sys", "oct.obr"));
