@@ -56,6 +56,7 @@ const lib = path.resolve(repo, "Compiler/ObrCompiler/lib");
 const memory = path.resolve(product, "Hardware/Memory");
 const board = path.resolve(product, "Hardware/Motherboard");
 const nicDriver = path.resolve(repo, "Driver/Nic");
+const curlDriver = path.resolve(repo, "Driver/Curl");
 const inputDriver = path.resolve(repo, "Driver/Input");
 const gpuDriver = path.resolve(repo, "Driver/Gpu");
 const timeDriver = path.resolve(repo, "Driver/Time");
@@ -325,6 +326,20 @@ function writeDriverMetaSidecar(target, outputPath) {
   return metaPath;
 }
 
+/* Shared libraries always carry the deterministic `.obrmeta` sidecar, including
+   link-cache hits where the linker is not invoked in the final output directory. */
+function writeSharedModuleMeta(target, outputPath) {
+  if (!target || !Array.isArray(target.linkFlags) || !target.linkFlags.includes("-shared")) return null;
+  if (typeof outputPath !== "string" || !outputPath.endsWith(".zdll") || target.temporary === true) return null;
+  const metaPath = `${outputPath}.obrmeta`;
+  assertOutputPathAllowed(metaPath, "module metadata");
+  const moduleName = path.basename(outputPath).slice(0, -5);
+  fs.mkdirSync(path.dirname(metaPath), { recursive: true });
+  fs.writeFileSync(metaPath, `obr-module-meta 1\nmodule ${moduleName}\nversion 0.0.0\nabi 1\n`, "utf8");
+  if (target.chmod !== undefined) fs.chmodSync(metaPath, 0o644);
+  return metaPath;
+}
+
 /* Regenerate `/drivers/drivers.index` from the current non-temporary driver
    targets only. Stale `.drvmeta` files in managed output directories are
    removed, expected sidecars must exist and match the target's metadata, and
@@ -422,6 +437,7 @@ async function compileFullTarget(target, output, zbin = false) {
   const writtenOutput = await compileTargetToFile(target, output, zbin);
   finalizeTarget(target, writtenOutput);
   if (target.temporary !== true) writeDriverMetaSidecar(target, writtenOutput);
+  writeSharedModuleMeta(target, writtenOutput);
   return writtenOutput;
 }
 
@@ -570,6 +586,7 @@ async function runZbinBuild(options, targets, started, planOverride = null) {
         writeZbinArtifactBundle({ artifacts: cached.artifacts, outputPath: writtenOutput, primaryName });
         finalizeTarget(target, writtenOutput);
         writeDriverMetaSidecar(target, writtenOutput);
+        writeSharedModuleMeta(target, writtenOutput);
         hits += 1;
         if (options.verbose) process.stdout.write(`hit  ${target.id}\n`);
         return;
@@ -597,6 +614,7 @@ async function runZbinBuild(options, targets, started, planOverride = null) {
         await cache.store(input, artifacts);
         writeZbinArtifactBundle({ artifacts, outputPath: writtenOutput, primaryName });
         finalizeTarget(target, writtenOutput);
+        writeSharedModuleMeta(target, writtenOutput);
       } finally {
         fs.rmSync(tempDir, { recursive: true, force: true });
       }
@@ -855,6 +873,7 @@ async function runModernBuild(options) {
       }
       finalizeTarget(target, writtenOutput);
       if (target.temporary !== true) writeDriverMetaSidecar(target, writtenOutput);
+      writeSharedModuleMeta(target, writtenOutput);
     } finally {
       if (temporary) fs.rmSync(path.dirname(output), { recursive: true, force: true });
     }
@@ -908,7 +927,7 @@ compile(
   [...(debugMaps ? ["-debug"] : []), "-slot", "2", ...kernelIncludes.flatMap((dir) => ["-I", dir]), "-I", path.resolve(product, "System/Loader"), "-I", memory, "-I", board, "-I", nicDriver],
 );
 
-const userIncludes = ["-pie", "-slot", "0", "-I", memory, "-I", board, "-I", nicDriver, "-I", timeDriver];
+const userIncludes = ["-pie", "-slot", "0", "-I", memory, "-I", board, "-I", nicDriver, "-I", curlDriver, "-I", timeDriver];
 const proc = path.resolve(lib, "obr", "proc", "proc.obr");
 const text = path.resolve(lib, "obr", "text", "text.obr");
 const base = path.resolve(lib, "obr", "text", "base.obr");
@@ -1068,11 +1087,24 @@ compile(
     path.resolve(nicDriver, "http.obr"),
     path.resolve(nicDriver, "httpreq.obr"),
     path.resolve(nicDriver, "tls.obr"),
+    path.resolve(nicDriver, "x509.obr"),
     path.resolve(nicDriver, "https.obr"),
     proc,
   ],
   path.resolve(root, "lib/netlib"),
   ["-shared", "-slot", "0", "-I", nicDriver, "-I", memory, "-I", board, "-I", lib],
+);
+compile(
+  [
+    path.resolve(curlDriver, "curl.obr"),
+    path.resolve(lib, "obr", "proc", "proc.obr"),
+    path.resolve(lib, "obr", "text", "text.obr"),
+    path.resolve(lib, "obr", "text", "num.obr"),
+    path.resolve(lib, "obr", "sys", "print.obr"),
+    path.resolve(lib, "obr", "proc", "exit.obr"),
+  ],
+  path.resolve(root, "lib/curl"),
+  ["-shared", "-slot", "0", "-I", curlDriver, "-I", nicDriver, "-I", memory, "-I", board, "-I", lib],
 );
 removeObsoleteNicArtifacts();
 compile(

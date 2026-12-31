@@ -1,7 +1,9 @@
 /* 把已经 install 的 ZPB1 可执行映像的动态库接上。
-   做：读链接目录里的模块名，同一个模块只装一次，从 /lib/模块名.zdll 读入后 attach。
+   做：递归读取每个待装库的导入，依赖先去重探测/校验，全部预检通过后再按拓扑顺序
+       从 /lib/模块名.zdll 读入并 attach。名字表使用独立暂存，小程序也能装入比自身大的库。
    不做：不检查 ZZAP，不创建进程，不改画面，不解析符号名（attach 按名字对导出）。
-   名字表使用独立暂存，小程序也能装入比自身大的库。 */
+   暂存布局（位地址）：word0 模块数，word1 名字字节数；DynNamesAt..DynPathAt 向上放名字，
+   依赖边从 DynPathAt 向下放；尾部两个空字放边数/主映像直接模块数。 */
 import dynbind;
 import loader;
 import imagecheck;
@@ -13,6 +15,9 @@ import obr.sys.os;
 const long LinkDirectoryMax = 65536L;
 const long DynNamesAt = 128L;
 const long DynPathAt = 31744L;
+const long DynBookAt = 32448L;
+const long DynMainAt = 32512L;
+const long DynCycleError = -40L;
 
 deRfun dynOctet(long base, long index): long {
   long value = memory::loadOctet(base + index * 8L);
@@ -35,16 +40,64 @@ deRfun dynScratch(long size): long {
   return loaderScratchAt();
 }
 
-deRfun dynEntry(long size, long index): long {
+deRfun dynLen(long item): long {
+  return memory::load64(item) & 255L;
+}
+
+deRfun dynState(long item): long {
+  return (memory::load64(item) >> 8L) & 3L;
+}
+
+deRfun dynSetState(long item, long state): void {
+  long word = memory::load64(item);
+  word = (word & ~(3L << 8L)) | ((state & 3L) << 8L);
+  memory::store64(word, item);
+}
+
+deRfun dynOrderOf(long item): long {
+  return (memory::load64(item) >> 10L) & 255L;
+}
+
+deRfun dynSetOrder(long item, long order): void {
+  long word = memory::load64(item);
+  word = (word & ~(255L << 10L)) | ((order & 255L) << 10L);
+  memory::store64(word, item);
+}
+
+deRfun dynDepCount(long item): long {
+  return (memory::load64(item) >> 18L) & 511L;
+}
+
+deRfun dynSetDepCount(long item, long count): void {
+  long word = memory::load64(item);
+  word = (word & ~(511L << 18L)) | ((count & 511L) << 18L);
+  memory::store64(word, item);
+}
+
+deRfun dynRawEntry(long size, long index): long {
   long at = dynScratch(size) + DynNamesAt;
   long cursor = 0L;
   while (cursor < index) {
-    long len = memory::load64(at);
+    long len = dynLen(at);
     long bytes = ((len * 8L + 63L) / 64L) * 64L;
     at = at + 64L + bytes;
     cursor = cursor + 1L;
   }
   return at;
+}
+
+/* 拓扑排序后按 order 字段取项；名字表物理顺序保持发现顺序，避免搬动变长记录。 */
+deRfun dynEntry(long size, long index): long {
+  long kept = memory::load64(dynScratch(size));
+  long cursor = 0L;
+  while (cursor < kept) {
+    long item = dynRawEntry(size, cursor);
+    if (dynOrderOf(item) == index) {
+      return item;
+    }
+    cursor = cursor + 1L;
+  }
+  return dynRawEntry(size, 0L);
 }
 
 deRfun dynPath(long size): long {
@@ -79,6 +132,10 @@ deRfun dynKeep(long size, long base, long at, long len): long {
   if (DynNamesAt + used + need > DynPathAt) {
     return -12L;
   }
+  long edges = memory::load64(scratch + DynBookAt);
+  if (DynNamesAt + used + need > DynPathAt - edges * 64L) {
+    return -12L;
+  }
   long item = scratch + DynNamesAt + used;
   memory::store64(len, item);
   memory::move(item + 64L, base + (at + 1L) * 8L, len);
@@ -102,10 +159,101 @@ deRfun dynMatches(long left, long right, long len): boolean {
   return memory::load64(left + tail) == memory::load64(right + tail);
 }
 
+deRfun dynEdgeTotal(long size): long {
+  return memory::load64(dynScratch(size) + DynBookAt);
+}
+
+deRfun dynEdgeStart(long size, long index): long {
+  long sum = 0L;
+  long cursor = 0L;
+  while (cursor < index) {
+    sum = sum + dynDepCount(dynRawEntry(size, cursor));
+    cursor = cursor + 1L;
+  }
+  return sum;
+}
+
+deRfun dynEdgeAt(long size, long edge): long {
+  return memory::load64(dynScratch(size) + DynPathAt - 64L - edge * 64L);
+}
+
+deRfun dynAddEdge(long size, long from, long to): long {
+  long item = dynRawEntry(size, from);
+  long count = dynDepCount(item);
+  long start = dynEdgeStart(size, from);
+  long cursor = 0L;
+  while (cursor < count) {
+    if (dynEdgeAt(size, start + cursor) == to) {
+      return 0L;
+    }
+    cursor = cursor + 1L;
+  }
+  if (count >= 511L) {
+    return -12L;
+  }
+  long total = dynEdgeTotal(size);
+  long used = memory::load64(dynScratch(size) + 64L);
+  if (DynNamesAt + used > DynPathAt - (total + 1L) * 64L) {
+    return -12L;
+  }
+  memory::store64(to, dynScratch(size) + DynPathAt - (total + 1L) * 64L);
+  memory::store64(total + 1L, dynScratch(size) + DynBookAt);
+  dynSetDepCount(item, count + 1L);
+  return 0L;
+}
+
+deRfun dynFindName(long size, long nameBits, long len): long {
+  long kept = memory::load64(dynScratch(size));
+  long cursor = 0L;
+  while (cursor < kept) {
+    long item = dynRawEntry(size, cursor);
+    if (dynLen(item) == len && dynMatches(item + 64L, nameBits, len)) {
+      return cursor;
+    }
+    cursor = cursor + 1L;
+  }
+  return -1L;
+}
+
+deRfun dynEnsurePzb1(long size, long base, long at, long len): long {
+  if (len < 1L || len > 64L) {
+    return -8L;
+  }
+  long found = dynFindName(size, base + (at + 1L) * 8L, len);
+  if (found >= 0L) {
+    return found;
+  }
+  long kept = memory::load64(dynScratch(size));
+  long stored = dynKeep(size, base, at, len);
+  if (stored != 0L) {
+    return stored;
+  }
+  kept = kept + 1L;
+  memory::store64(kept, dynScratch(size));
+  return kept - 1L;
+}
+
+deRfun dynEnsureZbin(long size, long base, long dataAt, long len): long {
+  if (len < 1L || len > 64L) {
+    return -8L;
+  }
+  long found = dynFindName(size, base + dataAt * 8L, len);
+  if (found >= 0L) {
+    return found;
+  }
+  long kept = memory::load64(dynScratch(size));
+  long stored = dynKeepZbin(size, base, dataAt, len);
+  if (stored != 0L) {
+    return stored;
+  }
+  kept = kept + 1L;
+  memory::store64(kept, dynScratch(size));
+  return kept - 1L;
+}
+
 /* /lib/ 加上模块名，再加 .zdll。长度字在 path，八位组从 +64 起。 */
-deRfun dynPlant(long size, long slot): void {
-  long item = dynEntry(size, slot);
-  long len = memory::load64(item);
+deRfun dynPlantItem(long size, long item): void {
+  long len = dynLen(item);
   long path = dynPath(size);
   memory::store64(len + 10L, path);
   memory::storeOctet(47L, path + 64L);
@@ -119,6 +267,14 @@ deRfun dynPlant(long size, long slot): void {
   memory::storeOctet(100L, path + 64L + (7L + len) * 8L);
   memory::storeOctet(108L, path + 64L + (8L + len) * 8L);
   memory::storeOctet(108L, path + 64L + (9L + len) * 8L);
+}
+
+deRfun dynPlantRaw(long size, long index): void {
+  dynPlantItem(size, dynRawEntry(size, index));
+}
+
+deRfun dynPlant(long size, long slot): void {
+  dynPlantItem(size, dynEntry(size, slot));
 }
 
 /* 打开后一次读到 EOF 再交给 attach；不再先 stat 再 open。成功返回 0，入口写 entry。 */
@@ -142,6 +298,540 @@ deRfun dynRead(long size, long core, long* entry): long {
     return status;
   }
   *entry = status;
+  return 0L;
+}
+
+/* ---- ZPB1 v3 link directory helpers ---- */
+
+/* 返回目录头之后（导出表起点）的字节游标；格式不符返回 -1。 */
+deRfun dynPzb1Open(long base, long size, long* exportsOut, long* importsOut): long {
+  if (size < 16L) {
+    return -1L;
+  }
+  if (dynOctet(base, 0L) != 90L || dynOctet(base, 1L) != 80L
+      || dynOctet(base, 2L) != 66L || dynOctet(base, 3L) != 49L) {
+    return -1L;
+  }
+  if (dyn16(base, 4L) != 3L) {
+    return -1L;
+  }
+  long span = dyn32(base, 12L);
+  if (span < 0L || span > size - 16L) {
+    return -1L;
+  }
+  long cursor = 16L + span;
+  if (cursor + 16L > size) {
+    return -1L;
+  }
+  long kind = dyn16(base, cursor);
+  if ((kind != 1L && kind != 2L) || dyn16(base, cursor + 2L) != 0L) {
+    return -1L;
+  }
+  long exports = dyn32(base, cursor + 4L);
+  long imports = dyn32(base, cursor + 8L);
+  if (exports > LinkDirectoryMax || imports > LinkDirectoryMax) {
+    return -1L;
+  }
+  *exportsOut = exports;
+  *importsOut = imports;
+  return cursor + 16L;
+}
+
+deRfun dynPzb1ImportsAt(long base, long size, long* exportsOut, long* importsOut): long {
+  long cursor = dynPzb1Open(base, size, exportsOut, importsOut);
+  if (cursor < 0L) {
+    return -1L;
+  }
+  long index = 0L;
+  while (index < *exportsOut) {
+    long next = 0L;
+    if (dynSkipName(base, cursor, size, &next) != 0L) {
+      return -1L;
+    }
+    if (next + 4L > size) {
+      return -1L;
+    }
+    cursor = next + 4L;
+    index = index + 1L;
+  }
+  return cursor;
+}
+
+deRfun dynPzb1ExportsHave(long base, long size, long symBits, long symLen): long {
+  long exports = 0L;
+  long imports = 0L;
+  long cursor = dynPzb1Open(base, size, &exports, &imports);
+  if (cursor < 0L) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < exports) {
+    if (cursor >= size) {
+      return 0L;
+    }
+    long len = dynOctet(base, cursor);
+    if (len < 1L || len > 64L) {
+      return 0L;
+    }
+    long after = cursor + 1L + len;
+    if (after + 4L > size) {
+      return 0L;
+    }
+    if (len == symLen && dynMatches(base + (cursor + 1L) * 8L, symBits, len)) {
+      return 1L;
+    }
+    cursor = after + 4L;
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun dynPzb1ScanDeps(long size, long base, long bytes, long fromIdx): long {
+  long exports = 0L;
+  long imports = 0L;
+  long cursor = dynPzb1ImportsAt(base, bytes, &exports, &imports);
+  if (cursor < 0L) {
+    return -8L;
+  }
+  long index = 0L;
+  while (index < imports) {
+    if (cursor >= bytes) {
+      return -8L;
+    }
+    long symLen = dynOctet(base, cursor);
+    if (symLen < 1L || symLen > 64L) {
+      return -8L;
+    }
+    long modAt = cursor + 1L + symLen;
+    if (modAt >= bytes) {
+      return -8L;
+    }
+    long modLen = dynOctet(base, modAt);
+    if (modLen < 1L || modLen > 64L) {
+      return -8L;
+    }
+    long after = modAt + 1L + modLen + 4L;
+    if (after > bytes) {
+      return -8L;
+    }
+    long to = dynEnsurePzb1(size, base, modAt, modLen);
+    if (to < 0L) {
+      return to;
+    }
+    long edge = dynAddEdge(size, fromIdx, to);
+    if (edge != 0L) {
+      return edge;
+    }
+    cursor = after;
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun dynPzb1VerifyImports(
+  long size, long mBase, long mBytes, long dBase, long dBytes,
+  long dNameBits, long dNameLen
+): long {
+  long exports = 0L;
+  long imports = 0L;
+  long cursor = dynPzb1ImportsAt(mBase, mBytes, &exports, &imports);
+  if (cursor < 0L) {
+    return -8L;
+  }
+  long index = 0L;
+  while (index < imports) {
+    if (cursor >= mBytes) {
+      return -8L;
+    }
+    long symLen = dynOctet(mBase, cursor);
+    if (symLen < 1L || symLen > 64L) {
+      return -8L;
+    }
+    long modAt = cursor + 1L + symLen;
+    if (modAt >= mBytes) {
+      return -8L;
+    }
+    long modLen = dynOctet(mBase, modAt);
+    if (modLen < 1L || modLen > 64L) {
+      return -8L;
+    }
+    long after = modAt + 1L + modLen + 4L;
+    if (after > mBytes) {
+      return -8L;
+    }
+    if (modLen == dNameLen && dynMatches(mBase + (modAt + 1L) * 8L, dNameBits, modLen)) {
+      if (dynImageExportsHave(dBase, dBytes, mBase + (cursor + 1L) * 8L, symLen) == 0L) {
+        return -8L;
+      }
+    }
+    cursor = after;
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+/* ---- ZBIN section helpers ---- */
+
+deRfun dynZbinTables(
+  long base, long* strAt, long* strSize, long* symAt, long* symSize
+): long {
+  long count = memory::load64(base + 32L * 8L);
+  if (count < 1L || count > 7L) {
+    return -8L;
+  }
+  long haveStr = 0L;
+  long haveSym = 0L;
+  long index = 0L;
+  while (index < count) {
+    long entry = 64L + index * 48L;
+    long type = memory::load64(base + entry * 8L);
+    long offset = memory::load64(base + (entry + 8L) * 8L);
+    long fileSize = memory::load64(base + (entry + 16L) * 8L);
+    if (type == 4L) {
+      *strAt = offset;
+      *strSize = fileSize;
+      haveStr = 1L;
+    } else if (type == 5L) {
+      *symAt = offset;
+      *symSize = fileSize;
+      haveSym = 1L;
+    }
+    index = index + 1L;
+  }
+  if (haveStr == 0L || haveSym == 0L || *symSize % 48L != 0L) {
+    return -8L;
+  }
+  return 0L;
+}
+
+deRfun dynZbinScanDeps(long size, long base, long bytes, long fromIdx): long {
+  long strAt = 0L;
+  long strSize = 0L;
+  long symAt = 0L;
+  long symSize = 0L;
+  if (dynZbinTables(base, &strAt, &strSize, &symAt, &symSize) != 0L) {
+    return -8L;
+  }
+  long symbols = symSize / 48L;
+  long index = 0L;
+  while (index < symbols) {
+    long rec = symAt + index * 48L;
+    long binding = memory::load64(base + (rec + 32L) * 8L);
+    long moduleRaw = memory::load64(base + (rec + 40L) * 8L);
+    if (binding == 2L && moduleRaw > 0L) {
+      long dataAt = 0L;
+      long modLen = 0L;
+      if (dynZbinStr(base, strAt, strSize, moduleRaw - 1L, &dataAt, &modLen) != 0L) {
+        return -8L;
+      }
+      if (modLen < 1L || modLen > 64L) {
+        return -8L;
+      }
+      long to = dynEnsureZbin(size, base, dataAt, modLen);
+      if (to < 0L) {
+        return to;
+      }
+      long edge = dynAddEdge(size, fromIdx, to);
+      if (edge != 0L) {
+        return edge;
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun dynZbinExportsHave(long base, long size, long symBits, long symLen): long {
+  long strAt = 0L;
+  long strSize = 0L;
+  long symAt = 0L;
+  long symSize = 0L;
+  if (dynZbinTables(base, &strAt, &strSize, &symAt, &symSize) != 0L) {
+    return 0L;
+  }
+  long symbols = symSize / 48L;
+  long index = 0L;
+  while (index < symbols) {
+    long rec = symAt + index * 48L;
+    long binding = memory::load64(base + (rec + 32L) * 8L);
+    if (binding == 1L) {
+      long nameOff = memory::load64(base + rec * 8L);
+      long dataAt = 0L;
+      long nameLen = 0L;
+      if (dynZbinStr(base, strAt, strSize, nameOff, &dataAt, &nameLen) == 0L) {
+        if (nameLen == symLen && dynMatches(base + dataAt * 8L, symBits, nameLen)) {
+          return 1L;
+        }
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun dynZbinVerifyImports(
+  long mBase, long mBytes, long dBase, long dBytes,
+  long dNameBits, long dNameLen
+): long {
+  long strAt = 0L;
+  long strSize = 0L;
+  long symAt = 0L;
+  long symSize = 0L;
+  if (dynZbinTables(mBase, &strAt, &strSize, &symAt, &symSize) != 0L) {
+    return -8L;
+  }
+  long symbols = symSize / 48L;
+  long index = 0L;
+  while (index < symbols) {
+    long rec = symAt + index * 48L;
+    long binding = memory::load64(mBase + (rec + 32L) * 8L);
+    long moduleRaw = memory::load64(mBase + (rec + 40L) * 8L);
+    if (binding == 2L && moduleRaw > 0L) {
+      long modData = 0L;
+      long modLen = 0L;
+      if (dynZbinStr(mBase, strAt, strSize, moduleRaw - 1L, &modData, &modLen) != 0L) {
+        return -8L;
+      }
+      if (modLen == dNameLen && dynMatches(mBase + modData * 8L, dNameBits, modLen)) {
+        long nameOff = memory::load64(mBase + rec * 8L);
+        long nameData = 0L;
+        long nameLen = 0L;
+        if (dynZbinStr(mBase, strAt, strSize, nameOff, &nameData, &nameLen) != 0L) {
+          return -8L;
+        }
+        if (dynImageExportsHave(dBase, dBytes, mBase + nameData * 8L, nameLen) == 0L) {
+          return -8L;
+        }
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun dynIsZbin(long base, long size): long {
+  if (size < 4L) {
+    return 0L;
+  }
+  if (dynOctet(base, 0L) == 90L && dynOctet(base, 1L) == 66L
+      && dynOctet(base, 2L) == 73L && dynOctet(base, 3L) == 78L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun dynIsPzb1(long base, long size): long {
+  if (size < 4L) {
+    return 0L;
+  }
+  if (dynOctet(base, 0L) == 90L && dynOctet(base, 1L) == 80L
+      && dynOctet(base, 2L) == 66L && dynOctet(base, 3L) == 49L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun dynImageExportsHave(long base, long size, long symBits, long symLen): long {
+  if (dynIsZbin(base, size) == 1L) {
+    return dynZbinExportsHave(base, size, symBits, symLen);
+  }
+  if (dynIsPzb1(base, size) == 1L) {
+    return dynPzb1ExportsHave(base, size, symBits, symLen);
+  }
+  return 0L;
+}
+
+deRfun dynLibraryScanDeps(long size, long base, long bytes, long fromIdx): long {
+  if (dynIsZbin(base, bytes) == 1L) {
+    return dynZbinScanDeps(size, base, bytes, fromIdx);
+  }
+  if (dynIsPzb1(base, bytes) == 1L) {
+    return dynPzb1ScanDeps(size, base, bytes, fromIdx);
+  }
+  return -8L;
+}
+
+deRfun dynImageVerifyImports(
+  long size, long mBase, long mBytes, long dBase, long dBytes,
+  long dNameBits, long dNameLen
+): long {
+  if (dynIsZbin(mBase, mBytes) == 1L) {
+    return dynZbinVerifyImports(mBase, mBytes, dBase, dBytes, dNameBits, dNameLen);
+  }
+  if (dynIsPzb1(mBase, mBytes) == 1L) {
+    return dynPzb1VerifyImports(size, mBase, mBytes, dBase, dBytes, dNameBits, dNameLen);
+  }
+  return -8L;
+}
+
+/* 发现阶段：按名字表物理顺序逐个读库并登记其依赖边；读库前轻触主映像缓存槽，
+   避免多模块/大库顺序读取时把仍要校验的主映像挤出缓存。 */
+deRfun dynDiscover(long size, long pinBase, long pinBytes): long {
+  long kept = memory::load64(dynScratch(size));
+  long index = 0L;
+  while (index < kept) {
+    if (pinBase > 0L) {
+      loaderCacheTouch(pinBase, pinBytes);
+    }
+    dynPlantRaw(size, index);
+    long bytes = 0L;
+    long base = 0L;
+    long status = loaderReadPath(dynPath(size), &bytes, &base);
+    if (status != 0L) {
+      return status;
+    }
+    if (bytes < 16L || bytes > MachineImageBudgetOctets) {
+      return -7L;
+    }
+    long checked = imagecheckValidAt(base, bytes, ImagecheckRoleLibrary);
+    if (checked != 0L) {
+      return checked == ImagecheckSizeError ? -7L : -8L;
+    }
+    long scanned = dynLibraryScanDeps(size, base, bytes, index);
+    if (scanned != 0L) {
+      return scanned;
+    }
+    kept = memory::load64(dynScratch(size));
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun dynSort(long size): long {
+  long kept = memory::load64(dynScratch(size));
+  long position = 0L;
+  while (position < kept) {
+    long pick = -1L;
+    long index = 0L;
+    while (index < kept && pick < 0L) {
+      long item = dynRawEntry(size, index);
+      if (dynState(item) == 0L) {
+        long ready = 1L;
+        long count = dynDepCount(item);
+        long start = dynEdgeStart(size, index);
+        long cursor = 0L;
+        while (cursor < count && ready == 1L) {
+          long dep = dynEdgeAt(size, start + cursor);
+          if (dep < 0L || dep >= kept) {
+            return -8L;
+          }
+          if (dynState(dynRawEntry(size, dep)) == 0L) {
+            ready = 0L;
+          }
+          cursor = cursor + 1L;
+        }
+        if (ready == 1L) {
+          pick = index;
+        }
+      }
+      index = index + 1L;
+    }
+    if (pick < 0L) {
+      return DynCycleError;
+    }
+    long pickedItem = dynRawEntry(size, pick);
+    dynSetState(pickedItem, 2L);
+    dynSetOrder(pickedItem, position);
+    position = position + 1L;
+  }
+  return 0L;
+}
+
+deRfun dynVerifyMainPzb1(long size, long mainBase, long mainBytes): long {
+  long mainCount = memory::load64(dynScratch(size) + DynMainAt);
+  long index = 0L;
+  while (index < mainCount) {
+    if (mainBase > 0L) {
+      loaderCacheTouch(mainBase, mainBytes);
+    }
+    dynPlantRaw(size, index);
+    long bytes = 0L;
+    long base = 0L;
+    long status = loaderReadPath(dynPath(size), &bytes, &base);
+    if (status != 0L) {
+      return status;
+    }
+    if (bytes < 16L || bytes > MachineImageBudgetOctets) {
+      return -7L;
+    }
+    long checked = imagecheckValidAt(base, bytes, ImagecheckRoleLibrary);
+    if (checked != 0L) {
+      return checked == ImagecheckSizeError ? -7L : -8L;
+    }
+    if (mainBase == base && loaderCacheSlotOf(mainBase) < 0L) {
+      return -12L;
+    }
+    long item = dynRawEntry(size, index);
+    long verify = dynPzb1VerifyImports(size, mainBase, mainBytes, base, bytes, item + 64L, dynLen(item));
+    if (verify != 0L) {
+      return verify;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+/* 库到库的导入也做符号存在性预检；全部通过前不 attach 任何模块。 */
+deRfun dynVerifyLibraries(long size): long {
+  long kept = memory::load64(dynScratch(size));
+  long index = 0L;
+  while (index < kept) {
+    long item = dynRawEntry(size, index);
+    long deps = dynDepCount(item);
+    if (deps > 0L) {
+      dynPlantRaw(size, index);
+      long mBytes = 0L;
+      long mBase = 0L;
+      long status = loaderReadPath(dynPath(size), &mBytes, &mBase);
+      if (status != 0L) {
+        return status;
+      }
+      if (mBytes < 16L || mBytes > MachineImageBudgetOctets) {
+        return -7L;
+      }
+      long checked = imagecheckValidAt(mBase, mBytes, ImagecheckRoleLibrary);
+      if (checked != 0L) {
+        return checked == ImagecheckSizeError ? -7L : -8L;
+      }
+      long start = dynEdgeStart(size, index);
+      long cursor = 0L;
+      while (cursor < deps) {
+        long dep = dynEdgeAt(size, start + cursor);
+        if (dep < 0L || dep >= kept) {
+          return -8L;
+        }
+        if (mBase > 0L) {
+          loaderCacheTouch(mBase, mBytes);
+        }
+        dynPlantRaw(size, dep);
+        long dBytes = 0L;
+        long dBase = 0L;
+        long dStatus = loaderReadPath(dynPath(size), &dBytes, &dBase);
+        if (dStatus != 0L) {
+          return dStatus;
+        }
+        if (dBytes < 16L || dBytes > MachineImageBudgetOctets) {
+          return -7L;
+        }
+        long dChecked = imagecheckValidAt(dBase, dBytes, ImagecheckRoleLibrary);
+        if (dChecked != 0L) {
+          return dChecked == ImagecheckSizeError ? -7L : -8L;
+        }
+        if (mBase == dBase && loaderCacheSlotOf(mBase) < 0L) {
+          return -12L;
+        }
+        long depItem = dynRawEntry(size, dep);
+        long verify = dynImageVerifyImports(
+          size, mBase, mBytes, dBase, dBytes, depItem + 64L, dynLen(depItem)
+        );
+        if (verify != 0L) {
+          return verify;
+        }
+        cursor = cursor + 1L;
+      }
+    }
+    index = index + 1L;
+  }
   return 0L;
 }
 
@@ -214,7 +904,7 @@ deRfun dynVerifyZbinLib(
       if (dynZbinStr(mainBase, strAt, strSize, moduleRaw - 1L, &modData, &modLen) != 0L) {
         return -8L;
       }
-      long itemLen = memory::load64(moduleItem);
+      long itemLen = dynLen(moduleItem);
       if (modLen == itemLen && dynMatches(mainBase + modData * 8L, moduleItem + 64L, modLen)) {
         long nameOff = memory::load64(mainBase + rec * 8L);
         long nameData = 0L;
@@ -237,6 +927,9 @@ deRfun dynCheckZbin(
   long size, long mainBase, long strAt, long strSize,
   long symAt, long symSize, long moduleItem
 ): long {
+  if (mainBase > 0L) {
+    loaderCacheTouch(mainBase, size);
+  }
   long bytes = 0L;
   long base = 0L;
   long status = loaderReadPath(dynPath(size), &bytes, &base);
@@ -261,6 +954,9 @@ deRfun dynReadZbin(
   long symAt, long symSize, long moduleItem, long* entry
 ): long {
   *entry = -1L;
+  if (mainBase > 0L) {
+    loaderCacheTouch(mainBase, size);
+  }
   long bytes = 0L;
   long base = 0L;
   long status = loaderReadPath(dynPath(size), &bytes, &base);
@@ -323,6 +1019,10 @@ deRfun dynKeepZbin(long size, long base, long dataAt, long len): long {
   if (DynNamesAt + used + need > DynPathAt) {
     return -12L;
   }
+  long edges = memory::load64(scratch + DynBookAt);
+  if (DynNamesAt + used + need > DynPathAt - edges * 64L) {
+    return -12L;
+  }
   long item = scratch + DynNamesAt + used;
   memory::store64(len, item);
   memory::move(item + 64L, base + dataAt * 8L, len);
@@ -367,6 +1067,8 @@ deRfun dynbindZbinRole(long core, long size, long base, long role): long {
   }
   memory::store64(0L, dynScratch(size));
   memory::store64(0L, dynScratch(size) + 64L);
+  memory::store64(0L, dynScratch(size) + DynBookAt);
+  memory::store64(0L, dynScratch(size) + DynMainAt);
   long kept = 0L;
   long symbols = symSize / 48L;
   index = 0L;
@@ -383,8 +1085,8 @@ deRfun dynbindZbinRole(long core, long size, long base, long role): long {
       long prev = 0L;
       long seen = 0L;
       while (prev < kept && seen == 0L) {
-        long item = dynEntry(size, prev);
-        long len = memory::load64(item);
+        long item = dynRawEntry(size, prev);
+        long len = dynLen(item);
         if (len == modLen && dynMatches(item + 64L, base + dataAt * 8L, len)) {
           seen = 1L;
         }
@@ -402,7 +1104,20 @@ deRfun dynbindZbinRole(long core, long size, long base, long role): long {
     index = index + 1L;
   }
   memory::store64(kept, dynScratch(size));
-  dynbindKept(1L, kept);
+  memory::store64(kept, dynScratch(size) + DynMainAt);
+  if (kept == 0L) {
+    dynbindKept(1L, 0L);
+    return 0L;
+  }
+  long discovered = dynDiscover(size, base, size);
+  if (discovered != 0L) {
+    return discovered;
+  }
+  long ordered = dynSort(size);
+  if (ordered != 0L) {
+    return ordered;
+  }
+  kept = memory::load64(dynScratch(size));
   /* Preflight every required library and export before staging any attach:
      a missing later library must not leave earlier staged libraries on the
      target core and poison the next launch. */
@@ -415,6 +1130,11 @@ deRfun dynbindZbinRole(long core, long size, long base, long role): long {
     }
     index = index + 1L;
   }
+  long verified = dynVerifyLibraries(size);
+  if (verified != 0L) {
+    return verified;
+  }
+  dynbindKept(1L, kept);
   index = 0L;
   while (index < kept) {
     dynPlant(size, index);
@@ -491,6 +1211,8 @@ deRfun dynbindAfterAt(long core, long size, long base): long {
   }
   memory::store64(0L, dynScratch(size));
   memory::store64(0L, dynScratch(size) + 64L);
+  memory::store64(0L, dynScratch(size) + DynBookAt);
+  memory::store64(0L, dynScratch(size) + DynMainAt);
   long kept = 0L;
   index = 0L;
   while (index < imports) {
@@ -512,8 +1234,8 @@ deRfun dynbindAfterAt(long core, long size, long base): long {
     long prev = 0L;
     long seen = 0L;
     while (prev < kept && seen == 0L) {
-      long item = dynEntry(size, prev);
-      long len = memory::load64(item);
+      long item = dynRawEntry(size, prev);
+      long len = dynLen(item);
       if (len == modLen && dynMatches(item + 64L, base + (modAt + 1L) * 8L, len)) {
         seen = 1L;
       }
@@ -530,6 +1252,25 @@ deRfun dynbindAfterAt(long core, long size, long base): long {
     cursor = after;
     index = index + 1L;
   }
+  memory::store64(kept, dynScratch(size));
+  memory::store64(kept, dynScratch(size) + DynMainAt);
+  long discovered = dynDiscover(size, base, size);
+  if (discovered != 0L) {
+    return discovered;
+  }
+  long ordered = dynSort(size);
+  if (ordered != 0L) {
+    return ordered;
+  }
+  long mainChecked = dynVerifyMainPzb1(size, base, size);
+  if (mainChecked != 0L) {
+    return mainChecked;
+  }
+  long libsChecked = dynVerifyLibraries(size);
+  if (libsChecked != 0L) {
+    return libsChecked;
+  }
+  kept = memory::load64(dynScratch(size));
   memory::store64(kept, dynScratch(size));
   dynbindKept(1L, kept);
   index = 0L;

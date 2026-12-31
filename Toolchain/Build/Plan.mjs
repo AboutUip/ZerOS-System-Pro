@@ -184,6 +184,7 @@ export function paths(repoRoot) {
     display: path.join(repoRoot, "Driver", "Display"),
     gpu: path.join(repoRoot, "Driver", "Gpu"),
     nic: path.join(repoRoot, "Driver", "Nic"),
+    curl: path.join(repoRoot, "Driver", "Curl"),
     time: path.join(repoRoot, "Driver", "Time"),
   };
 }
@@ -453,7 +454,7 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
   const targets = [];
   const kernelBase = kernelTarget(repoRoot);
   const kernelIncludes = kernelBase.includes;
-  const userIncludeDirs = [p.memory, p.board, p.nic, p.time, p.lib];
+  const userIncludeDirs = [p.memory, p.board, p.nic, p.curl, p.time, p.lib];
   const userIncludes = userIncludeDirs.flatMap((dir) => ["-I", dir]);
   const sharedIncludeDirs = [p.memory, p.board, p.lib];
   const sharedIncludes = sharedIncludeDirs.flatMap((dir) => ["-I", dir]);
@@ -566,9 +567,18 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
       path.join(p.nic, "http.obr"),
       path.join(p.nic, "httpreq.obr"),
       path.join(p.nic, "tls.obr"),
+      path.join(p.nic, "x509.obr"),
       path.join(p.nic, "https.obr"),
       proc,
     ], [p.nic, p.memory, p.board, p.lib]],
+    ["lib/curl", [
+      path.join(p.curl, "curl.obr"),
+      path.join(p.lib, "obr", "proc", "proc.obr"),
+      path.join(p.lib, "obr", "text", "text.obr"),
+      path.join(p.lib, "obr", "text", "num.obr"),
+      path.join(p.lib, "obr", "sys", "print.obr"),
+      path.join(p.lib, "obr", "proc", "exit.obr"),
+    ], [p.curl, p.nic, p.memory, p.board, p.lib]],
     ["lib/time", [path.join(p.time, "time.obr"), proc], [p.time, p.memory, p.board, p.lib]],
   ];
   for (const [id, sources, dirs] of sharedLibs) {

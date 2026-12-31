@@ -240,6 +240,16 @@ deRfun loaderCacheSlotOf(long base): long {
   return offset / LoaderCacheImageBits;
 }
 
+deRfun loaderCacheTouch(long base, long size): void {
+  long slot = loaderCacheSlotOf(base);
+  if (slot < 0L) {
+    return;
+  }
+  long meta = loaderCacheMeta(slot);
+  if (memory::load64(meta) == 1L && memory::load64(meta + 128L) == size) {
+    memory::store64(loaderCacheTick(), meta + 192L);
+  }
+}
 deRfun loaderCacheValid(long base, long size, long bit): long {
   long slot = loaderCacheSlotOf(base);
   if (slot < 0L) {
