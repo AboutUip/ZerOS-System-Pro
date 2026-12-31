@@ -1,0 +1,68 @@
+/* Transport shared by nc and wget. TCP uses home + 262144 for delivery.
+   Keep outgoing data in the first 8 KiB of the byte window. */
+import net;
+import tcp;
+import dns;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.text.text;
+
+deRfun cliNumber(string word, long limit): long {
+  long n = 0L;
+  int i = 0;
+  if (length(word) < 1) { return -1L; }
+  while (i < length(word)) {
+    long digit = (long)word[i] - 48L;
+    if (digit < 0L || digit > 9L) { return -1L; }
+    n = n * 10L + digit;
+    if (n > limit) { return -1L; }
+    i++;
+  }
+  return n;
+}
+
+deRfun cliWrite(long home, long fd, long offset, long address, long count): long {
+  long done = 0L;
+  while (done < count) {
+    if (obr::proc::writeFrom(home, fd, offset + done, address + done * 8L, count - done) != 0L) { return -1L; }
+    long wrote = obr::proc::slot(home, 320L);
+    if (wrote <= 0L || wrote > count - done) { return -1L; }
+    done += wrote;
+  }
+  return 0L;
+}
+
+deRfun cliMessage(long home, long fd, string msg): void {
+  long buf = obr::proc::bytes(home);
+  long count = obr::text::encode(buf, 8192L, msg);
+  if (count > 0L) { cliWrite(home, fd, 0L, buf, count); }
+}
+
+deRfun cliExit(long home, long code, string msg): int {
+  if (length(msg) > 0) {
+    if (code == 0L) { cliMessage(home, 1L, msg); }
+    else { cliMessage(home, 2L, msg); }
+  }
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun cliConnect(long home, string host, long port, long timeout, long numeric): long {
+  NetConfig cfg = net::load(home, "/etc/network.conf");
+  if (cfg.ok != 1L || net::ready(home, cfg) != 0L) { return -2L; }
+  long buf = obr::proc::bytes(home);
+  long n = obr::text::encode(buf, 253L, host);
+  if (n < 1L) { return -7L; }
+  long ip = 0L;
+  if (net::parseIpText(buf, n, &ip) == 0L) {
+    if (numeric == 1L || dns::resolve(home, cfg, host, timeout, &ip) < 1L) { return -7L; }
+  }
+  return tcp::connect(home, cfg, ip, port, timeout);
+}
+
+deRfun cliFailure(long status): string {
+  if (status == -2L) { return "network unavailable\n"; }
+  if (status == -4L) { return "operation timed out\n"; }
+  if (status == -7L) { return "invalid address or name resolution failed\n"; }
+  return "connection failed\n";
+}

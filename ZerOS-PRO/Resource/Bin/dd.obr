@@ -1,51 +1,215 @@
-/* POSIX.1-2017 dd 的本系统选定。
-   旗标：-h、--help、--append、--notrunc。下标 0 是程序名。
-   一项一个旗标，不把短旗标粘成一簇，不认 --name=value。值是下一项；这条命令的旗标不取值。
-   单独一项 -- 之后都是操作数。
-   -h 和 --help 把用法写到标准输出，然后退出 0。
-   不认识的旗标写 dd: invalid option，退出 1。
-   --append 用打开标志 3，不再截断。--notrunc 用打开标志 2，留下已有字节。
-   两个同时出现写 dd: --append and --notrunc are mutually exclusive，退出 1。
-   操作数只接受 if of ibs obs bs count skip seek status，都是名字=值。
-   名字只认小写。没有等号、名字不认识、值空着、或者 conv，都写
-   dd: invalid operand，立刻退出 1。同一个名字以后写的为准。
-   bs 同时改读块和写块；写在后面的 ibs 或 obs 只改自己那一侧。
-   数字是十进制，可以有前导 0，不算八进制。后缀只认小写：
-   b 乘 512，k 乘 1024，m 乘 1048576。乘完必须放进有符号 64 位。
-   没有负号。ibs 和 obs 至少是 1，缺省都是 512。
-   count、skip、seek 可以是 0。没写 count 就一直读到结束。
-
-   没写 if 就读描述符 0，没写 of 就写描述符 1。
-   没写 --append 也没写 --notrunc 时，of 用标志 1 打开，因此会截断，哪怕 count 是 0。
-   if 与 of 折成同一条路径时不打开写出，写 dd: same file，退出 1。
-   相对路径会拼上当前目录再收掉 . 和 ..。拿不到当前目录时只收路径本身。
-   打不开写 dd: 路径: cannot open，退出 1。
-
-   一次读写最多 ioOctets() 个八位组；读块比这大时拆开读，短读结束这一条记录。
-   写块同样拆开。skip 丢掉那么多条输入记录，不算进汇总。
-   seek 是写出的起始偏移，单位是 obs 个八位组，不先补零。
-   控制台和管道不看偏移，所以对它们 seek 和 skip 的绝对位置不会生效，
-   skip 仍靠把字节读掉。
-
-   缺省在描述符 2 写两行：完整+零头 records in，以及完整+零头 records out。
-   status=none 和 status=noxfer 都不写这两行，也不写字节数。别的 status 是非法操作数。
-   读失败写 dd: read error，写失败写 dd: write error，立刻退出 1，不写汇总。
-   不调用 close，因此不会关掉描述符 0。退出用 obr.proc.exit 的 once。
-   还缺、库做不到，所以不做：
-   conv 的 sync、swab、sparse、ascii、ebcdic、lcase、ucase、excl，以及 cbs。
-   iflag 的 count_bytes、skip_bytes、fullblock、direct。
-   oflag 的 dsync、sync、excl、seek_bytes。status=progress。
-   obr.fs.file 的 read、copy 和 obr.fs.fd 的 read 按 UTF-8 收成字符串，不能搬任意八位组，
-   所以块拷贝仍走 proc 的 read 和 write。后缀 b、k、m 在这里乘，obr.text.num 只认十进制。 */
+/* GNU coreutils 8.32 dd 的本系统实现（已按本机 Git Bash /usr/bin/dd 实测对齐）。
+   目标不是 POSIX 最小子集，而是 GNU dd 的常用操作面：
+   - 操作数：if of ibs obs bs cbs count skip seek conv iflag oflag status。
+   - 数值：十进制（前导空白与 + 号按 GNU），c/w/b/kB/K/KB/KiB/MB/M/MiB/GB/G/GiB 及
+     T/P/E/Z/Y 系列后缀；支持 NxM 连乘。结果超过 UINTMAX_MAX 报 invalid number
+     并带 Value too large；count/skip/seek 可用到 UINTMAX_MAX（本文件用有符号 long
+     饱和到 LONG_MAX，复制语义相同）。
+   - conv：ascii ebcdic ibm block unblock lcase ucase sparse swab sync noerror
+     notrunc excl nocreat；逗号列表与重复合并，互斥对按 GNU 诊断。
+   - iflag：fullblock count_bytes skip_bytes；oflag：append seek_bytes。
+     binary/text/noctty/append(输入侧) 接受但不改变行为（本机字节流本就是二进制、
+     描述符本就没有控制终端与文本模式）。
+   - 明确拒绝（退出 1，不静默假装支持）：direct、directory、dsync、sync、nonblock、
+     noatime、nocache、nofollow。内核打开标志只有 0..3，没有 O_DIRECT/O_NONBLOCK/
+     O_NOATIME/O_NOFOLLOW/O_DIRECTORY，也没有 fdatasync/fsync 系统调用；fsync 与
+     fdatasync 转换同样明确拒绝。这比 GNU 支持面窄，是不虚报的剩余差异。
+   - --help/--version 文案为 GNU 8.32（本机 Git Bash 构建）原文；GNU dd 没有 -h，
+     也不认 --append/--notrunc 长选项，本实现同样不认。
+   - 状态：status=none 完全静默；status=noxfer 输出记录行与截断记录行，不输出字节
+     传输行；status=progress 输出同样的最终统计（定时进度刷新未实现，见下）。统计
+     的字节人类可读格式、记录计数、单复数、truncated record 行按 8.32。
+   - 读错：默认打印 dd: error reading '…': 原因，写已缓冲的部分并打印统计，退出 1。
+     conv=noerror 时打印错误并立即打印一次统计，继续；可寻址输入跳过出错块。
+   - 写错：打印 dd: writing to/error writing '…': 原因与统计，退出 1。
+   - 同文件：GNU dd 8.32 没有同文件保护；if 与 of 指向同一文件时输出先截断，输入变
+     空，按 GNU 实测照做（旧实现的 dd: same file 已删除）。
+   - of 打开：默认截断；notrunc 保留；excl 存在即失败；nocreat 缺失即失败；append 走
+     内核标志 3。seek_records>0 且非 notrunc 时，GNU 先不截断、按 seek 目标 ftruncate；
+     这里用“先读旧文件前段、截断后写回、再延长到目标长度”复现（需要目标可读）。
+     内核没有 ftruncate，偏移末端的稀疏空洞用写一个 0 字节扩展，文件内容一致但空洞
+     可能被占满；conv=sparse 的输出最终大小也这样补齐。
+   - 数据流：仍用 ioOctets() 的 hold 缓冲按块分段读入，支持 ibs/obs 远大于 ioOctets；
+     输出用 obs 字节的 obuf 聚合并按 GNU 的 w_full/w_partial 计数。短读（未满请求）结束
+     一条输入记录（iflag=fullblock 时继续到块满或 EOF）；短写循环续写。
+   - swab 的奇数字节、block/unblock 的跨记录列状态、sync 的填充字节按 GNU 顺序：先
+     sync 填充（块/非块转换用空格，否则 NUL），再整块字符集转换、swab、block/unblock。
+   - 服务 30 取毫秒计时，最终传输行的秒与速率由它计算；速率文本为近似 SI 格式。
+   - 未实现且不伪装的剩余差异：
+     * USR1 进度信号与 SIGINT 的中途统计/退出；Obr 没有异步信号处理，也没有在循环里
+       轮询 sigtake，收到信号按内核默认处置。
+     * status=progress 的每秒周期行；只输出最终统计。
+     * iflag=direct/nonblock/nocache/noatime/nofollow/directory、oflag=direct/dsync/sync/
+       nonblock/noatime/nocache/directory 与 conv=fsync/fdatasync（明确拒绝）。
+     * 输入 skip 对可寻址 if= 走 lseek；stdin 走读丢弃。非可寻址且读错的 noerror
+       如何持续推进由内核语义决定；本实现在可寻址输入上按 GNU 前进一个 ibs。
+       stdin 若重定向自普通文件，本实现仍按非可寻址处理（读丢弃而非 lseek）。
+     * if= 的 lseek 失败（例如偏移过大）时退回读丢弃，GNU 对可寻址文件此时会报
+       cannot skip 并退出 1；超过 ioOctets 的记录中途读错时，已送出的前段不回收，
+       GNU 的整块缓冲此时会丢弃整块。
+     * GNU 的 warning: partial read (N bytes); suggest iflag=fullblock 未实现。
+     * 超过有符号 64 位的数值在 count/skip/seek 饱和到 LONG_MAX；GNU 用 uintmax。
+     * 不预分配 ibs 大小的输入缓冲，因此 GNU 会报 memory exhausted 的超大 bs 在这里
+       可能仍可流式执行（输出 obuf 缓冲仍按 obs 分配并报 GNU 文案）。
+     * 输出 seek 保留已有文件前段需要把前 min(target, 文件长度) 字节暂存在堆里；前缀 太大时报
+       memory exhausted，GNU 用 ftruncate 不需要这份内存。读旧前段还要求目标可读。
+     * notrunc 的已存在输出用内核标志 2（读写）打开，只写权限的文件会比 GNU 的
+       O_WRONLY 回退更早失败。excl/nocreat 先 fs.info 检查再 open，不是原子 O_EXCL。
+     * 速率行的小数位数按 GNU 8.32 规则近似；耗时用毫秒时钟，GNU 用高精度时钟。
+   本文件公开的选项字面量："--help" "--version"。 */
 #DYN
+import memory;
 import obr.env.args;
-import obr.sys.print;
-import obr.sys.oct;
 import obr.proc.exit;
 import obr.proc.proc;
+import obr.sys.status;
 import obr.text.text;
 import obr.text.num;
-import memory;
+import obr.fs.info;
+
+/* 转换位。TWOBUFS 在 GNU 里决定是否用独立 obuf；这里总是用独立 obuf，语义等价。 */
+const long C_ASCII = 1L;
+const long C_EBCDIC = 2L;
+const long C_IBM = 4L;
+const long C_BLOCK = 8L;
+const long C_UNBLOCK = 16L;
+const long C_LCASE = 32L;
+const long C_UCASE = 64L;
+const long C_SWAB = 128L;
+const long C_NOERROR = 256L;
+const long C_NOTRUNC = 512L;
+const long C_SYNC = 1024L;
+const long C_NOCREAT = 2048L;
+const long C_EXCL = 4096L;
+const long C_FDATASYNC = 8192L;
+const long C_FSYNC = 16384L;
+const long C_SPARSE = 32768L;
+
+/* 打开标志位。 */
+const long F_APPEND = 1L;
+const long F_DIRECT = 2L;
+const long F_DIRECTORY = 4L;
+const long F_DSYNC = 8L;
+const long F_SYNC = 16L;
+const long F_FULLBLOCK = 32L;
+const long F_NONBLOCK = 64L;
+const long F_NOATIME = 128L;
+const long F_NOCACHE = 256L;
+const long F_NOCTTY = 512L;
+const long F_BINARY = 1024L;
+const long F_TEXT = 2048L;
+const long F_COUNT_BYTES = 4096L;
+const long F_SKIP_BYTES = 8192L;
+const long F_SEEK_BYTES = 16384L;
+const long F_NOFOLLOW = 32768L;
+
+/* status= 的取值，与 GNU 的 STATUS_* 枚举一致。 */
+const long S_NONE = 1L;
+const long S_NOXFER = 2L;
+const long S_DEFAULT = 3L;
+const long S_PROGRESS = 4L;
+
+/* GNU 的标准字符集表（POSIX 1003.1-2013，与 coreutils 8.32 dd.c 相同），
+   以十六进制串保存，启动时铺进 256 个八位组的堆表。 */
+const string A2E_HEX = "00010203372d2e2f1605250b0c0d0e0f101112133c3d322618193f271c1d1e1f405a7f7b5b6c507d4d5d5c4e6b604b61f0f1f2f3f4f5f6f7f8f97a5e4c7e6e6f7cc1c2c3c4c5c6c7c8c9d1d2d3d4d5d6d7d8d9e2e3e4e5e6e7e8e9ade0bd9a6d79818283848586878889919293949596979899a2a3a4a5a6a7a8a9c04fd05f07202122232415061728292a2b2c090a1b30311a333435360838393a3b04143ee14142434445464748495152535455565758596263646566676869707172737475767778808a8b8c8d8e8f906a9b9c9d9e9fa0aaabac4aaeafb0b1b2b3b4b5b6b7b8b9babbbca1bebfcacbcccdcecfdadbdcdddedfeaebecedeeeffafbfcfdfeff";
+const string A2I_HEX = "00010203372d2e2f1605250b0c0d0e0f101112133c3d322618193f271c1d1e1f405a7f7b5b6c507d4d5d5c4e6b604b61f0f1f2f3f4f5f6f7f8f97a5e4c7e6e6f7cc1c2c3c4c5c6c7c8c9d1d2d3d4d5d6d7d8d9e2e3e4e5e6e7e8e9ade0bd5f6d79818283848586878889919293949596979899a2a3a4a5a6a7a8a9c04fd0a107202122232415061728292a2b2c090a1b30311a333435360838393a3b04143ee14142434445464748495152535455565758596263646566676869707172737475767778808a8b8c8d8e8f909a9b9c9d9e9fa0aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfcacbcccdcecfdadbdcdddedfeaebecedeeeffafbfcfdfeff";
+const string E2A_HEX = "000102039c09867f978d8e0b0c0d0e0f101112139d8508871819928f1c1d1e1f80818283840a171b88898a8b8c050607909116939495960498999a9b14159e1a20a0a1a2a3a4a5a6a7a8d52e3c282b7c26a9aaabacadaeafb0b121242a293b7e2d2fb2b3b4b5b6b7b8b9cb2c255f3e3fbabbbcbdbebfc0c1c2603a2340273d22c3616263646566676869c4c5c6c7c8c9ca6a6b6c6d6e6f7071725ecccdcecfd0d1e5737475767778797ad2d3d45bd6d7d8d9dadbdcdddedfe0e1e2e3e45de6e77b414243444546474849e8e9eaebeced7d4a4b4c4d4e4f505152eeeff0f1f2f35c9f535455565758595af4f5f6f7f8f930313233343536373839fafbfcfdfeff";
+
+const string HELP_TEXT = "Usage: dd [OPERAND]...\n  or:  dd OPTION\nCopy a file, converting and formatting according to the operands.\n\n  bs=BYTES        read and write up to BYTES bytes at a time (default: 512);\n                  overrides ibs and obs\n  cbs=BYTES       convert BYTES bytes at a time\n  conv=CONVS      convert the file as per the comma separated symbol list\n  count=N         copy only N input blocks\n  ibs=BYTES       read up to BYTES bytes at a time (default: 512)\n  if=FILE         read from FILE instead of stdin\n  iflag=FLAGS     read as per the comma separated symbol list\n  obs=BYTES       write BYTES bytes at a time (default: 512)\n  of=FILE         write to FILE instead of stdout\n  oflag=FLAGS     write as per the comma separated symbol list\n  seek=N          skip N obs-sized blocks at start of output\n  skip=N          skip N ibs-sized blocks at start of input\n  status=LEVEL    The LEVEL of information to print to stderr;\n                  'none' suppresses everything but error messages,\n                  'noxfer' suppresses the final transfer statistics,\n                  'progress' shows periodic transfer statistics\n\nN and BYTES may be followed by the following multiplicative suffixes:\nc=1, w=2, b=512, kB=1000, K=1024, MB=1000*1000, M=1024*1024, xM=M,\nGB=1000*1000*1000, G=1024*1024*1024, and so on for T, P, E, Z, Y.\nBinary prefixes can be used, too: KiB=K, MiB=M, and so on.\n\nEach CONV symbol may be:\n\n  ascii     from EBCDIC to ASCII\n  ebcdic    from ASCII to EBCDIC\n  ibm       from ASCII to alternate EBCDIC\n  block     pad newline-terminated records with spaces to cbs-size\n  unblock   replace trailing spaces in cbs-size records with newline\n  lcase     change upper case to lower case\n  ucase     change lower case to upper case\n  sparse    try to seek rather than write all-NUL output blocks\n  swab      swap every pair of input bytes\n  sync      pad every input block with NULs to ibs-size; when used\n            with block or unblock, pad with spaces rather than NULs\n  excl      fail if the output file already exists\n  nocreat   do not create the output file\n  notrunc   do not truncate the output file\n  noerror   continue after read errors\n  fdatasync  physically write output file data before finishing\n  fsync     likewise, but also write metadata\n\nEach FLAG symbol may be:\n\n  append    append mode (makes sense only for output; conv=notrunc suggested)\n  direct    use direct I/O for data\n  directory  fail unless a directory\n  dsync     use synchronized I/O for data\n  sync      likewise, but also for metadata\n  fullblock  accumulate full blocks of input (iflag only)\n  nonblock  use non-blocking I/O\n  noatime   do not update access time\n  nocache   Request to drop cache.  See also oflag=sync\n  noctty    do not assign controlling terminal from file\n  binary    use binary I/O for data\n  text      use text I/O for data\n  count_bytes  treat 'count=N' as a byte count (iflag only)\n  skip_bytes  treat 'skip=N' as a byte count (iflag only)\n  seek_bytes  treat 'seek=N' as a byte count (oflag only)\n\nSending a USR1 signal to a running 'dd' process makes it\nprint I/O statistics to standard error and then resume copying.\n\nOptions are:\n\n      --help     display this help and exit\n      --version  output version information and exit\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/dd>\nor available locally via: info '(coreutils) dd invocation'\n";
+const string VERSION_TEXT = "dd (coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Paul Rubin, David MacKenzie, and Stuart Kemp.\n";
+
+/* 已解析的操作数与派生标记。字符串字段存原始路径，失败诊断用原文。 */
+struct Options {
+  long ibs;
+  long obs;
+  long cbs;
+  long skipRecords;
+  long skipBytes;
+  long seekRecords;
+  long seekBytes;
+  long maxRecords;
+  long maxBytes;
+  long limited;
+  long conv;
+  long iflags;
+  long oflags;
+  long status;
+  long hasIf;
+  long hasOf;
+  string ifPath;
+  string ofPath;
+  long newlineChar;
+  long spaceChar;
+  long translationNeeded;
+  long ascii;
+  long ebcdic;
+  long ibm;
+  long lcase;
+  long ucase;
+  long block;
+  long unblock;
+  long swab;
+  long sync;
+  long noerror;
+  long sparse;
+  long notrunc;
+  long excl;
+  long nocreat;
+  long append;
+  long fdatasync;
+  long fsync;
+  long countBytes;
+  long skipBytesMode;
+  long seekBytesMode;
+  long fullblock;
+  long bsGiven;
+  long bsValue;
+  long direct;
+}
+
+/* 统计。exitStatus 是 dd_copy 的退出状态；信号/进度另记在 Flow。 */
+struct Stats {
+  long rFull;
+  long rPartial;
+  long wFull;
+  long wPartial;
+  long wBytes;
+  long rTruncate;
+  long exitStatus;
+  long prevReadGot;
+  long prevReadAsk;
+  long warnPartial;
+  long warned;
+}
+
+/* 一次复制过程的运行状态。outOff 是本实现维护的文件偏移，交给内核按显式偏移读写。 */
+struct Flow {
+  long fd;
+  long outOff;
+  long outBuf;
+  long obs;
+  long outFill;
+  long trans;
+  long saved;
+  long hasSaved;
+  long col;
+  long pending;
+  long cbs;
+  long newlineChar;
+  long spaceChar;
+  long sparse;
+  long seekable;
+  long lastSeek;
+  long inOff;
+  long inputSeekable;
+  long swab;
+  long block;
+  long unblock;
+  long sync;
+  long noerror;
+  long padValue;
+  long direct;
+}
 
 deRfun storeOctet(long value, long address): void {
   memory::storeOctet(value, (address) + (0L) * 8L);
@@ -59,12 +223,18 @@ deRfun u8(long addr): long {
   return (memory::loadOctet(addr) & 255L);
 }
 
+deRfun maxInt(): long {
+  long hi = 65536L * 65536L * 65536L * 16384L;
+  return hi - 1L + hi;
+}
+
+/* 往描述符 2 的请求字节窗写一段八位组的 UTF-8 文本。诊断写失败不再报第二条错误。 */
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
   long index = 0L;
   while (index < count) {
-storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    storeOctet(text[(int)index], obr::proc::bytes(home) + index * 8L);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -72,317 +242,929 @@ storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
   }
 }
 
-deRfun writeSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+/* 往任意描述符写文本（--help/--version 用），按当前偏移连续写。 */
+deRfun writeTextFd(long home, long fd, string text): void {
+  int total = length(text);
+  int at = 0;
+  long off = 0L;
+  while (at < total) {
+    int n = total - at;
+    if (n > 512) {
+      n = 512;
     }
-    long index = 0L;
-    while (index < chunk) {
-storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
+    string piece = text.sub(at, n);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, piece);
+    if (wrote > 0L) {
+      long status = obr::proc::write(home, fd, off, wrote);
+      if (status == 0L) {
+        off = off + obr::proc::slot(home, 320L);
+      }
     }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
+    at = at + n;
   }
 }
 
-deRfun plant(long home, long addr, long count): void {
-store64(count, obr::proc::path(home));
-  memory::move(obr::proc::path(home) + 64L, addr, count);
+/* 把 buf 起的 count 个八位组按块写到 fd 的 0 偏移处（stderr 统计与诊断用）。 */
+deRfun writeBuf(long home, long fd, long buf, long count): void {
+  long done = 0L;
+  long cap = obr::proc::ioOctets();
+  while (done < count) {
+    long chunk = count - done;
+    if (chunk > cap) {
+      chunk = cap;
+    }
+    long status = obr::proc::writeFrom(home, fd, 0L, buf + done * 8L, chunk);
+    long wrote = obr::proc::slot(home, 320L);
+    if (status != 0L || wrote < 1L) {
+      return;
+    }
+    if (wrote > chunk) {
+      wrote = chunk;
+    }
+    done = done + wrote;
+  }
 }
 
 deRfun finish(long home, long code): int {
-  obr::print::flush(home);
   obr::exit::once(code);
-  return 0;
+  return (int)code;
 }
 
-deRfun die(long home, string text): int {
-  writeErr(home, text);
+deRfun dieText(long home, string text): int {
+  writeErr(home, "dd: " + text + "\n");
   return finish(home, 1L);
 }
 
-deRfun match(long addr, long count, string text): long {
+/* GNU usage(EXIT_FAILURE) 的两行诊断。 */
+deRfun printUsageError(long home, string text): void {
+  writeErr(home, "dd: " + text + "\nTry 'dd --help' for more information.\n");
+}
+
+/* GNU quote() / quoteaf() 的 C locale 单引号形式；内部单引号按 shell 转义。 */
+deRfun quoteAlways(string text): string {
+  int n = length(text);
+  string out = "'";
+  int i = 0;
+  while (i < n) {
+    char c = text[(int)i];
+    if ((long)c == 39L) {
+      out = out + "'\\''";
+    } else {
+      out = out + c;
+    }
+    i = i + 1;
+  }
+  return out + "'";
+}
+
+deRfun isFileSafe(char c): long {
+  long v = (long)c;
+  if (v >= 65L && v <= 90L) { return 1L; }
+  if (v >= 97L && v <= 122L) { return 1L; }
+  if (v >= 48L && v <= 57L) { return 1L; }
+  if (v == 46L || v == 47L || v == 95L || v == 45L || v == 43L) { return 1L; }
+  if (v == 44L || v == 58L || v == 61L || v == 64L || v == 37L) { return 1L; }
+  return 0L;
+}
+
+/* GNU quotef()：简单路径不加引号，含空白/元字符才加。 */
+deRfun quoteFile(string text): string {
+  int n = length(text);
+  if (n < 1) {
+    return quoteAlways(text);
+  }
+  int i = 0;
+  while (i < n) {
+    if (isFileSafe(text[(int)i]) == 0L) {
+      return quoteAlways(text);
+    }
+    i = i + 1;
+  }
+  return text;
+}
+
+deRfun pushByte(long buf, long* used, long value): void {
+  storeOctet(value & 255L, buf + (*used) * 8L);
+  *used = *used + 1L;
+}
+
+deRfun pushText(long buf, long* used, string text): void {
   int raw = length(text);
   long n = raw;
-  if (count != n) {
-    return 0L;
-  }
   long index = 0L;
   while (index < n) {
-    long ch = text[index];
-    if (u8(addr + index * 8L) != ch) {
-      return 0L;
-    }
+    pushByte(buf, used, (long)text[(int)index]);
     index = index + 1L;
   }
-  return 1L;
 }
 
-deRfun sameSpan(long left, long leftLen, long right, long rightLen): long {
-  if (leftLen != rightLen) {
-    return 0L;
-  }
-  long index = 0L;
-  while (index < leftLen) {
-    if (u8(left + index * 8L) != u8(right + index * 8L)) {
-      return 0L;
+deRfun pushDec(long buf, long* used, long value): void {
+  pushText(buf, used, obr::num::text(value));
+}
+
+/* human.c 的自动缩放整数算法（human_autoscale|human_round_to_nearest|human_B）。 */
+deRfun humanParts(long n, long base, long* amtOut, long* tenthsOut, long* expOut): void {
+  long amt = n;
+  long tenths = 0L;
+  long rounding = 0L;
+  long exponent = 0L;
+  long shown = -1L;
+  if (base <= amt) {
+    while (1L == 1L) {
+      long r10 = (amt % base) * 10L + tenths;
+      long r2 = (r10 % base) * 2L + (rounding / 2L);
+      amt = amt / base;
+      tenths = r10 / base;
+      if (r2 < base) {
+        if (r2 + rounding != 0L) { rounding = 1L; } else { rounding = 0L; }
+      } else {
+        if (base < r2 + rounding) { rounding = 3L; } else { rounding = 2L; }
+      }
+      exponent = exponent + 1L;
+      if (!(base <= amt && exponent < 9L)) {
+        break;
+      }
     }
-    index = index + 1L;
-  }
-  return 1L;
-}
-
-deRfun trimEnd(long addr, long count): long {
-  long end = count;
-  while (end > 1L && u8(addr + (end - 1L) * 8L) == 47L) {
-    end = end - 1L;
-  }
-  return end;
-}
-
-deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest): long {
-  long slash = 1L;
-  if (parentLen > 0L && u8(parent + (parentLen - 1L) * 8L) == 47L) {
-    slash = 0L;
-  }
-  long total = parentLen + slash + nameLen;
-  if (nameLen < 1L || total > 8192L) {
-    return -1L;
-  }
-  memory::move(dest, parent, parentLen);
-  if (slash == 1L) {
-storeOctet(47L, dest + parentLen * 8L);
-  }
-  memory::move(dest + (parentLen + slash) * 8L, name, nameLen);
-  return total;
-}
-
-/* 收掉重复斜杠、. 和能退掉的 ..。绝对路径不退过根。
-   相对路径开头的 .. 留着。结果最长 8192 个八位组。 */
-deRfun collapse(long src, long srcLen, long dest): long {
-  long absolute = 0L;
-  long out = 0L;
-  if (srcLen > 0L && u8(src) == 47L) {
-    absolute = 1L;
-storeOctet(47L, dest);
-    out = 1L;
-  }
-  long index = 0L;
-  while (index < srcLen) {
-    while (index < srcLen && u8(src + index * 8L) == 47L) {
-      index = index + 1L;
-    }
-    if (index < srcLen) {
-      long start = index;
-      while (index < srcLen && u8(src + index * 8L) != 47L) {
-        index = index + 1L;
+    if (amt < 10L) {
+      if (2L < rounding + (tenths % 2L)) {
+        tenths = tenths + 1L;
+        rounding = 0L;
+        if (tenths == 10L) {
+          amt = amt + 1L;
+          tenths = 0L;
+        }
       }
-      long n = index - start;
-      long kind = 0L;
-      if (n == 1L && u8(src + start * 8L) == 46L) {
-        kind = 1L;
-      }
-      if (n == 2L && u8(src + start * 8L) == 46L && u8(src + (start + 1L) * 8L) == 46L) {
-        kind = 2L;
-      }
-      if (kind == 2L && absolute == 1L) {
-        if (out > 1L) {
-          long p = out - 1L;
-          while (p > 0L && u8(dest + p * 8L) != 47L) {
-            p = p - 1L;
-          }
-          if (p == 0L) {
-            out = 1L;
-          } else {
-            out = p;
-          }
-        }
-      } else if (kind == 2L && out == 0L) {
-storeOctet(46L, dest);
-storeOctet(46L, dest + 8L);
-        out = 2L;
-      } else if (kind == 2L) {
-        long slash = -1L;
-        long p = out - 1L;
-        while (p > 0L) {
-          if (u8(dest + p * 8L) == 47L) {
-            slash = p;
-            p = 0L;
-          } else {
-            p = p - 1L;
-          }
-        }
-        long comp = 0L;
-        if (slash >= 0L) {
-          comp = slash + 1L;
-        }
-        long clen = out - comp;
-        long keep = 0L;
-        if (clen == 2L && u8(dest + comp * 8L) == 46L && u8(dest + (comp + 1L) * 8L) == 46L) {
-          keep = 1L;
-        }
-        if (keep == 1L) {
-          if (out + 3L > 8192L) {
-            return -1L;
-          }
-storeOctet(47L, dest + out * 8L);
-storeOctet(46L, dest + (out + 1L) * 8L);
-storeOctet(46L, dest + (out + 2L) * 8L);
-          out = out + 3L;
-        } else if (slash < 0L) {
-          out = 0L;
-        } else {
-          out = slash;
-        }
-      } else if (kind == 0L) {
-        long extra = n;
-        long lead = 0L;
-        if (out != 0L && (absolute != 1L || out != 1L)) {
-          lead = 1L;
-          extra = n + 1L;
-        }
-        if (n < 1L || out + extra > 8192L) {
-          return -1L;
-        }
-        if (lead == 1L) {
-storeOctet(47L, dest + out * 8L);
-          out = out + 1L;
-        }
-        memory::move(dest + out * 8L, src + start * 8L, n);
-        out = out + n;
+      /* human.c 在这里把十进制小数位写进结果并清掉内部 tenths/rounding。 */
+      if (amt < 10L) {
+        shown = tenths;
+        tenths = 0L;
+        rounding = 0L;
       }
     }
   }
-  if (out == 0L) {
-storeOctet(46L, dest);
+  long extra = 0L;
+  if (rounding > 0L || (amt % 2L) != 0L) {
+    extra = 1L;
+  }
+  if (5L < tenths + extra) {
+    amt = amt + 1L;
+    if (amt == base && exponent < 9L) {
+      exponent = exponent + 1L;
+      amt = 1L;
+      tenths = 0L;
+      shown = 0L;
+    }
+  }
+  *amtOut = amt;
+  *tenthsOut = shown;
+  *expOut = exponent;
+}
+
+/* 把数值写成 GNU human_readable 的 SI 或 IEC 文本（含空格与 B/iB）。 */
+deRfun humanText(long n, long base): string {
+  long amt = 0L;
+  long tenths = 0L;
+  long exp = 0L;
+  humanParts(n, base, &amt, &tenths, &exp);
+  string out = obr::num::text(amt);
+  if (tenths >= 0L) {
+    out = out + "." + obr::num::text(tenths);
+  }
+  if (exp == 0L) {
+    return out + " B";
+  }
+  string letters = " kMGTPEZY";
+  char letter = letters[(int)exp];
+  if (base == 1000L) {
+    return out + " " + letter + "B";
+  }
+  if (exp == 1L) {
+    return out + " KiB";
+  }
+  return out + " " + letter + "iB";
+}
+
+/* GNU 8.32 传输速率的近似格式：SI，最多到 E；整数部分 < 100 时保留一位小数。 */
+deRfun rateText(long rate): string {
+  if (rate < 0L) {
+    rate = 0L;
+  }
+  if (rate < 1000L) {
+    long tenths = (rate * 10L + 500L) / 1000L;
+    if (tenths >= 10L) {
+      return "1.0 kB";
+    }
+    string out = "0." + obr::num::text(tenths) + " kB";
+    return out;
+  }
+  long factor = 1000L;
+  long rem = rate % 1000L;
+  long q = rate / 1000L;
+  long exp = 1L;
+  while (q >= 1000L && exp < 6L) {
+    rem = q % 1000L;
+    q = q / 1000L;
+    factor = factor * 1000L;
+    exp = exp + 1L;
+  }
+  long tenths = (rem * 10L + factor / 2L) / factor;
+  long whole = q;
+  if (tenths >= 10L) {
+    tenths = 0L;
+    whole = whole + 1L;
+  }
+  string out = "";
+  if (whole < 100L) {
+    out = obr::num::text(whole) + "." + obr::num::text(tenths);
+  } else {
+    out = obr::num::text(whole);
+  }
+  string letters = " kMGTPE";
+  char letter = letters[(int)exp];
+  return out + " " + letter + "B";
+}
+
+/* 打印 GNU 的统计块。statusLevel 为 S_NONE 时不写；S_NOXFER 在记录行后停。 */
+deRfun printStats(long home, long statusLevel, Stats* st, long startMs, long buf): void {
+  if (statusLevel == S_NONE) {
+    return;
+  }
+  long used = 0L;
+  pushDec(buf, &used, st.rFull);
+  pushByte(buf, &used, 43L);
+  pushDec(buf, &used, st.rPartial);
+  pushText(buf, &used, " records in\n");
+  pushDec(buf, &used, st.wFull);
+  pushByte(buf, &used, 43L);
+  pushDec(buf, &used, st.wPartial);
+  pushText(buf, &used, " records out\n");
+  if (st.rTruncate != 0L) {
+    pushDec(buf, &used, st.rTruncate);
+    if (st.rTruncate == 1L) {
+      pushText(buf, &used, " truncated record\n");
+    } else {
+      pushText(buf, &used, " truncated records\n");
+    }
+  }
+  if (statusLevel == S_NOXFER) {
+    writeBuf(home, 2L, buf, used);
+    return;
+  }
+  string si = humanText(st.wBytes, 1000L);
+  string iec = humanText(st.wBytes, 1024L);
+  long siLacks = 0L;
+  long iecLacks = 0L;
+  int siLen = length(si);
+  int iecLen = length(iec);
+  if (siLen < 2 || si[(int)(siLen - 2)] == ' ') {
+    siLacks = 1L;
+  }
+  if (iecLen < 2 || iec[(int)(iecLen - 2)] == ' ') {
+    iecLacks = 1L;
+  }
+  pushDec(buf, &used, st.wBytes);
+  if (st.wBytes == 1L) {
+    pushText(buf, &used, " byte");
+  } else {
+    pushText(buf, &used, " bytes");
+  }
+  if (siLacks == 0L) {
+    pushText(buf, &used, " (" + si);
+    if (iecLacks == 0L) {
+      pushText(buf, &used, ", " + iec);
+    }
+    pushByte(buf, &used, 41L);
+  }
+  pushText(buf, &used, " copied, ");
+  long endMs = 0L;
+  if (obr::proc::clock(home) == 0L) {
+    endMs = obr::proc::slot(home, 128L);
+  }
+  long delta = endMs - startMs;
+  if (delta < 0L) {
+    delta = 0L;
+  }
+  long secs = delta / 1000L;
+  long millis = delta % 1000L;
+  string secText = obr::num::text(secs) + ".";
+  if (millis < 100L) { secText = secText + "0"; }
+  if (millis < 10L) { secText = secText + "0"; }
+  secText = secText + obr::num::text(millis) + " s, ";
+  pushText(buf, &used, secText);
+  long denom = delta;
+  if (denom < 1L) {
+    denom = 1L;
+  }
+  long rate = st.wBytes;
+  if (st.wBytes > maxInt() / 1000L) {
+    rate = maxInt();
+  } else {
+    rate = (st.wBytes * 1000L) / denom;
+  }
+  pushText(buf, &used, rateText(rate) + "/s\n");
+  writeBuf(home, 2L, buf, used);
+}
+
+/* ---- GNU 数值解析 ---- */
+
+deRfun isDigit(char c): long {
+  long v = (long)c;
+  if (v >= 48L && v <= 57L) { return 1L; }
+  return 0L;
+}
+
+deRfun isSpaceChar(char c): long {
+  long v = (long)c;
+  if (v == 32L || v == 9L || v == 10L || v == 11L || v == 12L || v == 13L) { return 1L; }
+  return 0L;
+}
+
+deRfun isSuffixStart(char c): long {
+  if (c == 'b' || c == 'c' || c == 'E' || c == 'G' || c == 'k' || c == 'K' || c == 'M' || c == 'P' || c == 'T' || c == 'w' || c == 'Y' || c == 'Z') {
     return 1L;
   }
-  return out;
+  return 0L;
 }
 
-deRfun resolve(long cwd, long cwdLen, long path, long pathLen, long scratch, long dest): long {
-  if (pathLen < 1L || pathLen > 8192L) {
-    return -1L;
+/* 无符号乘法的有符号 long 版本。a/b 均为正或零；ah/bh 表示原值大于 LONG_MAX。
+   结果：*out/*oh 是饱和值，*too 表示乘积超过 UINTMAX_MAX。 */
+deRfun mulNums(long a, long ah, long b, long bh, long* out, long* oh, long* too): void {
+  *out = 0L;
+  *oh = 0L;
+  *too = 0L;
+  if (a == 0L || b == 0L) {
+    return;
   }
-  long absLen = 0L;
-  if (cwdLen < 1L || u8(path) == 47L) {
-    memory::move(scratch, path, pathLen);
-    absLen = pathLen;
-  } else {
-    absLen = joinPath(cwd, cwdLen, path, pathLen, scratch);
-    if (absLen < 0L) {
-      return -1L;
+  if (ah != 0L || bh != 0L) {
+    if ((ah != 0L && b == 1L) || (bh != 0L && a == 1L)) {
+      *out = maxInt();
+      *oh = 1L;
+      return;
     }
+    *too = 1L;
+    return;
   }
-  return collapse(scratch, absLen, dest);
+  if (a > maxInt() / b) {
+    if (b >= 3L) {
+      long q = (2L * (maxInt() % b) + 1L) / b;
+      long threshold = 2L * (maxInt() / b) + q;
+      if (a > threshold) {
+        *too = 1L;
+        return;
+      }
+    }
+    *out = maxInt();
+    *oh = 1L;
+    return;
+  }
+  *out = a * b;
 }
 
-/* 有符号最大值。乘式拆开，避免 pie 把不小于 1048576 的立即数当成数据地址。 */
-deRfun maxInt(): long {
-  long hi = 65536L * 65536L * 65536L * 16384L;
-  return hi - 1L + hi;
-}
-
-/* 十进制。成功写成 *out 并返回 1。后缀 b、k、m 只认小写。数字交给 obr.text.num。 */
-deRfun parseNum(string text, long* out): long {
-  int count = length(text);
-  if (count < 1) {
+/* GNU parse_integer 的本系统版本。返回 1 表示语法与被乘数都在 UINTMAX 内；
+   huge 表示值在 (LONG_MAX, UINTMAX] 内（value 饱和成 LONG_MAX）；
+   tooBig 表示值超过 UINTMAX（语法失败时不置）。0x 的零乘警告与 GNU 文字一致。 */
+deRfun parseNumber(long home, string text, long* value, long* hugeOut, long* tooBigOut): long {
+  *value = 0L;
+  *hugeOut = 0L;
+  *tooBigOut = 0L;
+  int n = length(text);
+  long i = 0L;
+  long leading = 0L;
+  while (i < (long)n && isSpaceChar(text[(int)i]) == 1L) {
+    i = i + 1L;
+    leading = leading + 1L;
+  }
+  long hadSign = 0L;
+  if (i < (long)n && text[(int)i] == '-') {
     return 0L;
   }
-  long mult = 1L;
-  string body = text;
-  char last = text[count - 1];
-  if (last == 'b' || last == 'k' || last == 'm') {
-    if (count < 2) {
+  if (i < (long)n && text[(int)i] == '+') {
+    i = i + 1L;
+    hadSign = 1L;
+  }
+  long digitsStart = i;
+  long v = 0L;
+  long big = 0L;
+  long any = 0L;
+  while (i < (long)n && isDigit(text[(int)i]) == 1L) {
+    long d = (long)text[(int)i] - 48L;
+    any = 1L;
+    if (big == 0L) {
+      if (v > (maxInt() - d) / 10L) {
+        big = 1L;
+      } else {
+        v = v * 10L + d;
+      }
+    }
+    i = i + 1L;
+  }
+  if (any == 0L) {
+    if (hadSign != 0L || leading != 0L) {
       return 0L;
     }
-    body = text.sub(0, count - 1);
-    if (last == 'b') {
-      mult = 512L;
-    } else if (last == 'k') {
-      mult = 1024L;
+    if (i >= (long)n || isSuffixStart(text[(int)i]) == 0L) {
+      return 0L;
+    }
+    v = 1L;
+    big = 0L;
+  } else if (big == 1L) {
+    long sig = digitsStart;
+    while (sig < i && text[(int)sig] == '0') {
+      sig = sig + 1L;
+    }
+    long len = i - sig;
+    if (len > 20L) {
+      *tooBigOut = 1L;
+      return 0L;
+    }
+    if (len == 20L) {
+      string top = text.sub((int)sig, 20);
+      if (top != "18446744073709551615") {
+        *tooBigOut = 1L;
+        return 0L;
+      }
+    }
+    v = maxInt();
+    big = 1L;
+  }
+  while (i < (long)n) {
+    char c = text[(int)i];
+    if (c == 'x') {
+      string rest = text.sub((int)(i + 1L), (int)((long)n - i - 1L));
+      long mv = 0L;
+      long mh = 0L;
+      long mb = 0L;
+      if (parseNumber(home, rest, &mv, &mh, &mb) == 0L) {
+        if (mb == 1L) {
+          *tooBigOut = 1L;
+        }
+        return 0L;
+      }
+      if (v == 0L && big == 0L) {
+        if (n >= 2 && text[0] == '0' && text[1] == 'x') {
+          writeErr(home, "dd: warning: '0x' is a zero multiplier; use '00x' if that is intended\n");
+        }
+        *value = 0L;
+        *hugeOut = 0L;
+        return 1L;
+      }
+      long rv = 0L;
+      long rh = 0L;
+      long rt = 0L;
+      mulNums(v, big, mv, mh, &rv, &rh, &rt);
+      if (rt != 0L) {
+        *tooBigOut = 1L;
+        return 0L;
+      }
+      v = rv;
+      big = rh;
+      i = (long)n;
+      break;
+    }
+    if (isSuffixStart(c) == 0L) {
+      return 0L;
+    }
+    long base = 1024L;
+    long power = 0L;
+    long factor = 1L;
+    long factorOver = 0L;
+    long extra = 1L;
+    if (c == 'b') {
+      factor = 512L;
+    } else if (c == 'c') {
+      factor = 1L;
+    } else if (c == 'w') {
+      factor = 2L;
     } else {
-      mult = 65536L * 16L;
+      if (c == 'k' || c == 'K') { power = 1L; }
+      else if (c == 'M') { power = 2L; }
+      else if (c == 'G') { power = 3L; }
+      else if (c == 'T') { power = 4L; }
+      else if (c == 'P') { power = 5L; }
+      else if (c == 'E') { power = 6L; }
+      else if (c == 'Z') { power = 7L; }
+      else if (c == 'Y') { power = 8L; }
+      if (i + 2L < (long)n && text[(int)(i + 1L)] == 'i' && text[(int)(i + 2L)] == 'B') {
+        base = 1024L;
+        extra = 3L;
+      } else if (i + 1L < (long)n && (text[(int)(i + 1L)] == 'B' || text[(int)(i + 1L)] == 'D')) {
+        base = 1000L;
+        extra = 2L;
+      }
+      if (power >= 7L) {
+        factorOver = 1L;
+        factor = maxInt();
+      } else {
+        long p = 0L;
+        while (p < power) {
+          factor = factor * base;
+          p = p + 1L;
+        }
+      }
     }
-  }
-  int size = length(body);
-  int index = 0;
-  while (index < size) {
-    char digit = body[index];
-    if (digit < '0' || digit > '9') {
-      return 0L;
+    if (factorOver != 0L) {
+      if (v == 0L) {
+        v = 0L;
+        big = 0L;
+      } else {
+        *tooBigOut = 1L;
+        return 0L;
+      }
+    } else {
+      long rv2 = 0L;
+      long rh2 = 0L;
+      long rt2 = 0L;
+      mulNums(v, big, factor, 0L, &rv2, &rh2, &rt2);
+      if (rt2 != 0L) {
+        *tooBigOut = 1L;
+        return 0L;
+      }
+      v = rv2;
+      big = rh2;
     }
-    index = index + 1;
+    i = i + extra;
   }
-  long value = 0L;
-  try {
-    value = obr::num::parse(body);
-  } catch (fail e) {
-    return 0L;
-  }
-  if (value < 0L) {
-    return 0L;
-  }
-  if (mult > 1L && value > maxInt() / mult) {
-    return 0L;
-  }
-  *out = value * mult;
+  *value = v;
+  *hugeOut = big;
   return 1L;
 }
 
-deRfun readCwd(long home, long dest): long {
-  if (obr::proc::getcwd(home) != 0L) {
-    return 0L;
-  }
-  long n = obr::proc::slot(home, 256L);
-  if (n < 1L || n > 8192L) {
-    return 0L;
-  }
-  memory::move(dest, obr::proc::bytes(home), n);
-  return n;
+/* ---- 符号列表 ---- */
+
+deRfun convBit(string tok): long {
+  if (tok == "ascii") { return C_ASCII | C_UNBLOCK; }
+  if (tok == "ebcdic") { return C_EBCDIC | C_BLOCK; }
+  if (tok == "ibm") { return C_IBM | C_BLOCK; }
+  if (tok == "block") { return C_BLOCK; }
+  if (tok == "unblock") { return C_UNBLOCK; }
+  if (tok == "lcase") { return C_LCASE; }
+  if (tok == "ucase") { return C_UCASE; }
+  if (tok == "sparse") { return C_SPARSE; }
+  if (tok == "swab") { return C_SWAB; }
+  if (tok == "noerror") { return C_NOERROR; }
+  if (tok == "nocreat") { return C_NOCREAT; }
+  if (tok == "excl") { return C_EXCL; }
+  if (tok == "notrunc") { return C_NOTRUNC; }
+  if (tok == "sync") { return C_SYNC; }
+  if (tok == "fdatasync") { return C_FDATASYNC; }
+  if (tok == "fsync") { return C_FSYNC; }
+  return 0L;
 }
 
-/* 两条路径折完相同就是同一个文件。折失败时退回去掉末尾斜杠的原文。 */
-deRfun sameFile(long cwd, long cwdLen, long scratch, long leftBuf, long rightBuf, long a, long aLen, long b, long bLen): long {
-  long na = resolve(cwd, cwdLen, a, aLen, scratch, leftBuf);
-  long nb = resolve(cwd, cwdLen, b, bLen, scratch, rightBuf);
-  if (na >= 0L && nb >= 0L) {
-    return sameSpan(leftBuf, na, rightBuf, nb);
-  }
-  return sameSpan(a, trimEnd(a, aLen), b, trimEnd(b, bLen));
+deRfun flagBit(string tok): long {
+  if (tok == "append") { return F_APPEND; }
+  if (tok == "binary") { return F_BINARY; }
+  if (tok == "direct") { return F_DIRECT; }
+  if (tok == "directory") { return F_DIRECTORY; }
+  if (tok == "dsync") { return F_DSYNC; }
+  if (tok == "sync") { return F_SYNC; }
+  if (tok == "fullblock") { return F_FULLBLOCK; }
+  if (tok == "nonblock") { return F_NONBLOCK; }
+  if (tok == "noatime") { return F_NOATIME; }
+  if (tok == "nocache") { return F_NOCACHE; }
+  if (tok == "noctty") { return F_NOCTTY; }
+  if (tok == "nofollow") { return F_NOFOLLOW; }
+  if (tok == "text") { return F_TEXT; }
+  if (tok == "count_bytes") { return F_COUNT_BYTES; }
+  if (tok == "skip_bytes") { return F_SKIP_BYTES; }
+  if (tok == "seek_bytes") { return F_SEEK_BYTES; }
+  return 0L;
 }
 
-deRfun miss(long home, long addr, long count): int {
-  writeErr(home, "dd: ");
-  if (count > 0L) {
-    writeSpan(home, addr, count);
+/* 解析逗号列表；kind 0=conv 1=iflag 2=oflag。失败时打印 GNU 诊断并返回 0。 */
+deRfun parseList(long home, string text, long kind, long* mask): long {
+  long value = 0L;
+  int n = length(text);
+  int start = 0;
+  while (1L == 1L) {
+    int comma = -1;
+    int j = start;
+    while (j < n) {
+      if (text[j] == ',') {
+        comma = j;
+        j = n;
+      } else {
+        j = j + 1;
+      }
+    }
+    int end = (comma >= 0) ? comma : n;
+    string tok = text.sub(start, end - start);
+    long bit = 0L;
+    if (kind == 0L) {
+      bit = convBit(tok);
+    } else {
+      bit = flagBit(tok);
+    }
+    if (bit == 0L) {
+      if (kind == 0L) {
+        printUsageError(home, "invalid conversion: " + quoteAlways(tok));
+      } else if (kind == 1L) {
+        printUsageError(home, "invalid input flag: " + quoteAlways(tok));
+      } else {
+        printUsageError(home, "invalid output flag: " + quoteAlways(tok));
+      }
+      return 0L;
+    }
+    value = value | bit;
+    if (comma < 0) {
+      break;
+    }
+    start = comma + 1;
   }
-  writeErr(home, ": cannot open\n");
-  return finish(home, 1L);
+  *mask = value | *mask;
+  return 1L;
 }
 
-/* 从偏移读，最多 want 个，并且不超过 ioOctets()。readInto 直达 hold，不再经家窗搬运。
-   0 是结束。失败返回 -1。 */
+/* status= 是 exclusive：最后一个符号生效；错误符号仍报 invalid status level。 */
+deRfun parseStatus(long home, string text, long* out): long {
+  int n = length(text);
+  int start = 0;
+  long value = 0L;
+  while (1L == 1L) {
+    int comma = -1;
+    int j = start;
+    while (j < n) {
+      if (text[j] == ',') {
+        comma = j;
+        j = n;
+      } else {
+        j = j + 1;
+      }
+    }
+    int end = (comma >= 0) ? comma : n;
+    string tok = text.sub(start, end - start);
+    if (tok == "none") {
+      value = S_NONE;
+    } else if (tok == "noxfer") {
+      value = S_NOXFER;
+    } else if (tok == "progress") {
+      value = S_PROGRESS;
+    } else {
+      printUsageError(home, "invalid status level: " + quoteAlways(tok));
+      return 0L;
+    }
+    if (comma < 0) {
+      break;
+    }
+    start = comma + 1;
+  }
+  *out = value;
+  return 1L;
+}
+
+/* 未知选项/长选项诊断。返回 0 表示继续，1 表示已打印错误（或 help/version 已处理）。 */
+deRfun optionError(long home, string text): void {
+  printUsageError(home, text);
+}
+
+/* 检查并打印被本实现明确拒绝的 Linux 打开标志。返回 1 表示已拒绝。 */
+deRfun rejectUnsupported(long home, long mask, string kind): long {
+  if ((mask & F_DIRECT) != 0) {
+    writeErr(home, "dd: " + kind + " 'direct' is not supported on this system\n");
+    return 1L;
+  }
+  if ((mask & F_DIRECTORY) != 0) {
+    writeErr(home, "dd: " + kind + " 'directory' is not supported on this system\n");
+    return 1L;
+  }
+  if ((mask & F_DSYNC) != 0) {
+    writeErr(home, "dd: " + kind + " 'dsync' is not supported on this system\n");
+    return 1L;
+  }
+  if ((mask & F_SYNC) != 0) {
+    writeErr(home, "dd: " + kind + " 'sync' is not supported on this system\n");
+    return 1L;
+  }
+  if ((mask & F_NONBLOCK) != 0) {
+    writeErr(home, "dd: " + kind + " 'nonblock' is not supported on this system\n");
+    return 1L;
+  }
+  if ((mask & F_NOATIME) != 0) {
+    writeErr(home, "dd: " + kind + " 'noatime' is not supported on this system\n");
+    return 1L;
+  }
+  if ((mask & F_NOCACHE) != 0) {
+    writeErr(home, "dd: " + kind + " 'nocache' is not supported on this system\n");
+    return 1L;
+  }
+  if ((mask & F_NOFOLLOW) != 0) {
+    writeErr(home, "dd: " + kind + " 'nofollow' is not supported on this system\n");
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun buildIdentity(long table): void {
+  long i = 0L;
+  while (i < 256L) {
+    storeOctet(i, table + i * 8L);
+    i = i + 1L;
+  }
+}
+
+deRfun fillHex(long table, string hex): void {
+  long i = 0L;
+  while (i < 256L) {
+    long hi = hexValue(hex[(int)(i * 2L)]);
+    long lo = hexValue(hex[(int)(i * 2L + 1L)]);
+    storeOctet(hi * 16L + lo, table + i * 8L);
+    i = i + 1L;
+  }
+}
+
+deRfun hexValue(char c): long {
+  long v = (long)c;
+  if (v >= 48L && v <= 57L) { return v - 48L; }
+  if (v >= 97L && v <= 102L) { return v - 97L + 10L; }
+  if (v >= 65L && v <= 70L) { return v - 65L + 10L; }
+  return 0L;
+}
+
+deRfun composeTable(long target, long source): void {
+  long i = 0L;
+  while (i < 256L) {
+    long v = u8(target + i * 8L);
+    storeOctet(u8(source + v * 8L), target + i * 8L);
+    i = i + 1L;
+  }
+}
+
+/* 按 apply_translations 的顺序建转换表：ascii 先，大小写其次，ebcdic/ibm 最后。 */
+deRfun buildTranslation(long trans, long aux, Options* o): void {
+  buildIdentity(trans);
+  if (o.ascii != 0L) {
+    fillHex(aux, E2A_HEX);
+    long i = 0L;
+    while (i < 256L) {
+      storeOctet(u8(aux + i * 8L), trans + i * 8L);
+      i = i + 1L;
+    }
+  }
+  if (o.ucase != 0L || o.lcase != 0L) {
+    long i = 0L;
+    while (i < 256L) {
+      long v = u8(trans + i * 8L);
+      if (o.ucase != 0L && v >= 97L && v <= 122L) {
+        v = v - 32L;
+      } else if (o.lcase != 0L && v >= 65L && v <= 90L) {
+        v = v + 32L;
+      }
+      storeOctet(v, trans + i * 8L);
+      i = i + 1L;
+    }
+  }
+  if (o.ebcdic != 0L) {
+    fillHex(aux, A2E_HEX);
+    composeTable(trans, aux);
+    o.newlineChar = 37L;
+    o.spaceChar = 64L;
+  } else if (o.ibm != 0L) {
+    fillHex(aux, A2I_HEX);
+    composeTable(trans, aux);
+    o.newlineChar = 37L;
+    o.spaceChar = 64L;
+  }
+}
+
+/* 解析操作数。返回 1 表示已打印错误。 */
+deRfun scanOperands(long home, array[string] args, Options* o): long {
+  long argc = (long)length(args);
+  long ended = 0L;
+  long index = 1L;
+  while (index < argc) {
+    string word = obr::args::at(args, index);
+    int wlen = length(word);
+    if (ended == 0L && word == "--") {
+      ended = 1L;
+      index = index + 1L;
+      continue;
+    }
+    if (ended == 0L && wlen >= 2 && word[0] == '-') {
+      index = index + 1L;
+      continue;
+    }
+    int eq = -1;
+    int cursor = 0;
+    while (cursor < wlen) {
+      if (word[cursor] == '=') {
+        eq = cursor;
+        cursor = wlen;
+      } else {
+        cursor = cursor + 1;
+      }
+    }
+    if (eq < 1) {
+      printUsageError(home, "unrecognized operand " + quoteAlways(word));
+      return 1L;
+    }
+    string name = word.sub(0, eq);
+    string val = word.sub(eq + 1, wlen - eq - 1);
+    if (name == "if") {
+      o.hasIf = 1L;
+      o.ifPath = val;
+    } else if (name == "of") {
+      o.hasOf = 1L;
+      o.ofPath = val;
+    } else if (name == "conv") {
+      long mask = 0L;
+      if (parseList(home, val, 0L, &mask) == 0L) {
+        return 1L;
+      }
+      o.conv = o.conv | mask;
+    } else if (name == "iflag") {
+      long mask = 0L;
+      if (parseList(home, val, 1L, &mask) == 0L) {
+        return 1L;
+      }
+      o.iflags = o.iflags | mask;
+    } else if (name == "oflag") {
+      long mask = 0L;
+      if (parseList(home, val, 2L, &mask) == 0L) {
+        return 1L;
+      }
+      o.oflags = o.oflags | mask;
+    } else if (name == "status") {
+      long level = 0L;
+      if (parseStatus(home, val, &level) == 0L) {
+        return 1L;
+      }
+      o.status = level;
+    } else if (name == "ibs" || name == "obs" || name == "bs" || name == "cbs" || name == "count" || name == "skip" || name == "seek") {
+      long value = 0L;
+      long huge = 0L;
+      long tooBig = 0L;
+      long ok = parseNumber(home, val, &value, &huge, &tooBig);
+      long bounded = 0L;
+      if (name == "ibs" || name == "obs" || name == "bs" || name == "cbs") {
+        bounded = 1L;
+      }
+      if (ok == 0L || tooBig != 0L) {
+        if (ok == 0L && tooBig == 0L) {
+          writeErr(home, "dd: invalid number: " + quoteAlways(val) + "\n");
+          return 1L;
+        }
+        if (bounded == 1L) {
+          writeErr(home, "dd: invalid number: " + quoteAlways(val) + "\n");
+        } else {
+          writeErr(home, "dd: invalid number: " + quoteAlways(val) + ": Value too large for defined data type\n");
+        }
+        return 1L;
+      }
+      if (bounded == 1L && huge != 0L) {
+        writeErr(home, "dd: invalid number: " + quoteAlways(val) + ": Value too large for defined data type\n");
+        return 1L;
+      }
+      if (bounded == 1L && value < 1L) {
+        writeErr(home, "dd: invalid number: " + quoteAlways(val) + "\n");
+        return 1L;
+      }
+      if (name == "ibs") {
+        o.ibs = value;
+      } else if (name == "obs") {
+        o.obs = value;
+      } else if (name == "bs") {
+        o.bsGiven = 1L;
+        o.bsValue = value;
+      } else if (name == "cbs") {
+        o.cbs = value;
+      } else if (name == "count") {
+        o.limited = 1L;
+        o.maxRecords = value;
+      } else if (name == "skip") {
+        o.skipBytes = value;
+      } else {
+        o.seekBytes = value;
+      }
+    } else {
+      printUsageError(home, "unrecognized operand " + quoteAlways(word));
+      return 1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+/* ---- 数据流 ---- */
+
+/* 从当前偏移读最多 want 个，受 ioOctets() 限制。got=0 是 EOF；返回负 errno 是读错。 */
 deRfun take(long home, long fd, long* off, long want, long hold, long* got): long {
-  long cap = obr::proc::ioOctets();
   long ask = want;
-  if (ask > cap) {
-    ask = cap;
+  if (ask > obr::proc::ioOctets()) {
+    ask = obr::proc::ioOctets();
   }
   if (ask < 1L) {
     *got = 0L;
     return 0L;
   }
-  if (obr::proc::readInto(home, fd, *off, hold, ask) != 0L) {
-    return -1L;
+  long status = obr::proc::readInto(home, fd, *off, hold, ask);
+  if (status != 0L) {
+    *got = 0L;
+    return status;
   }
   long n = obr::proc::slot(home, 320L);
   if (n < 0L) {
-    return -1L;
+    *got = 0L;
+    return -5L;
   }
   if (n > ask) {
     n = ask;
@@ -392,379 +1174,1021 @@ deRfun take(long home, long fd, long* off, long want, long hold, long* got): lon
   return 0L;
 }
 
-/* 把 hold 写到输出。outFill 是当前写块里已经有的个数，满 obs 就记一条完整记录。
-   writeFrom 从 hold 直接写，不再复制到 home 字节窗。 */
-deRfun emit(long home, long fd, long* outOff, long* outFill, long obs, long* outFull, long hold, long count): long {
+/* 把 hold 起的 count 个八位组写到 fd 当前偏移；允许短写并续写。返回 0 或负 errno。 */
+deRfun emit(long home, long fd, long* outOff, long hold, long count, long* copied): long {
   long done = 0L;
   long cap = obr::proc::ioOctets();
   while (done < count) {
-    long room = obs - *outFill;
-    if (room < 1L) {
-      *outFill = 0L;
-      room = obs;
-    }
     long chunk = count - done;
-    if (chunk > room) {
-      chunk = room;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
-    if (chunk > cap) {
-      chunk = cap;
-    }
-    if (obr::proc::writeFrom(home, fd, *outOff, hold + done * 8L, chunk) != 0L) {
-      return 1L;
+    long status = obr::proc::writeFrom(home, fd, *outOff, hold + done * 8L, chunk);
+    if (status != 0L) {
+      return status;
     }
     long wrote = obr::proc::slot(home, 320L);
     if (wrote < 1L) {
-      return 1L;
+      return -28L;
     }
     if (wrote > chunk) {
-      wrote = chunk;
+      return -5L;
     }
     *outOff = *outOff + wrote;
-    *outFill = *outFill + wrote;
+    *copied = *copied + wrote;
     done = done + wrote;
-    if (*outFill >= obs) {
-      *outFull = *outFull + 1L;
-      *outFill = 0L;
+  }
+  return 0L;
+}
+
+deRfun allZero(long buf, long count): long {
+  long i = 0L;
+  while (i < count) {
+    if (u8(buf + i * 8L) != 0L) {
+      return 0L;
+    }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+/* 输出一块：conv=sparse 且输出可寻址时全零块只推进偏移。返回 1 表示写错并已报告。 */
+deRfun writeRaw(long home, Flow* f, Stats* st, long buf, long count, string outName, long* copiedOut): long {
+  *copiedOut = 0L;
+  if (count < 1L) {
+    return 0L;
+  }
+  if (f.sparse != 0L && allZero(buf, count) == 1L) {
+    if (f.seekable != 0L) {
+      f.outOff = f.outOff + count;
+      st.wBytes = st.wBytes + count;
+      *copiedOut = count;
+      f.lastSeek = 1L;
+      return 0L;
+    }
+    f.sparse = 0L;
+  }
+  f.lastSeek = 0L;
+  long copied = 0L;
+  long here = f.outOff;
+  long status = emit(home, f.fd, &here, buf, count, &copied);
+  f.outOff = here;
+  st.wBytes = st.wBytes + copied;
+  *copiedOut = copied;
+  if (status != 0L) {
+    if (f.direct != 0L) {
+      writeErr(home, "dd: error writing " + quoteAlways(outName) + ": " + obr::status::reason(status) + "\n");
+    } else {
+      writeErr(home, "dd: writing to " + quoteAlways(outName) + ": " + obr::status::reason(status) + "\n");
+    }
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun flushFull(long home, Flow* f, Stats* st, string outName): long {
+  long copied = 0L;
+  long status = writeRaw(home, f, st, f.outBuf, f.obs, outName, &copied);
+  if (status != 0L) {
+    if (copied > 0L && f.direct == 0L) {
+      st.wPartial = st.wPartial + 1L;
+    }
+    f.outFill = 0L;
+    return 1L;
+  }
+  st.wFull = st.wFull + 1L;
+  f.outFill = 0L;
+  return 0L;
+}
+
+/* 最后一块的输出。GNU 的最终 flush 失败用 error writing 文案。 */
+deRfun flushFinal(long home, Flow* f, Stats* st, string outName): long {
+  long count = f.outFill;
+  if (count < 1L) {
+    return 0L;
+  }
+  long copied = 0L;
+  long status = writeRaw(home, f, st, f.outBuf, count, outName, &copied);
+  if (status != 0L) {
+    if (copied > 0L) {
+      st.wPartial = st.wPartial + 1L;
+    }
+    f.outFill = 0L;
+    return 1L;
+  }
+  st.wPartial = st.wPartial + 1L;
+  f.outFill = 0L;
+  return 0L;
+}
+
+deRfun appendChar(long home, Flow* f, Stats* st, string outName, long ch): long {
+  if (f.outFill >= f.obs) {
+    if (flushFull(home, f, st, outName) != 0L) {
+      return 1L;
+    }
+  }
+  storeOctet(ch & 255L, f.outBuf + f.outFill * 8L);
+  f.outFill = f.outFill + 1L;
+  if (f.outFill >= f.obs) {
+    return flushFull(home, f, st, outName);
+  }
+  return 0L;
+}
+
+deRfun appendSpan(long home, Flow* f, Stats* st, string outName, long src, long count): long {
+  long done = 0L;
+  while (done < count) {
+    long room = f.obs - f.outFill;
+    long take = count - done;
+    if (take > room) {
+      take = room;
+    }
+    long i = 0L;
+    while (i < take) {
+      storeOctet(u8(src + (done + i) * 8L), f.outBuf + (f.outFill + i) * 8L);
+      i = i + 1L;
+    }
+    f.outFill = f.outFill + take;
+    done = done + take;
+    if (f.outFill >= f.obs) {
+      if (flushFull(home, f, st, outName) != 0L) {
+        return 1L;
+      }
     }
   }
   return 0L;
 }
 
-deRfun pushByte(long buf, long* used, long value): void {
-storeOctet(value, buf + (*used) * 8L);
-  *used = *used + 1L;
+deRfun feedBlockByte(long home, Flow* f, Stats* st, string outName, long ch): long {
+  if (ch == f.newlineChar) {
+    if (f.col < f.cbs) {
+      long j = f.col;
+      while (j < f.cbs) {
+        if (appendChar(home, f, st, outName, f.spaceChar) != 0L) {
+          return 1L;
+        }
+        j = j + 1L;
+      }
+    }
+    f.col = 0L;
+  } else {
+    if (f.col == f.cbs) {
+      st.rTruncate = st.rTruncate + 1L;
+    } else if (f.col < f.cbs) {
+      if (appendChar(home, f, st, outName, ch) != 0L) {
+        return 1L;
+      }
+    }
+    f.col = f.col + 1L;
+  }
+  return 0L;
 }
 
-deRfun pushText(long buf, long* used, string text): void {
-  int raw = length(text);
-  long n = raw;
-  long index = 0L;
-  while (index < n) {
-    long ch = text[index];
-    pushByte(buf, used, ch);
-    index = index + 1L;
+deRfun feedUnblockByte(long home, Flow* f, Stats* st, string outName, long ch): long {
+  f.col = f.col + 1L;
+  if (f.col > f.cbs) {
+    f.col = 0L;
+    f.pending = 0L;
+    if (appendChar(home, f, st, outName, f.newlineChar) != 0L) {
+      return 1L;
+    }
+    return feedUnblockByte(home, f, st, outName, ch);
   }
+  if (ch == f.spaceChar) {
+    f.pending = f.pending + 1L;
+  } else {
+    while (f.pending > 0L) {
+      if (appendChar(home, f, st, outName, f.spaceChar) != 0L) {
+        return 1L;
+      }
+      f.pending = f.pending - 1L;
+    }
+    if (appendChar(home, f, st, outName, ch) != 0L) {
+      return 1L;
+    }
+  }
+  return 0L;
 }
 
-deRfun pushDec(long buf, long* used, long value): void {
-  if (value == 0L) {
-    pushByte(buf, used, 48L);
-    return;
+deRfun consumeByte(long home, Flow* f, Stats* st, string outName, long ch): long {
+  if (f.block != 0L) {
+    return feedBlockByte(home, f, st, outName, ch);
   }
-  long div = 1L;
-  long left = value;
-  while (left >= 10L) {
-    left = left / 10L;
-    div = div * 10L;
+  if (f.unblock != 0L) {
+    return feedUnblockByte(home, f, st, outName, ch);
   }
-  while (div > 0L) {
-    long digit = value / div;
-    pushByte(buf, used, 48L + digit);
-    value = value % div;
-    div = div / 10L;
-  }
+  return appendChar(home, f, st, outName, ch);
 }
 
-deRfun takeNum(string text, long* number): long {
-  return parseNum(text, number);
+/* 已翻译的输入字节按 swab 的跨块奇数字节状态送进后续转换。 */
+deRfun feedSwab(long home, Flow* f, Stats* st, string outName, long buf, long count): long {
+  long i = 0L;
+  while (i < count) {
+    long ch = u8(buf + i * 8L);
+    if (f.hasSaved != 0L) {
+      if (consumeByte(home, f, st, outName, ch) != 0L) {
+        return 1L;
+      }
+      if (consumeByte(home, f, st, outName, f.saved) != 0L) {
+        return 1L;
+      }
+      f.hasSaved = 0L;
+      i = i + 1L;
+    } else if (i + 1L < count) {
+      long a = u8(buf + i * 8L);
+      long b = u8(buf + (i + 1L) * 8L);
+      if (consumeByte(home, f, st, outName, b) != 0L) {
+        return 1L;
+      }
+      if (consumeByte(home, f, st, outName, a) != 0L) {
+        return 1L;
+      }
+      i = i + 2L;
+    } else {
+      f.saved = ch;
+      f.hasSaved = 1L;
+      i = i + 1L;
+    }
+  }
+  return 0L;
+}
+
+/* 翻译一段输入，再按 swab/block/unblock/直接复制送进输出块。返回 1 表示写错。 */
+deRfun feedChunk(long home, Flow* f, Stats* st, string outName, long buf, long count): long {
+  if (count < 1L) {
+    return 0L;
+  }
+  if (f.trans != 0L) {
+    long i = 0L;
+    while (i < count) {
+      long v = u8(buf + i * 8L);
+      storeOctet(u8(f.trans + v * 8L), buf + i * 8L);
+      i = i + 1L;
+    }
+  }
+  if (f.swab != 0L) {
+    return feedSwab(home, f, st, outName, buf, count);
+  }
+  if (f.block != 0L || f.unblock != 0L) {
+    long i = 0L;
+    while (i < count) {
+      if (consumeByte(home, f, st, outName, u8(buf + i * 8L)) != 0L) {
+        return 1L;
+      }
+      i = i + 1L;
+    }
+    return 0L;
+  }
+  return appendSpan(home, f, st, outName, buf, count);
+}
+
+/* sync 填充：GNU 在转换前填入 ASCII 空格或 NUL，所以同样走 feedChunk。 */
+deRfun feedPad(long home, Flow* f, Stats* st, string outName, long hold, long value, long count): long {
+  long done = 0L;
+  while (done < count) {
+    long chunk = count - done;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
+    }
+    long j = 0L;
+    while (j < chunk) {
+      storeOctet(value & 255L, hold + j * 8L);
+      j = j + 1L;
+    }
+    if (feedChunk(home, f, st, outName, hold, chunk) != 0L) {
+      return 1L;
+    }
+    done = done + chunk;
+  }
+  return 0L;
+}
+
+/* 尾处理：swab 遗留字节、block 最后一行补空格、unblock 末换行、flush 输出块。 */
+deRfun finishInput(long home, Flow* f, Stats* st, string outName): long {
+  if (f.hasSaved != 0L) {
+    if (consumeByte(home, f, st, outName, f.saved) != 0L) {
+      return 1L;
+    }
+    f.hasSaved = 0L;
+  }
+  if (f.block != 0L && f.col > 0L) {
+    long j = f.col;
+    while (j < f.cbs) {
+      if (appendChar(home, f, st, outName, f.spaceChar) != 0L) {
+        return 1L;
+      }
+      j = j + 1L;
+    }
+  }
+  if (f.unblock != 0L && f.col > 0L) {
+    if (appendChar(home, f, st, outName, f.newlineChar) != 0L) {
+      return 1L;
+    }
+  }
+  return 0L;
+}
+
+/* 统计当前文件长度：proc.seek(SEEK_END) 会改变 OFD 位置，调用方随后按显式偏移读写。 */
+deRfun fileSize(long home, long fd): long {
+  long pos = obr::proc::seek(home, fd, 0L, 2L);
+  if (pos < 0L) {
+    return -1L;
+  }
+  return pos;
+}
+
+/* 读取目标文件前 target 个字节到堆缓冲（输出 seek 保留旧前段用）。返回实际读到多少。 */
+deRfun readPrefix(long home, long fd, long target, long buf): long {
+  long off = 0L;
+  while (off < target) {
+    long want = target - off;
+    long chunk = want;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
+    }
+    long status = obr::proc::readInto(home, fd, off, buf + off * 8L, chunk);
+    if (status != 0L) {
+      return off;
+    }
+    long got = obr::proc::slot(home, 320L);
+    if (got < 1L) {
+      return off;
+    }
+    if (got > chunk) {
+      got = chunk;
+    }
+    off = off + got;
+  }
+  return off;
+}
+
+/* 输出 seek：记录偏移并验证输出可寻址。GNU 用 lseek(SEEK_CUR)，这里 OFD 位置与 outOff 一致。 */
+deRfun seekOutput(long home, Options* o, Flow* f, Stats* st, string outName, long startMs, long buf): long {
+  long offset = o.seekRecords * o.obs + o.seekBytes;
+  if (offset <= 0L) {
+    return 0L;
+  }
+  long pos = obr::proc::seek(home, f.fd, offset, 0L);
+  if (pos < 0L) {
+    writeErr(home, "dd: " + quoteFile(outName) + ": cannot seek: " + obr::status::reason(pos) + "\n");
+    printStats(home, o.status, st, startMs, buf);
+    return 1L;
+  }
+  f.outOff = pos;
+  return 0L;
+}
+
+/* 输入 skip：可寻址 if= 走 lseek；否则读丢弃。返回 1 表示读错已报告并结束。 */
+deRfun skipInput(long home, Options* o, Flow* f, Stats* st, long fd, string inputName, long startMs, long buf): long {
+  long offset = o.skipRecords * o.ibs + o.skipBytes;
+  if (offset <= 0L) {
+    return 0L;
+  }
+  if (o.hasIf != 0L) {
+    long pos = obr::proc::seek(home, fd, offset, 0L);
+    if (pos >= 0L) {
+      f.inOff = pos;
+      long size = 0L;
+      long kind = 0L;
+      if (statPath(o.ifPath, &kind, &size) == 1L && size < pos) {
+        if (o.status != S_NONE) {
+          writeErr(home, "dd: " + quoteFile(inputName) + ": cannot skip to specified offset\n");
+        }
+      }
+      return 0L;
+    }
+  }
+  long records = o.skipRecords;
+  long bytes = o.skipBytes;
+  long cap = obr::proc::ioOctets();
+  while (records > 0L || bytes > 0L) {
+    long want = (records > 0L) ? o.ibs : bytes;
+    long gotTotal = 0L;
+    long eof = 0L;
+    while (gotTotal < want) {
+      long ask = want - gotTotal;
+      long got = 0L;
+      long io = f.inOff;
+      long status = take(home, fd, &io, ask, buf, &got);
+      f.inOff = io;
+      if (status != 0L) {
+        writeErr(home, "dd: error reading " + quoteAlways(inputName) + ": " + obr::status::reason(status) + "\n");
+        if (o.noerror != 0L) {
+          printStats(home, o.status, st, startMs, buf);
+        }
+        printStats(home, o.status, st, startMs, buf);
+        return 1L;
+      }
+      if (got == 0L) {
+        eof = 1L;
+        break;
+      }
+      gotTotal = gotTotal + got;
+      if (o.fullblock == 0L) {
+        long asked = ask;
+        if (asked > cap) {
+          asked = cap;
+        }
+        if (got < asked) {
+          break;
+        }
+      }
+    }
+    if (eof != 0L && gotTotal == 0L) {
+      break;
+    }
+    if (records > 0L) {
+      records = records - 1L;
+    } else {
+      bytes = 0L;
+    }
+  }
+  if (records > 0L || bytes > 0L) {
+    if (o.status != S_NONE) {
+      writeErr(home, "dd: " + quoteFile(inputName) + ": cannot skip to specified offset\n");
+    }
+  }
+  return 0L;
+}
+
+/* 只查路径存在性与大小；任何 stat 失败都按不存在处理（随后 open 给出准确 errno）。 */
+deRfun statPath(string path, long* kind, long* size): long {
+  try {
+    obr::info::Info info = obr::info::stat(path);
+    *kind = (long)info.kind;
+    *size = info.size;
+    return 1L;
+  } catch (fail missed) {
+    return 0L;
+  }
 }
 
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long ibs = 512L;
-  long obs = 512L;
-  long skip = 0L;
-  long seek = 0L;
-  long count = 0L;
-  long limited = 0L;
-  long quiet = 0L;
-  long hasIf = 0L;
-  long hasOf = 0L;
-  long append = 0L;
-  long notrunc = 0L;
-  string ifText = "";
-  string ofText = "";
-  long ifAt = 0L;
-  long ifLen = 0L;
-  long ofAt = 0L;
-  long ofLen = 0L;
-  long index = 1L;
-  long argcN = (long)length(args);
+  long argc = (long)length(args);
+
+  /* 1. 先处理全部选项（GNU getopt 会把操作数置换到选项之后）。--help/--version 立即生效。 */
   long ended = 0L;
-  while (index < argcN) {
-    string word = "";
-    try {
-      word = obr::args::at(args, index);
-    } catch (fail e) {
-      return die(home, "dd: invalid option\n");
-    }
+  long index = 1L;
+  while (index < argc) {
+    string word = obr::args::at(args, index);
     int wlen = length(word);
     if (ended == 0L && word == "--") {
       ended = 1L;
-    } else if (ended == 0L && wlen >= 1 && word[0] == '-') {
-      if (word == "-h" || word == "--help") {
-        obr::print::text(home, "usage: dd [-h|--help] [--append|--notrunc] [--] [if=file] [of=file] [ibs=n] [obs=n] [bs=n] [count=n] [skip=n] [seek=n] [status=none|noxfer]\n-h, --help  print this help and exit\n--append    open the output for append\n--notrunc   open the output read-write and keep existing bytes\n");
-        return finish(home, 0L);
-      } else if (word == "--append") {
-        append = 1L;
-      } else if (word == "--notrunc") {
-        notrunc = 1L;
-      } else {
-        return die(home, "dd: invalid option\n");
+    } else if (ended == 0L && wlen >= 2 && word[0] == '-') {
+      if (word[0] == '-' && word[1] == '-') {
+        string rest = word.sub(2, wlen - 2);
+        int rlen = length(rest);
+        int eq = -1;
+        int j = 0;
+        while (j < rlen) {
+          if (rest[j] == '=') {
+            eq = j;
+            j = rlen;
+          } else {
+            j = j + 1;
+          }
+        }
+        string name = (eq >= 0) ? rest.sub(0, eq) : rest;
+        long isHelp = 0L;
+        long isVersion = 0L;
+        if (name == "h" || name == "he" || name == "hel" || name == "help") {
+          isHelp = 1L;
+        } else if (name == "v" || name == "ve" || name == "ver" || name == "vers" || name == "versi" || name == "version") {
+          isVersion = 1L;
+        }
+        if (isHelp == 1L || isVersion == 1L) {
+          if (eq >= 0) {
+            if (isHelp == 1L) {
+              optionError(home, "option doesn't take an argument -- help");
+            } else {
+              optionError(home, "option doesn't take an argument -- version");
+            }
+            return finish(home, 1L);
+          }
+          if (isHelp == 1L) {
+            writeTextFd(home, 1L, HELP_TEXT);
+          } else {
+            writeTextFd(home, 1L, VERSION_TEXT);
+          }
+          return finish(home, 0L);
+        }
+        optionError(home, "unknown option -- " + rest);
+        return finish(home, 1L);
       }
-    } else {
-      int eq = -1;
-      int cursor = 0;
-      while (cursor < wlen) {
-        if (word[cursor] == '=') {
-          eq = cursor;
-          cursor = wlen;
-        } else {
-          cursor = cursor + 1;
-        }
-      }
-      if (eq < 1) {
-        return die(home, "dd: invalid operand\n");
-      }
-      string name = word.sub(0, eq);
-      string val = word.sub(eq + 1, wlen - eq - 1);
-      if (length(val) < 1) {
-        return die(home, "dd: invalid operand\n");
-      }
-      if (name == "if") {
-        hasIf = 1L;
-        ifText = val;
-      } else if (name == "of") {
-        hasOf = 1L;
-        ofText = val;
-      } else if (name == "ibs") {
-        long number = 0L;
-        if (takeNum(val, &number) == 0L) {
-          return die(home, "dd: invalid operand\n");
-        }
-        ibs = number;
-      } else if (name == "obs") {
-        long number = 0L;
-        if (takeNum(val, &number) == 0L) {
-          return die(home, "dd: invalid operand\n");
-        }
-        obs = number;
-      } else if (name == "bs") {
-        long number = 0L;
-        if (takeNum(val, &number) == 0L) {
-          return die(home, "dd: invalid operand\n");
-        }
-        ibs = number;
-        obs = number;
-      } else if (name == "count") {
-        long number = 0L;
-        if (takeNum(val, &number) == 0L) {
-          return die(home, "dd: invalid operand\n");
-        }
-        count = number;
-        limited = 1L;
-      } else if (name == "skip") {
-        long number = 0L;
-        if (takeNum(val, &number) == 0L) {
-          return die(home, "dd: invalid operand\n");
-        }
-        skip = number;
-      } else if (name == "seek") {
-        long number = 0L;
-        if (takeNum(val, &number) == 0L) {
-          return die(home, "dd: invalid operand\n");
-        }
-        seek = number;
-      } else if (name == "status") {
-        if (val == "none" || val == "noxfer") {
-          quiet = 1L;
-        } else {
-          return die(home, "dd: invalid operand\n");
-        }
-      } else {
-        return die(home, "dd: invalid operand\n");
-      }
+      optionError(home, "unknown option -- " + word[1]);
+      return finish(home, 1L);
     }
     index = index + 1L;
   }
-  if (append == 1L && notrunc == 1L) {
-    return die(home, "dd: --append and --notrunc are mutually exclusive\n");
+
+  /* 2. 解析操作数。 */
+  Options o;
+  o.ibs = 512L;
+  o.obs = 512L;
+  o.cbs = 0L;
+  o.skipRecords = 0L;
+  o.skipBytes = 0L;
+  o.seekRecords = 0L;
+  o.seekBytes = 0L;
+  o.maxRecords = 0L;
+  o.maxBytes = 0L;
+  o.limited = 0L;
+  o.conv = 0L;
+  o.iflags = 0L;
+  o.oflags = 0L;
+  o.status = S_DEFAULT;
+  o.hasIf = 0L;
+  o.hasOf = 0L;
+  o.ifPath = "";
+  o.ofPath = "";
+  o.newlineChar = 10L;
+  o.spaceChar = 32L;
+  o.translationNeeded = 0L;
+  o.ascii = 0L;
+  o.ebcdic = 0L;
+  o.ibm = 0L;
+  o.lcase = 0L;
+  o.ucase = 0L;
+  o.block = 0L;
+  o.unblock = 0L;
+  o.swab = 0L;
+  o.sync = 0L;
+  o.noerror = 0L;
+  o.sparse = 0L;
+  o.notrunc = 0L;
+  o.excl = 0L;
+  o.nocreat = 0L;
+  o.append = 0L;
+  o.fdatasync = 0L;
+  o.fsync = 0L;
+  o.countBytes = 0L;
+  o.skipBytesMode = 0L;
+  o.seekBytesMode = 0L;
+  o.fullblock = 0L;
+  o.bsGiven = 0L;
+  o.bsValue = 0L;
+  o.direct = 0L;
+  if (scanOperands(home, args, &o) != 0L) {
+    return finish(home, 1L);
   }
-  if (ibs < 1L || obs < 1L) {
-    return die(home, "dd: invalid operand\n");
+
+  /* 3. bs 覆盖 ibs/obs；cbs=0 清掉 block/unblock（GNU scanargs 的顺序）。 */
+  if (o.bsGiven != 0L) {
+    o.ibs = o.bsValue;
+    o.obs = o.bsValue;
   }
-  long outStart = 0L;
-  if (seek > 0L) {
-    if (obs > 1L && seek > maxInt() / obs) {
-      return die(home, "dd: invalid operand\n");
+  if (o.cbs == 0L) {
+    o.conv = o.conv & (~(C_BLOCK | C_UNBLOCK));
+  }
+
+  /* 4. GNU 的专项非法标志与互斥转换检查。 */
+  if ((o.oflags & F_FULLBLOCK) != 0) {
+    printUsageError(home, "invalid output flag: 'fullblock'");
+    return finish(home, 1L);
+  }
+  if ((o.iflags & F_SEEK_BYTES) != 0) {
+    printUsageError(home, "invalid input flag: 'seek_bytes'");
+    return finish(home, 1L);
+  }
+  if ((o.oflags & F_COUNT_BYTES) != 0) {
+    printUsageError(home, "invalid output flag: 'count_bytes'");
+    return finish(home, 1L);
+  }
+  if ((o.oflags & F_SKIP_BYTES) != 0) {
+    printUsageError(home, "invalid output flag: 'skip_bytes'");
+    return finish(home, 1L);
+  }
+  if ((o.conv & (C_ASCII | C_EBCDIC | C_IBM)) != 0) {
+    long kinds = 0L;
+    if ((o.conv & C_ASCII) != 0) { kinds = kinds + 1L; }
+    if ((o.conv & C_EBCDIC) != 0) { kinds = kinds + 1L; }
+    if ((o.conv & C_IBM) != 0) { kinds = kinds + 1L; }
+    if (kinds > 1L) {
+      writeErr(home, "dd: cannot combine any two of {ascii,ebcdic,ibm}\n");
+      return finish(home, 1L);
     }
-    outStart = seek * obs;
   }
-  long cwd = obr::proc::alloc(home, 65536L);
-  long scratch = obr::proc::alloc(home, 65536L);
-  long leftBuf = obr::proc::alloc(home, 65536L);
-  long rightBuf = obr::proc::alloc(home, 65536L);
-  long ifStore = obr::proc::alloc(home, 65536L);
-  long ofStore = obr::proc::alloc(home, 65536L);
+  if ((o.conv & C_BLOCK) != 0 && (o.conv & C_UNBLOCK) != 0) {
+    writeErr(home, "dd: cannot combine block and unblock\n");
+    return finish(home, 1L);
+  }
+  if ((o.conv & C_LCASE) != 0 && (o.conv & C_UCASE) != 0) {
+    writeErr(home, "dd: cannot combine lcase and ucase\n");
+    return finish(home, 1L);
+  }
+  if ((o.conv & C_EXCL) != 0 && (o.conv & C_NOCREAT) != 0) {
+    writeErr(home, "dd: cannot combine excl and nocreat\n");
+    return finish(home, 1L);
+  }
+  if (rejectUnsupported(home, o.iflags, "iflag") != 0L) {
+    return finish(home, 1L);
+  }
+  if (rejectUnsupported(home, o.oflags, "oflag") != 0L) {
+    return finish(home, 1L);
+  }
+  if ((o.conv & (C_FSYNC | C_FDATASYNC)) != 0) {
+    writeErr(home, "dd: conv=fsync/fdatasync is not supported on this system\n");
+    return finish(home, 1L);
+  }
+
+  /* 5. 派生记录/字节计数。 */
+  if ((o.iflags & F_SKIP_BYTES) != 0 && o.skipBytes != 0L) {
+    o.skipRecords = o.skipBytes / o.ibs;
+    o.skipBytes = o.skipBytes % o.ibs;
+  } else {
+    o.skipRecords = o.skipBytes;
+    o.skipBytes = 0L;
+  }
+  /* scanOperands 把 count 的原始值放在 maxRecords；派生 count_bytes 前先保留它。 */
+  long rawCount = o.maxRecords;
+  o.maxRecords = maxInt();
+  o.maxBytes = 0L;
+  if (o.limited != 0L) {
+    if ((o.iflags & F_COUNT_BYTES) != 0) {
+      o.maxRecords = rawCount / o.ibs;
+      o.maxBytes = rawCount % o.ibs;
+    } else {
+      o.maxRecords = rawCount;
+    }
+  }
+  if ((o.oflags & F_SEEK_BYTES) != 0 && o.seekBytes != 0L) {
+    o.seekRecords = o.seekBytes / o.obs;
+    o.seekBytes = o.seekBytes % o.obs;
+  } else {
+    o.seekRecords = o.seekBytes;
+    o.seekBytes = 0L;
+  }
+  o.ascii = ((o.conv & C_ASCII) != 0) ? 1L : 0L;
+  o.ebcdic = ((o.conv & C_EBCDIC) != 0) ? 1L : 0L;
+  o.ibm = ((o.conv & C_IBM) != 0) ? 1L : 0L;
+  o.lcase = ((o.conv & C_LCASE) != 0) ? 1L : 0L;
+  o.ucase = ((o.conv & C_UCASE) != 0) ? 1L : 0L;
+  o.block = ((o.conv & C_BLOCK) != 0) ? 1L : 0L;
+  o.unblock = ((o.conv & C_UNBLOCK) != 0) ? 1L : 0L;
+  o.swab = ((o.conv & C_SWAB) != 0) ? 1L : 0L;
+  o.sync = ((o.conv & C_SYNC) != 0) ? 1L : 0L;
+  o.noerror = ((o.conv & C_NOERROR) != 0) ? 1L : 0L;
+  o.sparse = ((o.conv & C_SPARSE) != 0) ? 1L : 0L;
+  o.notrunc = ((o.conv & C_NOTRUNC) != 0) ? 1L : 0L;
+  o.excl = ((o.conv & C_EXCL) != 0) ? 1L : 0L;
+  o.nocreat = ((o.conv & C_NOCREAT) != 0) ? 1L : 0L;
+  o.append = ((o.oflags & F_APPEND) != 0) ? 1L : 0L;
+  o.fdatasync = ((o.conv & C_FDATASYNC) != 0) ? 1L : 0L;
+  o.fsync = ((o.conv & C_FSYNC) != 0) ? 1L : 0L;
+  o.countBytes = ((o.iflags & F_COUNT_BYTES) != 0) ? 1L : 0L;
+  o.skipBytesMode = ((o.iflags & F_SKIP_BYTES) != 0) ? 1L : 0L;
+  o.seekBytesMode = ((o.oflags & F_SEEK_BYTES) != 0) ? 1L : 0L;
+  o.fullblock = ((o.iflags & F_FULLBLOCK) != 0) ? 1L : 0L;
+  o.translationNeeded = (o.ascii != 0L || o.ebcdic != 0L || o.ibm != 0L || o.lcase != 0L || o.ucase != 0L) ? 1L : 0L;
+  /* GNU 的直写路径：bs= 给出且没有需要独立输出缓冲的转换。错误文案与 w_partial 规则不同。 */
+  if (o.bsGiven != 0L && ((o.conv & (C_ASCII | C_EBCDIC | C_IBM | C_BLOCK | C_UNBLOCK | C_LCASE | C_UCASE | C_SWAB)) == 0)) {
+    o.direct = 1L;
+  }
+
+  /* 6. 表与基础缓冲。 */
   long hold = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
-  if (cwd == 0L || scratch == 0L || leftBuf == 0L || rightBuf == 0L || ifStore == 0L || ofStore == 0L || hold == 0L) {
-    return die(home, "dd: out of memory\n");
+  long trans = obr::proc::alloc(home, 256L * 8L);
+  long aux = obr::proc::alloc(home, 256L * 8L);
+  long statsBuf = obr::proc::alloc(home, 1024L * 8L);
+  if (hold == 0L || trans == 0L || aux == 0L || statsBuf == 0L) {
+    writeErr(home, "dd: out of memory\n");
+    return finish(home, 1L);
   }
-  if (hasIf == 1L) {
-    ifLen = obr::text::encode(ifStore, 8192L, ifText);
-    if (ifLen < 0L) {
-      return die(home, "dd: " + ifText + ": cannot open\n");
-    }
-    ifAt = ifStore;
-  }
-  if (hasOf == 1L) {
-    ofLen = obr::text::encode(ofStore, 8192L, ofText);
-    if (ofLen < 0L) {
-      return die(home, "dd: " + ofText + ": cannot open\n");
-    }
-    ofAt = ofStore;
-  }
-  long cwdLen = readCwd(home, cwd);
-  if (hasIf == 1L && hasOf == 1L) {
-    if (sameFile(cwd, cwdLen, scratch, leftBuf, rightBuf, ifAt, ifLen, ofAt, ofLen) == 1L) {
-      return die(home, "dd: same file\n");
-    }
-  }
+  buildTranslation(trans, aux, &o);
+
+  Stats st;
+  st.rFull = 0L;
+  st.rPartial = 0L;
+  st.wFull = 0L;
+  st.wPartial = 0L;
+  st.wBytes = 0L;
+  st.rTruncate = 0L;
+  st.exitStatus = 0L;
+  st.prevReadGot = 0L;
+  st.prevReadAsk = 0L;
+  st.warnPartial = 0L;
+  st.warned = 0L;
+
+  Flow f;
+  f.fd = 1L;
+  f.outOff = 0L;
+  f.outBuf = 0L;
+  f.obs = o.obs;
+  f.outFill = 0L;
+  f.trans = (o.translationNeeded != 0L) ? trans : 0L;
+  f.saved = 0L;
+  f.hasSaved = 0L;
+  f.col = 0L;
+  f.pending = 0L;
+  f.cbs = o.cbs;
+  f.newlineChar = o.newlineChar;
+  f.spaceChar = o.spaceChar;
+  f.sparse = o.sparse;
+  f.seekable = 0L;
+  f.lastSeek = 0L;
+  f.inOff = 0L;
+  f.inputSeekable = 0L;
+  f.swab = o.swab;
+  f.block = o.block;
+  f.unblock = o.unblock;
+  f.sync = o.sync;
+  f.noerror = o.noerror;
+  f.padValue = (o.block != 0L || o.unblock != 0L) ? 32L : 0L;
+  f.direct = o.direct;
+
+  /* 7. 打开输入（GNU 先输入后输出；同文件时输出随后截断输入）。 */
   long inFd = 0L;
-  if (hasIf == 1L) {
-    if (ifLen > 8192L) {
-      return miss(home, ifAt, ifLen);
+  string inputName = "standard input";
+  string outputName = "standard output";
+  if (o.hasIf != 0L) {
+    inputName = o.ifPath;
+    if (obr::text::put(obr::proc::path(home), o.ifPath) != 0L) {
+      writeErr(home, "dd: failed to open " + quoteAlways(o.ifPath) + ": " + obr::status::reason(-36L) + "\n");
+      return finish(home, 1L);
     }
-    plant(home, ifAt, ifLen);
-    if (obr::proc::open(home, 0L) != 0L) {
-      return miss(home, ifAt, ifLen);
+    long status = obr::proc::open(home, 0L);
+    if (status != 0L) {
+      writeErr(home, "dd: failed to open " + quoteAlways(o.ifPath) + ": " + obr::status::reason(status) + "\n");
+      return finish(home, 1L);
     }
     inFd = obr::proc::slot(home, 192L);
+    f.inputSeekable = 1L;
   }
+
+  /* 8. 打开输出，按 GNU 的 O_TRUNC 条件与 seek 目标保留/截断。 */
   long outFd = 1L;
-  if (hasOf == 1L) {
-    if (ofLen > 8192L) {
-      return miss(home, ofAt, ofLen);
+  if (o.hasOf != 0L) {
+    outputName = o.ofPath;
+    long exists = 0L;
+    long kind = 0L;
+    long osize = 0L;
+    exists = statPath(o.ofPath, &kind, &osize);
+    if (o.nocreat != 0L && exists == 0L) {
+      writeErr(home, "dd: failed to open " + quoteAlways(o.ofPath) + ": " + obr::status::reason(-2L) + "\n");
+      return finish(home, 1L);
     }
-    plant(home, ofAt, ofLen);
-    long ofMode = 1L;
-    if (notrunc == 1L) {
-      ofMode = 2L;
+    if (o.excl != 0L && exists != 0L) {
+      writeErr(home, "dd: failed to open " + quoteAlways(o.ofPath) + ": " + obr::status::reason(-17L) + "\n");
+      return finish(home, 1L);
     }
-    if (append == 1L) {
-      ofMode = 3L;
+    long truncateBySeek = (o.seekRecords > 0L && o.notrunc == 0L) ? 1L : 0L;
+    long target = 0L;
+    if (truncateBySeek != 0L) {
+      if (o.obs > 1L && o.seekRecords > maxInt() / o.obs) {
+        writeErr(home, "dd: offset too large\n");
+        return finish(home, 1L);
+      }
+      target = o.seekRecords * o.obs + o.seekBytes;
     }
-    if (obr::proc::open(home, ofMode) != 0L) {
-      return miss(home, ofAt, ofLen);
+    long prefixBuf = 0L;
+    long prefixGot = 0L;
+    if (truncateBySeek != 0L && exists != 0L && kind == 1L && target > 0L && osize > 0L) {
+      /* 不得在读旧前缀失败或提前 EOF 后以截断模式打开目标。 */
+      long needed = target < osize ? target : osize;
+      if (needed <= maxInt() / 8L) {
+        prefixBuf = obr::proc::alloc(home, needed * 8L);
+      }
+      if (prefixBuf == 0L) {
+        writeErr(home, "dd: memory exhausted by seek buffer of size " + obr::num::text(needed) + " bytes (" + humanText(needed, 1024L) + ")\n");
+        return finish(home, 1L);
+      }
+      if (obr::text::put(obr::proc::path(home), o.ofPath) == 0L && obr::proc::open(home, 0L) == 0L) {
+        long oldFd = obr::proc::slot(home, 192L);
+        prefixGot = readPrefix(home, oldFd, needed, prefixBuf);
+        obr::proc::close(home, oldFd);
+      }
+      if (prefixGot != needed) {
+        writeErr(home, "dd: cannot preserve prefix of " + quoteAlways(o.ofPath) + "\n");
+        return finish(home, 1L);
+      }
+    }
+    long wantFlag = 1L;
+    if (o.notrunc != 0L) {
+      if (o.append != 0L) { wantFlag = 3L; }
+      else if (exists != 0L) { wantFlag = 2L; }
+    }
+    if (obr::text::put(obr::proc::path(home), o.ofPath) != 0L) {
+      writeErr(home, "dd: failed to open " + quoteAlways(o.ofPath) + ": " + obr::status::reason(-36L) + "\n");
+      return finish(home, 1L);
+    }
+    long status = obr::proc::open(home, wantFlag);
+    if (status != 0L) {
+      writeErr(home, "dd: failed to open " + quoteAlways(o.ofPath) + ": " + obr::status::reason(status) + "\n");
+      return finish(home, 1L);
     }
     outFd = obr::proc::slot(home, 192L);
-  }
-  long inOff = 0L;
-  long skipped = 0L;
-  long filled = 0L;
-  while (skipped < skip) {
-    long want = ibs - filled;
-    long got = 0L;
-    if (take(home, inFd, &inOff, want, hold, &got) != 0L) {
-      return die(home, "dd: read error\n");
+    f.fd = outFd;
+    if (prefixGot > 0L) {
+      long copied = 0L;
+      long off = 0L;
+      long wstatus = emit(home, outFd, &off, prefixBuf, prefixGot, &copied);
+      if (wstatus != 0L || copied != prefixGot) {
+        writeErr(home, "dd: error writing " + quoteAlways(o.ofPath) + ": " + obr::status::reason(wstatus) + "\n");
+        printStats(home, o.status, &st, 0L, statsBuf);
+        return finish(home, 1L);
+      }
     }
-    if (got == 0L) {
-      skipped = skip;
+    if (truncateBySeek != 0L) {
+      long cur = fileSize(home, outFd);
+      if (cur >= 0L && cur < target) {
+        storeOctet(0L, hold);
+        long off = target - 1L;
+        long copied = 0L;
+        long wstatus = emit(home, outFd, &off, hold, 1L, &copied);
+        if (wstatus != 0L || copied != 1L) {
+          writeErr(home, "dd: error writing " + quoteAlways(o.ofPath) + ": " + obr::status::reason(wstatus) + "\n");
+          printStats(home, o.status, &st, 0L, statsBuf);
+          return finish(home, 1L);
+        }
+      }
+      f.outOff = target;
+    }
+    long probe = obr::proc::seek(home, outFd, 0L, 1L);
+    if (probe >= 0L) {
+      f.seekable = 1L;
+    }
+  } else {
+    long probe = obr::proc::seek(home, 1L, 0L, 1L);
+    if (probe >= 0L) {
+      f.seekable = 1L;
+    }
+  }
+  if (f.seekable == 0L) {
+    f.sparse = 0L;
+  }
+
+  /* 9. 计时起点与 GNU dd_copy 的 skip/seek 次序。 */
+  long startMs = 0L;
+  if (obr::proc::clock(home) == 0L) {
+    startMs = obr::proc::slot(home, 128L);
+  }
+  if (skipInput(home, &o, &f, &st, inFd, inputName, startMs, statsBuf) != 0L) {
+    return finish(home, 1L);
+  }
+  if (seekOutput(home, &o, &f, &st, outputName, startMs, statsBuf) != 0L) {
+    return finish(home, 1L);
+  }
+  if (o.maxRecords == 0L && o.maxBytes == 0L) {
+    printStats(home, o.status, &st, startMs, statsBuf);
+    if (o.hasIf != 0L) { obr::proc::close(home, inFd); }
+    if (o.hasOf != 0L) { obr::proc::close(home, outFd); }
+    return finish(home, 0L);
+  }
+
+  /* 10. 输出块缓冲分配（GNU 在 count==0 提前返回之后才分配）。 */
+  if (o.obs > maxInt() / 8L) {
+    writeErr(home, "dd: memory exhausted by output buffer of size " + obr::num::text(o.obs) + " bytes (" + humanText(o.obs, 1024L) + ")\n");
+    return finish(home, 1L);
+  }
+  f.outBuf = obr::proc::alloc(home, o.obs * 8L);
+  if (f.outBuf == 0L) {
+    writeErr(home, "dd: memory exhausted by output buffer of size " + obr::num::text(o.obs) + " bytes (" + humanText(o.obs, 1024L) + ")\n");
+    return finish(home, 1L);
+  }
+
+  /* 11. 复制主循环。 */
+  long partread = 0L;
+  long stop = 0L;
+  while (stop == 0L) {
+    long rCount = st.rFull + st.rPartial;
+    long limit = o.maxRecords + ((o.maxBytes > 0L) ? 1L : 0L);
+    if (rCount >= limit) {
+      break;
+    }
+    long want = o.ibs;
+    if (rCount >= o.maxRecords) {
+      want = o.maxBytes;
+    }
+    if (want <= 0L) {
+      break;
+    }
+    long gotTotal = 0L;
+    long eof = 0L;
+    long readErr = 0L;
+    while (gotTotal < want) {
+      long ask = want - gotTotal;
+      long took = 0L;
+      long io = f.inOff;
+      long status = take(home, inFd, &io, ask, hold, &took);
+      f.inOff = io;
+      if (status != 0L) {
+        readErr = status;
+        break;
+      }
+      if (took == 0L) {
+        eof = 1L;
+        break;
+      }
+      gotTotal = gotTotal + took;
+      if (feedChunk(home, &f, &st, outputName, hold, took) != 0L) {
+        /* GNU 在写已读记录失败前已经给这条记录计数。 */
+        if (gotTotal >= o.ibs) {
+          st.rFull = st.rFull + 1L;
+        } else {
+          st.rPartial = st.rPartial + 1L;
+        }
+        st.exitStatus = 1L;
+        stop = 1L;
+        break;
+      }
+      if (o.fullblock == 0L) {
+        long asked = ask;
+        if (asked > obr::proc::ioOctets()) {
+          asked = obr::proc::ioOctets();
+        }
+        if (took < asked) {
+          break;
+        }
+      }
+    }
+    if (stop != 0L) {
+      break;
+    }
+    if (readErr != 0L) {
+      if (o.noerror == 0L) {
+        writeErr(home, "dd: error reading " + quoteAlways(inputName) + ": " + obr::status::reason(readErr) + "\n");
+        st.exitStatus = 1L;
+        break;
+      }
+      if (o.status != S_NONE) {
+        writeErr(home, "dd: error reading " + quoteAlways(inputName) + ": " + obr::status::reason(readErr) + "\n");
+      }
+      printStats(home, o.status, &st, startMs, statsBuf);
+      if (f.inputSeekable != 0L) {
+        long bad = o.ibs - partread;
+        if (bad < 0L) {
+          bad = 0L;
+        }
+        long target = f.inOff + bad;
+        long moved = obr::proc::seek(home, inFd, target, 0L);
+        if (moved >= 0L) {
+          f.inOff = moved;
+        } else {
+          st.exitStatus = 1L;
+        }
+      }
+      if (o.sync != 0L && partread == 0L) {
+        st.rPartial = st.rPartial + 1L;
+        if (feedPad(home, &f, &st, outputName, hold, f.padValue, o.ibs) != 0L) {
+          st.exitStatus = 1L;
+          break;
+        }
+      }
+      partread = 0L;
+      continue;
+    }
+    if (gotTotal == 0L) {
+      break;
+    }
+    long wasPartial = (gotTotal < o.ibs) ? 1L : 0L;
+    if (wasPartial != 0L) {
+      st.rPartial = st.rPartial + 1L;
+      if (o.sync != 0L) {
+        long pad = o.ibs - gotTotal;
+        if (pad > 0L && feedPad(home, &f, &st, outputName, hold, f.padValue, pad) != 0L) {
+          st.exitStatus = 1L;
+          break;
+        }
+      }
+      partread = gotTotal;
     } else {
-      filled = filled + got;
-      long ask = want;
-      if (ask > obr::proc::ioOctets()) {
-        ask = obr::proc::ioOctets();
-      }
-      if (filled >= ibs || got < ask) {
-        skipped = skipped + 1L;
-        filled = 0L;
+      st.rFull = st.rFull + 1L;
+      partread = 0L;
+    }
+  }
+  if (st.exitStatus == 0L || stop == 0L) {
+    if (finishInput(home, &f, &st, outputName) != 0L) {
+      st.exitStatus = 1L;
+      stop = 2L;
+    }
+    if (stop != 2L) {
+      if (flushFinal(home, &f, &st, outputName) != 0L) {
+        st.exitStatus = 1L;
       }
     }
   }
-  long outOff = outStart;
-  long outFill = 0L;
-  long inFull = 0L;
-  long inPart = 0L;
-  long outFull = 0L;
-  long copied = 0L;
-  filled = 0L;
-  long reading = 1L;
-  while (reading == 1L) {
-    if (limited == 1L && copied >= count) {
-      reading = 0L;
-    } else {
-      long want = ibs - filled;
-      long got = 0L;
-      if (take(home, inFd, &inOff, want, hold, &got) != 0L) {
-        return die(home, "dd: read error\n");
-      }
-      if (got == 0L) {
-        if (filled > 0L) {
-          inPart = inPart + 1L;
-          copied = copied + 1L;
-          filled = 0L;
-        }
-        reading = 0L;
-      } else {
-        if (emit(home, outFd, &outOff, &outFill, obs, &outFull, hold, got) != 0L) {
-          return die(home, "dd: write error\n");
-        }
-        filled = filled + got;
-        long ask = want;
-        if (ask > obr::proc::ioOctets()) {
-          ask = obr::proc::ioOctets();
-        }
-        long finishRec = 0L;
-        if (filled >= ibs) {
-          inFull = inFull + 1L;
-          finishRec = 1L;
-        } else if (got < ask) {
-          inPart = inPart + 1L;
-          finishRec = 1L;
-        }
-        if (finishRec == 1L) {
-          copied = copied + 1L;
-          filled = 0L;
-        }
-      }
+
+  /* 12. sparse 最后一块是 seek 时，GNU 用 ftruncate 把文件延到当前位置。 */
+  if (f.lastSeek != 0L && f.seekable != 0L && f.outOff > 0L) {
+    long size = fileSize(home, outFd);
+    if (size >= 0L && size < f.outOff) {
+      storeOctet(0L, hold);
+      long off = f.outOff - 1L;
+      long copied = 0L;
+      emit(home, outFd, &off, hold, 1L, &copied);
     }
   }
-  long outPart = 0L;
-  if (outFill > 0L) {
-    outPart = 1L;
+
+  /* 13. 完成。 */
+  if (stop != 2L) {
+    printStats(home, o.status, &st, startMs, statsBuf);
   }
-  if (quiet == 0L) {
-    long used = 0L;
-    pushDec(hold, &used, inFull);
-    pushByte(hold, &used, 43L);
-    pushDec(hold, &used, inPart);
-    pushText(hold, &used, " records in\n");
-    pushDec(hold, &used, outFull);
-    pushByte(hold, &used, 43L);
-    pushDec(hold, &used, outPart);
-    pushText(hold, &used, " records out\n");
-    long done = 0L;
-    long fileAt = 0L;
-    while (done < used) {
-      long chunk = used - done;
-      if (chunk > obr::proc::ioOctets()) {
-        chunk = obr::proc::ioOctets();
-      }
-      if (obr::proc::writeFrom(home, 2L, fileAt, hold + done * 8L, chunk) != 0L) {
-        return die(home, "dd: write error\n");
-      }
-      long wrote = obr::proc::slot(home, 320L);
-      if (wrote < 1L) {
-        return die(home, "dd: write error\n");
-      }
-      if (wrote > chunk) {
-        wrote = chunk;
-      }
-      done = done + wrote;
-      fileAt = fileAt + wrote;
-    }
+  if (o.hasIf != 0L) {
+    obr::proc::close(home, inFd);
   }
-  return finish(home, 0L);
+  if (o.hasOf != 0L) {
+    obr::proc::close(home, outFd);
+  }
+  return finish(home, st.exitStatus);
 }

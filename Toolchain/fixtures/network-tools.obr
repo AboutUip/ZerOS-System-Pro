@@ -1,0 +1,83 @@
+/* Test window offsets are bit addresses. Inbound and outbound octets stay binary. */
+const long Window = 134217728L;
+const long CaseId = Window + 1024L;
+const long Inbox = Window + 8388608L;
+const long Outbox = Window + 16777216L;
+const long Sent = Window + 25165824L;
+deRfun get(long i): long { return memory::load64(CaseId + i * 64L); }
+deRfun put(long i, long v): void { memory::store64(v, CaseId + i * 64L); }
+deRfun obr::proc::home(): long { return Window; }
+deRfun obr::proc::bytes(long home): long { return home + 131072L; }
+deRfun obr::proc::path(long home): long { return home + 16384L; }
+deRfun obr::proc::slot(long home, long off): long { return memory::load64(home + off); }
+deRfun obr::exit::once(long code): long { return code; }
+deRfun obr::proc::stat(long home): long {
+  if (get(12L) > 0L) { put(12L, 0L); return 0L; }
+  return 2L;
+}
+deRfun obr::proc::open(long home, long flags): long {
+  long path = obr::proc::path(home);
+  long n = memory::load64(path);
+  memory::move(Window + 65536L, path + 64L, n);
+  put(8L, n);
+  memory::store64(4L, home + 192L);
+  return 0L;
+}
+deRfun obr::proc::close(long home, long fd): long { put(9L, fd); return 0L; }
+deRfun obr::proc::readInto(long home, long fd, long off, long addr, long count): long {
+  put(10L, 1L);
+  if (off == 0L) {
+    memory::storeOctet(0L, addr);
+    memory::storeOctet(255L, addr + 8L);
+    memory::store64(2L, home + 320L);
+  } else { memory::store64(0L, home + 320L); }
+  return 0L;
+}
+deRfun obr::proc::writeFrom(long home, long fd, long off, long addr, long count): long {
+  long n = count;
+  if (fd != 2L) {
+    if (get(13L) == 1L) { return 5L; }
+    if (n > 3L) { n = 3L; }
+    if (off != get(4L)) { return 1L; }
+    memory::move(Outbox + off * 8L, addr, n);
+    put(4L, off + n);
+  }
+  memory::store64(n, home + 320L);
+  return 0L;
+}
+deRfun net::load(long home, string path): NetConfig { NetConfig cfg; cfg.ok = 1L; return cfg; }
+deRfun net::ready(long home, NetConfig cfg): long { return 0L; }
+deRfun net::parseIpText(long addr, long n, long* ip): long {
+  if (n == 9L) { *ip = 1L; return 1L; }
+  return 0L;
+}
+deRfun dns::resolve(long home, NetConfig cfg, string host, long timeout, long* ip): long {
+  if (host != "test.local") { return -4L; }
+  *ip = 1L;
+  return 1L;
+}
+deRfun tcp::connect(long home, NetConfig cfg, long ip, long port, long timeout): long {
+  put(5L, port);
+  put(11L, timeout);
+  return 0L;
+}
+deRfun tcp::accept(long home, NetConfig cfg, long port, long timeout): long {
+  put(5L, 0L - port);
+  return 0L;
+}
+deRfun tcp::sendTimeout(long home, long conn, long addr, long count, long timeout): long {
+  memory::move(Sent, addr, count);
+  put(6L, count);
+  return 0L;
+}
+deRfun tcp::recv(long home, long conn, long timeout): long {
+  if (timeout == 0L) { return -4L; }
+  long pos = get(3L);
+  long n = get(1L) - pos;
+  if (n == 0L && get(14L) == 1L) { return -4L; }
+  if (n > get(2L)) { n = get(2L); }
+  if (n > 0L) { memory::move(home + 262144L, Inbox + pos * 8L, n); }
+  put(3L, pos + n);
+  return n;
+}
+deRfun tcp::closeTimeout(long home, long conn, long timeout): long { put(7L, 1L); return 0L; }
