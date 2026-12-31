@@ -128,7 +128,7 @@ try {
     { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(guestDefaultPlan.status, 0, guestDefaultPlan.stderr || guestDefaultPlan.stdout);
-  assert.match(guestDefaultPlan.stdout, /^mode=full jobs=\d+ targets=225/m);
+  assert.match(guestDefaultPlan.stdout, /^mode=full jobs=\d+ targets=227/m);
   assert.match(guestDefaultPlan.stdout, /^zbin: kernel -> .*kernel[\\/]start sources=\d+$/m);
   assert.match(guestDefaultPlan.stdout, /^full: kernel\/init -> /m);
   const guestLegacyPlan = spawnSync(
@@ -137,7 +137,7 @@ try {
     { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(guestLegacyPlan.status, 0, guestLegacyPlan.stderr || guestLegacyPlan.stdout);
-  assert.match(guestLegacyPlan.stdout, /^mode=full jobs=\d+ targets=225/m);
+  assert.match(guestLegacyPlan.stdout, /^mode=full jobs=\d+ targets=227/m);
   assert.match(guestLegacyPlan.stdout, /^zbin: kernel -> .*kernel[\\/]start sources=\d+$/m);
   const kernelDefaultPlan = spawnSync(
     process.execPath,
@@ -159,7 +159,7 @@ try {
     { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(guestPlan.status, 0, guestPlan.stderr || guestPlan.stdout);
-  assert.match(guestPlan.stdout, /^mode=zbin-full jobs=\d+ targets=225/m);
+  assert.match(guestPlan.stdout, /^mode=zbin-full jobs=\d+ targets=227/m);
   assert.match(guestPlan.stdout, /zbin: drivers\/kbd ->/);
   assert.doesNotMatch(guestPlan.stdout, /drivers\/flat-v1/);
   assert.doesNotMatch(guestPlan.stdout, /drivers\/gpuflat/);

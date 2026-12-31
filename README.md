@@ -110,6 +110,13 @@ node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --dry-run        # 只打印�
 
 `Toolchain/Zap` 是上电固件，不进版本库，也不进 NAS。`Logo` 在探针之前跑完并停机。`Bios` 留在核心 0。`Load` 按核心 3 的槽编译，倒计时结束后才读 `/kernel/start`。三份要同时在，不能合成一个文件。旁边只留 `.debug` 给失败帧，不写 `.zap`。
 
+## 网络与 curl
+
+- `/lib/netlib.zdll`（`Driver/Nic/`）：高层网络库，封装 DHCP/DNS、TCP/UDP、ping 与通用 HTTP/HTTPS v1.1 客户端（任意方法、流式上传/下载、分块编码、代理、1xx/HEAD/204/304、重复响应头）。HTTP v2 API 冻结并保持旧 39 导出兼容（总计 52 个导出）；`HttpOptVerifyTls` 默认开启，`HttpOptCaBundle` 默认 `/etc/ssl/certs/ca-bundle.pem`；`tls::handshakeEx` + `x509` 校验 RSA/ECDSA 证书链、主机名/SAN、有效期与 CertificateVerify。旧 `httpsRequest/httpsOpen` 仍按旧语义关闭验证。
+- `/lib/curl.zdll`（`Driver/Curl/`）与极薄的 `/bin/curl`（`Resource/Bin/curl.obr`）：完整 curl 风格命令行，支持 HTTP/HTTPS 下载与上传、`-o/-O/-J`、`-D/-i/-I/-w`、`-d/--data-* /--json/-F/-T/-G`、重复头/认证/Cookie、`-L/--max-redirs`、`--compressed`（流式 gzip/deflate）、`-r/-C` 断点续传、`-k/--cacert`、`--proxy/--proxy-user/--noproxy`、超时/重试/限速、`-v/--trace`、`-f/--fail`、常用退出码与明确拒绝不支持选项/协议。命令本身只 `import curl` 并调用 `curl::run()`，升级 `/lib/curl.zdll` 不需要重编 `/bin/curl`。
+- 动态库装载递归解析 `.zdll -> .zdll` 依赖（如 `/bin/curl -> lib/curl -> lib/netlib`），整棵依赖闭包校验通过后才原子提交；`build-guest` 会构建 `lib/netlib`、`lib/curl` 与 `bin/curl`，`provision.mjs` 将系统根证书同步到 `/etc/ssl/certs/ca-bundle.pem`。
+- 专项回归：`node Toolchain/curl-cli.test.mjs`、`curl-dyn.test.mjs`、`curl-harness.test.mjs`、`curl-e2e.test.mjs`、`curl-compat.test.mjs`、`tls-verify.test.mjs`、`netlib-http2.test.mjs`、`netlib-e2e.test.mjs`；选项与限制详见 `Driver/Curl/README.md`。
+
 ## 协议
 
 [重写目标](./Documents/Protocol/README.md) 与 [软件格式](./Documents/Protocol/Software/README.md) 只规定新系统。下节实现说明不代表已经对齐；旧映像不可混装。
@@ -147,7 +154,7 @@ node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --dry-run        # 只打印�
 | 显示器 / 键盘 / 鼠标 / 沙盒 / NAS | 同名目录 | 显示器不经插座；键盘、鼠标、沙盒和 NAS 坐在扩展口上。NAS 进程要单独启动 |
 | 驱动 | `Driver/` | 显示器默认宽高在 `Display/panel`。`Gpu/` 是固件调用的 OpenGL 切片 |
 | 语言 | `Compiler/ObrCompiler/` | 默认只写无扩展名二进制。`-zap` 才另写文本对照。`-version` 缺省是 2，也是当前最高语言版本；源文件没写 `#VERSION` 就按它编译，写出的版本不能更高，同一个编译单元不能混用 1 和 2。不小于 1048576 的立即数会按数据地址重定位，长度和上界要拆开再乘。语法见 [编译器说明](./Compiler/ObrCompiler/README.md) |
-| 网卡 | `Hardware/Nic/`、`Driver/Nic/` | Rust 硬件只搬原始以太网帧，不解析不管理；Obr 驱动拥有完整网络栈，目前是占位实现 |
+| 网卡 | `Hardware/Nic/`、`Driver/Nic/` | Rust 硬件只搬原始以太网帧，不解析不管理；Obr 驱动拥有完整网络栈（netlib、TLS 1.3 校验、curl 命令） |
 | 编辑器 | [Obr Language Tools](./Compiler/ObrLanguageTools/README.md) | `.obr`、`.mr`、`.zap` 的着色、补全与导航；保存 `.obr` 时可调用 `obrc -c -S` 检查 |
 | 内核 | `Kernel/` | 入口 `/kernel/start`，常驻核心 2。文件在内核里。`/kernel/drv` 里的驱动从核心 4 起装入 |
 | 系统 | `System/`、`Resource/App/`、`Resource/Bin/` | `Init/init.obr` 是 pid 1，客路径 `/kernel/init`。`App/sh` 编成 `/os/sh`。`Bin/` 编成 `/bin`。每份命令的文件头写明规范页、接受的选项、退出状态和这一份实现的取舍 |

@@ -143,6 +143,11 @@
       "exit": 0
     },
     {
+      "name": "curl",
+      "command": "curl --version",
+      "exit": 0
+    },
+    {
       "name": "cut",
       "command": "cut -f 1 /temp/test/test.txt",
       "exit": 0

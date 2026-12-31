@@ -2,31 +2,31 @@
 
 > 机器源：[CommandInventory.json](./CommandInventory.json)（schema `zeros.migration.command-inventory/1`）。
 
-本归档取实际构建清单（`Toolchain/Build/Plan.mjs` 的 `guestTargets`）与 `ZerOS-PRO/Resource/Bin` 源树的并集，并纳入旧 176 项帮助样本快照 `HistoricalHelpSamples.json`。源文件数不是命令数：214 份 Bin 源（206 `.obr` + 8 `.mr`，另有 2 份非源文件）对应 198 条命令与 224 个构建 target。
+本归档取实际构建清单（`Toolchain/Build/Plan.mjs` 的 `guestTargets`）与 `ZerOS-PRO/Resource/Bin` 源树的并集，并纳入旧 176 项帮助样本快照 `HistoricalHelpSamples.json`。源文件数不是命令数：215 份 Bin 源（207 `.obr` + 8 `.mr`，另有 2 份非源文件）对应 199 条命令与 227 个构建 target。
 
 ## 摘要
 
 | 项 | 数量 |
 | --- | ---: |
-| Bin source files | 214 |
-|   .obr | 206 |
+| Bin source files | 215 |
+|   .obr | 207 |
 |   .mr | 8 |
 | non-source files | 2 |
-| build targets | 224 |
-| commands | 198 |
-| commands with corpus | 198 |
+| build targets | 227 |
+| commands | 199 |
+| commands with corpus | 199 |
 | commands with options | 196 |
-| command option literals | 1531 |
+| command option literals | 1528 |
 | historical help samples | 176 |
 |   matched current commands | 176 |
 |   removed | 0 |
-|   new since historical | 22 |
+|   new since historical | 23 |
 | source-only Bin files (headers etc) | 11 |
-| build-only source files outside Bin | 171 |
-| L02 scanned Bin sources | 214 |
+| build-only source files outside Bin | 183 |
+| L02 scanned Bin sources | 215 |
 | L02 direct 4096L I/O hits | 0 |
 
-target 类型：app=6，command=198，driver=5，kernel=1，shared-library=8，shell=1，system-image=3，temporary-check-fixture=2。
+target 类型：app=6，command=199，driver=5，kernel=1，shared-library=10，shell=1，system-image=3，temporary-check-fixture=2。
 
 ## 构建制品（每个 target 的调用者/链接方式/选项/输出/状态/边界/正负例均在 JSON）
 
@@ -52,6 +52,8 @@ target 类型：app=6，command=198，driver=5，kernel=1，shared-library=8，s
 | `lib/obr.proc.exit` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/obr.proc.exit` | build/load | build-gate + probe | load/build reject gate |
 | `lib/obr.sys.io` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/obr.sys.io` | build/load | build-gate + probe | load/build reject gate |
 | `lib/nic` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/nic` | build/load | build-gate + probe | load/build reject gate |
+| `lib/netlib` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/netlib` | build/load | build-gate + probe | load/build reject gate |
+| `lib/curl` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/curl` | build/load | build-gate + probe | load/build reject gate |
 | `lib/time` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/time` | build/load | build-gate + probe | load/build reject gate |
 | `drivers/nic-v1` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/nic-v1.zo` | build/load | build-gate + probe | load/build reject gate |
 | `drivers/inputdev` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback); emits <output>.drvmeta + /drivers/drivers.index | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/inputdev.zo` | build/load | build-gate + probe | load/build reject gate |
@@ -86,6 +88,7 @@ target 类型：app=6，command=198，driver=5，kernel=1，shared-library=8，s
 | `bin/crontab` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/crontab` | exit 1 | corpus: `crontab -l` | `crontab --definitely-invalid-option` -> nonzero |
 | `bin/csplit` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/csplit` | exit 0 | corpus: `csplit /temp/test/test.txt 1` | `csplit --definitely-invalid-option` -> nonzero |
 | `bin/ctags` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/ctags` | exit 0 | corpus: `ctags /temp/test/c.c` | `ctags --definitely-invalid-option` -> nonzero |
+| `bin/curl` | command | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/bin/curl` | exit 0 | corpus: `curl --version` | `curl --definitely-invalid-option` -> nonzero |
 | `bin/cut` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/cut` | exit 0 | corpus: `cut -f 1 /temp/test/test.txt` | `cut --definitely-invalid-option` -> nonzero |
 | `bin/cxref` | command | relocatable program/driver: -pie -slot 0 | 9 | `ZerOS-PRO/Hardware/Nas/Root/bin/cxref` | exit 0 | corpus: `cxref /temp/test/c.c` | `cxref --definitely-invalid-option` -> nonzero |
 | `bin/date` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/date` | exit 0 | corpus: `date` | `date --definitely-invalid-option` -> nonzero |
@@ -171,7 +174,7 @@ target 类型：app=6，command=198，driver=5，kernel=1，shared-library=8，s
 | `bin/patch` | command | relocatable program/driver: -pie -slot 0 | 16 | `ZerOS-PRO/Hardware/Nas/Root/bin/patch` | exit 0 | corpus: `patch -i /temp/test/fix.diff -o /temp/test/patched.txt` | `patch --definitely-invalid-option` -> nonzero |
 | `bin/pathchk` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/pathchk` | exit 0 | corpus: `pathchk /temp/test/test.txt` | `pathchk --definitely-invalid-option` -> nonzero |
 | `bin/pax` | command | relocatable program/driver: -pie -slot 0 | 15 | `ZerOS-PRO/Hardware/Nas/Root/bin/pax` | exit 0 | corpus: `pax -w -f /temp/test/pack.tar /temp/test/test.txt` | `pax --definitely-invalid-option` -> nonzero |
-| `bin/ping` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/ping` | exit 2 | corpus: `ping not-an-ip` | `ping --definitely-invalid-option` -> nonzero |
+| `bin/ping` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/ping` | exit 2 | corpus: `ping not-an-ip` | `ping --definitely-invalid-option` -> nonzero |
 | `bin/pr` | command | relocatable program/driver: -pie -slot 0 | 20 | `ZerOS-PRO/Hardware/Nas/Root/bin/pr` | exit 0 | corpus: `pr -t /temp/test/test.txt` | `pr --definitely-invalid-option` -> nonzero |
 | `bin/printf` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/printf` | exit 0 | corpus: `printf hi` | `printf --definitely-invalid-option` -> nonzero |
 | `bin/prs` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/prs` | exit 0 | corpus: `prs /temp/test/perf/s.cc` | `prs --definitely-invalid-option` -> nonzero |
@@ -259,9 +262,9 @@ target 类型：app=6，command=198，driver=5，kernel=1，shared-library=8，s
 
 ## 历史帮助样本与 L02 块长
 
-- 旧 176 项帮助样本全部仍为当前命令；新增 22 条：`crash`, `display`, `fdisk`, `free`, `groupadd`, `groupdel`, `groupmod`, `hostsh`, `lsblk`, `lscpu`, `lsof`, `mount`, `passwd`, `service`, `stat`, `su`, `syslog`, `trapuser`, `umount`, `useradd`, `userdel`, `usermod`。
-- L02 扫描全部 214 份 Bin 源：使用 `obr::proc::ioOctets()` 的源 54 个，直接 I/O 固定 `4096L` 命中 0；语义 4096 出现 90 个文件（uudecode/uuencode/lex/tee 事实），dd 记录块长保留为命令选项边界。
-- 源树并集：仅存在于源树未直接进入 target sources 的 Bin 文件 11 个（.mr 头等）；仅存在于构建目标、不在 Bin 源树的源文件 171 个（kernel/app/system/lib/driver）。
+- 旧 176 项帮助样本全部仍为当前命令；新增 23 条：`crash`, `curl`, `display`, `fdisk`, `free`, `groupadd`, `groupdel`, `groupmod`, `hostsh`, `lsblk`, `lscpu`, `lsof`, `mount`, `passwd`, `service`, `stat`, `su`, `syslog`, `trapuser`, `umount`, `useradd`, `userdel`, `usermod`。
+- L02 扫描全部 215 份 Bin 源：使用 `obr::proc::ioOctets()` 的源 54 个，直接 I/O 固定 `4096L` 命中 0；语义 4096 出现 90 个文件（uudecode/uuencode/lex/tee 事实），dd 记录块长保留为命令选项边界。
+- 源树并集：仅存在于源树未直接进入 target sources 的 Bin 文件 11 个（.mr 头等）；仅存在于构建目标、不在 Bin 源树的源文件 183 个（kernel/app/system/lib/driver）。
 
 ## 复现
 

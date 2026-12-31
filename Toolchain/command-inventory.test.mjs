@@ -1,8 +1,8 @@
 /**
  * E2-command-inventory gate.
  *
- * Verifies the union of real guest build targets (225), the full Resource/Bin
- * source tree (214 sources + 2 non-source files), 198 top-level commands,
+ * Verifies the union of real guest build targets (227), the full Resource/Bin
+ * source tree (215 sources + 2 non-source files), 199 top-level commands,
  * 1528 option literals, 176 historical help samples, per-artifact metadata
  * (caller/link/options/output/status/boundaries/positive/negative), the L02
  * direct-4096L sweep, stale detection and negative validator mutations.
@@ -31,39 +31,39 @@ assert.equal(check.status, 0, check.stderr || check.stdout);
 assert.match(check.stdout, /\[command-inventory\] archive ok/);
 
 const s = inventory.summary;
-assert.equal(s.sourceFilesTotal, 216);
-assert.equal(s.sourceFiles, 214);
-assert.equal(s.sourceFilesObr, 206);
+assert.equal(s.sourceFilesTotal, 217);
+assert.equal(s.sourceFiles, 215);
+assert.equal(s.sourceFilesObr, 207);
 assert.equal(s.sourceFilesMr, 8);
 assert.equal(s.nonSourceFiles, 2);
-assert.equal(s.buildTargets, 225);
-assert.equal(s.commandsBuilt, 198);
-assert.equal(s.commandsWithCorpus, 198);
+assert.equal(s.buildTargets, 227);
+assert.equal(s.commandsBuilt, 199);
+assert.equal(s.commandsWithCorpus, 199);
 assert.equal(s.commandsWithOptions, 196);
 assert.equal(s.commandOptions, 1528);
 assert.equal(s.historicalHelpSamples, 176);
 assert.equal(s.historicalHelpMatched, 176);
 assert.deepEqual(s.historicalHelpRemoved, []);
-assert.equal(s.newSinceHistorical.length, 22);
-assert.equal(s.blockSize.scannedSources, 214);
+assert.equal(s.newSinceHistorical.length, 23);
+assert.equal(s.blockSize.scannedSources, 215);
 assert.equal(s.blockSize.directIo4096Hits, 0);
 assert.equal(s.blockSize.ioOctets, 262144);
 assert.equal(s.sourceOnlyFiles, 11);
-assert.equal(s.binSourceFilesInBuild, 203);
+assert.equal(s.binSourceFilesInBuild, 204);
 assert.equal(s.binSourceFilesNotInBuild, 11);
-assert.equal(s.buildOnlySourceFiles, 180);
+assert.equal(s.buildOnlySourceFiles, 183);
 assert.deepEqual(s.targetKinds, {
   app: 6,
-  command: 198,
+  command: 199,
   driver: 5,
   kernel: 1,
-  "shared-library": 9,
+  "shared-library": 10,
   shell: 1,
   "system-image": 3,
   "temporary-check-fixture": 2,
 });
 
-/* Historical help samples: 176 old samples are a subset of current 198 commands. */
+/* Historical help samples: 176 old samples are a subset of current 199 commands. */
 const helpSnapshot = JSON.parse(read("Documents/Migration/HistoricalHelpSamples.json"));
 assert.equal(helpSnapshot.schema, "zeros.migration.help-samples/1");
 assert.equal(helpSnapshot.commandCount, 176);
@@ -76,11 +76,11 @@ for (const item of helpSnapshot.commands) {
   assert.match(item.sha256, /^[0-9a-f]{64}$/);
   assert.equal(item.status, 0);
 }
-assert.deepEqual(s.newSinceHistorical.slice().sort(), ["crash", "display", "fdisk", "free", "groupadd", "groupdel", "groupmod", "hostsh", "lsblk", "lscpu", "lsof", "mount", "passwd", "service", "stat", "su", "syslog", "trapuser", "umount", "useradd", "userdel", "usermod"]);
+assert.deepEqual(s.newSinceHistorical.slice().sort(), ["crash", "curl", "display", "fdisk", "free", "groupadd", "groupdel", "groupmod", "hostsh", "lsblk", "lscpu", "lsof", "mount", "passwd", "service", "stat", "su", "syslog", "trapuser", "umount", "useradd", "userdel", "usermod"]);
 
 /* Source tree / build union completeness. */
-assert.equal(inventory.sourceTree.length, 216);
-assert.equal(inventory.sourceTree.filter((file) => file.source).length, 214);
+assert.equal(inventory.sourceTree.length, 217);
+assert.equal(inventory.sourceTree.filter((file) => file.source).length, 215);
 const nonSourceFiles = inventory.sourceTree.filter((file) => !file.source);
 assert.equal(nonSourceFiles.length, 2);
 assert.ok(nonSourceFiles.every((file) => file.kind === "non-source"));
@@ -94,8 +94,8 @@ assert.equal(inventory.buildUnion.sourceOnlyFiles.filter((rel) => rel.endsWith("
 assert.ok(inventory.buildUnion.buildOnlySourceCount > 0);
 
 /* Per-artifact required fields and positive/negative contracts. */
-assert.equal(inventory.artifacts.length, 225);
-assert.equal(new Set(inventory.artifacts.map((item) => item.id)).size, 225);
+assert.equal(inventory.artifacts.length, 227);
+assert.equal(new Set(inventory.artifacts.map((item) => item.id)).size, 227);
 for (const artifact of inventory.artifacts) {
   assert.equal(typeof artifact.caller, "string");
   assert.ok(artifact.caller.length > 0, `${artifact.id} caller`);
@@ -121,7 +121,7 @@ for (const artifact of inventory.artifacts) {
 
 /* L02 block sweep. */
 const block = inventory.blockSizeAudit;
-assert.equal(block.scannedSources, 214);
+assert.equal(block.scannedSources, 215);
 assert.equal(block.directIo4096Hits.length, 0);
 assert.equal(block.ioOctets, 262144);
 assert.ok(block.ioOctetsSources.length >= 41);
@@ -163,4 +163,4 @@ try {
   fs.writeFileSync(path.join(repo, mdRel), originalMarkdown, "utf8");
 }
 
-console.log(`command-inventory: 216 Bin files = 214 sources (206 obr + 8 mr) + 2 non-source; 225 build targets; 198 commands / ${s.commandOptions} options / 198 corpus; 176 historical help samples matched (22 new); L02 214-source sweep direct4096=0; 10 negative mutations rejected`);
+console.log(`command-inventory: 217 Bin files = 215 sources (207 obr + 8 mr) + 2 non-source; 227 build targets; 199 commands / ${s.commandOptions} options / 199 corpus; 176 historical help samples matched (23 new); L02 215-source sweep direct4096=0; 10 negative mutations rejected`);

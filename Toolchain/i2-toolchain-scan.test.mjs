@@ -378,6 +378,7 @@ const reviewedDuplicateTargets = new Map([
   ["env.obr", "shell env module vs /bin/env command"],
   ["expand.obr", "shell expand module vs /bin/expand command"],
   ["time.obr", "/lib/time driver vs /bin/time wrapper"],
+  ["curl.obr", "Driver/Curl curl implementation vs /bin/curl thin wrapper"],
 ]);
 const duplicateGroups = [];
 for (const [base, files] of [...duplicateTargetSources.entries()].sort(([a], [b]) => a.localeCompare(b))) {

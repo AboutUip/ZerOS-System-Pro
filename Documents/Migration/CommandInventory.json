@@ -1,26 +1,26 @@
 {
   "schema": "zeros.migration.command-inventory/1",
-  "description": "E2 command/bin inventory: union of real guestTargets build list (224 artifacts), Resource/Bin source tree (214 sources + 2 non-source files) and 176 historical help samples; every artifact lists caller, link mode, options, output, status, boundaries, business positive and negative cases.",
+  "description": "E2 command/bin inventory: union of real guestTargets build list (227 artifacts), Resource/Bin source tree (215 sources + 2 non-source files) and 176 historical help samples; every artifact lists caller, link mode, options, output, status, boundaries, business positive and negative cases.",
   "policy": {
-    "sourceUnion": "实际构建清单（Toolchain/Build/Plan.mjs guestTargets）与 Resource/Bin 源树取并集；源文件数 214 不等于命令数 198。",
-    "oldHelpSamples": "Documents/Migration/HistoricalHelpSamples.json 固定旧 176 项帮助样本；新增 22 条命令单列。",
+    "sourceUnion": "实际构建清单（Toolchain/Build/Plan.mjs guestTargets）与 Resource/Bin 源树取并集；源文件数 215 不等于命令数 199。",
+    "oldHelpSamples": "Documents/Migration/HistoricalHelpSamples.json 固定旧 176 项帮助样本；新增 23 条命令单列。",
     "blockSize": "L02：41 个命令文件集合统一 obr::proc::ioOctets()=262144，直接 I/O 4096L 命中必须为 0；语义 4096 事实（uudecode/uuencode/lex/tee）单列，dd 的记录块长保留为命令选项边界。",
     "positiveNegative": "命令业务正例来自 ztrace-corpus.json；负例为选项契约探针（未知选项必须非零且无副作用）；非命令制品业务正/负例引用现有构建、装载与 CTest 门禁。"
   },
   "summary": {
-    "sourceFilesTotal": 216,
-    "sourceFiles": 214,
-    "sourceFilesObr": 206,
+    "sourceFilesTotal": 217,
+    "sourceFiles": 215,
+    "sourceFilesObr": 207,
     "sourceFilesMr": 8,
     "nonSourceFiles": 2,
-    "buildTargets": 224,
-    "commandsBuilt": 198,
+    "buildTargets": 227,
+    "commandsBuilt": 199,
     "targetKinds": {
       "app": 6,
-      "command": 198,
+      "command": 199,
       "driver": 5,
       "kernel": 1,
-      "shared-library": 8,
+      "shared-library": 10,
       "shell": 1,
       "system-image": 3,
       "temporary-check-fixture": 2
@@ -30,6 +30,7 @@
     "historicalHelpRemoved": [],
     "newSinceHistorical": [
       "crash",
+      "curl",
       "display",
       "fdisk",
       "free",
@@ -53,19 +54,19 @@
       "usermod"
     ],
     "sourceOnlyFiles": 11,
-    "buildOnlySourceFiles": 171,
-    "binSourceFilesInBuild": 203,
+    "buildOnlySourceFiles": 183,
+    "binSourceFilesInBuild": 204,
     "binSourceFilesNotInBuild": 11,
     "blockSize": {
-      "scannedSources": 214,
+      "scannedSources": 215,
       "ioOctetsSources": 54,
       "directIo4096Hits": 0,
       "semantic4096Sites": 90,
       "ioOctets": 262144
     },
     "commandsWithOptions": 196,
-    "commandOptions": 1531,
-    "commandsWithCorpus": 198
+    "commandOptions": 1528,
+    "commandsWithCorpus": 199
   },
   "sourceTree": [
     {
@@ -73,8 +74,8 @@
       "ext": ".md",
       "source": false,
       "kind": "non-source",
-      "bytes": 9118,
-      "sha256": "0f17513c268fd6e87c932f4425256ee32b016e709929cf10451c915c0b2b9af7"
+      "bytes": 16485,
+      "sha256": "fdac0fd90f00bd92e13a3cefe663d52b57611d4b9003005adf508ca40312b97a"
     },
     {
       "path": "ZerOS-PRO/Resource/Bin/admin.obr",
@@ -315,6 +316,14 @@
       "kind": "command-source",
       "bytes": 10324,
       "sha256": "53f9fe4f281845cbcc779264059885ac9eff3f05594d3e1986a0317e60d0e25f"
+    },
+    {
+      "path": "ZerOS-PRO/Resource/Bin/curl.obr",
+      "ext": ".obr",
+      "source": true,
+      "kind": "command-source",
+      "bytes": 266,
+      "sha256": "f2eb230a597c6b4f5fe2e4e668ad3f6289f0fb09ea95beb79fb4b789aaa1e6e9"
     },
     {
       "path": "ZerOS-PRO/Resource/Bin/cut.obr",
@@ -673,8 +682,8 @@
       "ext": ".obr",
       "source": true,
       "kind": "command-source",
-      "bytes": 4845,
-      "sha256": "5ccea5ea636030919445aaab13b36a41a2a54bfde6d76c66375129169fe1a8be"
+      "bytes": 4997,
+      "sha256": "e4ae22c78b8673c59785e818cd26aa1bbc591b8c891f17a5119dbcf1969274f4"
     },
     {
       "path": "ZerOS-PRO/Resource/Bin/ipcrm.obr",
@@ -1121,8 +1130,8 @@
       "ext": ".obr",
       "source": true,
       "kind": "command-source",
-      "bytes": 6941,
-      "sha256": "e6a25aa89ef475f83e0e12e968a863ba32869717a86051e68ee2604cb103f9c5"
+      "bytes": 36769,
+      "sha256": "7276926707b72902679a5ee6842a3b0af72f6aff257c6adce2e4772fa4de5ed7"
     },
     {
       "path": "ZerOS-PRO/Resource/Bin/pr.obr",
@@ -1982,6 +1991,7 @@
     "removed": [],
     "newSinceHistorical": [
       "crash",
+      "curl",
       "display",
       "fdisk",
       "free",
@@ -2006,8 +2016,8 @@
     ]
   },
   "buildUnion": {
-    "targetSourceCount": 374,
-    "sourceTreeSourceCount": 214,
+    "targetSourceCount": 387,
+    "sourceTreeSourceCount": 215,
     "sourceOnlyFiles": [
       "ZerOS-PRO/Resource/Bin/arg.mr",
       "ZerOS-PRO/Resource/Bin/lib/argblock.obr",
@@ -2021,7 +2031,7 @@
       "ZerOS-PRO/Resource/Bin/lib/terminfo.obr",
       "ZerOS-PRO/Resource/Bin/lib/userlib.mr"
     ],
-    "buildOnlySourceCount": 171,
+    "buildOnlySourceCount": 183,
     "buildOnlySourceFiles": [
       "Compiler/ObrCompiler/lib/obr/fs/path.obr",
       "Compiler/ObrCompiler/lib/obr/proc/exit.obr",
@@ -2033,7 +2043,9 @@
       "Compiler/ObrCompiler/lib/obr/text/base.obr",
       "Compiler/ObrCompiler/lib/obr/text/fmt.obr",
       "Compiler/ObrCompiler/lib/obr/text/line.obr",
+      "Compiler/ObrCompiler/lib/obr/text/num.obr",
       "Compiler/ObrCompiler/lib/obr/text/text.obr",
+      "Driver/Curl/curl.obr",
       "Driver/Display/monocell.obr",
       "Driver/Display/panel.obr",
       "Driver/Gpu/gl.obr",
@@ -2041,10 +2053,20 @@
       "Driver/Input/inputdev.obr",
       "Driver/Input/kbd.obr",
       "Driver/Input/mouse.obr",
+      "Driver/Nic/dhcp.obr",
+      "Driver/Nic/dns.obr",
+      "Driver/Nic/http.obr",
+      "Driver/Nic/httpreq.obr",
+      "Driver/Nic/https.obr",
       "Driver/Nic/net.obr",
+      "Driver/Nic/netlib.obr",
       "Driver/Nic/niccore.obr",
       "Driver/Nic/niclib.obr",
+      "Driver/Nic/niclocal.obr",
       "Driver/Nic/niczo.obr",
+      "Driver/Nic/tcp.obr",
+      "Driver/Nic/tls.obr",
+      "Driver/Nic/x509.obr",
       "Driver/Time/time.obr",
       "ZerOS-PRO/Kernel/Arch/trap.obr",
       "ZerOS-PRO/Kernel/Drv/clk.obr",
@@ -2199,7 +2221,7 @@
   "blockSizeAudit": {
     "ioOctets": 262144,
     "contract": "Toolchain/command-stream-block.test.mjs",
-    "scannedSources": 214,
+    "scannedSources": 215,
     "ioOctetsSources": [
       "ZerOS-PRO/Resource/Bin/batch.obr",
       "ZerOS-PRO/Resource/Bin/cksum.obr",
@@ -2736,7 +2758,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 1363447,
+        "sourceBytes": 1384341,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 58,
@@ -2775,7 +2797,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 5,
+      "includeCount": 6,
       "sources": [
         "ZerOS-PRO/System/Init/init.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -2829,7 +2851,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 5,
+      "includeCount": 6,
       "sources": [
         "ZerOS-PRO/System/Session/session.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -2883,7 +2905,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 5,
+      "includeCount": 6,
       "sources": [
         "ZerOS-PRO/System/Display/display.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr"
@@ -2936,7 +2958,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 6,
+      "includeCount": 7,
       "sources": [
         "ZerOS-PRO/Resource/App/gpucompute/gpucompute.obr",
         "Compiler/ObrCompiler/lib/obr/sys/print.obr",
@@ -2990,7 +3012,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 6,
+      "includeCount": 7,
       "sources": [
         "ZerOS-PRO/Resource/App/gpudraw/gpudraw.obr",
         "Compiler/ObrCompiler/lib/obr/sys/print.obr",
@@ -3044,7 +3066,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 6,
+      "includeCount": 7,
       "sources": [
         "ZerOS-PRO/Resource/App/matrixrain/matrixrain.obr",
         "Compiler/ObrCompiler/lib/obr/sys/print.obr",
@@ -3098,7 +3120,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 6,
+      "includeCount": 7,
       "sources": [
         "ZerOS-PRO/Resource/App/netecho/netecho.obr",
         "Driver/Nic/net.obr",
@@ -3115,7 +3137,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 81203,
+        "sourceBytes": 81896,
         "usesIoOctets": true,
         "directIo4096": true,
         "semantic4096Literals": 7,
@@ -3154,7 +3176,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 6,
+      "includeCount": 7,
       "sources": [
         "ZerOS-PRO/Resource/App/nic/nic.obr",
         "Compiler/ObrCompiler/lib/obr/sys/print.obr",
@@ -3208,7 +3230,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 17,
+      "includeCount": 18,
       "sources": [
         "ZerOS-PRO/Resource/App/sh/sh.obr",
         "ZerOS-PRO/Resource/App/sh/Builtin/bcmd.obr",
@@ -3286,7 +3308,7 @@
       "caller": "Toolchain check fixture (not installed)",
       "linkMode": "compile-only check fixture (no link/install)",
       "linkFlags": [],
-      "includeCount": 18,
+      "includeCount": 19,
       "sources": [
         "ZerOS-PRO/Resource/App/sh/Builtin/builtin-check.obr",
         "ZerOS-PRO/Resource/App/sh/Builtin/bcmd.obr",
@@ -3360,7 +3382,7 @@
       "caller": "Toolchain check fixture (not installed)",
       "linkMode": "compile-only check fixture (no link/install)",
       "linkFlags": [],
-      "includeCount": 18,
+      "includeCount": 19,
       "sources": [
         "ZerOS-PRO/Resource/App/sh/edit-check.obr",
         "ZerOS-PRO/Resource/App/sh/Builtin/bcmd.obr",
@@ -3438,7 +3460,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 12,
+      "includeCount": 13,
       "sources": [
         "ZerOS-PRO/Resource/App/vim/vim.obr",
         "ZerOS-PRO/Resource/App/vim/Core/difference.obr",
@@ -3891,6 +3913,124 @@
       }
     },
     {
+      "id": "lib/netlib",
+      "kind": "shared-library",
+      "name": "lib/netlib",
+      "caller": "dynamic loader bindlib / static link helper",
+      "linkMode": "shared library: -shared -slot 0",
+      "linkFlags": [
+        "-shared",
+        "-slot",
+        "0"
+      ],
+      "includeCount": 4,
+      "sources": [
+        "Driver/Nic/netlib.obr",
+        "Driver/Nic/net.obr",
+        "Driver/Nic/niclocal.obr",
+        "Driver/Nic/dhcp.obr",
+        "Driver/Nic/dns.obr",
+        "Driver/Nic/tcp.obr",
+        "Driver/Nic/http.obr",
+        "Driver/Nic/httpreq.obr",
+        "Driver/Nic/tls.obr",
+        "Driver/Nic/x509.obr",
+        "Driver/Nic/https.obr",
+        "Compiler/ObrCompiler/lib/obr/proc/proc.obr"
+      ],
+      "mainSource": "Driver/Nic/netlib.obr",
+      "options": [],
+      "output": "ZerOS-PRO/Hardware/Nas/Root/lib/netlib",
+      "temporary": false,
+      "status": {
+        "contract": "build/load must succeed; failures leave previous image/space intact",
+        "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
+      },
+      "boundaries": {
+        "sourceBytes": 580554,
+        "usesIoOctets": true,
+        "directIo4096": true,
+        "semantic4096Literals": 24,
+        "optionCount": 0,
+        "sourceCount": 12
+      },
+      "positive": {
+        "kind": "build-gate",
+        "expect": "target builds and loads; source/header/format contract verified",
+        "commands": [
+          "node Toolchain/gate.mjs --only 1,2,3,5",
+          "node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --incremental --verify",
+          "node dev/Debug/headless-boot/probe.mjs --timeout=120"
+        ]
+      },
+      "negative": {
+        "kind": "build/load-reject-gate",
+        "expect": "invalid/truncated/unauthorized fixtures rejected before replacing live image/space",
+        "references": [
+          "Compiler/ObrCompiler CTest (9/9)",
+          "Toolchain/l60-boot-install.test.mjs",
+          "Toolchain/dynamic-module-load.test.mjs",
+          "Toolchain/image-install-limit.test.mjs",
+          "Toolchain/release-install.test.mjs"
+        ]
+      }
+    },
+    {
+      "id": "lib/curl",
+      "kind": "shared-library",
+      "name": "lib/curl",
+      "caller": "dynamic loader bindlib / static link helper",
+      "linkMode": "shared library: -shared -slot 0",
+      "linkFlags": [
+        "-shared",
+        "-slot",
+        "0"
+      ],
+      "includeCount": 5,
+      "sources": [
+        "Driver/Curl/curl.obr",
+        "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
+        "Compiler/ObrCompiler/lib/obr/text/text.obr",
+        "Compiler/ObrCompiler/lib/obr/text/num.obr"
+      ],
+      "mainSource": "Driver/Curl/curl.obr",
+      "options": [],
+      "output": "ZerOS-PRO/Hardware/Nas/Root/lib/curl",
+      "temporary": false,
+      "status": {
+        "contract": "build/load must succeed; failures leave previous image/space intact",
+        "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
+      },
+      "boundaries": {
+        "sourceBytes": 226442,
+        "usesIoOctets": true,
+        "directIo4096": false,
+        "semantic4096Literals": 13,
+        "optionCount": 0,
+        "sourceCount": 4
+      },
+      "positive": {
+        "kind": "build-gate",
+        "expect": "target builds and loads; source/header/format contract verified",
+        "commands": [
+          "node Toolchain/gate.mjs --only 1,2,3,5",
+          "node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --incremental --verify",
+          "node dev/Debug/headless-boot/probe.mjs --timeout=120"
+        ]
+      },
+      "negative": {
+        "kind": "build/load-reject-gate",
+        "expect": "invalid/truncated/unauthorized fixtures rejected before replacing live image/space",
+        "references": [
+          "Compiler/ObrCompiler CTest (9/9)",
+          "Toolchain/l60-boot-install.test.mjs",
+          "Toolchain/dynamic-module-load.test.mjs",
+          "Toolchain/image-install-limit.test.mjs",
+          "Toolchain/release-install.test.mjs"
+        ]
+      }
+    },
+    {
       "id": "lib/time",
       "kind": "shared-library",
       "name": "lib/time",
@@ -3955,7 +4095,7 @@
         "0",
         "-flat"
       ],
-      "includeCount": 5,
+      "includeCount": 6,
       "sources": [
         "Driver/Nic/niczo.obr"
       ],
@@ -4008,7 +4148,7 @@
         "0",
         "-flat"
       ],
-      "includeCount": 5,
+      "includeCount": 6,
       "sources": [
         "Driver/Input/inputdev.obr"
       ],
@@ -4061,7 +4201,7 @@
         "0",
         "-flat"
       ],
-      "includeCount": 5,
+      "includeCount": 6,
       "sources": [
         "Driver/Input/kbd.obr"
       ],
@@ -4114,7 +4254,7 @@
         "0",
         "-flat"
       ],
-      "includeCount": 5,
+      "includeCount": 6,
       "sources": [
         "Driver/Input/mouse.obr"
       ],
@@ -4167,7 +4307,7 @@
         "0",
         "-flat"
       ],
-      "includeCount": 5,
+      "includeCount": 6,
       "sources": [
         "Driver/Gpu/gpu.obr"
       ],
@@ -4219,7 +4359,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/admin.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -4293,7 +4433,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/apply.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -4357,7 +4497,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ar.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -4429,7 +4569,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/arg.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -4494,7 +4634,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/arp.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -4522,7 +4662,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 94772,
+        "sourceBytes": 95465,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -4560,7 +4700,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/asa.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -4621,7 +4761,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/at.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -4691,7 +4831,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/atq.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -4754,7 +4894,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/awk.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -4817,7 +4957,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/basename.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -4884,7 +5024,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/batch.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -4952,7 +5092,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/bc.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5015,7 +5155,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/c99.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5086,7 +5226,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/cal.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5153,7 +5293,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/cat.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5209,7 +5349,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/cflow.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5276,7 +5416,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/chgrp.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5355,7 +5495,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/chmod.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5427,7 +5567,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/chown.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5506,7 +5646,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/cksum.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5569,7 +5709,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/cmp.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5636,7 +5776,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/comm.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5703,7 +5843,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/compress.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5769,7 +5909,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/cp.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5858,7 +5998,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/crash.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5913,7 +6053,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/crontab.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -5981,7 +6121,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/csplit.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6047,7 +6187,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ctags.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6101,6 +6241,56 @@
       }
     },
     {
+      "id": "bin/curl",
+      "kind": "command",
+      "name": "curl",
+      "caller": "os/sh -> exec /bin/curl",
+      "linkMode": "relocatable program/driver: -pie -slot 0",
+      "linkFlags": [
+        "-pie",
+        "-slot",
+        "0"
+      ],
+      "includeCount": 9,
+      "sources": [
+        "ZerOS-PRO/Resource/Bin/curl.obr",
+        "Compiler/ObrCompiler/lib/obr/proc/proc.obr"
+      ],
+      "mainSource": "ZerOS-PRO/Resource/Bin/curl.obr",
+      "options": [],
+      "output": "ZerOS-PRO/Hardware/Nas/Root/bin/curl",
+      "temporary": false,
+      "status": {
+        "contract": "Documents/Protocol/Software/CommandInterface.md §3 (0 success, 1 general failure, 2 usage, 130 interrupt)",
+        "corpusFile": "Compiler/Debugger/Tools/ztrace-corpus.json",
+        "corpusCommand": "curl --version",
+        "expectedExit": 0,
+        "historicalHelpStatus": null
+      },
+      "boundaries": {
+        "sourceBytes": 20580,
+        "usesIoOctets": false,
+        "directIo4096": false,
+        "semantic4096Literals": 0,
+        "optionCount": 0,
+        "sourceCount": 2
+      },
+      "positive": {
+        "kind": "ztrace-corpus",
+        "file": "Compiler/Debugger/Tools/ztrace-corpus.json",
+        "command": "curl --version",
+        "expectedExit": 0,
+        "historicalHelp": null
+      },
+      "negative": {
+        "kind": "option-contract-negative",
+        "probe": "curl --definitely-invalid-option",
+        "expect": "nonzero usage/error before side effects (Documents/Protocol/Software/CommandInterface.md §1/§3)",
+        "declaredOptionCount": 0,
+        "historicalHelpAvailable": false
+      }
+    },
+    {
       "id": "bin/cut",
       "kind": "command",
       "name": "cut",
@@ -6111,7 +6301,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/cut.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6179,7 +6369,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/cxref.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6247,7 +6437,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/date.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6310,7 +6500,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/dd.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6374,7 +6564,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/delta.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6442,7 +6632,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/df.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6508,7 +6698,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/diff.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6580,7 +6770,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/dirname.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6643,7 +6833,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 11,
+      "includeCount": 12,
       "sources": [
         "ZerOS-PRO/Resource/Bin/display.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6705,7 +6895,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/drv.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6768,7 +6958,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/dtorreap.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6830,7 +7020,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/dtorvictim.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6892,7 +7082,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/du.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -6961,7 +7151,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/echo.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7024,7 +7214,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ed.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7087,7 +7277,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/env.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7152,7 +7342,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ex.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7225,7 +7415,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/expand.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7291,7 +7481,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/expr.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7352,7 +7542,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/false.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7411,7 +7601,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/fdisk.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7467,7 +7657,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/file.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7543,7 +7733,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/find.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7634,7 +7824,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/flatwrite.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7695,7 +7885,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/fold.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7763,7 +7953,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/fort77.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7832,7 +8022,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/free.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7890,7 +8080,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/fuser.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -7955,7 +8145,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/gencat.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8017,7 +8207,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/get.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8089,7 +8279,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/getconf.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8152,7 +8342,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/gpuflat.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8216,7 +8406,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/grep.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8294,7 +8484,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/groupadd.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8350,7 +8540,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/groupdel.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8405,7 +8595,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/groupmod.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8462,7 +8652,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/groups.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8523,7 +8713,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/head.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8588,7 +8778,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/hostid.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8649,7 +8839,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/hostsh.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8702,7 +8892,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/iconv.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8770,7 +8960,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/id.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8838,7 +9028,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/infocmp.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8914,7 +9104,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/install.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -8985,7 +9175,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ip.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9013,7 +9203,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 86849,
+        "sourceBytes": 87694,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -9051,7 +9241,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ipcrm.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9115,7 +9305,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ipcs.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9179,7 +9369,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/join.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9249,7 +9439,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/kill.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9315,7 +9505,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/lex.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9381,7 +9571,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/link.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9442,7 +9632,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ln.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9505,7 +9695,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/locale.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9569,7 +9759,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/localedef.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9635,7 +9825,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/logger.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9701,7 +9891,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/login.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9762,7 +9952,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/logname.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9823,7 +10013,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/lp.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -9896,7 +10086,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ls.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10004,7 +10194,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/lsblk.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10061,7 +10251,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/lscpu.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10117,7 +10307,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/lsof.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10173,7 +10363,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/m4.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10237,7 +10427,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/mailx.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10310,7 +10500,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/make.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10386,7 +10576,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/man.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10453,7 +10643,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/mesg.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10514,7 +10704,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/mkdir.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10576,7 +10766,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/mkfifo.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10638,7 +10828,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/mktemp.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10707,7 +10897,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/more.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10777,7 +10967,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/mount.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10833,7 +11023,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/mv.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10909,7 +11099,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ncat.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -10980,7 +11170,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/newgrp.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11043,7 +11233,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/nice.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11107,7 +11297,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/nl.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11190,7 +11380,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/nm.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11266,7 +11456,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/nohup.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11328,7 +11518,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/od.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11402,7 +11592,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/passwd.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11460,7 +11650,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/paste.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11524,7 +11714,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/patch.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11600,7 +11790,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/pathchk.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11664,7 +11854,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/pax.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11739,23 +11929,18 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ping.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
         "Compiler/ObrCompiler/lib/obr/text/text.obr",
-        "Driver/Nic/net.obr",
-        "Driver/Nic/niclib.obr",
         "Compiler/ObrCompiler/lib/obr/sys/print.obr",
         "Compiler/ObrCompiler/lib/obr/proc/exit.obr"
       ],
       "mainSource": "ZerOS-PRO/Resource/Bin/ping.obr",
       "options": [
         "--help",
-        "-W",
-        "-c",
-        "-h",
-        "-i"
+        "--version"
       ],
       "output": "ZerOS-PRO/Hardware/Nas/Root/bin/ping",
       "temporary": false,
@@ -11767,12 +11952,12 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 88945,
+        "sourceBytes": 71159,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
-        "optionCount": 5,
-        "sourceCount": 7
+        "optionCount": 2,
+        "sourceCount": 5
       },
       "positive": {
         "kind": "ztrace-corpus",
@@ -11790,7 +11975,7 @@
         "kind": "option-contract-negative",
         "probe": "ping --definitely-invalid-option",
         "expect": "nonzero usage/error before side effects (Documents/Protocol/Software/CommandInterface.md §1/§3)",
-        "declaredOptionCount": 5,
+        "declaredOptionCount": 2,
         "historicalHelpAvailable": true
       }
     },
@@ -11805,7 +11990,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/pr.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11885,7 +12070,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/printf.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -11947,7 +12132,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/prs.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12013,7 +12198,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ps.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12090,7 +12275,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/pwd.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12153,7 +12338,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/qalter.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12232,7 +12417,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/qdel.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12295,7 +12480,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/qhold.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12356,7 +12541,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/qmove.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12416,7 +12601,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/qmsg.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12479,7 +12664,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/qrerun.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12540,7 +12725,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/qrls.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12602,7 +12787,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/qselect.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12675,7 +12860,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/qsig.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12737,7 +12922,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/qstat.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12804,7 +12989,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/qsub.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12888,7 +13073,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/realpath.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -12966,7 +13151,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/renice.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13031,7 +13216,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/rm.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13105,7 +13290,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/rmdel.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13169,7 +13354,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/rmdir.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13234,7 +13419,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/sact.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13297,7 +13482,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/sccs.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13362,7 +13547,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/sed.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13429,7 +13614,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/seq.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13494,7 +13679,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/service.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13550,7 +13735,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/sh.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13613,7 +13798,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/sleep.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13672,7 +13857,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/sort.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13759,7 +13944,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/split.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13832,7 +14017,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/stat.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13891,7 +14076,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/strings.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -13963,7 +14148,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/strip.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14032,7 +14217,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/stty.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14102,7 +14287,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/su.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14159,7 +14344,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/sudo.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14219,7 +14404,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/sync.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14280,7 +14465,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/syslog.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14337,7 +14522,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/tabs.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14408,7 +14593,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/tail.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14478,7 +14663,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/talk.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14538,7 +14723,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/tee.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14601,7 +14786,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/test.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14690,7 +14875,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/tic.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14755,7 +14940,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/time.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14817,7 +15002,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/toe.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14883,7 +15068,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/top.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -14951,7 +15136,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/touch.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15025,7 +15210,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/tput.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15090,7 +15275,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/tr.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15161,7 +15346,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/trapuser.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15216,7 +15401,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/tree.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15291,7 +15476,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/true.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15350,7 +15535,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/tset.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15421,7 +15606,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/tsort.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15482,7 +15667,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/tty.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15545,7 +15730,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/umask.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15610,7 +15795,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/umount.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15666,7 +15851,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/uname.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15738,7 +15923,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/uncompress.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15806,7 +15991,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/unexpand.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15873,7 +16058,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/unget.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -15936,7 +16121,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/uniq.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16004,7 +16189,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/unlink.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16063,7 +16248,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/useradd.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16125,7 +16310,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/userdel.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16181,7 +16366,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/usermod.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16245,7 +16430,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/uucp.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16320,7 +16505,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/uudecode.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16385,7 +16570,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/uuencode.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16449,7 +16634,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/uustat.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16524,7 +16709,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/uux.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16599,7 +16784,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/val.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16666,7 +16851,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/vi.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16736,7 +16921,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/wc.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16804,7 +16989,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/what.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16867,7 +17052,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/which.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16931,7 +17116,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/who.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -16998,7 +17183,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/whoami.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -17058,7 +17243,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/write.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -17119,7 +17304,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/xargs.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -17189,7 +17374,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/yacc.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -17259,7 +17444,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/yes.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
@@ -17320,7 +17505,7 @@
         "-slot",
         "0"
       ],
-      "includeCount": 8,
+      "includeCount": 9,
       "sources": [
         "ZerOS-PRO/Resource/Bin/zcat.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",

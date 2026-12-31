@@ -14,16 +14,16 @@
 | legacy kernel services | 63 |
 | legacy unimplemented service call sites | 17 |
 | boot/fault paths | 12 |
-| active library/driver files | 562 |
+| active library/driver files | 569 |
 | legacy userland copies | 62 |
 | platform devices | 1 |
 | protocol endpoints | 20 |
-| commands | 198 |
-| command option literals | 1531 |
-| build targets | 224 |
-| build source files | 374 |
+| commands | 199 |
+| command option literals | 1528 |
+| build targets | 227 |
+| build source files | 387 |
 
-处置分布：new-operation=109，guest-combination=900，explicit-cancel=39；missingCapabilities=0。
+处置分布：new-operation=109，guest-combination=908，explicit-cancel=39；missingCapabilities=0。
 
 ## 已撤销旧协议（explicit-cancel + productSignoff）
 
@@ -245,14 +245,14 @@
 
 ## 库、设备、命令选项与消费者
 
-- 活动库/驱动文件：562 个（含 `Compiler/ObrCompiler/lib/obr` 与 `Driver` 的 `.mr/.obr`，全部 guest-combination）。
+- 活动库/驱动文件：569 个（含 `Compiler/ObrCompiler/lib/obr` 与 `Driver` 的 `.mr/.obr`，全部 guest-combination）。
 - legacy userland 副本：62 个，全部不在构建目标源集合中。
 - 平台设备：1 个（来自 `MachineSpec.json`）；协议端点：20 个。
-- 命令：198 个（全部绑定 `ztrace-corpus.json`），选项字面量：1531 个，逐项列于 JSON。
+- 命令：199 个（全部绑定 `ztrace-corpus.json`），选项字面量：1528 个，逐项列于 JSON。
 
 | 协议 | 登记消费者 | 源码 ID 引用 | 构建源消费者 |
 | --- | ---: | ---: | ---: |
-| `ZMP2` | 1 | 57 | 1 |
+| `ZMP2` | 1 | 59 | 4 |
 | `ZVHP2` | 1 | 18 | 0 |
 | `ZCP3` | 1 | 76 | 1 |
 | `ZGP2` | 1 | 22 | 2 |
@@ -263,7 +263,7 @@
 | `ZXD2` | 1 | 37 | 4 |
 | `ZSP2` | 1 | 6 | 0 |
 | `ZNP2` | 1 | 20 | 2 |
-| `ZNC2` | 1 | 27 | 0 |
+| `ZNC2` | 1 | 28 | 0 |
 | `ZBAR2` | 1 | 46 | 1 |
 | `ZIRQ2` | 1 | 44 | 0 |
 | `ZDMA2` | 1 | 28 | 1 |

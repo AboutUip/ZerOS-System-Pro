@@ -55,7 +55,7 @@ const freshNativeState = nativeModule.State.Hardware.Cpu.freshNativeState;
 mkdirSync(path.join(repo, ".tmp-cx"), { recursive: true });
 const scratch = mkdtempSync(path.join(repo, ".tmp-cx", "ping-e2e-"));
 const bufferBytes = 20_000_000;
-const homeBit = 16777216n;
+const homeBit = 40000000n; // 5 MB bytes: keep home/arg/heap clear of the ~2.4 MB probe image
 const entryBit = 96n;
 const argBlockBits = 4194304n;
 const epochBaseMs = 1700000000000n; // 1700000000.000000 s
