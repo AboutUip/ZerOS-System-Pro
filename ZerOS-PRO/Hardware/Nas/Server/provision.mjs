@@ -28,6 +28,7 @@ const resourceGroup = path.resolve(here, "../../../Resource/Etc/group");
 const resourceSudoers = path.resolve(here, "../../../Resource/Etc/sudoers");
 const resourceNetwork = path.resolve(here, "../../../Resource/Etc/network.conf");
 const resourceRelease = path.resolve(here, "../../../Resource/Etc/os-release");
+const resourceCaBundle = path.resolve(here, "../../../Resource/Etc/ssl/ca-bundle.pem");
 const driverSource = path.resolve(here, "../../../../Driver/Display/panel.obr");
 const hostSource = path.resolve(here, "../../Display/Config/DisplayConfig.ts");
 
@@ -291,6 +292,26 @@ export function seedRelease() {
   }
 }
 
+/** 系统默认 CA bundle。缺文件或资源更新时同步默认路径，不碰用户自建 cert。 */
+export function seedCaBundle(rootDir = root) {
+  if (!fs.existsSync(resourceCaBundle)) {
+    throw new Error(`没有 CA 证书 bundle 资源 ${resourceCaBundle}`);
+  }
+  const certDir = path.join(rootDir, "etc", "ssl", "certs");
+  fs.mkdirSync(certDir, { recursive: true });
+  const dest = path.join(certDir, "ca-bundle.pem");
+  const source = fs.readFileSync(resourceCaBundle);
+  let current = null;
+  try {
+    current = fs.readFileSync(dest);
+  } catch {
+    current = null;
+  }
+  if (current === null || !current.equals(source)) {
+    fs.writeFileSync(dest, source);
+  }
+}
+
 /** 默认网络配置（wire=radio + ip=dhcp：radio station 取 MAC 后 DHCP 配置地址/网关/DNS；显式 virtual/loopback/udp/静态地址由配置覆盖）。缺文件才从资源目录放一份，已有内容不覆盖。 */
 export function seedNetwork() {
   if (!fs.existsSync(resourceNetwork)) {
@@ -443,6 +464,7 @@ if (isDirectRun()) {
   seedUsers();
   seedNetwork();
   seedRelease();
+  seedCaBundle();
   installVim();
   syncZxd2Fixture();
   seedVolumeMeta();

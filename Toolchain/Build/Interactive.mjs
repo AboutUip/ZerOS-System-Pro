@@ -18,14 +18,14 @@ const resource = path.join(p.product, "Resource");
 const bin = path.join(resource, "Bin");
 const user = path.join(resource, "User", "Pie");
 const compiler = path.join(p.compiler, process.platform === "win32" ? "obrc.exe" : "obrc");
-const dynamic = new Set(["obr.sys.print", "obr.sys.io", "obr.sys.oct", "obr.fs.path", "obr.text.line", "netlib"]);
-const include = [p.memory, p.board, p.nic, p.time, user, bin, path.join(bin, "lib"), p.lib];
+const dynamic = new Set(["obr.sys.print", "obr.sys.io", "obr.sys.oct", "obr.fs.path", "obr.text.line", "netlib", "curl"]);
+const include = [p.memory, p.board, p.nic, p.curl, p.time, user, bin, path.join(bin, "lib"), p.lib];
 const source = file => fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//gu, "");
 const imports = file => [...source(file).matchAll(/^\s*import\s+([\w.]+)\s*;/gmu)].map(m => m[1]);
 const lib = name => path.join(p.lib, ...name.split(".")) + ".obr";
 // 交互程序使用与整卷构建相同的源顺序、导入选择和链接参数。
 const planned = new Map(guestTargets(p.repoRoot)
-  .filter(t => ["os/sh", "bin/sh", "app/vim", "lib/obr.text.line", "lib/obr.proc.exit", "lib/netlib"].includes(t.id))
+  .filter(t => ["os/sh", "bin/sh", "app/vim", "lib/obr.text.line", "lib/obr.proc.exit", "lib/netlib", "lib/curl"].includes(t.id))
   .map(t => [t.linkFlags.includes("-shared") ? t.id + ".zdll" : t.id, t]));
 const targets = new Map([...planned].map(([id, target]) => [id, target.sources]));
 for (const file of fs.readdirSync(bin).sort()) {
@@ -33,7 +33,9 @@ for (const file of fs.readdirSync(bin).sort()) {
     targets.set("bin/" + file.slice(0, -4), [path.join(bin, file)]);
   }
 }
-for (const name of dynamic) targets.set(`lib/${name}.zdll`, [lib(name)]);
+for (const name of dynamic) {
+  if (!targets.has(`lib/${name}.zdll`)) targets.set(`lib/${name}.zdll`, [lib(name)]);
+}
 
 function units(files, shared) {
   const all = new Set(files);
@@ -50,6 +52,8 @@ function units(files, shared) {
         all.add(path.join(p.nic, "niclib.obr"));
       } else if (name === "netlib") {
         all.add(path.join(p.nic, "netlib.obr"));
+      } else if (name === "curl") {
+        all.add(path.join(p.curl, "curl.obr"));
       } else if (name.startsWith("obr.")) {
         if (fs.existsSync(lib(name))) all.add(lib(name));
       } else {

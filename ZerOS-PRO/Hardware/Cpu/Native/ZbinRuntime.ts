@@ -55,6 +55,7 @@ export namespace ZerOS {
       type Zcp3Platform = CoreRoot.Hardware.Cpu.Zcp3Platform;
 
       const inspectImage = ContractRoot.Hardware.Cpu.inspectImage;
+      const ImageContractErrorClass = ContractRoot.Hardware.Cpu.ImageContractError;
       const createImageParseCache = ContractRoot.Hardware.Cpu.createImageParseCache;
       const applyZbinLoadPlan = ContractRoot.Hardware.Cpu.applyZbinLoadPlan;
       /* ZCP3 opcode execution (including f32op/f128op extension opcodes) is owned by
@@ -313,28 +314,58 @@ export namespace ZerOS {
             throw new ZbinRuntimeError("ZBIN_RUNTIME_LIBRARY", `library ${JSON.stringify(name)} bytes must be a Uint8Array`);
           }
           const bytes = Uint8Array.from(octets);
+          let validName = true;
+          for (const segment of name.split(".")) {
+            if (segment.length === 0) {
+              validName = false;
+              break;
+            }
+            for (let index = 0; index < segment.length; index += 1) {
+              const code = segment.charCodeAt(index);
+              const letter = (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code === 0x5f;
+              const digit = index > 0 && code >= 0x30 && code <= 0x39;
+              if (!letter && !digit) {
+                validName = false;
+                break;
+              }
+            }
+            if (!validName) break;
+          }
+          if (!validName) {
+            throw new ImageContractErrorClass("ZBIN_MODULE_NAME", 0n, `invalid moduleName ${JSON.stringify(name)}`, null);
+          }
+          /* A library may import other modules supplied in the same load. Validate
+             its own image bytes and role here; dependency closure and relocations are
+             planned together with the executable in buildInstallation. */
           const options: MutableImageValidationOptions = {
-            role: "library",
-            moduleName: name,
+            role: "any",
             cache: this.cacheValue,
           };
           if (this.maxEffectiveImageBytesValue !== undefined) {
             options.maxEffectiveImageBytes = this.maxEffectiveImageBytesValue;
-          }
-          if (this.pageBytesValue !== undefined) {
-            options.pageBytes = this.pageBytesValue;
-          }
-          if (this.addressSpaceValue !== undefined) {
-            options.addressSpace = this.addressSpaceValue;
-          }
-          if (this.memoryLimitBytesValue !== undefined) {
-            options.memoryLimitBytes = this.memoryLimitBytesValue;
           }
           const inspection = inspectImage(bytes, options);
           if (inspection.format !== "ZBIN" || inspection.zbin === null) {
             throw new ZbinRuntimeError(
               "ZBIN_RUNTIME_FORMAT",
               `library ${JSON.stringify(name)} must be ZBIN, got ${inspection.format}`,
+            );
+          }
+          const kind = inspection.zbin.kind;
+          if (kind !== 2) {
+            if (kind === 1 || kind === 3) {
+              throw new ImageContractErrorClass(
+                "ZBIN_ROLE",
+                0n,
+                `library role requires shared kind 2, got ${inspection.zbin.kindName} kind ${String(kind)}`,
+                BigInt(kind),
+              );
+            }
+            throw new ImageContractErrorClass(
+              "ZBIN_NOT_LOADABLE",
+              0n,
+              `${inspection.zbin.kindName} kind ${String(kind)} is not directly loadable`,
+              BigInt(kind),
             );
           }
           return { name, bytes, image: inspection.zbin };
