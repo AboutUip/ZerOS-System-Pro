@@ -7,7 +7,7 @@
  * - dynamic >16KiB header queue and large response/read buffers;
  * - concurrent HTTP handles, timeout pending-byte preservation;
  * - HTTP proxy absolute-form and HTTPS CONNECT + Basic proxy auth;
- * - v2 HTTPS over TLS 1.3 (legacy handshake hook in this branch).
+ * - v2 HTTPS over TLS 1.3 (test server is self-signed; probe disables verify).
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -241,6 +241,7 @@ deRfun main(): int {
     long init = netlib::startFile("/etc/network.conf", 2000L);
     put(50L, init);
     if (init != 0L) return 0;
+    netlib::setOption(netlib::HttpOptVerifyTls, 0L);
     long urlLen = memory::load64(home + ProbeAt + 1L * 64L);
     string url = textAt(home + Text1, urlLen);
     long methodLen = memory::load64(home + ProbeAt + 2L * 64L);
@@ -343,6 +344,7 @@ deRfun main(): int {
     long init = netlib::startFile("/etc/network.conf", 2000L);
     put(50L, init);
     if (init != 0L) return 0;
+    netlib::setOption(netlib::HttpOptVerifyTls, 0L);
     string url = textAt(home + Text1, memory::load64(home + ProbeAt + 1L * 64L));
     string method = textAt(home + Text2, memory::load64(home + ProbeAt + 2L * 64L));
     long contentLength = memory::load64(home + ProbeAt + 3L * 64L);
@@ -555,6 +557,7 @@ function compileProbe() {
     path.join(nicDir, "tcp.obr"),
     path.join(nicDir, "http.obr"),
     path.join(nicDir, "httpreq.obr"),
+    path.join(nicDir, "x509.obr"),
     path.join(nicDir, "tls.obr"),
     path.join(nicDir, "https.obr"),
     path.join(repo, "Compiler/ObrCompiler/lib/obr/proc/proc.obr"),

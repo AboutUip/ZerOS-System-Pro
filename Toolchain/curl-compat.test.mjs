@@ -197,7 +197,7 @@ const CASES = [
   { name: "404 no -f", args: ["-s", "{base}/status/404"] },
   { name: "404 -f", args: ["-sS", "-f", "{base}/status/404"], compareStdout: true },
   { name: "404 --fail-with-body", args: ["-sS", "--fail-with-body", "{base}/status/404"] },
-  { name: "write-out", args: ["-s", "-o", "{tmp}", "-w", "%{http_code} %{size_download}\\n", "{base}/hello"], tempOut: true },
+  { name: "write-out", args: ["-s", "-o", "{tmp}", "-w", "%{http_code} %{size_download}\\n", "{base}/hello"], tempOut: true, normalizeCrlf: true },
 ];
 
 try {
@@ -220,7 +220,12 @@ try {
     if (guest === null) continue;
     assert.equal(guest.status, host.status, `${testCase.name}: exit code host=${host.status} guest=${guest.status}`);
     if (!testCase.validator) {
-      assert.ok(guest.stdout.equals(host.stdout), `${testCase.name}: stdout mismatch\nhost=${JSON.stringify(host.stdout.toString("utf8"))}\nguest=${JSON.stringify(guest.stdout.toString("utf8"))}`);
+      if (testCase.normalizeCrlf) {
+        /* Windows curl emits CRLF from -w text mode; ZerOS uses LF. */
+        assert.equal(guest.stdout.toString("utf8"), host.stdout.toString("utf8").replace(/\r\n/g, "\n"), `${testCase.name}: stdout mismatch`);
+      } else {
+        assert.ok(guest.stdout.equals(host.stdout), `${testCase.name}: stdout mismatch\nhost=${JSON.stringify(host.stdout.toString("utf8"))}\nguest=${JSON.stringify(guest.stdout.toString("utf8"))}`);
+      }
     } else {
       testCase.validator(host.stdout);
       testCase.validator(guest.stdout);

@@ -638,17 +638,25 @@ try {
   }
 
   /* 16. Unsupported options / protocols / usage */
-  section("unsupported options and protocols exit 2");
+  section("unsupported options and protocols rejected explicitly");
   for (const [label, args] of [
     ["--http2", ["-s", "--http2", "http://peer.test/hello"]],
     ["-6", ["-s", "-6", "http://peer.test/hello"]],
-    ["file://", ["-s", "file:///tmp/in.txt"]],
-    ["ftp://", ["-s", "ftp://peer.test/x"]],
     ["unknown option", ["-s", "--definitely-not-a-curl-option", "http://peer.test/hello"]],
     ["missing URL", ["-s"]],
   ]) {
     const r = await curl(args, { name: `unsupported ${label}` });
     expectStatus(r, 2, `unsupported ${label}`);
+    assert.ok(r.stderrText.length > 0, `${label}: diagnostic on stderr`);
+    assert.equal(r.requests.length, 0, `${label}: no network request`);
+  }
+  /* Real curl reports CURLE_UNSUPPORTED_PROTOCOL (1) for unsupported URL schemes. */
+  for (const [label, args] of [
+    ["file://", ["-sS", "file:///tmp/in.txt"]],
+    ["ftp://", ["-sS", "ftp://peer.test/x"]],
+  ]) {
+    const r = await curl(args, { name: `unsupported protocol ${label}` });
+    expectStatus(r, 1, `unsupported protocol ${label}`);
     assert.ok(r.stderrText.length > 0, `${label}: diagnostic on stderr`);
     assert.equal(r.requests.length, 0, `${label}: no network request`);
   }

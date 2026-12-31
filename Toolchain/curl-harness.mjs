@@ -78,10 +78,13 @@ export const nativeFaultDetail = nativeModule.Native.Hardware.Cpu.nativeFaultDet
 export const freshNativeState = nativeModule.State.Hardware.Cpu.freshNativeState;
 
 export const bufferBytes = 64 * 1024 * 1024;
-export const homeBit = 16777216n;
+/* Guest images are loaded at bit 0 and may be several MiB (the static curl
+   image with netlib is ~3.4 MiB). Keep the process home window + arg block
+   well clear of the image while leaving room for the guest heap. */
+export const homeBit = 268435456n; // 32 MiB in bytes
 export const entryBit = 96n;
 export const argBlockBits = 4194304n;
-const epochBaseMs = 1798675200000; // 2027-01-01T00:00:00Z-ish fixed wall base; virtual time adds to it
+const epochBaseMs = 1798761600000; // 2027-01-01T00:00:00Z fixed wall base; virtual time adds to it
 const wordMask = (1n << 64n) - 1n;
 const signBit = 1n << 63n;
 
@@ -663,7 +666,7 @@ export function defaultResponder(request, peer) {
     const retryAfter = query.retryAfter ?? query["retry-after"];
     const count = (peer.counters.get(`retry:${key}`) ?? 0) + 1;
     peer.counters.set(`retry:${key}`, count);
-    peer.events.push({ at: peer.net.now, peer: "retry-attempt", key, count });
+    peer.net.events.push({ at: peer.net.now, peer: "retry-attempt", key, count });
     if (count <= failTimes) {
       const headers = {};
       if (retryAfter !== undefined) headers["Retry-After"] = retryAfter;
@@ -2216,7 +2219,7 @@ function handleEscape(net, guest, escape) {
   fail(`${guest.name}: unimplemented escape opcode ${escape.opcode}`);
 }
 
-function slice(net, guest, limit = 30_000_000) {
+function slice(net, guest, limit = Number(process.env.CURL_HARNESS_STEP_LIMIT ?? 250_000_000)) {
   let steps = 0;
   while (steps < limit) {
     steps += 1;
@@ -2521,7 +2524,7 @@ export async function compileCurlImage(scratch, options = {}) {
   const netlibTarget = targets.find((entry) => entry.id === "lib/netlib");
   const netlibSources = netlibTarget !== undefined
     ? netlibTarget.sources.slice()
-    : ["netlib.obr", "net.obr", "niclocal.obr", "dhcp.obr", "dns.obr", "tcp.obr", "http.obr", "httpreq.obr", "tls.obr", "https.obr"].map((name) => path.join(nicDir, name));
+    : ["netlib.obr", "net.obr", "niclocal.obr", "dhcp.obr", "dns.obr", "tcp.obr", "http.obr", "httpreq.obr", "x509.obr", "tls.obr", "https.obr"].map((name) => path.join(nicDir, name));
   const sources = [];
   const seen = new Set();
   const add = (file) => {

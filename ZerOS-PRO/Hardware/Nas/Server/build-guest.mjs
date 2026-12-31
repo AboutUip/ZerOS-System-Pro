@@ -1100,8 +1100,6 @@ compile(
     path.resolve(lib, "obr", "proc", "proc.obr"),
     path.resolve(lib, "obr", "text", "text.obr"),
     path.resolve(lib, "obr", "text", "num.obr"),
-    path.resolve(lib, "obr", "sys", "print.obr"),
-    path.resolve(lib, "obr", "proc", "exit.obr"),
   ],
   path.resolve(root, "lib/curl"),
   ["-shared", "-slot", "0", "-I", curlDriver, "-I", nicDriver, "-I", memory, "-I", board, "-I", lib],

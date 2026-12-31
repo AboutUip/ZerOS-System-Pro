@@ -1999,6 +1999,10 @@ deRfun cookiePathMatch(string cookiePath, string reqPath): long {
 
 /* 读取 Netscape cookie 文件追加到 jar。返回 1 成功，0 失败。 */
 deRfun loadCookieFile(long home, Opts* o, string path): long {
+  long kind = 0L;
+  long size = 0L;
+  if (fileSizeKind(home, path, &kind, &size) == 0L) { return 1L; }
+  if (kind != 1L) { return 0L; }
   string body = "";
   if (readFileText(home, path, &body) == 0L) { return 0L; }
   long n = (long)length(body);
@@ -3416,15 +3420,16 @@ deRfun inflatePutByte(Inflate* z, long b): void {
   putOct(z.ctx.outBuf, z.outLen, b);
   z.outLen = z.outLen + 1L;
   putOct(z.ctx.winBuf, z.winPos, b);
-  z.winPos = (z.winPos + 1L) % 32768L;
+  z.winPos = band(z.winPos + 1L, 32767L);
   if (z.winFilled < 32768L) { z.winFilled = z.winFilled + 1L; }
   if (z.mode == 1L) {
-    z.crc = band(bxor(z.crc / 256L, z.crcTable[(int)band(bxor(z.crc, b), 255L)]), 4294967295L);
+    z.crc = bxor(shr(z.crc, 8L), z.crcTable[(int)band(bxor(z.crc, b), 255L)]);
+  } else {
+    z.adlerA = z.adlerA + b;
+    if (z.adlerA >= 65521L) { z.adlerA = z.adlerA - 65521L; }
+    z.adlerB = z.adlerB + z.adlerA;
+    if (z.adlerB >= 65521L) { z.adlerB = z.adlerB - 65521L; }
   }
-  z.adlerA = z.adlerA + b;
-  if (z.adlerA >= 65521L) { z.adlerA = z.adlerA - 65521L; }
-  z.adlerB = z.adlerB + z.adlerA;
-  if (z.adlerB >= 65521L) { z.adlerB = z.adlerB - 65521L; }
   z.totalOut = z.totalOut + 1L;
 }
 
@@ -3638,15 +3643,113 @@ deRfun inflateRun(Inflate* z): long {
         return 0L;
       }
     } else if (z.stage == 3L) {
-      while (z.matchRemain > 0L && z.err == 0L) {
-        long srcPos = z.winPos - z.matchDist;
-        while (srcPos < 0L) { srcPos = srcPos + 32768L; }
-        if (srcPos >= 32768L) { srcPos = srcPos % 32768L; }
-        long b = octAt(z.ctx.winBuf, srcPos);
-        inflatePutByte(z, b);
-        z.matchRemain = z.matchRemain - 1L;
+      /* ???????????????????????????????
+         ??????????? 16 KiB flush ???? z? */
+      long rem = z.matchRemain;
+      long dist = z.matchDist;
+      long outLen = z.outLen;
+      long winPos = z.winPos;
+      long winFilled = z.winFilled;
+      long crc = z.crc;
+      long adA = z.adlerA;
+      long adB = z.adlerB;
+      long total = z.totalOut;
+      long outBuf = z.ctx.outBuf;
+      long winBuf = z.ctx.winBuf;
+      long mode = z.mode;
+      long err = z.err;
+      while (rem > 0L && err == 0L) {
+        if (outLen >= OutChunk) {
+          z.matchRemain = rem;
+          z.matchDist = dist;
+          z.outLen = outLen;
+          z.winPos = winPos;
+          z.winFilled = winFilled;
+          z.crc = crc;
+          z.adlerA = adA;
+          z.adlerB = adB;
+          z.totalOut = total;
+          if (inflateFlush(z) == 0L) {
+            err = 1L;
+          } else {
+            outLen = 0L;
+          }
+        } else {
+          long srcPos = band(winPos - dist, 32767L);
+          long fast = 0L;
+          if (rem >= 8L && dist >= 8L && outLen + 8L <= OutChunk &&
+              winPos + 8L <= 32768L && srcPos + 8L <= 32768L) {
+            fast = 1L;
+          }
+          if (fast == 1L) {
+            long srcAddr = winBuf + srcPos * 8L;
+            long w = memory::load64(srcAddr);
+            long lo32 = memory::load32(srcAddr);
+            long hi32 = memory::load32(srcAddr + 32L);
+            memory::store64(w, outBuf + outLen * 8L);
+            memory::store64(w, winBuf + winPos * 8L);
+            if (mode == 1L) {
+              long c = bxor(crc, lo32);
+              long lo = bxor(
+                bxor(z.crcTable[(int)(1792L + band(c, 255L))],
+                     z.crcTable[(int)(1536L + band(shr(c, 8L), 255L))]),
+                bxor(z.crcTable[(int)(1280L + band(shr(c, 16L), 255L))],
+                     z.crcTable[(int)(1024L + band(shr(c, 24L), 255L))]));
+              long hi = bxor(
+                bxor(z.crcTable[(int)(768L + band(hi32, 255L))],
+                     z.crcTable[(int)(512L + band(shr(hi32, 8L), 255L))]),
+                bxor(z.crcTable[(int)(256L + band(shr(hi32, 16L), 255L))],
+                     z.crcTable[(int)(0L + band(shr(hi32, 24L), 255L))]));
+              crc = bxor(lo, hi);
+            } else {
+              long wb = lo32;
+              long bj = 0L;
+              while (bj < 8L) {
+                long bb = band(wb, 255L);
+                adA = adA + bb;
+                if (adA >= 65521L) { adA = adA - 65521L; }
+                adB = adB + adA;
+                if (adB >= 65521L) { adB = adB - 65521L; }
+                if (bj == 3L) { wb = hi32; } else { wb = shr(wb, 8L); }
+                bj = bj + 1L;
+              }
+            }
+            outLen = outLen + 8L;
+            winPos = winPos + 8L;
+            winFilled = winFilled + 8L;
+            if (winFilled > 32768L) { winFilled = 32768L; }
+            total = total + 8L;
+            rem = rem - 8L;
+          } else {
+            long b = octAt(winBuf, srcPos);
+            putOct(outBuf, outLen, b);
+            outLen = outLen + 1L;
+            putOct(winBuf, winPos, b);
+            winPos = band(winPos + 1L, 32767L);
+            if (winFilled < 32768L) { winFilled = winFilled + 1L; }
+            if (mode == 1L) {
+              crc = bxor(shr(crc, 8L), z.crcTable[(int)band(bxor(crc, b), 255L)]);
+            } else {
+              adA = adA + b;
+              if (adA >= 65521L) { adA = adA - 65521L; }
+              adB = adB + adA;
+              if (adB >= 65521L) { adB = adB - 65521L; }
+            }
+            total = total + 1L;
+            rem = rem - 1L;
+          }
+        }
       }
-      if (z.err != 0L) { return 0L; }
+      z.matchRemain = rem;
+      z.matchDist = dist;
+      z.outLen = outLen;
+      z.winPos = winPos;
+      z.winFilled = winFilled;
+      z.crc = crc;
+      z.adlerA = adA;
+      z.adlerB = adB;
+      z.totalOut = total;
+      if (err != 0L) { z.err = 1L; return 0L; }
       z.stage = 2L;
     }
   }
@@ -3694,17 +3797,28 @@ deRfun inflateInit(Inflate* z, long home, Ctx* c, Opts* o, Xfer* xf,
   z.lens = new array[long](320);
   z.clLens = new array[long](20);
   z.offs = new array[long](16);
-  z.crcTable = new array[long](256);
+  z.crcTable = new array[long](2048);
   long i = 0L;
   while (i < 256L) {
     long v = i;
     long k = 0L;
     while (k < 8L) {
-      if (v % 2L == 1L) { v = bxor(v / 2L, 3988292384L); } else { v = v / 2L; }
+      if (band(v, 1L) == 1L) { v = bxor(shr(v, 1L), 3988292384L); } else { v = shr(v, 1L); }
       k = k + 1L;
     }
     z.crcTable[(int)i] = band(v, 4294967295L);
     i = i + 1L;
+  }
+  /* slicing-by-8 ????table[k][i] = (table[k-1][i] >> 8) ^ table[0][..] */
+  long t = 1L;
+  while (t < 8L) {
+    i = 0L;
+    while (i < 256L) {
+      long pv = z.crcTable[(int)((t - 1L) * 256L + i)];
+      z.crcTable[(int)(t * 256L + i)] = bxor(shr(pv, 8L), z.crcTable[(int)band(pv, 255L)]);
+      i = i + 1L;
+    }
+    t = t + 1L;
   }
 }
 

@@ -576,8 +576,6 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
       path.join(p.lib, "obr", "proc", "proc.obr"),
       path.join(p.lib, "obr", "text", "text.obr"),
       path.join(p.lib, "obr", "text", "num.obr"),
-      path.join(p.lib, "obr", "sys", "print.obr"),
-      path.join(p.lib, "obr", "proc", "exit.obr"),
     ], [p.curl, p.nic, p.memory, p.board, p.lib]],
     ["lib/time", [path.join(p.time, "time.obr"), proc], [p.time, p.memory, p.board, p.lib]],
   ];

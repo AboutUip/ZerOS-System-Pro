@@ -2709,16 +2709,12 @@ deRfun nlHttpReadBody(long home, long index, long outBody, long capacity, long t
 /* HTTP/HTTPS v2 core (generic HTTP/1.1 client + streaming upload)     */
 /* ================================================================== */
 
-/* TLS verification integration hook.  The frozen v2 contract requires
-   tls::handshakeEx(home, conn, host, timeoutMs, verify, caPath) once the
-   TLS branch lands.  Until then keep the legacy handshake call here.
-   Legacy netlib exports pass verify=0; new v2 paths pass
-   HttpOptVerifyTls (default 1) and HttpOptCaBundle.  ErrVerify (-13) and
-   all other negative TLS statuses pass through unmodified. */
+/* TLS verification hook.  Legacy netlib exports pass verify=0 (preserving
+   legacy behavior); new v2 paths pass HttpOptVerifyTls (default 1) and
+   HttpOptCaBundle.  ErrVerify (-13) and all other negative TLS statuses
+   pass through unmodified. */
 deRfun nlTlsHandshake(long home, long conn, string host, long timeoutMs, long verify, string caPath): long {
-  /* INTEGRATION: replace with
-     return tls::handshakeEx(home, conn, host, timeoutMs, verify, caPath); */
-  return tls::handshake(home, conn, host, timeoutMs);
+  return tls::handshakeEx(home, conn, host, timeoutMs, verify, caPath);
 }
 
 deRfun nlHxIsToken(long ch): long {

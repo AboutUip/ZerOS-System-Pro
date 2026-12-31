@@ -136,6 +136,7 @@ function compileProbe() {
     path.join(nicDir, "tcp.obr"),
     path.join(nicDir, "http.obr"),
     path.join(nicDir, "httpreq.obr"),
+    path.join(nicDir, "x509.obr"),
     path.join(nicDir, "tls.obr"),
     path.join(nicDir, "https.obr"),
     path.join(repo, "Compiler/ObrCompiler/lib/obr/proc/proc.obr"),

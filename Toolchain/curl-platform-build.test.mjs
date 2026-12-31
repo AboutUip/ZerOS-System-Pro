@@ -33,8 +33,11 @@ assert.ok(curl !== undefined, "lib/curl target exists");
 assert.equal(curl.output, path.join(p.root, "lib", "curl"), "lib/curl output path");
 assert.deepEqual(curl.linkFlags, ["-shared", "-slot", "0"], "lib/curl link flags");
 const curlSources = curl.sources.map((file) => path.basename(file));
-for (const required of ["curl.obr", "proc.obr", "text.obr", "num.obr", "print.obr", "exit.obr"]) {
+for (const required of ["curl.obr", "proc.obr", "text.obr", "num.obr"]) {
   assert.ok(curlSources.includes(required), `lib/curl includes ${required}`);
+}
+for (const absent of ["print.obr", "exit.obr", "netlib.obr", "tls.obr", "x509.obr"]) {
+  assert.ok(!curlSources.includes(absent), `lib/curl must not statically link ${absent}`);
 }
 assert.equal(curl.sources[0], path.join(p.curl, "curl.obr"), "lib/curl starts with Driver/Curl/curl.obr");
 for (const dir of [p.curl, p.nic, p.memory, p.board, p.lib]) {
