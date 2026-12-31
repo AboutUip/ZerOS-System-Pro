@@ -22,22 +22,22 @@
       "system-call": 56
     },
     "legacySyscalls": 92,
-    "legacyKernelServices": 56,
-    "legacyServiceCallSites": 22,
+    "legacyKernelServices": 63,
+    "legacyServiceCallSites": 17,
     "bootFaultPaths": 12,
     "activeLibrariesAndDrivers": 562,
     "legacyUserlandCopies": 62,
     "platformDevices": 1,
     "protocolEndpoints": 20,
     "commands": 198,
-    "commandOptions": 1573,
+    "commandOptions": 1575,
     "dispositions": {
       "new-operation": 109,
-      "guest-combination": 893,
-      "explicit-cancel": 44
+      "guest-combination": 900,
+      "explicit-cancel": 39
     },
     "buildTargets": 224,
-    "buildSourceFiles": 364,
+    "buildSourceFiles": 374,
     "oldProtocolIdHitsInBuildSources": 0,
     "legacyCopiesInBuildSources": 0,
     "missingCapabilities": 0
@@ -5258,6 +5258,81 @@
       "source": "ZerOS-PRO/Kernel/Docs/README.md"
     },
     {
+      "id": "KernelService.73",
+      "kind": "legacy-kernel-service",
+      "service": 73,
+      "descriptions": [
+        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.terminal"
+      ],
+      "note": "前台终端尺寸和光标",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.74",
+      "kind": "legacy-kernel-service",
+      "service": 74,
+      "descriptions": [
+        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.terminal"
+      ],
+      "note": "前台终端格子回读",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.75",
+      "kind": "legacy-kernel-service",
+      "service": 75,
+      "descriptions": [
+        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.terminal"
+      ],
+      "note": "前台终端格子与属性写入",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.76",
+      "kind": "legacy-kernel-service",
+      "service": 76,
+      "descriptions": [
+        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.terminal"
+      ],
+      "note": "光标定位和可见性",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.77",
+      "kind": "legacy-kernel-service",
+      "service": 77,
+      "descriptions": [
+        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.terminal"
+      ],
+      "note": "滚屏、清屏和备用屏",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
       "id": "KernelService.78",
       "kind": "legacy-kernel-service",
       "service": 78,
@@ -5530,6 +5605,38 @@
       ],
       "note": "InputHub 服务 171：接入端点、校验并排队标准 ZKP2/ZPP2 帧，控制旧输入环回退",
       "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.172",
+      "kind": "legacy-kernel-service",
+      "service": 172,
+      "descriptions": [
+        "前台 TTY 交互回显。+128 用户缓冲位地址、+192 字节数；返回已接收字节数或负错误码。照常排版和回滚，提示符、候选和编辑回显不进入命令输出捕获环。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.terminal"
+      ],
+      "note": "独立于命令标准流的交互回显",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.173",
+      "kind": "legacy-kernel-service",
+      "service": 173,
+      "descriptions": [
+        "控制终端所属进程建立作业。复用 17 的路径、参数、环境和描述符；+128 组号（0 新建，非零限同会话直接子组），+256 后台标志；+192 返回 pid。首个时间片前完成入组和前台切换。服务 21 等待前台作业停止时向所属壳报告 -4，不收割。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.spawn",
+        "ZKABI2.KABIOperation.terminal",
+        "ZKABI2.KABIOperation.signal"
+      ],
+      "note": "将新进程加入终端作业后启用调度",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
     }
   ],
   "legacyServiceCallSites": [
@@ -5650,76 +5757,6 @@
       "kind": "legacy-service-call-site",
       "source": "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
       "service": 40,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Compiler/ObrCompiler/lib/obr/proc/proc.obr#73",
-      "kind": "legacy-service-call-site",
-      "source": "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
-      "service": 73,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Compiler/ObrCompiler/lib/obr/proc/proc.obr#74",
-      "kind": "legacy-service-call-site",
-      "source": "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
-      "service": 74,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Compiler/ObrCompiler/lib/obr/proc/proc.obr#75",
-      "kind": "legacy-service-call-site",
-      "source": "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
-      "service": 75,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Compiler/ObrCompiler/lib/obr/proc/proc.obr#76",
-      "kind": "legacy-service-call-site",
-      "source": "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
-      "service": 76,
-      "disposition": "explicit-cancel",
-      "productSignoff": {
-        "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
-        "owner": "normative protocol decision",
-        "date": "2026-12-13",
-        "statement": "未登记服务 UNSUPPORTED，不得按旧编号猜测或开放未评审的提权入口"
-      },
-      "note": "旧数值服务调用点；新契约未登记该服务，按 ZKABI2 §3 返回 UNSUPPORTED/拒绝猜测"
-    },
-    {
-      "id": "LegacyServiceCallSite.Compiler/ObrCompiler/lib/obr/proc/proc.obr#77",
-      "kind": "legacy-service-call-site",
-      "source": "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
-      "service": 77,
       "disposition": "explicit-cancel",
       "productSignoff": {
         "record": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md §3",
@@ -6060,7 +6097,7 @@
       ],
       "sourceHashes": {
         "ZerOS-PRO/Boot/Load.obr": "97f0e238f20d90b603e2d7ad4c3c3e0f4361c027867ef625ec87f5b0769c8a26",
-        "ZerOS-PRO/Kernel/Exec/loader.obr": "cbf732c86ddf91f008f54498bde24c5aaf4b158d4a7862463ba3c00561470114",
+        "ZerOS-PRO/Kernel/Exec/loader.obr": "66a1a39d58ad3cd5d7b6d59e2e57889321bd78a3ec9d77b582bcd8d0b102bb0c",
         "ZerOS-PRO/Kernel/Exec/dynbind.obr": "2ccc00c085b57299138ca17453f2ecdecaa52d60643caaa1c8e4be4554c282da",
         "ZerOS-PRO/Kernel/Exec/spawn.obr": "564ba57c4aef11e214cfd8e4229ee105bfe1ff5b22c2848a3e5c60aee6dde403"
       }
@@ -6581,8 +6618,8 @@
       ],
       "sourceHashes": {
         "ZerOS-PRO/Kernel/Sys/syscall.mr": "95da47118bf242ba95a5284bc563792514c05797d61912735064fada3e8a1af9",
-        "ZerOS-PRO/Kernel/Sys/syscall.obr": "27937c885d4c00c9987ccf098bbbd6c05c4898a8b30a837c08c370d68b2f8478",
-        "ZerOS-PRO/Kernel/Sys/dispatch.obr": "0a3fa9cc32c9140ada499822b4d45fd6edf320497962b75beda7d68d62a759a8"
+        "ZerOS-PRO/Kernel/Sys/syscall.obr": "4f3e75451543a0a39eafeae3ed42b6e0e830b1ae793f84f114b764a5e1eac245",
+        "ZerOS-PRO/Kernel/Sys/dispatch.obr": "6a5e490fe34bc82289bc46b4373d4cbb9b43f60f3648c1e71b84cb2fe94c3834"
       }
     },
     {
@@ -7124,7 +7161,7 @@
           "abiTermPath",
           "abiTextOctets"
         ],
-        "sourceSha256": "5d6d9adf90b63f8d5a279123a13d03477274b4fe4a2326fa6a351d647a7f54f3",
+        "sourceSha256": "d7b8ae9d1ca0244646ff2ede3984cdf29c31bc789c91f9c0b262f41ca2dae07c",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.identity"
@@ -9347,7 +9384,7 @@
           "write",
           "writeFrom"
         ],
-        "sourceSha256": "f3e19d8a15a8750a71ee8da90f06a72762e09857069daadb5361c3ee3e7b6e42",
+        "sourceSha256": "0cc7421b3d907d366c21b2347e5082524853eebd3559f039d44fd44878568014",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.identity",
@@ -9368,7 +9405,7 @@
           "procPathPut",
           "procScalarOk"
         ],
-        "sourceSha256": "f879529efac3de0df7f61c7d5ab5d11fa1e9116931a30b55b5fdf7a88863354f",
+        "sourceSha256": "dbe6e112570a7d34ec9364cac84518d0037d677bde77be7d683ae5fdfd8dff8e",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.identity",
@@ -12425,9 +12462,12 @@
           "editInit",
           "editLen",
           "editSplice",
+          "editVi",
+          "historyAdd",
+          "historyEntry",
           "lineBytes"
         ],
-        "sourceSha256": "5ea2772c90758325537ffac1758303d939fd8605890a9662f6d0a41bc319a768",
+        "sourceSha256": "afbca7d42975564e36e8dc25d2af0c8cef6a94837d84723dc78d86d733b65c1b",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.read",
@@ -12440,6 +12480,7 @@
         "source": "Compiler/ObrCompiler/lib/obr/text/line.obr",
         "symbols": [
           "copyBytes",
+          "cutRange",
           "delForward",
           "editAt",
           "editBody",
@@ -12483,9 +12524,11 @@
           "seqForward",
           "stashLoad",
           "stashSave",
-          "u8"
+          "u8",
+          "viCommand",
+          "wordStep"
         ],
-        "sourceSha256": "17f70de6cc32eeadca6278ea0b04ff9ae6f86703d835fac2133e974bd0c05a28",
+        "sourceSha256": "099229b9b72628458460ddfc2daaf73e08ca2f2aca8c989ec4c9108b708d270e",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.read",
@@ -13546,7 +13589,7 @@
         "symbols": [
           "monoColumns"
         ],
-        "sourceSha256": "2b6f73f70b4d11e3f8d788ff36915e12ca127c2d14df9760ec447b901efca859",
+        "sourceSha256": "4734b8249a0e6d297a2be53a45d2e5cda54be9ba0f49c6e8fba7fc185cfa6faf",
         "disposition": "guest-combination",
         "composedOf": [
           "ZDP2.DPOperation.configure",
@@ -26572,7 +26615,7 @@
       "kind": "command",
       "name": "sh",
       "source": "ZerOS-PRO/Resource/Bin/sh.obr",
-      "sourceSha256": "5c2967199d1c883a033ff97b5c0c90f272b02e5229dbb76f428bd418dceb0b7d",
+      "sourceSha256": "2b78e902c1be483b7a74a06c458a1e0408c4752a1c3e17aabe336950e1cb88f3",
       "options": [
         {
           "token": "--help",
@@ -26584,6 +26627,14 @@
         },
         {
           "token": "-h",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-i",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-s",
           "disposition": "guest-combination"
         }
       ],
@@ -30691,6 +30742,7 @@
       "ZerOS-PRO/Kernel/Exec/imagecheck.obr",
       "ZerOS-PRO/Kernel/Exec/loader.obr",
       "ZerOS-PRO/Kernel/Exec/spawn.obr",
+      "ZerOS-PRO/Kernel/Fs/congrid.obr",
       "ZerOS-PRO/Kernel/Fs/conline.obr",
       "ZerOS-PRO/Kernel/Fs/conscroll.obr",
       "ZerOS-PRO/Kernel/Fs/console.obr",
@@ -30768,10 +30820,16 @@
       "ZerOS-PRO/Resource/App/sh/Layout/work.obr",
       "ZerOS-PRO/Resource/App/sh/Parse/parse.obr",
       "ZerOS-PRO/Resource/App/sh/Run/run.obr",
+      "ZerOS-PRO/Resource/App/sh/Script/arithmetic.obr",
+      "ZerOS-PRO/Resource/App/sh/Script/history.obr",
+      "ZerOS-PRO/Resource/App/sh/Script/script.obr",
       "ZerOS-PRO/Resource/App/sh/Win/win.obr",
       "ZerOS-PRO/Resource/App/sh/edit-check.obr",
       "ZerOS-PRO/Resource/App/sh/sh.obr",
+      "ZerOS-PRO/Resource/App/vim/Core/difference.obr",
       "ZerOS-PRO/Resource/App/vim/Core/document.obr",
+      "ZerOS-PRO/Resource/App/vim/Core/layout.obr",
+      "ZerOS-PRO/Resource/App/vim/Core/pieces.obr",
       "ZerOS-PRO/Resource/App/vim/Core/text.obr",
       "ZerOS-PRO/Resource/App/vim/Core/windows.obr",
       "ZerOS-PRO/Resource/App/vim/Edit/insert.obr",
@@ -30780,6 +30838,7 @@
       "ZerOS-PRO/Resource/App/vim/Edit/normal.obr",
       "ZerOS-PRO/Resource/App/vim/Edit/operators.obr",
       "ZerOS-PRO/Resource/App/vim/Ex/commands.obr",
+      "ZerOS-PRO/Resource/App/vim/Ex/filter.obr",
       "ZerOS-PRO/Resource/App/vim/Ex/help.obr",
       "ZerOS-PRO/Resource/App/vim/Ex/options.obr",
       "ZerOS-PRO/Resource/App/vim/Ex/prompt.obr",
@@ -30788,7 +30847,9 @@
       "ZerOS-PRO/Resource/App/vim/IO/input.obr",
       "ZerOS-PRO/Resource/App/vim/IO/recovery.obr",
       "ZerOS-PRO/Resource/App/vim/IO/terminal.obr",
+      "ZerOS-PRO/Resource/App/vim/Runtime/config.obr",
       "ZerOS-PRO/Resource/App/vim/Search/pattern.obr",
+      "ZerOS-PRO/Resource/App/vim/Search/regex.obr",
       "ZerOS-PRO/Resource/App/vim/Search/tags.obr",
       "ZerOS-PRO/Resource/App/vim/vim.obr",
       "ZerOS-PRO/Resource/Bin/admin.obr",

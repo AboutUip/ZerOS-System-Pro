@@ -16,6 +16,8 @@ import obr.sys.os;
    最近使用时刻与路径长度，不再用路径/修改时间当缓存键。 */
 const long LoaderCacheSlots = MachineLoaderCacheSlots;
 const long LoaderCacheImageBits = MachineLoaderCacheImageBits;
+/* 容量比较统一用八位组。位步长只用于地址计算，不能直接与 NAS 的字节数比较。 */
+const long LoaderCacheOctets = MachineLoaderCacheSlotOctets;
 const long LoaderCacheMetaBits = MachineLoaderCacheMetaBits;
 const long LoaderCacheHeaderBits = MachineLoaderCacheHeaderBits;
 
@@ -570,7 +572,7 @@ deRfun loaderReadPath(long pathAt, long* size, long* baseOut): long {
       return -7L;
     }
     long fastStage = loaderImageAt();
-    if (fastBytes <= LoaderCacheImageBits) {
+    if (fastBytes <= LoaderCacheOctets) {
       long fastSame = loaderCacheCompare(fastStage, fastBytes);
       if (fastSame >= 0L) {
         *size = fastBytes;
@@ -584,7 +586,7 @@ deRfun loaderReadPath(long pathAt, long* size, long* baseOut): long {
       long fastHash = 0L;
       loaderContentHashInto(fastDest, fastBytes, &fastHash);
       long fastHit = loaderCacheFind(fastHash, fastBytes);
-      if (fastHit >= 0L) {
+      if (fastHit >= 0L && memory::compare(loaderCacheData(fastHit), fastStage, fastBytes) == 0L) {
         *size = fastBytes;
         *baseOut = loaderCacheData(fastHit);
         return 0L;
@@ -626,7 +628,7 @@ deRfun loaderReadPath(long pathAt, long* size, long* baseOut): long {
   if (status != 0L) {
     return status;
   }
-  if (fileSize <= LoaderCacheImageBits && loaderStageBusy(0L) == 0L) {
+  if (fileSize <= LoaderCacheOctets && loaderStageBusy(0L) == 0L) {
     /* 先把候选文件读进独立暂存区，按内容与所有有效槽比对；命中时不换出任何槽，
        避免工作集等于槽数时顺序访问在比对前先把待用内容逐出。 */
     long slot = loaderCacheVictim();
@@ -638,7 +640,7 @@ deRfun loaderReadPath(long pathAt, long* size, long* baseOut): long {
     if (status != 0L) {
       return status;
     }
-    if (bytes < 12L || bytes > LoaderCacheImageBits || bytes != fileSize) {
+    if (bytes < 12L || bytes > LoaderCacheOctets || bytes != fileSize) {
       return -7L;
     }
     long same = loaderCacheCompare(stage, bytes);
@@ -652,7 +654,7 @@ deRfun loaderReadPath(long pathAt, long* size, long* baseOut): long {
     long hash = 0L;
     loaderContentHashInto(dest, bytes, &hash);
     long hit = loaderCacheFind(hash, bytes);
-    if (hit >= 0L) {
+    if (hit >= 0L && memory::compare(loaderCacheData(hit), dest, bytes) == 0L) {
       *size = bytes;
       *baseOut = loaderCacheData(hit);
       return 0L;
@@ -662,7 +664,7 @@ deRfun loaderReadPath(long pathAt, long* size, long* baseOut): long {
     *baseOut = dest;
     return 0L;
   }
-  if (fileSize <= LoaderCacheImageBits) {
+  if (fileSize <= LoaderCacheOctets) {
     long slot = loaderCacheVictim();
     long dest = loaderCacheData(slot);
     memory::store64(0L, loaderCacheMeta(slot));
@@ -672,7 +674,7 @@ deRfun loaderReadPath(long pathAt, long* size, long* baseOut): long {
     if (status != 0L) {
       return status;
     }
-    if (bytes < 12L || bytes > LoaderCacheImageBits || bytes != fileSize) {
+    if (bytes < 12L || bytes > LoaderCacheOctets || bytes != fileSize) {
       return -7L;
     }
     long same = loaderCacheCompare(dest, bytes);
@@ -684,7 +686,7 @@ deRfun loaderReadPath(long pathAt, long* size, long* baseOut): long {
     long hash = 0L;
     loaderContentHashInto(dest, bytes, &hash);
     long hit = loaderCacheFind(hash, bytes);
-    if (hit >= 0L) {
+    if (hit >= 0L && memory::compare(loaderCacheData(hit), dest, bytes) == 0L) {
       *size = bytes;
       *baseOut = loaderCacheData(hit);
       return 0L;

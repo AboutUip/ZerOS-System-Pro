@@ -80,24 +80,9 @@ export namespace ZerOS {
         return new TextDecoder("utf-8", { fatal: false }).decode(bytes).replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").replace(/\u001b./g, "").replace(/\r/g, "");
       }
 
-      function visibleText(bytes: Uint8Array, command: string): string {
-        let text = plainText(bytes);
-        if (text.startsWith(command)) {
-          text = text.slice(command.length);
-        }
-        if (text.startsWith("\n")) {
-          text = text.slice(1);
-        }
-        const prompt = text.lastIndexOf("┌──(");
-        if (prompt >= 0) {
-          text = text.slice(0, prompt);
-        }
-        const line = text.lastIndexOf("\n");
-        const tail = line >= 0 ? text.slice(line + 1) : text;
-        if (/^\(.*\)\[.*\]#\s*$/.test(tail)) {
-          text = line >= 0 ? text.slice(0, line) : "";
-        }
-        return text.replace(/\n$/, "");
+      function visibleText(bytes: Uint8Array): string {
+        // 服务 172 已将交互回显从命令输出中分离。正文可以包含任意提示符或命令自身。
+        return plainText(bytes).replace(/\n$/, "");
       }
 
       async function settledCounts(outAt: number, errAt: number): Promise<readonly [bigint, bigint]> {
@@ -154,8 +139,8 @@ export namespace ZerOS {
         const status = traceStatus().Status;
         return {
           code: status,
-          stdout: visibleText(outBytes, command),
-          stderr: visibleText(errBytes, ""),
+          stdout: visibleText(outBytes),
+          stderr: visibleText(errBytes),
         };
       }
 

@@ -17,6 +17,7 @@ import guestsvc;
 import park;
 import cpu;
 import sched;
+import clk;
 import obr.sys.nas;
 import obr.sys.os;
 import obr.text.text;
@@ -30,9 +31,11 @@ const long DrvMetaMax = 32L;
 const long DrvInstanceMax = 32L;
 const long DrvHandoverMax = 16L;
 const long DrvRetryMax = 3L;
-/* 非阻塞状态机：1 tick 重启退避；SIGTERM 后给 2 tick 让 svc(19) 驱动
-   观察信号并导出 handover，随后 SIGKILL（正常退出由停止路径即时调度并回收）。 */
+/* 普通实例超时仍为两个调度 tick。使用服务 57 恢复过状态的实例需要在退出前
+   取信号、释放设备并回写，堆积的 tick 可在同一批内连续送达，另计单调钟下限。
+   正常退出由 drvProcessExit 立即回收，不等截止时刻。 */
 const long DrvStopTimeout = 2L;
+const long DrvStopGraceNs = 250000000L;
 const long DrvKillTimeout = 2L;
 const long DrvRestartDelay = 1L;
 const long DrvHealthyTime = 20L;
@@ -63,6 +66,8 @@ class DrvInstance {
   long startedAt;
   long restartAt;
   long stopAt;
+  long handover;
+  long stopDeadline;
   long stopSignal;
   long failed;
   string path;
@@ -498,6 +503,8 @@ deRfun drvInstanceClear(DrvInstance inst): void {
   inst.startedAt = 0L;
   inst.restartAt = 0L;
   inst.stopAt = 0L;
+  inst.handover = 0L;
+  inst.stopDeadline = 0L;
   inst.stopSignal = 0L;
   inst.failed = 0L;
   inst.path = "";
@@ -1160,6 +1167,12 @@ deRfun drvHandover(long caller, long home): long {
         && procUserAccessOk(caller, (home + 131072L) / 8L, count) == 0L) {
       return 2L;
     }
+    /* 首次启动时槽内可以没有数据。只有实际登记为受管驱动的调用者可声明交接。 */
+    long index = drvFindPidInstance(caller);
+    if (index >= 0L) {
+      DrvInstance inst = drvInstances()[(int)index];
+      if (inst.managed == 1L && inst.state == 1L) { inst.handover = 1L; }
+    }
     return drvHandoverRead(key, home);
   }
   if (op == 3L) {
@@ -1181,6 +1194,8 @@ deRfun drvStopInstance(long index): void {
   if (procState(inst.pid) == 1L) {
     inst.state = 2L;
     inst.stopAt = schedClock();
+    long now = 0L;
+    inst.stopDeadline = inst.handover == 1L && clkMonotonic(&now) == 0L ? now + DrvStopGraceNs : 0L;
     inst.stopSignal = 1L;
     procSignalIgnore(inst.pid, 15L, 2L);
     procSignal(inst.pid, 15L);
@@ -1244,12 +1259,19 @@ deRfun drvPumpStopping(): void {
           inputHubDropPid(inst.pid);
         }
         inst.used = 0L;
-      } else if (inst.stopSignal == 1L && now - inst.stopAt >= DrvStopTimeout) {
-        procSignal(inst.pid, 9L);
-        deviceBusRevokePid(inst.pid);
-        inputHubDropPid(inst.pid);
-        inst.stopSignal = 2L;
-        inst.stopAt = now;
+      } else if (inst.stopSignal == 1L) {
+        long stamp = 0L;
+        if (now - inst.stopAt >= DrvStopTimeout && (inst.stopDeadline == 0L
+            || clkMonotonic(&stamp) != 0L || stamp >= inst.stopDeadline)) {
+          procSignal(inst.pid, 9L);
+          deviceBusRevokePid(inst.pid);
+          inputHubDropPid(inst.pid);
+          inst.stopSignal = 2L;
+          inst.stopAt = now;
+        } else if ((long)(procSignalPending(inst.pid) & (1L << 15L)) != 0L) {
+          /* 发信号时驱动可能正从 recv 返回，稍后才在 yield 上停驻。 */
+          drvWakeStopped(inst.pid);
+        }
       } else if (inst.stopSignal == 2L && now - inst.stopAt >= DrvKillTimeout) {
         procSignal(inst.pid, 9L);
         inst.stopAt = now;
@@ -1374,6 +1396,7 @@ deRfun drvPumpStarts(): void {
         if (status == 0L) {
           inst.pid = pid;
           inst.core = core;
+          inst.handover = 0L;
           inst.state = 1L;
           inst.failed = 0L;
           inst.started = 1L;

@@ -57,6 +57,8 @@ assert.ok(drvmanObr.includes("drvIntText(inst.slotIndex)") && drvmanObr.includes
 assert.ok(drvmanObr.includes("home / 8L, 272L"), "drvManage header access covers force/rollback level");
 assert.ok(drvmanObr.includes("procUserAccessOk(caller, (home + 131072L) / 8L, count) == 0L"), "handover read checks output window");
 assert.ok(drvmanObr.includes("drvPumpStopping();\n  drvReconcileSlots();\n  drvPumpStarts();"), "stop runs before reconcile for fast generation handoff");
+assert.match(drvmanObr, /inst\.stopDeadline = inst\.handover == 1L && clkMonotonic\(&now\).*DrvStopGraceNs/, 'only handover participants use monotonic grace');
+assert.match(drvmanObr, /now - inst\.stopAt >= DrvStopTimeout[\s\S]*?stamp >= inst\.stopDeadline[\s\S]*?procSignal\(inst\.pid, 9L\)/, 'batched timer ticks cannot prematurely kill a cooperating driver');
 const pumpFn = drvmanObr.slice(drvmanObr.indexOf("deRfun drvManagerPump("), drvmanObr.indexOf("deRfun drvManagerInit("));
 const seqGuard = pumpFn.slice(pumpFn.indexOf("if (seq != state.lastHotplug)"), pumpFn.indexOf("state.lastSlotCount"));
 assert.ok(seqGuard.includes("drvIndexLoad();"), "drvIndexLoad only under hotplug seq change");

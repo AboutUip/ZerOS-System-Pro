@@ -11,19 +11,19 @@
 | withdrawn protocols | 21 |
 | new registered operations | 248 |
 | legacy SyscallNo entries | 92 |
-| legacy kernel services | 56 |
-| legacy unimplemented service call sites | 22 |
+| legacy kernel services | 63 |
+| legacy unimplemented service call sites | 17 |
 | boot/fault paths | 12 |
 | active library/driver files | 562 |
 | legacy userland copies | 62 |
 | platform devices | 1 |
 | protocol endpoints | 20 |
 | commands | 198 |
-| command option literals | 1573 |
+| command option literals | 1575 |
 | build targets | 224 |
-| build source files | 364 |
+| build source files | 374 |
 
-处置分布：new-operation=109，guest-combination=893，explicit-cancel=44；missingCapabilities=0。
+处置分布：new-operation=109，guest-combination=900，explicit-cancel=39；missingCapabilities=0。
 
 ## 已撤销旧协议（explicit-cancel + productSignoff）
 
@@ -201,6 +201,11 @@
 | 56 | guest-combination | `ZKABI2.KABIOperation.spawn`, `ZKABI2.KABIOperation.signal`, `ZKABI2.KABIOperation.enumerate`, `ZVHP2.VHPOperation.enumerate` | 驱动管理旧入口：`drvManage` 加载、停止、列出、查询/回滚当前驱动，保留旧 op 1..12 语义。 |
 | 57 | guest-combination | `ZKABI2.KABIOperation.device`, `ZKABI2.KABIOperation.spawn` | 驱动管理旧入口：按驱动路径分槽的 handover 读写/清除（`drvHandover`），并镜像默认槽兼容旧读取。 |
 | 65 | guest-combination | `ZKABI2.KABIOperation.limits`, `ZKABI2.KABIOperation.map` | 取得本进程窗口起点。 |
+| 73 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。 |
+| 74 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。 |
+| 75 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。 |
+| 76 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。 |
+| 77 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。 |
 | 78 | new-operation | `ZKABI2.KABIOperation.read` | 直接读入用户缓冲、从用户缓冲直接写出，不经过固定共享窗。 |
 | 79 | new-operation | `ZKABI2.KABIOperation.write` | 直接读入用户缓冲、从用户缓冲直接写出，不经过固定共享窗。 |
 | 87 | guest-combination | `ZKABI2.KABIOperation.identity`, `ZKABI2.KABIOperation.audit` | 受凭证约束的身份切换、查询父进程号。 |
@@ -218,6 +223,8 @@
 | 169 | guest-combination | `ZKABI2.KABIOperation.enumerate`, `ZKABI2.KABIOperation.statfd` | NAS 空间、syslog 审计文本、打开文件列表。 |
 | 170 | guest-combination | `ZVHP2.VHPOperation.enumerate`, `ZVHP2.VHPOperation.describe`, `ZVHP2.VHPOperation.bind`, `ZVHP2.VHPOperation.revoke`, `ZXD2.XDOperation.poll`, `ZXD2.XDOperation.wait` | DeviceBus v1：通用槽表查询、mailbox 认领/释放/当前绑定与 H2G/G2H 环收发。 |
 | 171 | guest-combination | `ZKP2.KPOperation.read`, `ZKP2.KPOperation.snapshot`, `ZPP2.PPOperation.read`, `ZPP2.PPOperation.snapshot` | InputHub：按 mailbox claim 接入输入端点，校验并排队 ZKP2/ZPP2 帧，控制旧输入环抑制/回退。 |
+| 172 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台 TTY 交互回显。+128 用户缓冲位地址、+192 字节数；返回已接收字节数或负错误码。照常排版和回滚，提示符、候选和编辑回显不进入命令输出捕获环。 |
+| 173 | guest-combination | `ZKABI2.KABIOperation.spawn`, `ZKABI2.KABIOperation.terminal`, `ZKABI2.KABIOperation.signal` | 控制终端所属进程建立作业。复用 17 的路径、参数、环境和描述符；+128 组号（0 新建，非零限同会话直接子组），+256 后台标志；+192 返回 pid。首个时间片前完成入组和前台切换。服务 21 等待前台作业停止时向所属壳报告 -4，不收割。 |
 
 ## 引导/故障路径
 
@@ -241,7 +248,7 @@
 - 活动库/驱动文件：562 个（含 `Compiler/ObrCompiler/lib/obr` 与 `Driver` 的 `.mr/.obr`，全部 guest-combination）。
 - legacy userland 副本：62 个，全部不在构建目标源集合中。
 - 平台设备：1 个（来自 `MachineSpec.json`）；协议端点：20 个。
-- 命令：198 个（全部绑定 `ztrace-corpus.json`），选项字面量：1573 个，逐项列于 JSON。
+- 命令：198 个（全部绑定 `ztrace-corpus.json`），选项字面量：1575 个，逐项列于 JSON。
 
 | 协议 | 登记消费者 | 源码 ID 引用 | 构建源消费者 |
 | --- | ---: | ---: | ---: |
@@ -266,7 +273,7 @@
 | `ZPMM2` | 1 | 4 | 0 |
 | `ZCLK2` | 1 | 10 | 0 |
 
-构建守卫：旧协议 ID 命中=0，legacy userland 副本进入构建=0；旧服务调用点（显式取消）22 处单列于 JSON 并由 `i2-toolchain-scan` 持续追踪。
+构建守卫：旧协议 ID 命中=0，legacy userland 副本进入构建=0；旧服务调用点（显式取消）17 处单列于 JSON 并由 `i2-toolchain-scan` 持续追踪。
 
 ## 复现
 

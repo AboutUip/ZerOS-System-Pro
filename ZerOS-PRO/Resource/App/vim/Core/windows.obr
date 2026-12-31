@@ -43,6 +43,12 @@ deRfun openDoc(Vim* v, string path, boolean force): boolean {
     Document* fresh = readDoc(v, name, true);
     if (fresh == null) { return false; }
     fresh.readonly = v.doc.readonly;
+    fresh.tabstop = v.doc.tabstop; fresh.shiftwidth = v.doc.shiftwidth;
+    fresh.autoindent = v.doc.autoindent; fresh.smartindent = v.doc.smartindent;
+    fresh.expandtab = v.doc.expandtab; fresh.swapfile = v.doc.swapfile;
+    removeRecovery(v, v.doc);
+    releaseSource(v.doc);
+    checkRecovery(v, fresh);
     int id = bufferId(v, v.doc);
     v.docs[id - 1] = fresh;
     v.doc.closed = true;
@@ -58,6 +64,7 @@ deRfun openDoc(Vim* v, string path, boolean force): boolean {
   Document* next = readDoc(v, name, true);
   if (next == null) { return false; }
   v.docs.push(next);
+  checkRecovery(v, next);
   useDoc(v, next);
   return true;
 }
@@ -66,7 +73,11 @@ deRfun newView(Vim* v, boolean vertical, boolean tab): boolean {
   if (p <= 0L) { problem(v, "E342: Out of memory"); return false; }
   memory::repeat(p, 0L, sizeof(View) / 8L);
   View* w = (View*)p;
+  w.wrap = true;
   if (v.win != null) {
+    w.number = v.win.number; w.relative = v.win.relative;
+    w.wrap = v.win.wrap; w.listchars = v.win.listchars;
+    w.cursorline = v.win.cursorline; w.scrolloff = v.win.scrolloff;
     w.y = v.win.y;
     w.x = v.win.x;
     w.goal = v.win.goal;
@@ -76,6 +87,9 @@ deRfun newView(Vim* v, boolean vertical, boolean tab): boolean {
   if (tab || v.tabs == 0) { v.tabs += 1; w.tab = v.tabs; }
   w.doc = v.doc;
   w.vertical = vertical;
+  w.alignment = new list[int]();
+  w.alignedAt = new list[int]();
+  splitView(v, w, tab);
   v.views.push(w);
   focus(v, w);
   return true;
@@ -89,6 +103,7 @@ deRfun closeView(Vim* v, boolean force, boolean all): void {
     return;
   }
   if (!canLeave(v, force)) { return; }
+  detachView(v, v.win);
   int tab = v.win.tab;
   int at = 0;
   while (v.views[at] != v.win) { at++; }
@@ -136,6 +151,8 @@ deRfun deleteDoc(Vim* v, boolean force): void {
     if (next == null) { return; }
     v.docs.push(next);
   }
+  removeRecovery(v, v.doc);
+  releaseSource(v.doc);
   v.doc.closed = true;
   for (View* w in v.views) {
     if (w.doc == v.doc) { w.doc = next; w.x = 0; w.y = 0; w.top = 0; }

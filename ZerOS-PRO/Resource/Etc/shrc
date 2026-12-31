@@ -1,0 +1,7 @@
+# Interactive Shell defaults. Override in $HOME/.shrc.
+# SH_THEME=classic       # classic, minimal, zeros
+# PS1='\u@\h:\w\$ '
+# PS2='> '
+# HISTSIZE=10000
+# HISTFILE=~/.sh_history
+# set -o vi

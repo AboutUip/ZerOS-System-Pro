@@ -1,2 +1,4 @@
 /* complete 给壳里其它文件用的函数。 */
-deRfun completeLine(long home, long state, long work, long env): void;
+deRfun completeLine(long home, long state, long work, long env): long;
+deRfun completeReset(long work): void;
+deRfun completeFinish(long work): void;

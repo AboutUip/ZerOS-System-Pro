@@ -1,0 +1,218 @@
+/* 行内正则编译。每个选择点记录失败时的指令、列和写入日志长度。
+   量词在单字符时压成一个可重试区间；组量词回到计数指令，不递归调用匹配器。 */
+import editor;
+import memory;
+
+const int RxNoop = 0;
+const int RxAtom = 1;
+const int RxLiteral = 2;
+const int RxSplit = 3;
+const int RxJump = 4;
+const int RxReset = 5;
+const int RxCount = 6;
+const int RxEnter = 7;
+const int RxLeave = 8;
+const int RxBegin = 9;
+const int RxEnd = 10;
+const int RxWordStart = 11;
+const int RxWordEnd = 12;
+const int RxReference = 13;
+const int RxMark = 14;
+
+deRfun rxEmit(Regex* r, int kind): int {
+  RegexOp op;
+  op.kind = kind; op.min = 1; op.max = 1;
+  r.ops.push(op);
+  return length(r.ops) - 1;
+}
+deRfun rxBranch(Regex* r, int at, int dest): void {
+  RegexOp op = r.ops[at]; op.branch = dest; r.ops[at] = op;
+}
+/* 四种 magic 模式只决定哪些标点有特殊语义，字符类和反向引用单独处理。 */
+deRfun rxSpecial(Regex* r, int pos): int {
+  int c = code(r.source, pos);
+  boolean escape = c == 92;
+  if (escape) { c = code(r.source, pos + 1); }
+  if (c < 0) { return -1; }
+  boolean active = r.magic >= 3 || (r.magic >= 2 && has(".*[", c)) || (r.magic >= 1 && (c == 94 || c == 36));
+  if ((int)active == (int)escape) { return -1; }
+  return c;
+}
+deRfun rxQuantifier(Regex* r, int index): void {
+  string p = r.source;
+  int q = rxSpecial(r, r.pos);
+  if (q != 42 && q != 43 && q != 63 && q != 61 && q != 123) { return; }
+  r.pos += code(p, r.pos) == 92 ? 2 : 1;
+  RegexOp op = r.ops[index];
+  op.min = q == 43 ? 1 : 0;
+  op.max = q == 63 || q == 61 ? 1 : 2147483647;
+  if (q == 123) {
+    int i = r.pos;
+    if (code(p, i) == 45) { op.lazy = true; i++; }
+    if (digit(code(p, i))) {
+      op.min = decimal(p, i); op.max = op.min;
+      while (digit(code(p, i))) { i++; }
+    }
+    if (code(p, i) == 44) {
+      i++; op.max = digit(code(p, i)) ? decimal(p, i) : 2147483647;
+      while (digit(code(p, i))) { i++; }
+    }
+    if (code(p, i) != 125 || op.min > op.max) { r.valid = false; return; }
+    r.pos = i + 1;
+  }
+  r.ops[index] = op;
+}
+deRfun rxExpression(Regex* r, int depth): void {
+  if (depth > 48) { r.valid = false; return; }
+  string p = r.source;
+  int pending = -1;
+  int split = rxEmit(r, RxNoop);
+  while (r.pos < length(p) && r.valid) {
+    int begin = r.pos;
+    int c = p[begin];
+    int next = code(p, begin + 1);
+    int special = rxSpecial(r, begin);
+    boolean slash = c == 92;
+    if (slash && next < 0) { r.valid = false; return; }
+    if (special == 41) { break; }
+    r.pos += slash ? 2 : 1;
+    if (special == 124) {
+      int jump = rxEmit(r, RxJump); rxBranch(r, jump, pending); pending = jump;
+      RegexOp choice = r.ops[split]; choice.kind = RxSplit; choice.branch = length(r.ops); r.ops[split] = choice;
+      split = rxEmit(r, RxNoop);
+      continue;
+    }
+    if (slash && (next == 99 || next == 67)) { r.fold = next == 99; continue; }
+    if (slash && has("vVmM", next)) { r.magic = next == 118 ? 3 : (next == 109 ? 2 : (next == 77 ? 1 : 0)); continue; }
+    if (slash && next == 122 && (code(p, r.pos) == 115 || code(p, r.pos) == 101)) {
+      int at = rxEmit(r, RxMark); rxBranch(r, at, code(p, r.pos) == 115 ? 0 : 1); r.pos++; continue;
+    }
+    if (special == 60 || special == 62) { rxEmit(r, special == 60 ? RxWordStart : RxWordEnd); continue; }
+    if (special == 94 && length(r.ops) == split + 1) { rxEmit(r, RxBegin); continue; }
+    if (special == 36 && (r.pos == length(p) || rxSpecial(r, r.pos) == 124 || rxSpecial(r, r.pos) == 41)) { rxEmit(r, RxEnd); continue; }
+    if (special == 40 || (special == 37 && code(p, r.pos) == 40)) {
+      int capture = 0;
+      if (special == 37) { r.pos++; }
+      else { r.groups++; capture = r.groups; if (capture > 9) { r.valid = false; return; } }
+      rxEmit(r, RxReset);
+      int head = rxEmit(r, RxCount);
+      int enter = rxEmit(r, RxEnter); rxBranch(r, enter, capture);
+      rxExpression(r, depth + 1);
+      if (!r.valid || rxSpecial(r, r.pos) != 41) { r.valid = false; return; }
+      r.pos += code(p, r.pos) == 92 ? 2 : 1;
+      int end = rxEmit(r, RxLeave); rxBranch(r, end, head);
+      rxBranch(r, head, end + 1); rxQuantifier(r, head);
+      continue;
+    }
+    if (slash && next >= 49 && next <= 57) {
+      int at = rxEmit(r, RxReference); rxBranch(r, at, (next - 48) * 2); continue;
+    }
+    RegexOp op;
+    op.kind = RxLiteral; op.pos = slash ? begin + 1 : begin; op.min = 1; op.max = 1;
+    if (special == 91) {
+      int i = r.pos;
+      if (code(p, i) == 94) { i++; }
+      if (code(p, i) == 93) { i++; }
+      while (i < length(p) && code(p, i) != 93) { if (code(p, i) == 92) { i++; } i++; }
+      if (i < length(p)) { op.kind = RxAtom; r.pos = i + 1; }
+    } else if (special == 46) { op.kind = RxAtom; }
+    else if (slash && has("dDsSwWkaxtrohAHLluUX", next)) { op.kind = RxAtom; op.pos = begin; }
+    op.end = r.pos;
+    r.ops.push(op);
+    rxQuantifier(r, length(r.ops) - 1);
+  }
+  while (pending >= 0) {
+    int prev = r.ops[pending].branch; rxBranch(r, pending, length(r.ops)); pending = prev;
+  }
+}
+deRfun regexCompile(Vim* v, string pattern): Regex* {
+  if (v.regex == null) {
+    long bits = storage(sizeof(Regex)); memory::repeat(bits, 0L, sizeof(Regex) / 8L);
+    v.regex = (Regex*)bits;
+  }
+  Regex* r = v.regex;
+  if (r.source == pattern && (int)r.ignore == (int)v.opt.ignorecase && (int)r.smart == (int)v.opt.smartcase) { return r; }
+  r.source = pattern; r.ignore = v.opt.ignorecase; r.smart = v.opt.smartcase; r.fold = r.ignore;
+  if (r.smart && r.ignore) { for (char c in pattern) { if (lower(c) != (int)c) { r.fold = false; break; } } }
+  r.ops = new list[RegexOp](); r.undo = new list[int](); r.retries = new list[RegexRetry]();
+  r.valid = pattern != ""; r.pos = 0; r.groups = 0; r.magic = 2; r.prefix = -1;
+  rxExpression(r, 0);
+  if (r.pos != length(pattern)) { r.valid = false; }
+  r.state = new array[int](22 + 2 * length(r.ops));
+  if (length(r.ops) > 1 && r.ops[0].kind == RxNoop && r.ops[1].kind == RxLiteral && r.ops[1].min > 0) { r.prefix = pattern[r.ops[1].pos]; }
+  return r;
+}
+deRfun rxStore(Regex* r, int index, int value): void {
+  if (length(r.retries) > 0) { r.undo.push(r.state[index]); r.undo.push(index); }
+  r.state[index] = value;
+}
+deRfun rxRetry(Regex* r, int pc, int col, int limit): void {
+  RegexRetry retry; retry.pc = pc; retry.col = col; retry.limit = limit; retry.restore = length(r.undo);
+  r.retries.push(retry);
+}
+deRfun regexRun(Regex* r, string text, int start, ref int fuel): int {
+  if (!r.valid) { return -1; }
+  int x = start; int pc = 0;
+  while (length(r.retries) > 0) { r.retries.pop(); }
+  while (length(r.undo) > 0) { r.undo.pop(); }
+  r.state[0] = start;
+  for (int i = 1; i <= 1 + 2 * r.groups; i++) { r.state[i] = -1; }
+  while (fuel > 0) {
+    if (pc >= length(r.ops)) { return r.state[1] >= 0 ? high(r.state[0], r.state[1]) : x; }
+    fuel--;
+    RegexOp op = r.ops[pc];
+    pc++;
+    boolean failed = false;
+    if (op.kind == RxLiteral || op.kind == RxAtom) {
+      int n = 0;
+      while (n < op.max && n + x < length(text)) {
+        int ch = text[x + n];
+        if (op.kind == RxLiteral ? !equalCode(r.source[op.pos], ch, r.fold) : !atom(r.source, op.pos, op.end, ch, r.fold)) { break; }
+        n++;
+      }
+      if (n < op.min) { failed = true; }
+      else {
+        if (n > op.min && pc < length(r.ops)) {
+          if (op.lazy) { rxRetry(r, pc, x + op.min + 1, x + n); }
+          else { rxRetry(r, pc, x + n - 1, x + op.min); }
+        }
+        x += op.lazy ? op.min : n;
+      }
+    } else if (op.kind == RxJump) { pc = op.branch; }
+    else if (op.kind == RxSplit) { rxRetry(r, op.branch, x, x); }
+    else if (op.kind == RxBegin) { failed = x != 0; }
+    else if (op.kind == RxEnd) { failed = x != length(text); }
+    else if (op.kind == RxWordStart) { failed = word(code(text, x - 1)) || !word(code(text, x)); }
+    else if (op.kind == RxWordEnd) { failed = !word(code(text, x - 1)) || word(code(text, x)); }
+    else if (op.kind == RxMark) { rxStore(r, op.branch, x); }
+    else if (op.kind == RxReference) {
+      int a = r.state[op.branch]; int b = r.state[op.branch + 1];
+      if (a < 0 || b < a || x + b - a > length(text)) { failed = true; }
+      while (!failed && a < b) { if (!equalCode(text[a], text[x], r.fold)) { failed = true; } a++; x++; }
+    } else if (op.kind == RxReset) { rxStore(r, 20 + pc * 2, 0); }
+    else if (op.kind == RxCount) {
+      int count = r.state[20 + (pc - 1) * 2];
+      if (count >= op.max) { pc = op.branch; }
+      else if (count >= op.min) {
+        if (op.lazy) { rxRetry(r, pc, x, x); pc = op.branch; }
+        else { rxRetry(r, op.branch, x, x); }
+      }
+    } else if (op.kind == RxEnter) {
+      rxStore(r, 21 + (pc - 2) * 2, x);
+      if (op.branch > 0) { rxStore(r, op.branch * 2, x); }
+    } else if (op.kind == RxLeave) {
+      int at = 20 + op.branch * 2;
+      int group = r.ops[op.branch + 1].branch;
+      if (group > 0) { rxStore(r, group * 2 + 1, x); }
+      rxStore(r, at, r.state[at] + 1);
+      if (r.state[at + 1] != x || r.state[at] < r.ops[op.branch].min) { pc = op.branch; }
+    }
+    if (!failed) { continue; }
+    if (length(r.retries) == 0) { return -1; }
+    RegexRetry back = r.retries.pop();
+    while (length(r.undo) > back.restore) { int index = r.undo.pop(); r.state[index] = r.undo.pop(); }
+    x = back.col; pc = back.pc;
+    if (x != back.limit) { back.col += x < back.limit ? 1 : -1; r.retries.push(back); }
+  }
+  return -1;
+}

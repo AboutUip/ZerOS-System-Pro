@@ -1539,7 +1539,9 @@ deRfun obr::abi::winPlace(long fd, long rows, long cols): long {
   return 0L;
 }
 
-/* ---------- 环境块 ---------- */
+/* ---------- 环境块 ----------
+   AbiEnvBytesAt 仅保存正文总长度，AbiEnvTextAt 才是 NAME=value 字节区。
+   改动条目时同步长度，确保后续 exec/spawn 仍能校验、复制此块。 */
 
 deRfun abiEnvBase(): long {
   return obr::abi::home() + AbiArgBlockBits;
@@ -1691,7 +1693,7 @@ deRfun obr::abi::envNameAt(long index, string* out): long {
     if (len < 0L || len > AbiEnvOctets || filled > AbiEnvOctets - len) {
       return (long)obr::status::Status::Invalid;
     }
-    long at = base + AbiEnvBytesAt + filled * 8L;
+    long at = base + AbiEnvTextAt + filled * 8L;
     if (cursor == index) {
       long mark = abiEnvEquals(at, len);
       if (mark < 0L) {
@@ -1733,7 +1735,7 @@ deRfun obr::abi::envGet(string name, string* out): long {
     if (len < 0L || len > AbiEnvOctets || filled > AbiEnvOctets - len) {
       return (long)obr::status::Status::Invalid;
     }
-    long at = base + AbiEnvBytesAt + filled * 8L;
+    long at = base + AbiEnvTextAt + filled * 8L;
     long mark = abiEnvMark(at, len, name);
     if (mark >= 0L) {
       long ok = 0L;
@@ -1783,7 +1785,7 @@ deRfun obr::abi::envSet(string name, string value): long {
       return (long)obr::status::Status::Invalid;
     }
     if (found < 0L) {
-      long at = base + AbiEnvBytesAt + filled * 8L;
+      long at = base + AbiEnvTextAt + filled * 8L;
       long mark = abiEnvMark(at, len, name);
       if (mark >= 0L) {
         found = cursor;
@@ -1794,7 +1796,7 @@ deRfun obr::abi::envSet(string name, string value): long {
     filled = filled + len;
     cursor = cursor + 1L;
   }
-  long region = base + AbiEnvBytesAt;
+  long region = base + AbiEnvTextAt;
   if (found >= 0L) {
     long delta = need - foundLen;
     if (delta > 0L && filled > AbiEnvOctets - delta) {
@@ -1815,6 +1817,7 @@ deRfun obr::abi::envSet(string name, string value): long {
       return (long)obr::status::Status::Invalid;
     }
     memory::store64(need, base + AbiEnvLenAt + found * 64L);
+    memory::store64(filled + delta, base + AbiEnvBytesAt);
     return 0L;
   }
   if (entries >= AbiEnvSlots || filled > AbiEnvOctets - need) {
@@ -1825,6 +1828,7 @@ deRfun obr::abi::envSet(string name, string value): long {
     return (long)obr::status::Status::Invalid;
   }
   memory::store64(need, base + AbiEnvLenAt + entries * 64L);
+  memory::store64(filled + need, base + AbiEnvBytesAt);
   memory::store64(entries + 1L, base + AbiEnvCountAt);
   return 0L;
 }
@@ -1854,7 +1858,7 @@ deRfun obr::abi::envClear(string name): long {
       return (long)obr::status::Status::Invalid;
     }
     if (found < 0L) {
-      long at = base + AbiEnvBytesAt + filled * 8L;
+      long at = base + AbiEnvTextAt + filled * 8L;
       long mark = abiEnvMark(at, len, name);
       if (mark >= 0L) {
         found = cursor;
@@ -1868,7 +1872,7 @@ deRfun obr::abi::envClear(string name): long {
   if (found < 0L) {
     return (long)obr::status::Status::Missing;
   }
-  long region = base + AbiEnvBytesAt;
+  long region = base + AbiEnvTextAt;
   long tailFrom = foundAt + foundLen;
   long tailCount = filled - tailFrom;
   if (tailCount > 0L) {
@@ -1884,6 +1888,8 @@ deRfun obr::abi::envClear(string name): long {
     index = index + 1L;
   }
   memory::store64(entries - 1L, base + AbiEnvCountAt);
+  memory::store64(filled - foundLen, base + AbiEnvBytesAt);
+  memory::store64(0L, base + AbiEnvLenAt + (entries - 1L) * 64L);
   return 0L;
 }
 

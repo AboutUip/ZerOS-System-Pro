@@ -110,6 +110,9 @@ assert.ok(!loader.includes("33554432L"), "loader no longer has a fixed 32 MiB im
 assert.ok(!loader.includes("statStamp"), "loader cache no longer keys on path modification time");
 assert.match(loader, /const long LoaderCacheSlots = MachineLoaderCacheSlots;/);
 assert.match(loader, /const long LoaderCacheImageBits = MachineLoaderCacheImageBits;/);
+assert.match(loader, /const long LoaderCacheOctets = MachineLoaderCacheSlotOctets;/);
+assert.doesNotMatch(loader, /(?:fastBytes|fileSize|bytes)\s*[<>]=?\s*LoaderCacheImageBits/, 'NAS lengths are octets, not bit addresses');
+assert.match(loader, /fastBytes <= LoaderCacheOctets/, 'oversized programs use staging without overlapping adjacent slots');
 assert.match(loader, /const long LoaderCacheMetaBits = MachineLoaderCacheMetaBits;/);
 assert.match(loader, /const long LoaderCacheHeaderBits = MachineLoaderCacheHeaderBits;/);
 assert.match(loader, /deRfun loaderContentHash\(long base, long bytes\): long/);

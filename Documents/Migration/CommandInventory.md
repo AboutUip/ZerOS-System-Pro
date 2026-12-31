@@ -16,13 +16,13 @@
 | commands | 198 |
 | commands with corpus | 198 |
 | commands with options | 196 |
-| command option literals | 1573 |
+| command option literals | 1575 |
 | historical help samples | 176 |
 |   matched current commands | 176 |
 |   removed | 0 |
 |   new since historical | 22 |
 | source-only Bin files (headers etc) | 11 |
-| build-only source files outside Bin | 161 |
+| build-only source files outside Bin | 171 |
 | L02 scanned Bin sources | 214 |
 | L02 direct 4096L I/O hits | 0 |
 
@@ -41,10 +41,10 @@ target 类型：app=6，command=198，driver=5，kernel=1，shared-library=8，s
 | `app/matrixrain` | app | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/app/matrixrain` | build/load | build-gate + probe | load/build reject gate |
 | `app/netecho` | app | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/app/netecho` | build/load | build-gate + probe | load/build reject gate |
 | `app/nic` | app | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/app/nic` | build/load | build-gate + probe | load/build reject gate |
-| `os/sh` | shell | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/os/sh` | build/load | build-gate + probe | load/build reject gate |
+| `os/sh` | shell | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/os/sh` | build/load | build-gate + probe | load/build reject gate |
 | `sh/check/0` | temporary-check-fixture | compile-only check fixture (no link/install) | 0 | `temporary:builtin-check` | build/load | build-gate + probe | load/build reject gate |
 | `sh/check/1` | temporary-check-fixture | compile-only check fixture (no link/install) | 0 | `temporary:edit-check` | build/load | build-gate + probe | load/build reject gate |
-| `app/vim` | app | relocatable program/driver: -pie -slot 0 | 12 | `ZerOS-PRO/Hardware/Nas/Root/app/vim` | build/load | build-gate + probe | load/build reject gate |
+| `app/vim` | app | relocatable program/driver: -pie -slot 0 | 15 | `ZerOS-PRO/Hardware/Nas/Root/app/vim` | build/load | build-gate + probe | load/build reject gate |
 | `lib/obr.sys.print` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/obr.sys.print` | build/load | build-gate + probe | load/build reject gate |
 | `lib/obr.sys.oct` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/obr.sys.oct` | build/load | build-gate + probe | load/build reject gate |
 | `lib/obr.fs.path` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/obr.fs.path` | build/load | build-gate + probe | load/build reject gate |
@@ -198,7 +198,7 @@ target 类型：app=6，command=198，driver=5，kernel=1，shared-library=8，s
 | `bin/sed` | command | relocatable program/driver: -pie -slot 0 | 7 | `ZerOS-PRO/Hardware/Nas/Root/bin/sed` | exit 0 | corpus: `sed -n p /temp/test/test.txt` | `sed --definitely-invalid-option` -> nonzero |
 | `bin/seq` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/seq` | exit 0 | corpus: `seq 1 3` | `seq --definitely-invalid-option` -> nonzero |
 | `bin/service` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/service` | exit 0 | corpus: `service --help` | `service --definitely-invalid-option` -> nonzero |
-| `bin/sh` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/sh` | exit 0 | corpus: `sh -c true` | `sh --definitely-invalid-option` -> nonzero |
+| `bin/sh` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/sh` | exit 0 | corpus: `sh -c true` | `sh --definitely-invalid-option` -> nonzero |
 | `bin/sleep` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/sleep` | exit 0 | corpus: `sleep 0.1` | `sleep --definitely-invalid-option` -> nonzero |
 | `bin/sort` | command | relocatable program/driver: -pie -slot 0 | 27 | `ZerOS-PRO/Hardware/Nas/Root/bin/sort` | exit 0 | corpus: `sort /temp/test/perf/a.txt` | `sort --definitely-invalid-option` -> nonzero |
 | `bin/split` | command | relocatable program/driver: -pie -slot 0 | 13 | `ZerOS-PRO/Hardware/Nas/Root/bin/split` | exit 0 | corpus: `split -l 1 /temp/test/test.txt /temp/test/sp` | `split --definitely-invalid-option` -> nonzero |
@@ -261,7 +261,7 @@ target 类型：app=6，command=198，driver=5，kernel=1，shared-library=8，s
 
 - 旧 176 项帮助样本全部仍为当前命令；新增 22 条：`crash`, `display`, `fdisk`, `free`, `groupadd`, `groupdel`, `groupmod`, `hostsh`, `lsblk`, `lscpu`, `lsof`, `mount`, `passwd`, `service`, `stat`, `su`, `syslog`, `trapuser`, `umount`, `useradd`, `userdel`, `usermod`。
 - L02 扫描全部 214 份 Bin 源：使用 `obr::proc::ioOctets()` 的源 55 个，直接 I/O 固定 `4096L` 命中 0；语义 4096 出现 91 个文件（uudecode/uuencode/lex/tee 事实），dd 记录块长保留为命令选项边界。
-- 源树并集：仅存在于源树未直接进入 target sources 的 Bin 文件 11 个（.mr 头等）；仅存在于构建目标、不在 Bin 源树的源文件 161 个（kernel/app/system/lib/driver）。
+- 源树并集：仅存在于源树未直接进入 target sources 的 Bin 文件 11 个（.mr 头等）；仅存在于构建目标、不在 Bin 源树的源文件 171 个（kernel/app/system/lib/driver）。
 
 ## 复现
 

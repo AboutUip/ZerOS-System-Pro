@@ -18,8 +18,11 @@ const int DeleteKey = 57350;
 const int PageUp = 57351;
 const int PageDown = 57352;
 const int InsKey = 57353;
+const int BackTab = 57354;
 
 struct Change {
+  boolean emptyBefore;
+  boolean emptyAfter;
   int row;
   string before;
   string after;
@@ -28,9 +31,43 @@ struct Change {
   int y;
   int x;
 }
+/* [start, start+count) 指向只读源或追加表。end 是视图中的累计行数。 */
+struct Piece {
+  int start;
+  int count;
+  int end;
+  boolean added;
+}
 struct Document {
   string path;
+  int tabstop;
+  int shiftwidth;
+  boolean expandtab;
+  boolean smartindent;
+  boolean autoindent;
+  boolean swapfile;
   list[string] lines;
+  list[Piece] pieces;
+  list[string] added;
+  long file;
+  long home;
+  long originalBytes;
+  int originalRows;
+  boolean originalEnd;
+  boolean originalDos;
+  boolean mixed;
+  list[int] endings;
+  boolean convertFormat;
+  boolean readFailed;
+  list[int] blocks;
+  array[long] page;
+  long pageAt;
+  long pageLen;
+  long pageBits;
+  int cachedLine;
+  long cachedOffset;
+  array[int] decodedRows;
+  array[string] decoded;
   list[Change] changes;
   list[int] child;
   int head;
@@ -39,9 +76,20 @@ struct Document {
   int lastX;
   long stamp;
   long size;
+  long inode;
+  long device;
+  string recoveryPath;
+  long recoveryId;
+  long recoveryStamp;
+  long recoverySize;
+  long recoveryDevice;
+  int recoveredHead;
+  boolean ownsRecovery;
+  boolean recoveryConflict;
   boolean readonly;
   boolean crlf;
   boolean eol;
+  boolean emptyFile;
   boolean bom;
   boolean closed;
   array[int] marks;
@@ -50,6 +98,12 @@ struct Document {
 }
 struct View {
   Document* doc;
+  boolean number;
+  boolean relative;
+  boolean wrap;
+  boolean cursorline;
+  boolean listchars;
+  int scrolloff;
   int tab;
   int y;
   int x;
@@ -61,6 +115,24 @@ struct View {
   int row;
   int col;
   boolean vertical;
+  int node;
+  int alignTop;
+  list[int] alignment;
+  list[int] alignedAt;
+}
+struct SplitNode {
+  int parent;
+  int left;
+  int right;
+  int ratio;
+  boolean vertical;
+  View* leaf;
+}
+struct Difference {
+  int a;
+  int b;
+  int aEnd;
+  int bEnd;
 }
 struct Region {
   int y;
@@ -70,35 +142,81 @@ struct Region {
   int kind;
 }
 struct Options {
-  boolean number;
-  boolean relative;
   boolean autoindent;
   boolean expandtab;
   boolean ignorecase;
   boolean smartcase;
   boolean highlight;
   boolean incsearch;
-  boolean wrap;
   boolean wrapscan;
-  boolean cursorline;
   boolean syntax;
-  boolean listchars;
+  boolean smartindent;
   boolean hidden;
   boolean paste;
   boolean diff;
+  boolean swapfile;
   int tabstop;
   int shiftwidth;
-  int scrolloff;
 }
 struct Hit {
   Document* doc;
   int y;
   int x;
 }
+struct AutoCommand {
+  string event;
+  string pattern;
+  string body;
+  string group;
+}
+/* 行内正则的指令及重试位置。重复组用运行时计数，不将 {n,m} 展开成 n 份。 */
+struct RegexOp {
+  int kind;
+  int pos;
+  int end;
+  int branch;
+  int min;
+  int max;
+  boolean lazy;
+}
+struct RegexRetry {
+  int pc;
+  int col;
+  int limit;
+  int restore;
+}
+struct Regex {
+  string source;
+  int pos;
+  int groups;
+  int magic;
+  boolean ignore;
+  boolean smart;
+  boolean fold;
+  boolean valid;
+  int prefix;
+  list[RegexOp] ops;
+  array[int] state;
+  list[int] undo;
+  list[RegexRetry] retries;
+}
 struct Vim {
+  Regex* regex;
+  int matchedEnd;
+  int matchedOrigin;
+  int confirmOrigin;
   long home;
   list[Document*] docs;
   list[View*] views;
+  list[SplitNode] tree;
+  list[int] unused;
+  list[Difference] differences;
+  View* diffA;
+  View* diffB;
+  Document* diffDocA;
+  Document* diffDocB;
+  int diffVersionA;
+  int diffVersionB;
   View* win;
   Document* doc;
   Document* alternate;
@@ -160,6 +278,11 @@ struct Vim {
   list[Hit] tags;
   map[string,string] mappings;
   map[string,string] imappings;
+  map[string,int] remap;
+  boolean allowMaps;
+  list[string] completions;
+  int completeIndex;
+  int completeStart;
   list[string] sequences;
   string mapPrefix;
   list[Hit] jumps;
@@ -173,6 +296,10 @@ struct Vim {
   int rows;
   int cols;
   boolean grid;
+  boolean alternateScreen;
+  boolean failed;
+  array[long] frame;
+  int capacity;
   long screen;
   long shadow;
   int cursorY;
@@ -181,6 +308,25 @@ struct Vim {
   int utfNeed;
   int utfMin;
   int utfCode;
+  int csi;
+  int csiParam;
+  int csiExtra;
+  boolean csiSecond;
+  boolean bracketed;
+  boolean pasteWasInsert;
+  boolean priorPaste;
+  int changedKeys;
+  boolean batchMode;
+  string lastShell;
+  map[string,string] vars;
+  map[string,string] userCommands;
+  map[string,string] functions;
+  map[string,string] parameters;
+  list[AutoCommand] hooks;
+  string autoGroup;
+  boolean inHook;
+  int scriptDepth;
+  string leader;
 }
 
 /* 文本、变更与文件。 */
@@ -210,11 +356,21 @@ deRfun splitText(string s, int separator): list[string];
 deRfun tell(Vim* v, string message): void;
 deRfun problem(Vim* v, string message): void;
 deRfun line(Vim* v): string;
+deRfun lineCount(Document* d): int;
+deRfun rowAt(Document* d, int row): string;
+deRfun editRows(Document* d, int row, boolean remove, boolean insert, string value): void;
+deRfun indexLarge(Document* d, long home, long fd): boolean;
+deRfun releaseSource(Document* d): void;
+deRfun originalByte(Document* d, long at): long;
+deRfun originalOffset(Document* d, int row): long;
+deRfun originalSpan(Document* d, int row, out int first): int;
+deRfun copyOriginal(Document* d, long fd, long offset, long begin, long end): boolean;
 deRfun last(Vim* v): int;
 deRfun normalize(Vim* v): void;
 deRfun locate(Vim* v, int y, int x): void;
 deRfun beginEdit(Vim* v): void;
 deRfun change(Vim* v, int row, string before, string after): void;
+deRfun recordChange(Vim* v, int row, string before, string after, boolean empty): void;
 deRfun putLine(Vim* v, int row, string s): void;
 deRfun addLine(Vim* v, int row, string s): void;
 deRfun cutLines(Vim* v, int a, int b): void;
@@ -223,6 +379,16 @@ deRfun dirty(Document* d): boolean;
 deRfun readDoc(Vim* v, string path, boolean allowNew): Document*;
 deRfun writeDoc(Vim* v, Document* d, string path, int a, int b, boolean force, boolean append): boolean;
 deRfun absolute(Vim* v, string path): string;
+deRfun inspectPath(long home, string path): long;
+deRfun writeBody(long home, long fd, Document* d, int a, int b, boolean append, out long bytes): boolean;
+deRfun shellFilter(Vim* v, string command, int a, int b, boolean input, boolean output): void;
+deRfun vimSource(Vim* v, Document* source): void;
+deRfun vimExpression(Vim* v, string expression): string;
+deRfun vimStatement(Vim* v, string cmd, string args, boolean force): void;
+deRfun vimEvent(Vim* v, string event): void;
+deRfun checkRecovery(Vim* v, Document* d): void;
+deRfun checkpoint(Vim* v, boolean force): void;
+deRfun removeRecovery(Vim* v, Document* d): void;
 deRfun emitText(long home, long fd, string text): void;
 deRfun label(Document* d): string;
 deRfun bufferId(Vim* v, Document* d): int;
@@ -230,6 +396,15 @@ deRfun focus(Vim* v, View* w): void;
 deRfun useDoc(Vim* v, Document* d): void;
 deRfun openDoc(Vim* v, string path, boolean force): boolean;
 deRfun newView(Vim* v, boolean vertical, boolean tab): boolean;
+deRfun splitView(Vim* v, View* w, boolean tab): void;
+deRfun detachView(Vim* v, View* w): void;
+deRfun layoutViews(Vim* v, int first, int bottom): void;
+deRfun neighbor(Vim* v, int key): void;
+deRfun resizeView(Vim* v, boolean vertical, int value, boolean relative): void;
+deRfun renderWindow(Vim* v, View* w): void;
+deRfun updateDiff(Vim* v): void;
+deRfun transferDiff(Vim* v, int first, int lastRow, boolean put): void;
+deRfun diffJump(Vim* v, int step, int count): void;
 deRfun closeView(Vim* v, boolean force, boolean all): void;
 deRfun cycleView(Vim* v, int direction, boolean tabs): void;
 deRfun switchDoc(Vim* v, int n, boolean relative, boolean force): void;
@@ -264,9 +439,13 @@ deRfun finish(Vim* v): void;
 deRfun promptMode(Vim* v, int key): void;
 deRfun commandKey(Vim* v, int key): void;
 deRfun execute(Vim* v, string text): void;
-deRfun options(Vim* v, string args): void;
+deRfun options(Vim* v, string args, boolean local): void;
 deRfun search(Vim* v, string pattern, int dir, int count): boolean;
 deRfun matchAt(Vim* v, string text, string pattern, int start): int;
+deRfun regexCompile(Vim* v, string pattern): Regex*;
+deRfun regexRun(Regex* r, string text, int start, ref int fuel): int;
+deRfun equalCode(int a, int b, boolean fold): boolean;
+deRfun atom(string p, int pos, int end, int c, boolean fold): boolean;
 deRfun matchFrom(Vim* v, string text, string pattern, int start): int;
 deRfun substitute(Vim* v, int a, int b, string args): void;
 deRfun confirmKey(Vim* v, int key): void;
@@ -280,6 +459,8 @@ deRfun globalCmd(Vim* v, int a, int b, string args, boolean inverse): void;
 deRfun quickJump(Vim* v, int at): void;
 deRfun decodeKeys(string s): string;
 deRfun initScreen(Vim* v): void;
+deRfun suspendEditor(Vim* v): void;
+deRfun syncScreen(Vim* v): boolean;
 deRfun draw(Vim* v): void;
 deRfun leaveScreen(Vim* v): void;
 deRfun input(Vim* v): boolean;

@@ -1467,18 +1467,16 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   }
   if (nr == SyscallNo::Access) {
     long pid = procCurrentPid();
+    if (a1 < 0L || a1 > 7L) { return -22L; }
     if (procUserCStringOk(pid, a0, SysconfPathMax) == 0L) {
       return -14L;
     }
-    long node = vfsResolveUser(procCwd(pid), a0);
-    if (node < 0L) {
-      return -2L;
-    }
-    /* W_OK = 2；只读 VFS，任何带 W_OK 的 access 都拒绝。 */
-    if ((a1 / 2L) % 2L == 1L) {
-      return -13L;
-    }
-    return 0L;
+    /* 与 stat、实际打开共享路径判定，动态客根文件同样参与权限检查。 */
+    long normalized = vfsNormalizeUser(procCwd(pid), a0, SyscallNasPathBits);
+    if (normalized < 0L) { return normalized; }
+    long node = -1L;
+    long nas = 0L;
+    return vfsGuardPath(SyscallNasPathBits, (SyscallNasPathBits + 64L) / 8L, pid, procCapsEffective(pid), a1, &nas, &node);
   }
   if (nr == SyscallNo::Getcwd) {
     if (procUserAccessOk(procCurrentPid(), a0, a1) == 0L) {

@@ -301,6 +301,9 @@ deRfun terminalSwitch(long caller, long path): long {
     i = i + 1L;
   }
   long to = (from + 1L) % cap;
+  /* 容量不表示每个槽都配置了服务。跳过空槽，只有一个可用会话时保持原位。 */
+  while (to != from && terminalPids()[to] == 0L && !serviceConsoleEnabled(to)) { to = (to + 1L) % cap; }
+  if (to == from) { return pid; }
   obr::os::capture(caller, from);
   procBindCore(pid, -1L);
   if (terminalPids()[to] == 0L) {
@@ -320,6 +323,11 @@ deRfun terminalSwitch(long caller, long path): long {
 
 deRfun terminalExit(long pid): void {
   if (pid <= 0L) { return; }
+  /* 被信号终止的全屏进程来不及主动交回备用屏幕。 */
+  long savedRoute = consoleRoute(-1L);
+  consoleRoute(terminalOf(pid));
+  if (consoleScreenOwner() == pid) { consoleAlternate(pid, false); }
+  consoleRoute(savedRoute);
   if (!terminalIsShell(pid)) {
     terminalRouteSet(pid, 0L);
     return;

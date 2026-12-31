@@ -1,6 +1,6 @@
 /* 只经用户态派生门请求下一块终端；壳不接触固件环，不保存其它进程的屏幕。
    这一文件自己填用户帧。不把整份 obr.sys 链进壳，也不把函数指针送进 PIE。 */
-import win;
+import Win.win;
 import memory;
 import obr.sys.os;
 import obr.proc.proc;
@@ -25,4 +25,16 @@ deRfun winNext(long home): long {
   long path = obr::proc::path(home);
   if (obr::text::put(path, "/os/sh") != 0L) { return -22L; }
   return winInvoke(110L, path, 0L, 0L, 1L, -1L, 1L);
+}
+
+/* 作业完成或停止后恢复本壳原始按键模式。使用 fd 2 时即便 stdin 已重定向也能归还。 */
+deRfun winForeground(long home, long group): void {
+  long pgid = group > 0L ? group : winInvoke(141L, 0L, 0L, 0L, 0L, 0L, 0L);
+  if (pgid < 1L) { return; }
+  long fd = 0L;
+  while (fd <= 2L && winInvoke(144L, fd, pgid, 0L, 0L, 0L, 0L) != 0L) { fd++; }
+  if (fd <= 2L) {
+    long mode = group > 0L ? 4L : 0L;
+    winInvoke(111L, fd, 0x5402L, (long)&mode / 8L, 0L, 0L, 0L);
+  }
 }

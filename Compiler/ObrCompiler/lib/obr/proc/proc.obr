@@ -398,7 +398,7 @@ deRfun obr::proc::gridWrite(long home, long row, long col, long count, long src)
   return obr::os::svc(75L);
 }
 
-/* 服务 76。0 读光标，1 设光标。 */
+/* 服务 76。0 读光标，1/3 定位并显示，2 定位并隐藏。 */
 deRfun obr::proc::gridCursor(long home, long op, long row, long col): long {
   memory::store64(op, home + 128L);
   memory::store64(row, home + 192L);
@@ -406,7 +406,7 @@ deRfun obr::proc::gridCursor(long home, long op, long row, long col): long {
   return obr::os::svc(76L);
 }
 
-/* 服务 77。0 上滚，1 下滚，2 清屏。 */
+/* 服务 77。0 上滚，1 下滚，2 清屏，3 进入备用屏，4 恢复主屏。 */
 deRfun obr::proc::gridScroll(long home, long op, long count): long {
   memory::store64(op, home + 128L);
   memory::store64(count, home + 192L);

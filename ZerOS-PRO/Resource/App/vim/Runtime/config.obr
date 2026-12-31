@@ -1,0 +1,288 @@
+/* Vim 配置源、表达式与事件。所有文本来自客机明确指定的配置或 Ex 输入。
+   不执行文件内容中的 modeline；自动命令按组保存，同一事件不嵌套触发。 */
+import editor;
+import obr.env.env;
+import obr.text.text;
+
+deRfun headWord(string s): string {
+  int i = 0;
+  while (i < length(s) && !white(s[i])) { i++; }
+  return part(s, 0, i);
+}
+deRfun restWords(string s): string { return trim(tail(s, length(headWord(s)))); }
+deRfun truth(string value): boolean { return value != "" && value != "0" && value != "v:false"; }
+deRfun valueNumber(string value): int { return code(value, 0) == 45 ? -decimal(value, 1) : decimal(value, 0); }
+deRfun replaceLiteral(string text, string key, string value): string {
+  string result = "";
+  int begin = 0;
+  for (int i = 0; i + length(key) <= length(text); i++) {
+    if (code(text, i) != code(key, 0) || part(text, i, i + length(key)) != key) { continue; }
+    result = result + part(text, begin, i) + value;
+    i += length(key) - 1; begin = i + 1;
+  }
+  return result + tail(text, begin);
+}
+deRfun opRank(string op): int {
+  if (op == "||") { return 1; }
+  if (op == "&&") { return 2; }
+  if (op == "==" || op == "!=" || op == "=~" || op == "!~" || op == "<" || op == ">" || op == "<=" || op == ">=") { return 3; }
+  if (op == "." || op == ".." || op == "+" || op == "-") { return 4; }
+  if (op == "*" || op == "/" || op == "%") { return 5; }
+  return 0;
+}
+/* 只在顶层识别操作符与逗号，引号、括号内的内容由下一层解释。 */
+deRfun separatorAt(string s, boolean comma, out string op): int {
+  int quote = 0; int level = 0; int chosen = -1; int rank = 6; op = "";
+  for (int i = 0; i < length(s); i++) {
+    int c = s[i];
+    if (quote != 0) {
+      if (quote == 34 && c == 92) { i++; continue; }
+      if (c == quote) { quote = 0; }
+      continue;
+    }
+    if (c == 39 || c == 34) { quote = c; continue; }
+    if (c == 40 || c == 91) { level++; continue; }
+    if (c == 41 || c == 93) { level--; continue; }
+    if (level != 0) { continue; }
+    if (comma) { if (c == 44) { return i; } continue; }
+    if (i == 0 || !has("|&=!<>.+-*/%", c)) { continue; }
+    string token = part(s, i, i + 2);
+    if (opRank(token) == 0) { token = part(s, i, i + 1); }
+    int p = opRank(token);
+    if (p != 0 && p <= rank) { chosen = i; rank = p; op = token; }
+    i += length(token) - 1;
+  }
+  return chosen;
+}
+deRfun functionValue(Vim* v, string name, string text): string {
+  list[string] args = new list[string]();
+  while (text != "") {
+    string dummy = "";
+    int pos = separatorAt(text, true, dummy);
+    string expr = pos < 0 ? text : part(text, 0, pos);
+    string val = vimExpression(v, expr);
+    if (v.error) { return ""; }
+    args.push(val);
+    text = pos < 0 ? "" : trim(tail(text, pos + 1));
+  }
+  string a = length(args) > 0 ? args[0] : "";
+  string b = length(args) > 1 ? args[1] : "";
+  if (name == "line") { return number(a == "$" ? last(v) + 1 : v.win.y + 1); }
+  if (name == "col") { return number(a == "$" ? length(line(v)) + 1 : v.win.x + 1); }
+  if (name == "getline" || name == "setline" || name == "append") {
+    int row = a == "." ? v.win.y : (a == "$" ? last(v) : valueNumber(a) - 1);
+    if (name == "append" && row >= -1 && row <= last(v)) { addLine(v, row + 1, b); return "0"; }
+    if (row < 0 || row > last(v)) { return name == "getline" ? "" : "1"; }
+    if (name == "getline") { return rowAt(v.doc, row); }
+    putLine(v, row, b); return "0";
+  }
+  if (name == "cursor") { locate(v, valueNumber(a) - 1, valueNumber(b) - 1); return "0"; }
+  if (name == "strlen") { return number((int)obr::text::span(a)); }
+  if (name == "strchars" || name == "len") { return number(length(a)); }
+  if (name == "empty") { return a == "" ? "1" : "0"; }
+  if (name == "tolower" || name == "toupper") {
+    list[long] chars = new list[long]();
+    for (char c in a) { chars.push(name == "tolower" ? lower(c) : upper(c)); }
+    return collect(chars);
+  }
+  if (name == "expand" || name == "bufname") {
+    string path = v.doc.path;
+    int start = length(path);
+    while (start > 0 && code(path, start - 1) != 47) { start--; }
+    if (a == "%:t") { return tail(path, start); }
+    if (a == "%:p:h" || a == "%:h") { return part(path, 0, high(1, start - 1)); }
+    return path;
+  }
+  if (name == "filereadable") { return inspectPath(v.home, absolute(v, a)) == 0L ? "1" : "0"; }
+  if (name == "exists") { return v.vars.has(a) || (code(a, 0) == 42 && v.functions.has(tail(a, 1))) ? "1" : "0"; }
+  if (name == "has") { return a == "multi_byte" || a == "diff" || a == "windows" || a == "autocmd" ? "1" : "0"; }
+  if (v.functions.has(name)) {
+    list[string] names = splitText(v.parameters[name], 44);
+    int total = v.parameters[name] == "" ? 0 : length(names);
+    if (total != length(args)) { problem(v, "E119: Wrong argument count for " + name); return ""; }
+    map[string,string] previous = new map[string,string]();
+    for (int i = 0; i < total; i++) {
+      string variable = "a:" + trim(names[i]);
+      if (v.vars.has(variable)) { previous[variable] = v.vars[variable]; }
+      v.vars[variable] = args[i];
+    }
+    list[string] body = splitText(v.functions[name], 10);
+    string value = runVimLines(v, body, 0, length(body));
+    for (int i = 0; i < total; i++) {
+      string variable = "a:" + trim(names[i]);
+      if (previous.has(variable)) { v.vars[variable] = previous[variable]; } else { v.vars.remove(variable); }
+    }
+    return value;
+  }
+  problem(v, "E117: Unknown function: " + name); return "";
+}
+deRfun evaluateExpr(Vim* v, string s): string {
+  if (s == "") { problem(v, "E15: Invalid expression"); return ""; }
+  string op = "";
+  int at = separatorAt(s, false, op);
+  if (at > 0) {
+    string left = vimExpression(v, part(s, 0, at));
+    if (v.error) { return ""; }
+    if (op == "&&" && !truth(left)) { return "0"; }
+    if (op == "||" && truth(left)) { return "1"; }
+    string right = vimExpression(v, tail(s, at + length(op)));
+    int x = valueNumber(left); int y = valueNumber(right);
+    if (op == "." || op == "..") { return left + right; }
+    if (op == "+") { return number(x + y); }
+    if (op == "-") { return number(x - y); }
+    if (op == "*") { return number(x * y); }
+    if (op == "/" || op == "%") {
+      if (y == 0) { problem(v, "E805: Division by zero"); return ""; }
+      return number(op == "/" ? x / y : x % y);
+    }
+    if (op == "==") { return left == right ? "1" : "0"; }
+    if (op == "!=") { return left != right ? "1" : "0"; }
+    if (op == "<") { return x < y ? "1" : "0"; }
+    if (op == "<=") { return x <= y ? "1" : "0"; }
+    if (op == ">") { return x > y ? "1" : "0"; }
+    if (op == ">=") { return x >= y ? "1" : "0"; }
+    if (op == "=~" || op == "!~") { return (int)(matchFrom(v, left, right, 0) >= 0) == (int)(op == "=~") ? "1" : "0"; }
+    return truth(right) ? "1" : "0";
+  }
+  int first = s[0];
+  int end = length(s) - 1;
+  if ((first == 39 || first == 34) && code(s, end) == first && end > 0) {
+    string value = part(s, 1, end);
+    if (first == 39) { return replaceLiteral(value, "''", "'"); }
+    return replaceLiteral(replaceLiteral(replaceLiteral(value, "\\t", "\t"), "\\\"", "\""), "\\\\", "\\");
+  }
+  if (first == 33) { return truth(vimExpression(v, tail(s, 1))) ? "0" : "1"; }
+  if (first == 36) { try { return obr::env::get(tail(s, 1)); } catch (fail ignored) { return ""; } }
+  if (first == 64 && end == 1) { return readReg(v, s[1]); }
+  if (s == "&modified") { return dirty(v.doc) ? "1" : "0"; }
+  if (s == "&number" || s == "&nu") { return v.win.number ? "1" : "0"; }
+  if (s == "&relativenumber" || s == "&rnu") { return v.win.relative ? "1" : "0"; }
+  if (s == "&wrap") { return v.win.wrap ? "1" : "0"; }
+  if (s == "&tabstop" || s == "&ts") { return number(v.doc.tabstop); }
+  if (s == "&shiftwidth" || s == "&sw") { return number(v.doc.shiftwidth); }
+  if (s == "&expandtab" || s == "&et") { return v.doc.expandtab ? "1" : "0"; }
+  if (s == "v:true") { return "1"; }
+  if (s == "v:false") { return "0"; }
+  if (digit(first) || first == 45) { return number(valueNumber(s)); }
+  int open = indexOf(s, 40, 0);
+  if (open >= 0 && code(s, end) == 41) {
+    if (open == 0) { return vimExpression(v, part(s, 1, end)); }
+    return functionValue(v, trim(part(s, 0, open)), part(s, open + 1, end));
+  }
+  if (v.vars.has(s)) { return v.vars[s]; }
+  problem(v, "E121: Undefined variable: " + s); return "";
+}
+deRfun vimExpression(Vim* v, string expression): string {
+  if (v.scriptDepth >= 32) { problem(v, "E132: Function call depth exceeded"); return ""; }
+  v.scriptDepth++;
+  string result = evaluateExpr(v, trim(expression));
+  v.scriptDepth--;
+  return result;
+}
+deRfun runVimLines(Vim* v, list[string] lines, int start, int stop): string {
+  int inactive = 0;
+  list[int] conditions = new list[int]();
+  for (int i = start; i < stop && !v.quit && !v.error && v.mode != Confirm; i++) {
+    string s = trim(lines[i]);
+    if (s == "" || code(s, 0) == 34) { continue; }
+    if (code(s, 0) == 58) { s = trim(tail(s, 1)); }
+    string cmd = headWord(s);
+    if (cmd == "if") {
+      boolean skip = inactive > 0 || !truth(vimExpression(v, restWords(s)));
+      conditions.push(skip ? 0 : 1); if (skip) { inactive++; } continue;
+    }
+    if (cmd == "else" || cmd == "elseif" || cmd == "endif") {
+      if (length(conditions) == 0) { problem(v, "E580: Missing if"); return ""; }
+      int before = conditions.pop();
+      if (before != 1) { inactive--; }
+      if (cmd != "endif") {
+        boolean run = inactive == 0 && before == 0 && (cmd == "else" || truth(vimExpression(v, restWords(s))));
+        conditions.push(run ? 1 : (before == 0 ? 0 : 2)); if (!run) { inactive++; }
+      }
+      continue;
+    }
+    if (cmd == "function" || cmd == "function!" || cmd == "fu" || cmd == "fu!") {
+      string header = restWords(s);
+      int open = indexOf(header, 40, 0);
+      int close = indexOf(header, 41, open + 1);
+      if (open <= 0 || close < 0) { problem(v, "E124: Invalid function"); return ""; }
+      string name = trim(part(header, 0, open));
+      string body = "";
+      i++;
+      while (i < stop && trim(lines[i]) != "endfunction" && trim(lines[i]) != "endfu") { body = body + lines[i] + "\n"; i++; }
+      if (i >= stop) { problem(v, "E126: Missing endfunction"); return ""; }
+      if (inactive == 0) { v.functions[name] = body; v.parameters[name] = part(header, open + 1, close); }
+      continue;
+    }
+    if (inactive > 0) { continue; }
+    if (cmd == "return") { return vimExpression(v, restWords(s)); }
+    if (cmd == "finish") { return ""; }
+    execute(v, s);
+  }
+  if (length(conditions) != 0 && !v.error) { problem(v, "E171: Missing endif"); }
+  return "0";
+}
+deRfun vimSource(Vim* v, Document* source): void {
+  list[string] lines = new list[string]();
+  for (int i = 0; i < lineCount(source); i++) { lines.push(rowAt(source, i)); }
+  if (source.readFailed) { problem(v, "E484: Cannot read script"); return; }
+  runVimLines(v, lines, 0, length(lines));
+}
+deRfun vimEvent(Vim* v, string event): void {
+  if (v.inHook || v.error || v.quit) { return; }
+  v.inHook = true;
+  for (AutoCommand hook in v.hooks) {
+    if (hook.event != event && !(hook.event == "BufRead" && event == "BufReadPost")) { continue; }
+    string pattern = hook.pattern;
+    string path = v.doc.path;
+    boolean hit = pattern == path || (code(pattern, 0) == 42 && tail(path, length(path) - length(pattern) + 1) == tail(pattern, 1));
+    if (hit) { execute(v, hook.body); if (v.error || v.quit) { break; } }
+  }
+  v.inHook = false;
+}
+deRfun vimStatement(Vim* v, string cmd, string args, boolean force): void {
+  if (cmd == "let") {
+    int equal = indexOf(args, 61, 0);
+    if (equal < 1) { problem(v, "E15: Expected assignment"); return; }
+    string key = trim(part(args, 0, equal));
+    string value = vimExpression(v, tail(args, equal + 1));
+    if (v.error) { return; }
+    if (code(key, 0) == 64 && length(key) == 2) { storeReg(v, key[1], value, Visual); }
+    else if (code(key, 0) == 38) { options(v, tail(key, 1) + "=" + value, false); }
+    else {
+      v.vars[key] = value;
+      if (key == "mapleader" || key == "g:mapleader") { v.leader = value; }
+    }
+  } else if (cmd == "unlet") { v.vars.remove(args); }
+  else if (cmd == "command" || cmd == "com") {
+    while (code(args, 0) == 45) { args = restWords(args); }
+    string name = headWord(args);
+    if (name == "" || restWords(args) == "") { problem(v, "E183: Invalid user command"); return; }
+    if (!force && v.userCommands.has(name)) { problem(v, "E174: Command already exists"); return; }
+    v.userCommands[name] = restWords(args);
+  } else if (cmd == "delcommand") { v.userCommands.remove(args); }
+  else if (cmd == "augroup") { v.autoGroup = args == "END" ? "" : args; }
+  else if (cmd == "autocmd" || cmd == "au") {
+    if (force) {
+      list[AutoCommand] keep = new list[AutoCommand]();
+      for (AutoCommand old in v.hooks) { if (old.group != v.autoGroup || (args != "" && old.event != headWord(args))) { keep.push(old); } }
+      v.hooks = keep;
+      if (restWords(args) == "") { return; }
+    }
+    string patterns = restWords(args);
+    if (restWords(patterns) == "") { problem(v, "E471: Expected pattern and action"); return; }
+    for (string event in splitText(headWord(args), 44)) {
+      for (string pat in splitText(headWord(patterns), 44)) {
+        AutoCommand hook; hook.event = event; hook.group = v.autoGroup; hook.pattern = pat; hook.body = restWords(patterns); v.hooks.push(hook);
+      }
+    }
+  } else if (v.userCommands.has(cmd)) {
+    string body = replaceLiteral(v.userCommands[cmd], "<args>", args);
+    execute(v, replaceLiteral(body, "<bang>", force ? "!" : ""));
+  } else if (cmd == "call" || cmd == "execute" || cmd == "echo" || cmd == "echom") {
+    string value = vimExpression(v, args);
+    if (v.error) { return; }
+    if (cmd == "execute") { execute(v, value); }
+    else if (cmd != "call") { if (v.batchMode) { emitText(v.home, 1L, value + "\n"); } tell(v, value); }
+  } else { problem(v, "E492: Not an editor command: " + cmd); }
+}

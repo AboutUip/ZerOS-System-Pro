@@ -752,7 +752,7 @@ export deRfun main(): int {
       if (sentinelIndex < 0) return null;
       let lastCommand = -1;
       for (let index = 0; index < sentinelIndex; index += 1) {
-        if (lines[index] === "+-# echo $?" || lines[index] === "echo $?") {
+        if (lines[index].endsWith("# echo $?") || lines[index] === "echo $?") {
           lastCommand = index;
         }
       }

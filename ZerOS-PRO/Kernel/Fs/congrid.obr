@@ -1,0 +1,91 @@
+/* 客机 73..77。核对前台终端和用户指针，再在行环与 ABI 的标量/属性对之间转换。
+   坐标是可见区坐标，指针是位地址；不允许通过格子接口读取回滚或其它终端。 */
+import congrid;
+import console;
+import proc;
+import memory;
+import termtheme;
+import shellcap;
+
+deRfun conGridService(long service, long home, long pid): long {
+  if (procCtty(pid) != 11L) { return -25L; }
+  if (consoleGetFg() != procPgid(pid) && consoleOwner() != pid) { return -5L; }
+  if (consoleScreenOwner() != 0L && consoleScreenOwner() != pid) { return -16L; }
+  consoleEnsure();
+  long cols = consoleScreenCols();
+  long rows = consoleScreenRows();
+  long a = memory::load64(home + 128L);
+  long b = memory::load64(home + 192L);
+  long c = memory::load64(home + 256L);
+  /* 编辑器回显独立于 stdout/stderr。调用前先验证整段用户区间，结束立即复位。 */
+  if (service == 172L) {
+    if (a <= 0L || a % 8L != 0L || b < 0L || procUserAccessOk(pid, a / 8L, b) == 0L) { return -14L; }
+    if (b == 0L) { return 0L; }
+    long old = shellCapLane(0L);
+    shellCapLane(3L);
+    long done = b > 512L ? consoleBurst(a, b) : (consoleWriteSpan(a, b) == 1L ? b : -12L);
+    shellCapLane(old);
+    return done;
+  }
+  if (service == 73L) {
+    memory::store64(cols, home + 128L);
+    memory::store64(rows, home + 192L);
+    memory::store64(consoleGridY(), home + 256L);
+    memory::store64(consoleGridX(), home + 320L);
+    return 0L;
+  }
+  if (service == 76L) {
+    if (a == 0L) {
+      memory::store64(consoleGridY(), home + 192L);
+      memory::store64(consoleGridX(), home + 256L);
+      return 0L;
+    }
+    if (a < 1L || a > 3L || b < 0L || c < 0L || b >= rows || c >= cols) { return -22L; }
+    consoleGridPosition(b, c, a != 2L);
+    return 0L;
+  }
+  if (service == 77L) {
+    if (a == 3L || a == 4L) { return consoleAlternate(pid, a == 3L); }
+    if (a == 5L && pid == consoleOwner()) { return consolePalette(b, c, memory::load64(home + 320L), memory::load64(home + 384L)); }
+    if (a < 0L || a > 2L || b < 0L) { return -22L; }
+    consoleGridScroll(a, b < 1L ? 1L : (b > rows ? rows : b));
+    return 0L;
+  }
+  long buf = memory::load64(home + 320L);
+  memory::store64(0L, home + 384L);
+  if (a < 0L || b < 0L || c < 0L) { return -22L; }
+  if (a >= rows || b >= cols || c == 0L) { return 0L; }
+  if (c > cols - b) { c = cols - b; }
+  /* Obr 数组之前可能是奇数个 32 位标量。64 位字段可从任意字节边界搬运。 */
+  if (buf <= 0L || buf % 8L != 0L || procUserAccessOk(pid, buf / 8L, c * 16L) == 0L) { return -14L; }
+  long cells = consoleCells(a);
+  long attrs = consoleAttrs(a);
+  long len = consoleRowLen(a);
+  if (service == 74L) {
+    for (long i = 0L; i < c; i++) {
+      long col = b + i;
+      long ch = col < len ? memory::load32(cells + col * 32L) : 32L;
+      long attr = col < len ? memory::load64(attrs + col * 64L) : 0L;
+      if ((long)(attr & TermDirect) == 0L) {
+        long width = ch == 0L ? 0L : (col + 1L < len && memory::load32(cells + (col + 1L) * 32L) == 0L ? 2L : 1L);
+        attr = termInk(attr) | (termBackground(attr) << 24L) | (width << 56L);
+      }
+      memory::store64(ch, buf + i * 128L);
+      memory::store64(attr & ~TermDirect, buf + i * 128L + 64L);
+    }
+  } else {
+    for (long j = len; j < b; j++) {
+      memory::store32(32L, cells + j * 32L);
+      memory::store64(0L, attrs + j * 64L);
+    }
+    for (long i = 0L; i < c; i++) {
+      long ch = memory::load64(buf + i * 128L);
+      if (ch < 0L || ch > 1114111L || (ch >= 55296L && ch <= 57343L)) { ch = 65533L; }
+      memory::store32(ch, cells + (b + i) * 32L);
+      memory::store64(memory::load64(buf + i * 128L + 64L) | TermDirect, attrs + (b + i) * 64L);
+    }
+    consoleGridPaint(a, b, b + c);
+  }
+  memory::store64(c, home + 384L);
+  return 0L;
+}

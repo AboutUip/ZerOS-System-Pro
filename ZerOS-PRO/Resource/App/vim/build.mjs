@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { installVim } from '../../../Hardware/Nas/Server/provision.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const product = resolve(here, "../../..");
@@ -22,9 +23,10 @@ collect(here);
 mkdirSync(dirname(output), { recursive: true });
 const obrc = process.env.OBRC || join(compiler, process.platform === "win32" ? "obrc.exe" : "obrc");
 const result = spawnSync(obrc, [
-  ...sources, join(compiler, "lib/obr/proc/proc.obr"), "-pie", "-slot", "0", "-I", join(compiler, "lib"),
+  ...sources, join(compiler, "lib/obr/proc/proc.obr"), "--legacy", "-pie", "-slot", "0", "-I", join(compiler, "lib"),
   ...dirs.flatMap(dir => ["-I", dir]), "-o", output,
 ], { stdio: "inherit" });
 if (result.error) throw result.error;
 process.exitCode = result.status ?? 1;
+if (result.status === 0) installVim();
 if (result.status === 0) console.log(`${output} (${statSync(output).size} bytes, ${sources.length} app units)`);

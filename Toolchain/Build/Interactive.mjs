@@ -9,14 +9,13 @@ import { availableParallelism } from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { paths } from "./Plan.mjs";
-import { copyFonts } from "../../ZerOS-PRO/Hardware/Nas/Server/provision.mjs";
+import { guestTargets, paths } from "./Plan.mjs";
+import { copyFonts, installVim, seedProfile } from "../../ZerOS-PRO/Hardware/Nas/Server/provision.mjs";
 
 const exec = promisify(execFile);
 const p = paths(fileURLToPath(new URL("../../", import.meta.url)));
 const resource = path.join(p.product, "Resource");
 const bin = path.join(resource, "Bin");
-const shell = path.join(resource, "App", "sh");
 const user = path.join(resource, "User", "Pie");
 const compiler = path.join(p.compiler, process.platform === "win32" ? "obrc.exe" : "obrc");
 const dynamic = new Set(["obr.sys.print", "obr.sys.io", "obr.sys.oct", "obr.fs.path", "obr.text.line"]);
@@ -24,11 +23,11 @@ const include = [p.memory, p.board, p.nic, p.time, user, bin, path.join(bin, "li
 const source = file => fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//gu, "");
 const imports = file => [...source(file).matchAll(/^\s*import\s+([\w.]+)\s*;/gmu)].map(m => m[1]);
 const lib = name => path.join(p.lib, ...name.split(".")) + ".obr";
-const shellFiles = fs.readdirSync(shell, { recursive: true }).sort()
-  .filter(name => name.endsWith(".obr") && !name.endsWith("-check.obr") && name !== "sh.obr")
-  .map(name => path.join(shell, name));
-const shellDirs = [...new Set([shell, p.display, ...shellFiles.map(file => path.dirname(file))])];
-const targets = new Map([["os/sh", [path.join(shell, "sh.obr"), ...shellFiles, path.join(p.display, "monocell.obr")]]]);
+// 交互程序使用与整卷构建相同的源顺序、导入选择和链接参数。
+const planned = new Map(guestTargets(p.repoRoot)
+  .filter(t => ["os/sh", "bin/sh", "app/vim", "lib/obr.text.line", "lib/obr.proc.exit"].includes(t.id))
+  .map(t => [t.linkFlags.includes("-shared") ? t.id + ".zdll" : t.id, t]));
+const targets = new Map([...planned].map(([id, target]) => [id, target.sources]));
 for (const file of fs.readdirSync(bin).sort()) {
   if (file.endsWith(".obr") && /\bdeRfun\s+main\s*\(/u.test(source(path.join(bin, file)))) {
     targets.set("bin/" + file.slice(0, -4), [path.join(bin, file)]);
@@ -81,7 +80,7 @@ function checkImports(file) {
   for (let i = 0; i < count; ++i) {
     const symbol = name();
     const module = name();
-    if (!dynamic.has(module)) throw new Error(`unlinked source: ${module} (${symbol})`);
+    if (!dynamic.has(module) && !planned.has(`lib/${module}.zdll`)) throw new Error(`unlinked source: ${module} (${symbol})`);
     pos += 4;
   }
 }
@@ -98,14 +97,14 @@ async function worker() {
     const name = batch[next++];
     const dest = path.join(temp, name);
     const shared = name.endsWith(".zdll");
-    const dirs = name === "os/sh" ? [...shellDirs, ...include] : include;
+    const target = planned.get(name);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     try {
-      const sources = units(targets.get(name), shared);
+      const sources = target?.sources ?? units(targets.get(name), shared);
       // PIE 和共享库都以 UserSpAtBits 为栈指针单元。普通 ZPB1 即使有导入也可能
       // 使用 CompilerSpAtBits；这两种栈布局不能通过补齐几个重定位项混用。
-      await exec(compiler, [...sources, "--legacy", shared ? "-shared" : "-pie", "-slot", "0",
-        ...dirs.flatMap(dir => ["-I", dir]), "-o", dest], { windowsHide: true });
+      const flags = target?.flags ?? [shared ? "-shared" : "-pie", "-slot", "0", ...include.flatMap(dir => ["-I", dir])];
+      await exec(compiler, [...sources, "--legacy", ...flags, "-o", dest], { windowsHide: true });
       if (!shared) checkImports(dest);
     } catch (error) {
       failures.push([name, (error.stderr || error.stdout || error.message).trim()]);
@@ -119,8 +118,13 @@ try {
     process.exitCode = 1;
   } else if (!args.includes("--check")) {
     // 交互构建也必须提供客机字体及许可；只同步字体，不重置其它 NAS 内容。
-    if (batch.includes("os/sh")) copyFonts();
-    for (const name of batch) fs.renameSync(path.join(temp, name), path.join(p.root, name));
+    if (batch.includes("os/sh")) { copyFonts(); seedProfile(); }
+    for (const name of batch) {
+      fs.mkdirSync(path.dirname(path.join(p.root, name)), { recursive: true });
+      fs.renameSync(path.join(temp, name), path.join(p.root, name));
+      if (fs.existsSync(path.join(temp, name + '.obrmeta'))) fs.renameSync(path.join(temp, name + '.obrmeta'), path.join(p.root, name + '.obrmeta'));
+    }
+    if (batch.includes("app/vim")) installVim();
   }
   console.log(`interactive: ${batch.length - failures.length}/${batch.length} compiled, ${failures.length} failed`);
 } finally {

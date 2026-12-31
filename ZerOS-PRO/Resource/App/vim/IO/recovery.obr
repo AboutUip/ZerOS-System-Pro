@@ -1,6 +1,61 @@
 /* 显式恢复点是独立的 UTF-8 文件，不冒充上游 Vim 的二进制 swap。
    恢复只改变内存，并作为一个完整撤销组，不覆盖原文件或自动删除恢复点。 */
 import editor;
+import obr.proc.proc;
+import obr.fs.ops;
+
+/* 自动检查点和用户手动 :preserve 的文件分开管理。只删除本次会话实际写出的版本。 */
+deRfun checkRecovery(Vim* v, Document* d): void {
+  if (!d.swapfile || d.path == "" || d.closed) { return; }
+  d.recoveryPath = d.path + ".vim-swap";
+  d.recoveryConflict = inspectPath(v.home, d.recoveryPath) == 0L;
+  if (d.recoveryConflict) { tell(v, "E325: Recovery file exists. :recover to inspect"); }
+}
+
+deRfun sameRecovery(Vim* v, Document* d): boolean {
+  return d.ownsRecovery && inspectPath(v.home, d.recoveryPath) == 0L
+    && d.recoveryDevice == obr::proc::slot(v.home, 704L) && d.recoverySize == obr::proc::slot(v.home, 192L)
+    && d.recoveryId == obr::proc::slot(v.home, 768L) && d.recoveryStamp == obr::proc::slot(v.home, 576L);
+}
+deRfun removeRecovery(Vim* v, Document* d): void {
+  if (!d.ownsRecovery) { return; }
+  if (sameRecovery(v, d)) {
+    try { obr::ops::remove(d.recoveryPath); } catch (fail ignored) { return; }
+  }
+  d.ownsRecovery = false;
+  d.recoveredHead = 0;
+}
+deRfun checkpoint(Vim* v, boolean force): void {
+  if (v.batchMode || v.quit) { return; }
+  if (!force && (v.mode == Insert || v.mode == Replace) && v.changedKeys < 200) { return; }
+  v.changedKeys = 0;
+  flushTyping(v);
+  for (Document* d in v.docs) {
+    if (d.closed || !d.swapfile || d.path == "" || d.readonly || d.recoveryConflict) { continue; }
+    if (!dirty(d)) { removeRecovery(v, d); continue; }
+    if (d.recoveredHead == d.head && d.ownsRecovery) { continue; }
+    if (d.recoveryPath == "") { checkRecovery(v, d); }
+    if (d.recoveryConflict || (d.ownsRecovery && !sameRecovery(v, d))) {
+      d.recoveryConflict = true; tell(v, "E325: Recovery file changed"); continue;
+    }
+    string message = v.message;
+    boolean error = v.error;
+    if (writeDoc(v, d, d.recoveryPath, 0, lineCount(d) - 1, d.ownsRecovery, false)) {
+      d.ownsRecovery = true;
+      d.recoveredHead = d.head;
+      d.recoveryDevice = obr::proc::slot(v.home, 704L);
+      d.recoverySize = obr::proc::slot(v.home, 192L);
+      d.recoveryId = obr::proc::slot(v.home, 768L);
+      d.recoveryStamp = obr::proc::slot(v.home, 576L);
+      v.message = message;
+      v.error = error;
+    } else {
+      if (error) { v.message = message; }
+      else { v.message = "W10: Cannot create recovery file"; }
+      v.error = error;
+    }
+  }
+}
 
 deRfun preserve(Vim* v, boolean force): void {
   if (v.doc.path == "") { problem(v, "E32: No file name"); return; }
@@ -10,14 +65,23 @@ deRfun preserve(Vim* v, boolean force): void {
 deRfun recover(Vim* v, boolean force): void {
   if (v.doc.path == "") { problem(v, "E32: No file name"); return; }
   if (dirty(v.doc) && !force) { problem(v, "E37: No write since last change"); return; }
-  Document* saved = readDoc(v, v.doc.path + ".vim-recover", false);
+  string path = v.doc.path + ".vim-recover";
+  if (v.doc.recoveryConflict && inspectPath(v.home, v.doc.recoveryPath) == 0L) { path = v.doc.recoveryPath; }
+  Document* saved = readDoc(v, path, false);
   if (saved == null) { return; }
-  int n = length(saved.lines);
+  defer releaseSource(saved);
+  int n = lineCount(saved);
+  list[string] rows = new list[string]();
+  for (int y = 0; y < n; y++) {
+    rows.push(rowAt(saved, y));
+    if (saved.readFailed) { problem(v, "E513: Cannot decode recovery file"); return; }
+  }
   if (n <= last(v)) { cutLines(v, n, last(v)); }
   for (int y = 0; y < n; y++) {
-    if (y <= last(v)) { putLine(v, y, saved.lines[y]); }
-    else { addLine(v, y, saved.lines[y]); }
+    if (y <= last(v)) { putLine(v, y, rows[y]); }
+    else { addLine(v, y, rows[y]); }
   }
+  if ((int)v.doc.emptyFile != (int)saved.emptyFile) { recordChange(v, 0, rows[0], rows[0], saved.emptyFile); }
   if ((int)v.doc.eol != (int)saved.eol || (int)v.doc.crlf != (int)saved.crlf || (int)v.doc.bom != (int)saved.bom) {
     v.doc.saved = -1;
     v.doc.eol = saved.eol;

@@ -51,10 +51,13 @@ deRfun keyFeedHid(long usage, long modifiers): long {
     }
     return consoleInput(digit);
   }
-  if (usage == 40L) { return consoleInput(10L); }
+  if (usage == 40L || usage == 88L) { return consoleInput(10L); }
+  if (ctrl == 1L && usage == 47L) { return consoleInput(27L); }
+  if (ctrl == 1L && usage == 48L) { return consoleInput(29L); }
+  if (ctrl == 1L && usage == 49L) { return consoleInput(28L); }
   if (usage == 41L) { return consoleInput(27L); }
   if (usage == 42L) { return consoleInput(127L); }
-  if (usage == 43L) { return consoleInput(9L); }
+  if (usage == 43L) { return shift == 1L ? keyEscape(90L) : consoleInput(9L); }
   if (usage == 44L) { return consoleInput(32L); }
   if (usage == 45L) { return consoleInput(shift == 1L ? 95L : 45L); }
   if (usage == 46L) { return consoleInput(shift == 1L ? 43L : 61L); }
@@ -92,6 +95,8 @@ deRfun composeRemove(): void {
 }
 
 deRfun composePreview(long address, long count): long {
+  /* 全屏程序的预编辑不能混入宏或触发 Normal 命令，只交付提交文本。 */
+  if (consoleScreenOwner() != 0L) { return count; }
   composeRemove();
   long scalars = 0L;
   long index = 0L;
@@ -118,6 +123,7 @@ deRfun composeCommit(long address, long count): long {
 }
 
 deRfun composePreviewHub(long count): long {
+  if (consoleScreenOwner() != 0L) { return count; }
   composeRemove();
   long scalars = 0L;
   long index = 0L;

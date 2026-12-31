@@ -1,11 +1,6 @@
-/* 行内 Vim magic 模式。文字迭代匹配，只有量词需要回溯；
-   成功返回尾后列，-1 表示失败。捕获区只在一次匹配与它的替换之间有效。 */
+/* 查找、替换和高亮复用编译后的行内模式。起止列按 Unicode 标量计算。 */
 import editor;
 
-deRfun captures(): array[int] {
-  static array[int] positions = new array[int](20);
-  return positions;
-}
 deRfun equalCode(int a, int b, boolean fold): boolean { return a == b || (fold && lower(a) == lower(b)); }
 deRfun atom(string p, int pos, int end, int c, boolean fold): boolean {
   int a = p[pos];
@@ -38,6 +33,15 @@ deRfun atom(string p, int pos, int end, int c, boolean fold): boolean {
       case 119: case 107: return word(c);
       case 87: return !word(c);
       case 97: return lower(c) >= 97 && lower(c) <= 122;
+      case 65: return lower(c) < 97 || lower(c) > 122;
+      case 104: return c == 95 || (lower(c) >= 97 && lower(c) <= 122);
+      case 72: return c != 95 && (lower(c) < 97 || lower(c) > 122);
+      case 111: return c >= 48 && c <= 55;
+      case 108: return c >= 97 && c <= 122;
+      case 76: return c < 97 || c > 122;
+      case 117: return c >= 65 && c <= 90;
+      case 85: return c < 65 || c > 90;
+      case 88: return !digit(c) && (lower(c) < 97 || lower(c) > 102);
       case 120: return digit(c) || (lower(c) >= 97 && lower(c) <= 102);
       case 116: return c == 9;
       case 114: return c == 13;
@@ -45,131 +49,21 @@ deRfun atom(string p, int pos, int end, int c, boolean fold): boolean {
   }
   return equalCode(a, c, fold);
 }
-deRfun runPattern(string s, string p, int x, int i, int stop, boolean fold, int depth, int groups, ref int fuel): int {
-  if (depth > 48 || fuel <= 0) { return -1; }
-  while (i < stop) {
-    fuel -= 1;
-    if (fuel <= 0) { return -1; }
-    int a = p[i];
-    int b = code(p, i + 1);
-    if (a == 94 && (i == 0 || code(p, i - 1) == 124)) {
-      if (x != 0) { return -1; }
-      i++;
-      continue;
-    }
-    if (a == 36 && i + 1 == stop) { return x == length(s) ? x : -1; }
-    if (a == 92) {
-      if (b == 99 || b == 67) { fold = b == 99; i += 2; continue; }
-      if (b == 86) {
-        i += 2;
-        while (i < stop) {
-          if (!equalCode(code(s, x), p[i], fold)) { return -1; }
-          i++;
-          x++;
-        }
-        return x;
-      }
-      if (b == 60 || b == 62) {
-        boolean left = word(code(s, x - 1));
-        boolean right = word(code(s, x));
-        if ((int)left == (int)right || (b == 60 && left) || (b == 62 && right)) { return -1; }
-        i += 2;
-        continue;
-      }
-      if (b == 40 || b == 41) {
-        if (b == 40) { groups++; }
-        if (groups < 1 || groups > 9) { return -1; }
-        captures()[groups * 2 + (b == 40 ? 0 : 1)] = x;
-        i += 2;
-        continue;
-      }
-      if (b >= 49 && b <= 57) {
-        int start = captures()[(b - 48) * 2];
-        int end = captures()[(b - 48) * 2 + 1];
-        if (start < 0 || end < start) { return -1; }
-        while (start < end) {
-          if (!equalCode(code(s, start), code(s, x), fold)) { return -1; }
-          x++;
-          start++;
-        }
-        i += 2;
-        continue;
-      }
-    }
-    int pos = i;
-    i++;
-    if (a == 92 && i < stop) { i++; }
-    if (a == 91) {
-      int close = indexOf(p, 93, i);
-      if (close >= i && close < stop) { i = close + 1; }
-    }
-    int end = i;
-    int min = 1;
-    int max = 1;
-    boolean lazy = false;
-    if (i < stop && code(p, i) == 42) { min = 0; max = length(s); i++; }
-    else if (i + 1 < stop && code(p, i) == 92) {
-      int q = p[i + 1];
-      if (q == 43) { max = length(s); i += 2; }
-      else if (q == 63 || q == 61) { min = 0; i += 2; }
-      else if (q == 123) {
-        i += 2;
-        if (code(p, i) == 45) { lazy = true; i++; }
-        min = decimal(p, i);
-        max = digit(code(p, i)) ? min : length(s);
-        while (digit(code(p, i))) { i++; }
-        if (code(p, i) == 44) {
-          i++;
-          max = digit(code(p, i)) ? decimal(p, i) : length(s);
-          while (digit(code(p, i))) { i++; }
-        }
-        if (code(p, i) != 125) { return -1; }
-        i++;
-      }
-    }
-    int n = 0;
-    while (n < max && x + n < length(s) && atom(p, pos, end, s[x + n], fold)) { n++; }
-    if (n < min) { return -1; }
-    if (n == min || i == stop) { x += lazy ? min : n; continue; }
-    for (int j = 0; j <= n - min && fuel > 0; j++) {
-      int result = runPattern(s, p, x + (lazy ? min + j : n - j), i, stop, fold, depth + 1, groups, fuel);
-      if (result >= 0) { return result; }
-    }
-    return -1;
-  }
-  return x;
-}
-
 deRfun matchAt(Vim* v, string text, string pattern, int start): int {
   if (start < 0 || start > length(text) || pattern == "") { return -1; }
-  boolean fold = v.opt.ignorecase;
-  if (fold && v.opt.smartcase) {
-    for (char ch in pattern) { if (lower(ch) != (int)ch) { fold = false; break; } }
-  }
-  int fuel = 100000;
-  int i = 0;
-  while (i <= length(pattern)) {
-    int stop = i;
-    while (stop < length(pattern)) {
-      if (code(pattern, stop) == 92 && stop + 1 < length(pattern)) {
-        if (code(pattern, stop + 1) == 124) { break; }
-        stop++;
-      }
-      stop++;
-    }
-    if (has(pattern, 40)) { for (int j = 0; j < 20; j++) { captures()[j] = -1; } }
-    int end = runPattern(text, pattern, start, i, stop, fold, 0, 0, fuel);
-    if (end >= 0) { return end; }
-    i = stop + 2;
-  }
-  return -1;
+  Regex* r = regexCompile(v, pattern);
+  int fuel = 200000;
+  return regexRun(r, text, start, fuel);
 }
 deRfun matchFrom(Vim* v, string text, string pattern, int start): int {
-  int c = code(pattern, 0);
-  boolean fast = word(c) && !has(pattern, 92) && code(pattern, 1) != 42;
+  Regex* r = regexCompile(v, pattern);
+  if (!r.valid) { return -1; }
+  int fuel = 200000 + low(length(text), 10000000) * 16;
   for (int i = high(0, start); i <= length(text); i++) {
-    if (fast && !equalCode(c, code(text, i), v.opt.ignorecase)) { continue; }
-    if (matchAt(v, text, pattern, i) >= 0) { return i; }
+    if (r.prefix >= 0 && !equalCode(r.prefix, code(text, i), r.fold)) { continue; }
+    int end = regexRun(r, text, i, fuel);
+    if (end >= 0) { v.matchedOrigin = i; v.matchedEnd = end; return r.state[0]; }
+    if (fuel <= 0) { break; }
   }
   return -1;
 }
@@ -182,12 +76,12 @@ deRfun search(Vim* v, string pattern, int dir, int count): boolean {
   for (int k = 0; k < count; k++) {
     int found = -1;
     for (int n = 0; n <= last(v) + 1; n++) {
-      string s = v.doc.lines[y];
+      string s = rowAt(v.doc, y);
       if (dir > 0) { found = matchFrom(v, s, pattern, n == 0 ? x + 1 : 0); }
       else {
         int i = n == 0 ? x - 1 : length(s);
         while (i >= 0) {
-          if (matchAt(v, s, pattern, i) >= 0) { found = i; break; }
+          if (matchAt(v, s, pattern, i) >= 0 && (n != 0 || v.regex.state[0] < x)) { found = v.regex.state[0]; break; }
           i--;
         }
       }
@@ -214,24 +108,35 @@ deRfun delimiter(string s, int from, int sep): int {
   }
   return low(i, length(s));
 }
-deRfun expandReplacement(string s, int a, int b, string rep): string {
-  string result = "";
+deRfun expandReplacement(Vim* v, string s, int a, int b, string rep): string {
+  list[long] result = new list[long]();
+  int mode = 0;
+  int once = 0;
   for (int i = 0; i < length(rep); i++) {
     int c = rep[i];
-    if (c == 38) { result = result + part(s, a, b); }
+    string text = "";
+    if (c == 38) { text = part(s, a, b); }
     else if (c == 92 && i + 1 < length(rep)) {
       i++;
       int next = rep[i];
-      if (next == 48) { result = result + part(s, a, b); }
+      if (next == 48) { text = part(s, a, b); }
       else if (digit(next)) {
         int j = (next - 48) * 2;
-        result = result + part(s, captures()[j], captures()[j + 1]);
-      } else if (next == 114 || next == 110) { result = result + "\n"; }
-      else if (next == 116) { result = result + "\t"; }
-      else { result = result + rep[i]; }
-    } else { result = result + rep[i]; }
+        if (j <= v.regex.groups * 2) { text = part(s, v.regex.state[j], v.regex.state[j + 1]); }
+      } else if (next == 117 || next == 108) { once = next == 117 ? 1 : -1; }
+      else if (next == 85 || next == 76) { mode = next == 85 ? 1 : -1; once = 0; }
+      else if (next == 69 || next == 101) { mode = 0; once = 0; }
+      else if (next == 114) { text = "\n"; }
+      else if (next == 110) { text = "" + (char)0; }
+      else if (next == 116) { text = "\t"; }
+      else { text = "" + rep[i]; }
+    } else { text = "" + rep[i]; }
+    for (char ch in text) {
+      int effect = once != 0 ? once : mode;
+      result.push(effect > 0 ? upper(ch) : (effect < 0 ? lower(ch) : (int)ch)); once = 0;
+    }
   }
-  return result;
+  return collect(result);
 }
 deRfun substitute(Vim* v, int a, int b, string args): void {
   if (args != "") {
@@ -265,7 +170,7 @@ deRfun substitute(Vim* v, int a, int b, string args): void {
     return;
   }
   for (int y = a; y <= b; y++) {
-    string s = v.doc.lines[y];
+    string s = rowAt(v.doc, y);
     int i = 0;
     int start = 0;
     list[long] result = new list[long]();
@@ -273,10 +178,11 @@ deRfun substitute(Vim* v, int a, int b, string args): void {
     while (i <= length(s)) {
       int hit = matchFrom(v, s, v.pattern, i);
       if (hit < 0) { break; }
-      int end = matchAt(v, s, v.pattern, hit);
+      int end = v.matchedEnd;
+      if (end == hit && hit == start && changed) { i = hit + 1; continue; }
       if (!preview) {
         appendChars(result, part(s, start, hit));
-        appendChars(result, expandReplacement(s, hit, end, v.replacement));
+        appendChars(result, expandReplacement(v, s, hit, end, v.replacement));
       }
       start = end;
       i = high(hit + 1, end);
@@ -294,7 +200,7 @@ deRfun substitute(Vim* v, int a, int b, string args): void {
   }
   v.opt.ignorecase = saved;
   v.opt.smartcase = smart;
-  if (target >= 0) { locate(v, target, first(v.doc.lines[target])); }
+  if (target >= 0) { locate(v, target, first(rowAt(v.doc, target))); }
   if (total == 0 && !has(v.flags, 101)) { problem(v, "E486: Pattern not found: " + v.pattern); }
   else { tell(v, number(total) + (preview ? " matches" : " substitutions")); }
 }
@@ -308,12 +214,13 @@ deRfun stopConfirmation(Vim* v): void {
 }
 deRfun nextConfirmation(Vim* v, int row, int start): void {
   while (row <= v.confirmLast && row <= last(v)) {
-    string s = v.doc.lines[row];
+    string s = rowAt(v.doc, row);
     int at = matchFrom(v, s, v.pattern, start);
     if (at >= 0) {
       v.confirmY = row;
       v.confirmStart = at;
-      v.confirmEnd = matchAt(v, s, v.pattern, at);
+      v.confirmEnd = v.matchedEnd;
+      v.confirmOrigin = v.matchedOrigin;
       locate(v, row, at);
       tell(v, "replace with " + v.replacement + "? (y/n/a/q/l)");
       return;
@@ -332,10 +239,10 @@ deRfun confirmKey(Vim* v, int key): void {
     int b = v.confirmEnd;
     int next = b;
     if (key != 110) {
-      string s = v.doc.lines[y];
+      string s = rowAt(v.doc, y);
       // 屏幕的其他匹配可能复用捕获区，在展开反向引用前重新定位。
-      matchAt(v, s, v.pattern, a);
-      string rep = expandReplacement(s, a, b, v.replacement);
+      matchAt(v, s, v.pattern, v.confirmOrigin);
+      string rep = expandReplacement(v, s, a, b, v.replacement);
       list[string] data = splitText(part(s, 0, a) + rep + tail(s, b), 10);
       putLine(v, y, data[0]);
       for (int j = 1; j < length(data); j++) {
@@ -343,7 +250,7 @@ deRfun confirmKey(Vim* v, int key): void {
         v.confirmLast += 1;
         addLine(v, y, data[j]);
       }
-      next = length(v.doc.lines[y]) - (length(s) - b);
+      next = length(rowAt(v.doc, y)) - (length(s) - b);
       v.confirmed += 1;
     }
     if (key == 108) { stopConfirmation(v); return; }
@@ -362,7 +269,7 @@ deRfun globalCmd(Vim* v, int a, int b, string args, boolean inverse): void {
   v.pattern = pat;
   list[int] chosen = new list[int]();
   for (int i = a; i <= b; i++) {
-    if ((int)(matchFrom(v, v.doc.lines[i], pat, 0) >= 0) != (int)inverse) { chosen.push(i); }
+    if ((int)(matchFrom(v, rowAt(v.doc, i), pat, 0) >= 0) != (int)inverse) { chosen.push(i); }
   }
   Document* d = v.doc;
   int offset = 0;

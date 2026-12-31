@@ -12,6 +12,7 @@ deRfun consoleCount(): long;
 /* P3 canonical TTY：输入行缓冲、行读取、键盘轮询。 */
 deRfun consoleInput(long value): long;
 deRfun consoleInputCount(): long;
+deRfun consoleCheckReader(): long;
 /* 组合输入预览标量数；mode 0 读，mode 1 写。 */
 deRfun consoleComposeCount(long mode, long value): long;
 deRfun consoleReadLine(long address, long count): long;
@@ -38,6 +39,21 @@ deRfun consoleDetach(): void;
 deRfun consoleCapacity(): long;
 deRfun consoleScreenCols(): long;
 deRfun consoleScreenRows(): long;
+deRfun consoleScreenOwner(): long;
+deRfun consolePalette(long fg, long bg, long cursor, long shape): long;
+deRfun consolePaper(): long;
+deRfun consoleInk(): long;
+deRfun consoleCaretColor(): long;
+deRfun consoleCaretShape(): long;
+deRfun consoleAlternate(long pid, boolean entering): long;
+deRfun consoleGridX(): long;
+deRfun consoleGridY(): long;
+deRfun consoleCells(long row): long;
+deRfun consoleAttrs(long row): long;
+deRfun consoleRowLen(long row): long;
+deRfun consoleGridPaint(long y, long start, long end): void;
+deRfun consoleGridPosition(long y, long x, boolean show): void;
+deRfun consoleGridScroll(long op, long count): void;
 /* 保证至少 need 个槽位并返回当前容量；仲裁区放不下时保持原容量返回。 */
 deRfun consoleReserve(long need): long;
 deRfun consoleRoute(long index): long;

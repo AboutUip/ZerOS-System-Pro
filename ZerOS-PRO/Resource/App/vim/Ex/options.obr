@@ -7,9 +7,9 @@ deRfun flagOption(Vim* v, string name, ref boolean value, boolean enabled, int s
   else if (suffix == 33) { value = !value; }
   else { value = enabled; }
 }
-deRfun options(Vim* v, string args): void {
+deRfun options(Vim* v, string args, boolean local): void {
   if (args == "") {
-    tell(v, "ts=" + number(v.opt.tabstop) + " sw=" + number(v.opt.shiftwidth) + " so=" + number(v.opt.scrolloff) + (v.opt.expandtab ? " et" : " noet"));
+    tell(v, "ts=" + number(v.doc.tabstop) + " sw=" + number(v.doc.shiftwidth) + " so=" + number(v.win.scrolloff) + (v.doc.expandtab ? " et" : " noet"));
     return;
   }
   for (string arg in splitText(args, 32)) {
@@ -20,9 +20,14 @@ deRfun options(Vim* v, string args): void {
       string value = tail(arg, eq + 1);
       if (name == "ff" || name == "fileformat") {
         if (value != "unix" && value != "dos") { problem(v, "E474: Invalid fileformat"); return; }
-        if ((int)v.doc.crlf != (int)(value == "dos")) { v.doc.crlf = value == "dos"; v.doc.saved = -1; }
+        if (v.doc.mixed || (int)v.doc.crlf != (int)(value == "dos")) { v.doc.crlf = value == "dos"; v.doc.saved = -1; v.doc.convertFormat = true; }
         continue;
       }
+      if (name == "enc" || name == "encoding" || name == "fenc" || name == "fileencoding") {
+        if (value != "utf-8" && value != "utf8") { problem(v, "E474: Only UTF-8 is supported"); return; }
+        continue;
+      }
+      if (value == "") { problem(v, "E521: Number required"); return; }
       for (char ch in value) { if (!digit(ch)) { problem(v, "E521: Number required"); return; } }
       int n = decimal(value, 0);
       if (name == "lines" || name == "columns" || name == "co") {
@@ -31,10 +36,10 @@ deRfun options(Vim* v, string args): void {
         }
         continue;
       }
-      if (name == "so" || name == "scrolloff") { v.opt.scrolloff = n; continue; }
+      if (name == "so" || name == "scrolloff") { v.win.scrolloff = n; continue; }
       if (n < 1 || n > 256) { problem(v, "E487: Invalid width"); return; }
-      if (name == "ts" || name == "tabstop") { v.opt.tabstop = n; }
-      else if (name == "sw" || name == "shiftwidth") { v.opt.shiftwidth = n; }
+      if (name == "ts" || name == "tabstop") { v.doc.tabstop = n; if (!local) { v.opt.tabstop = n; } }
+      else if (name == "sw" || name == "shiftwidth") { v.doc.shiftwidth = n; if (!local) { v.opt.shiftwidth = n; } }
       else { problem(v, "E518: Unknown option: " + name); return; }
       continue;
     }
@@ -43,28 +48,38 @@ deRfun options(Vim* v, string args): void {
     int suffix = code(name, length(name) - 1);
     if (suffix == 33 || suffix == 63) { name = part(name, 0, length(name) - 1); }
     switch (name) {
-      case "nu": case "number": flagOption(v, name, v.opt.number, on, suffix);
-      case "rnu": case "relativenumber": flagOption(v, name, v.opt.relative, on, suffix);
-      case "ai": case "autoindent": flagOption(v, name, v.opt.autoindent, on, suffix);
-      case "et": case "expandtab": flagOption(v, name, v.opt.expandtab, on, suffix);
+      case "nu": case "number": flagOption(v, name, v.win.number, on, suffix);
+      case "rnu": case "relativenumber": flagOption(v, name, v.win.relative, on, suffix);
+      case "ai": case "autoindent": flagOption(v, name, v.doc.autoindent, on, suffix); if (!local && suffix != 63) { v.opt.autoindent = v.doc.autoindent; }
+      case "si": case "smartindent": flagOption(v, name, v.doc.smartindent, on, suffix); if (!local && suffix != 63) { v.opt.smartindent = v.doc.smartindent; }
+      case "et": case "expandtab": flagOption(v, name, v.doc.expandtab, on, suffix); if (!local && suffix != 63) { v.opt.expandtab = v.doc.expandtab; }
       case "ic": case "ignorecase": flagOption(v, name, v.opt.ignorecase, on, suffix);
       case "scs": case "smartcase": flagOption(v, name, v.opt.smartcase, on, suffix);
       case "hls": case "hlsearch": flagOption(v, name, v.opt.highlight, on, suffix);
       case "is": case "incsearch": flagOption(v, name, v.opt.incsearch, on, suffix);
-      case "wrap": flagOption(v, name, v.opt.wrap, on, suffix);
+      case "wrap": flagOption(v, name, v.win.wrap, on, suffix);
       case "ws": case "wrapscan": flagOption(v, name, v.opt.wrapscan, on, suffix);
-      case "cul": case "cursorline": flagOption(v, name, v.opt.cursorline, on, suffix);
-      case "list": flagOption(v, name, v.opt.listchars, on, suffix);
+      case "cul": case "cursorline": flagOption(v, name, v.win.cursorline, on, suffix);
+      case "list": flagOption(v, name, v.win.listchars, on, suffix);
       case "hid": case "hidden": flagOption(v, name, v.opt.hidden, on, suffix);
       case "paste": flagOption(v, name, v.opt.paste, on, suffix);
+      case "swf": case "swapfile":
+        flagOption(v, name, v.doc.swapfile, on, suffix);
+        if (!local && suffix != 63) { v.opt.swapfile = v.doc.swapfile; }
+        if (!v.doc.swapfile) { removeRecovery(v, v.doc); }
       case "ro": case "readonly": flagOption(v, name, v.doc.readonly, on, suffix);
       case "diff": flagOption(v, name, v.opt.diff, on, suffix);
       case "eol": case "endofline":
         boolean old = v.doc.eol;
         flagOption(v, name, v.doc.eol, on, suffix);
         if ((int)old != (int)v.doc.eol) { v.doc.saved = -1; }
-      case "ts": case "tabstop": tell(v, "tabstop=" + number(v.opt.tabstop));
-      case "sw": case "shiftwidth": tell(v, "shiftwidth=" + number(v.opt.shiftwidth));
+      case "ts": case "tabstop": tell(v, "tabstop=" + number(v.doc.tabstop));
+      case "sw": case "shiftwidth": tell(v, "shiftwidth=" + number(v.doc.shiftwidth));
+      case "enc": case "encoding": tell(v, "encoding=utf-8");
+      case "fenc": case "fileencoding": tell(v, "fileencoding=utf-8");
+      case "cp": case "compatible":
+        if (suffix == 63) { tell(v, "nocompatible"); }
+        else if (on) { problem(v, "E474: Vi compatibility mode unavailable"); return; }
       case "ff": case "fileformat": tell(v, v.doc.crlf ? "fileformat=dos" : "fileformat=unix");
       default: problem(v, "E518: Unknown option: " + arg); return;
     }

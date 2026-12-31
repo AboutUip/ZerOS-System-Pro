@@ -1081,6 +1081,8 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
     }
     if (node == 11L) {
       if (count == 0L) { return 0L; }
+      long access = consoleCheckReader();
+      if (access != 0L) { return access; }
       if (consoleInputCount() == 0L) { return consoleEnded() == 1L ? 0L : -11L; }
       return consoleReadLine(address * 8L, count);
     }

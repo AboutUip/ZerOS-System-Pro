@@ -1,0 +1,2 @@
+/* 控制台格子服务的用户窗口边界。只在已按 pid 选择终端后调用。 */
+deRfun conGridService(long service, long home, long pid): long;

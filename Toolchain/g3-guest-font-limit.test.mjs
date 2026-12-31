@@ -88,7 +88,7 @@ assert.match(termface, /obr::nas::close\(handle\);/);
 assert.match(termface, /if \(status != 0L \|\| offset != size \|\| memory::load32\(base\) != 256L\)/);
 assert.match(termface, /return faceState\(obr::font::face\(base, size, termFontSize\(\)\)\)/);
 assert.match(termface, /if \(id > 0L\) \{ active = id; \}/, "faceState activates only a positive face id");
-assert.match(termtheme, /if \(termFace\(\) > 0L\)/, "terminal paint falls back when no font face is active");
+assert.match(termtheme, /cachedFace = termFace\(\);[\s\S]*if \(cachedFace > 0L\)[\s\S]*obr::ui::glyph\(/, "terminal paint falls back when no font face is active");
 
 const chunkMatch = /const long TermFaceReadChunkOctets = (\d+)L;/.exec(termface);
 assert.ok(chunkMatch !== null, "termface declares a bounded read chunk constant");

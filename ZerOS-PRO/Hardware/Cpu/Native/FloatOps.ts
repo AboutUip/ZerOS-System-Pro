@@ -456,7 +456,7 @@ export namespace ZerOS {
         }
         const num = BigInt(digits);
         if (num === 0n) return packZero(sign, format);
-        let decimalExponent = fractional - exponent;
+        const decimalExponent = fractional - exponent;
         let numerator = num;
         let denominator = 1n;
         if (decimalExponent >= 0) {

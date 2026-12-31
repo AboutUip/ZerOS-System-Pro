@@ -6,6 +6,8 @@
 
 许可证：[GNU Affero GPL v3](./LICENSE)（AGPLv3）。
 
+[终端、Shell 和 Vim 使用说明及验收](./Documents/Terminal.md)：默认黑白单行提示符，`SH_THEME=zeros` 启用彩色双行样式。`vim` 在 `/bin` 和 `/app` 均可启动。
+
 ## 仓库地图
 
 ```

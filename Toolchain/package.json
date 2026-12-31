@@ -5,6 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "terminal:acceptance": "node ./terminal-e2e.test.mjs",
+    "terminal:login": "node ./terminal-login.test.mjs",
+    "terminal:bundle": "node ./terminal-bundle.test.mjs --installed",
+    "terminal:verify": "node ./terminal-verify.mjs",
+    "vim:e2e": "node ./terminal-e2e.test.mjs --vim",
+    "vim:parity": "node ./vim-parity.test.mjs",
+    "terminal:stress": "node ./terminal-stress.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "node ./run-lint.mjs",
     "layout:gen": "node ./gen-machine-layout.mjs",

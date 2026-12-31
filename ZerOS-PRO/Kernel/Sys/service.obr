@@ -655,6 +655,14 @@ deRfun serviceInit(): long {
   return first;
 }
 
+deRfun serviceConsoleEnabled(long slot): boolean {
+  array[ServiceEnt] table = svcTable();
+  long index = svcFindConsole(table, slot + 1L);
+  if (index < 0L) { return false; }
+  ServiceEnt e = table[(int)index];
+  return e.stopping == 0L && (e.enabled == 1L || e.wanted == 1L);
+}
+
 deRfun serviceConsoleStartSlot(long slot, long parent): long {
   if (slot < 0L || slot >= consoleCapacity()) { return -22L; }
   array[ServiceEnt] table = svcTable();

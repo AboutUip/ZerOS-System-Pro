@@ -1,0 +1,550 @@
+/* 复合命令与带引号的参数展开。简单命令、管道和重定向统一交回 Parse/Run。
+   表达式延迟到分支被选中才计算；命令替换在独立的 /os/sh 进程里执行。 */
+#DYN
+import script;
+import work;
+import env;
+import bstate;
+import parse;
+import draw;
+import Run.run;
+import memory;
+import obr.text.text;
+import obr.proc.proc;
+import obr.proc.id;
+
+deRfun scriptChar(string s, int i): int { return i < 0 || i >= length(s) ? -1 : (int)s[i]; }
+deRfun scriptSlice(string s, int a, int b): string {
+  if (a < 0) { a = 0; }
+  if (b > length(s)) { b = length(s); }
+  if (b <= a) { return ""; }
+  return a == 0 && b == length(s) ? s : s.sub(a, b - a);
+}
+deRfun scriptTrim(string s): string {
+  int a = 0;
+  int b = length(s);
+  while (a < b && (int)s[a] <= 32) { a++; }
+  while (b > a && (int)s[b - 1] <= 32) { b--; }
+  return scriptSlice(s, a, b);
+}
+deRfun scriptName(int c): boolean { return c == 95 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }
+deRfun shellNumber(long n): string {
+  string s = "";
+  boolean negative = n < 0L;
+  while (true) {
+    long digit = n % 10L;
+    s = (char)(48L + (digit < 0L ? -digit : digit)) + s;
+    n = n / 10L;
+    if (n == 0L) { break; }
+  }
+  return negative ? "-" + s : s;
+}
+deRfun unpack(long addr, long size): string {
+  long ok = 0L;
+  return obr::text::decode(addr, size, &ok);
+}
+deRfun shellValue(Script* sh, string name): string {
+  long p = 0L;
+  long n = 0L;
+  if (name == "" || length(name) > 8192 || envByName(sh.env, sh.work, name, &p, &n) == 0L) { return ""; }
+  return unpack(p, n);
+}
+deRfun setValue(Script* sh, string key, string value): void {
+  long size = obr::text::span(value);
+  long len = obr::text::span(key);
+  long buf = obr::proc::bytes(sh.home);
+  if (len < 1L || size < 0L || len + size > obr::proc::ioOctets()) { sh.failed = true; return; }
+  obr::text::encode(buf, len, key);
+  obr::text::encode(buf + len * 8L, size, value);
+  if (bsRoHas(sh.bs, buf, len) == 1L || envAssign(sh.env, buf, len, buf + len * 8L, size, bsOptOn(sh.bs, 1L)) != 0L) { sh.failed = true; }
+}
+deRfun scriptSetArgs(Script* sh, array[string] args, int start): boolean {
+  long buf = obr::proc::bytes(sh.home);
+  for (int i = start; i < length(args); i++) {
+    long n = obr::text::encode(buf, 8192L, args[i]);
+    if (n < 0L || bsPosSet(sh.bs, i - start, buf, n) != 0L) { return false; }
+  }
+  bsPosKeep(sh.bs, length(args) - start);
+  return true;
+}
+deRfun argument(Script* sh, long position): string {
+  if (position == 0L) { return sh.name; }
+  if (position < 1L || position > bsPosCount(sh.bs)) { return ""; }
+  return unpack(bsPosAt(sh.bs, position - 1L), bsPosLen(sh.bs, position - 1L));
+}
+deRfun scriptParam(Script* sh, string name): string {
+  if (name == "?") { return shellNumber(sh.status); }
+  if (name == "!") { return surface(sh.work).lastJob == 0L ? "" : shellNumber(surface(sh.work).lastJob); }
+  if (name == "$") { return shellNumber(obr::id::pid()); }
+  if (name == "#") { return shellNumber(bsPosCount(sh.bs)); }
+  if (name == "*" || name == "@") {
+    string s = "";
+    for (long i = 1L; i <= bsPosCount(sh.bs); i++) { s = s + (i == 1L ? "" : " ") + argument(sh, i); }
+    return s;
+  }
+  if (scriptChar(name, 0) == 35) { return shellNumber(length(scriptParam(sh, scriptSlice(name, 1, length(name))))); }
+  if (scriptChar(name, 0) >= 48 && scriptChar(name, 0) <= 57) {
+    long pos = 0L;
+    for (char c in name) { if ((int)c < 48 || (int)c > 57) { sh.failed = true; return ""; } pos = pos * 10L + (long)c - 48L; }
+    return argument(sh, pos);
+  }
+  int cut = 0;
+  while (scriptName(scriptChar(name, cut))) { cut++; }
+  string key = scriptSlice(name, 0, cut);
+  string result = shellValue(sh, key);
+  if (cut == length(name)) { return result; }
+  boolean colon = scriptChar(name, cut) == 58;
+  if (colon) { cut++; }
+  long p = 0L;
+  long n = 0L;
+  boolean missing = envByName(sh.env, sh.work, key, &p, &n) == 0L || (colon && n == 0L);
+  int op = scriptChar(name, cut);
+  string word = scriptSlice(name, cut + 1, length(name));
+  if (op == 45) { return missing ? word : result; }
+  if (op == 43) { return missing ? "" : word; }
+  if (op == 61) { if (missing) { setValue(sh, key, word); return word; } return result; }
+  if (op != 63 || missing) { sh.failed = true; }
+  return result;
+}
+
+/* 文件和管道都读到明确 EOF；输出窗会被下一次系统调用覆盖。 */
+deRfun readStream(Script* sh, long fd): string {
+  long size = 0L;
+  long cap = 8192L;
+  long bytes = obr::proc::alloc(sh.home, cap * 8L);
+  if (bytes <= 0L) { sh.failed = true; return ""; }
+  while (true) {
+    if (size == cap) {
+      long p = obr::proc::alloc(sh.home, cap * 16L);
+      if (p <= 0L) { sh.failed = true; break; }
+      memory::move(p, bytes, size);
+      obr::proc::free(sh.home, bytes, cap * 8L);
+      bytes = p; cap *= 2L;
+    }
+    if (obr::proc::readInto(sh.home, fd, size, bytes + size * 8L, cap - size) != 0L) { sh.failed = true; break; }
+    long got = obr::proc::slot(sh.home, 320L);
+    if (got == 0L) { break; }
+    if (got < 0L || got > cap - size) { sh.failed = true; break; }
+    size += got;
+  }
+  long valid = 0L;
+  string result = obr::text::decode(bytes, size, &valid);
+  obr::proc::free(sh.home, bytes, cap * 8L);
+  if (valid == 0L) { sh.failed = true; }
+  return result;
+}
+deRfun scriptRead(Script* sh, string path, boolean optional): string {
+  if (path == "-") { return readStream(sh, 0L); }
+  if (obr::text::span(path) > 8192L || obr::text::put(obr::proc::path(sh.home), path) != 0L || obr::proc::open(sh.home, 0L) != 0L) {
+    if (!optional) { sh.failed = true; }
+    return "";
+  }
+  long fd = obr::proc::slot(sh.home, 192L);
+  string s = readStream(sh, fd);
+  if (obr::proc::close(sh.home, fd) != 0L) { sh.failed = true; }
+  return s;
+}
+deRfun capture(Script* sh, string source): string {
+  long h = sh.home;
+  long args = obr::proc::args(h);
+  long n = obr::text::span(source);
+  // 命令替换继承当前壳变量快照。只改临时副本的导出位。
+  if (n < 0L || n > 8184L || copyEnv(sh.env, sh.tmp) != 0L) { sh.failed = true; return ""; }
+  for (long i = 0L; i < envCount(sh.tmp); i++) { envExport(sh.tmp, i, 1L); }
+  if (packEnv(h, sh.tmp) != 0L || obr::proc::pipe(h) != 0L) { sh.failed = true; return ""; }
+  long reader = obr::proc::slot(h, 128L);
+  long writer = obr::proc::slot(h, 192L);
+  memory::store64(3L, args);
+  memory::store64(8L + n, args + 128L);
+  memory::store64(6L, args + 256L);
+  memory::store64(2L, args + 320L);
+  memory::store64(n, args + 384L);
+  obr::text::encode(args + 16640L, 8L, "/os/sh-c");
+  obr::text::encode(args + 16704L, n, source);
+  long saved = -1L;
+  long child = -1L;
+  if (obr::proc::dup(h, 1L) == 0L) {
+    saved = obr::proc::slot(h, 192L);
+    if (obr::proc::dup2(h, writer, 1L) == 0L) {
+      obr::text::put(obr::proc::path(h), "/os/sh");
+      if (obr::proc::spawn(h, 0L) == 0L) { child = obr::proc::slot(h, 192L); }
+      obr::proc::dup2(h, saved, 1L);
+    }
+    obr::proc::close(h, saved);
+  }
+  obr::proc::close(h, writer);
+  string out = child > 0L ? readStream(sh, reader) : "";
+  obr::proc::close(h, reader);
+  if (child < 1L || obr::proc::wait(h, child) != child) { sh.failed = true; }
+  int end = length(out);
+  while (end > 0 && (int)out[end - 1] == 10) { end--; }
+  return scriptSlice(out, 0, end);
+}
+
+deRfun appendValue(list[long] out, string value, int quote, boolean split): void {
+  for (char c in value) {
+    if (quote == 34) {
+      if ((int)c == 34 || (int)c == 36 || (int)c == 92) { out.push(92L); }
+    } else if (!(split && ((int)c == 32 || (int)c == 9 || (int)c == 42 || (int)c == 63 || (int)c == 91))) { out.push(92L); }
+    out.push((long)c);
+  }
+}
+deRfun closing(string s, int start, int open, int close): int {
+  int level = 1;
+  int quote = 0;
+  for (int i = start; i < length(s); i++) {
+    int c = s[i];
+    if (c == 92 && quote != 39) { i++; continue; }
+    if (quote != 0) { if (c == quote) { quote = 0; } continue; }
+    if (c == 34 || c == 39) { quote = c; continue; }
+    if (c == close) { level--; if (level == 0) { return i; } }
+    if (c == open) { level++; }
+  }
+  return -1;
+}
+deRfun expandLine(Script* sh, string s): string {
+  list[long] out = new list[long]();
+  int quote = 0;
+  boolean assign = false;
+  for (int i = 0; i < length(s); i++) {
+    int c = s[i];
+    int next = scriptChar(s, i + 1);
+    if (c == 92 && quote != 39 && next >= 0) {
+      if (next != 10) { out.push(92L); out.push((long)next); }
+      i++; continue;
+    }
+    if (c == quote || (quote == 0 && (c == 34 || c == 39))) { quote = quote == 0 ? c : 0; out.push((long)c); continue; }
+    if (quote == 0 && (c == 32 || c == 9)) { assign = false; }
+    if (quote == 0 && c == 61) { assign = true; }
+    if (quote == 0 && c == 126 && (i == 0 || scriptChar(s, i - 1) == 32 || scriptChar(s, i - 1) == 61) && (next < 0 || next == 47 || next == 32)) {
+      string dir = shellValue(sh, "HOME");
+      appendValue(out, dir == "" ? "~" : dir, 0, false); continue;
+    }
+    if (quote == 39 || c != 36 || next < 0) { out.push((long)c); continue; }
+    string value = "";
+    if (next == 40 || next == 123) {
+      int end = closing(s, i + 2, next, next == 40 ? 41 : 125);
+      if (end < 0) { sh.failed = true; return ""; }
+      string content = scriptSlice(s, i + 2, end);
+      if (next == 123) { value = scriptParam(sh, content); }
+      else if (scriptChar(content, 0) == 40 && scriptChar(content, length(content) - 1) == 41) { value = scriptArithmetic(sh, scriptSlice(content, 1, length(content) - 1)); }
+      else { value = capture(sh, content); }
+      i = end;
+    } else if (next == 64 && quote == 34) {
+      for (long j = 1L; j <= bsPosCount(sh.bs); j++) {
+        if (j > 1L) { out.push(34L); out.push(32L); out.push(34L); }
+        appendValue(out, argument(sh, j), 34, false);
+      }
+      i++; continue;
+    } else if (scriptName(next) || next == 63 || next == 36 || next == 35 || next == 42 || next == 64 || next == 33) {
+      int end = i + 2;
+      if (scriptName(next) && !(next >= 48 && next <= 57)) { while (scriptName(scriptChar(s, end))) { end++; } }
+      value = scriptParam(sh, scriptSlice(s, i + 1, end));
+      i = end - 1;
+    } else { out.push(36L); continue; }
+    if (sh.failed) { return ""; }
+    appendValue(out, value, quote, !assign);
+  }
+  array[long] buf = new array[long](length(out));
+  for (int i = 0; i < length(out); i++) { buf[i] = out[i]; }
+  return obr::text::from(buf, length(out));
+}
+
+deRfun keyword(string s): string {
+  int i = 0;
+  while (i < length(s) && (int)s[i] > 32) { i++; }
+  return scriptSlice(s, 0, i);
+}
+deRfun afterWord(string s): string { return scriptTrim(scriptSlice(s, length(keyword(s)), length(s))); }
+deRfun addStatement(list[string] lines, string text): void {
+  string s = scriptTrim(text);
+  while (s != "") {
+    string k = keyword(s);
+    if (length(k) > 2 && scriptSlice(k, length(k) - 2, length(k)) == "()" && scriptChar(afterWord(s), 0) == 123) {
+      lines.push(k + " {");
+      s = scriptTrim(scriptSlice(afterWord(s), 1, length(s)));
+      continue;
+    }
+    if (k == "case") {
+      int end = 4;
+      while (end + 3 <= length(s) && scriptSlice(s, end, end + 3) != " in") { end++; }
+      if (end + 3 <= length(s)) {
+        lines.push(scriptSlice(s, 0, end + 3));
+        s = scriptTrim(scriptSlice(s, end + 3, length(s)));
+        continue;
+      }
+    }
+    if (k != "then" && k != "else" && k != "do") { lines.push(s); break; }
+    lines.push(k); s = afterWord(s);
+  }
+}
+deRfun statements(string source, ref boolean open): list[string] {
+  list[string] lines = new list[string]();
+  int start = 0;
+  int quote = 0;
+  for (int i = 0; i < length(source); i++) {
+    int c = source[i];
+    if (c == 92 && quote != 39) { i++; if (i == length(source)) { open = true; } continue; }
+    if (c == 36 && quote != 39 && (scriptChar(source, i + 1) == 40 || scriptChar(source, i + 1) == 123)) {
+      int kind = scriptChar(source, i + 1);
+      int end = closing(source, i + 2, kind, kind == 40 ? 41 : 125);
+      if (end < 0) { open = true; break; } i = end; continue;
+    }
+    if (quote != 0) { if (c == quote) { quote = 0; } continue; }
+    if (c == 34 || c == 39) { quote = c; continue; }
+    if (c == 35 && (i == start || scriptChar(source, i - 1) <= 32)) {
+      addStatement(lines, scriptSlice(source, start, i));
+      while (i < length(source) && (int)source[i] != 10) { i++; }
+      start = i + 1; continue;
+    }
+    if ((c == 38 || c == 124) && scriptChar(source, i + 1) == c) {
+      addStatement(lines, scriptSlice(source, start, i));
+      lines.push(c == 38 ? "&&" : "||"); i++; start = i + 1;
+    } else if (c == 59 && scriptChar(source, i + 1) == 59) {
+      addStatement(lines, scriptSlice(source, start, i)); lines.push(";;"); i++; start = i + 1;
+    } else if (c == 38 && scriptChar(source, i - 1) != 62 && scriptChar(source, i - 1) != 60) {
+      addStatement(lines, scriptSlice(source, start, i + 1)); start = i + 1;
+    } else if (c == 59 || c == 10) {
+      addStatement(lines, scriptSlice(source, start, i)); start = i + 1;
+    }
+  }
+  if (quote != 0) { open = true; }
+  addStatement(lines, scriptSlice(source, start, length(source)));
+  return lines;
+}
+deRfun isFunction(string k): boolean {
+  if (length(k) <= 2 || scriptSlice(k, length(k) - 2, length(k)) != "()") { return false; }
+  for (int i = 0; i < length(k) - 2; i++) { if (!scriptName(k[i])) { return false; } }
+  return true;
+}
+deRfun blockStart(string name): boolean { return name == "if" || name == "while" || name == "until" || name == "for" || name == "case" || isFunction(name); }
+deRfun blockEnd(string name): boolean { return name == "fi" || name == "done" || name == "esac" || name == "}"; }
+deRfun scriptNeed(string source): int {
+  boolean open = false;
+  int depth = 0;
+  boolean expand = false;
+  for (char c in source) { if ((int)c == 36 || (int)c == 126 || (int)c == 10) { expand = true; break; } }
+  list[string] lines = statements(source, open);
+  for (string line in lines) {
+    string k = keyword(line);
+    if (blockStart(k)) { depth++; expand = true; }
+    if (blockEnd(k)) { depth--; }
+  }
+  if (open || depth > 0 || (length(lines) > 0 && (lines[length(lines) - 1] == "&&" || lines[length(lines) - 1] == "||"))) { return 2; }
+  return expand ? 1 : 0;
+}
+
+deRfun simple(Script* sh, string s): long {
+  string word = keyword(s);
+  if (sh.functions.has(word)) {
+    list[string] items = loopWords(sh, "in " + afterWord(s));
+    if (sh.failed) { return 2L; }
+    int n = (int)bsPosCount(sh.bs);
+    array[string] prior = new array[string](n);
+    for (int i = 0; i < n; i++) { prior[i] = argument(sh, i + 1); }
+    array[string] args = new array[string](length(items));
+    for (int i = 0; i < length(items); i++) { args[i] = items[i]; }
+    if (!scriptSetArgs(sh, args, 0)) { scriptSetArgs(sh, prior, 0); sh.failed = true; return 2L; }
+    bsSourceIn(sh.bs);
+    long result = scriptRun(sh, sh.functions[word]);
+    if (bsReturnHit(sh.bs) != 0L) { result = bsReturnTake(sh.bs); }
+    bsSourceOut(sh.bs);
+    scriptSetArgs(sh, prior, 0);
+    return result;
+  }
+  string expanded = expandLine(sh, s);
+  if (sh.failed) { return 2L; }
+  long size = obr::text::span(expanded);
+  if (size == 0L) { return 0L; }
+  long buf = obr::proc::alloc(sh.home, size * 8L);
+  if (buf <= 0L) { sh.failed = true; return 1L; }
+  obr::text::encode(buf, size, expanded);
+  long leaving = 0L;
+  long result = runText(sh.home, sh.bs, sh.state, sh.work, sh.env, sh.tmp, buf, size, sh.status, &leaving);
+  sh.leaving = leaving;
+  obr::proc::free(sh.home, buf, size * 8L);
+  return result;
+}
+deRfun loopWords(Script* sh, string s): list[string] {
+  list[string] items = new list[string]();
+  if (s == "") {
+    for (long i = 1L; i <= bsPosCount(sh.bs); i++) { items.push(argument(sh, i)); }
+    return items;
+  }
+  if (keyword(s) != "in") { sh.failed = true; return items; }
+  string text = expandLine(sh, afterWord(s));
+  long n = obr::text::span(text);
+  if (n < 1L || sh.failed) { return items; }
+  long buf = obr::proc::alloc(sh.home, 512L + n * 8L);
+  if (buf <= 0L) { sh.failed = true; return items; }
+  memory::repeat(buf, 0L, 64L);
+  obr::text::encode(buf + 512L, n, text);
+  if (parseLine(buf + 512L, n, buf, sh.status) == 0L && listCount(buf) == 1L && listCmdCount(buf, 0L) == 1L) {
+    long cmd = cmdOf(buf, 0L);
+    if (cmdRedir(cmd) != 0L || packArgs(sh.home, sh.work, buf, cmd, 0L) != 0L) { sh.failed = true; }
+    else {
+      long base = obr::proc::args(sh.home);
+      long ptr = base + 16640L;
+      long count = memory::load64(base);
+      for (long i = 0L; i < count; i++) {
+        long size = memory::load64(base + 256L + i * 64L);
+        items.push(unpack(ptr, size)); ptr += size * 8L;
+      }
+    }
+  } else { sh.failed = true; }
+  parseReset(buf);
+  obr::proc::free(sh.home, buf, 512L + n * 8L);
+  return items;
+}
+/* case 的通配无需枚举文件，* 的最后一个可回退位置足以处理连续的 * 和 ?。 */
+deRfun caseMatches(string value, string patterns): boolean {
+  int begin = 0;
+  for (int end = 0; end <= length(patterns); end++) {
+    if (end != length(patterns) && (int)patterns[end] != 124) { continue; }
+    string pat = scriptTrim(scriptSlice(patterns, begin, end));
+    begin = end + 1;
+    int i = 0; int j = 0; int star = -1; int retry = 0;
+    while (i < length(value)) {
+      int c = scriptChar(pat, j);
+      if (c == 42) { star = j; j++; retry = i; }
+      else if (c == 63 || c == (int)value[i]) { i++; j++; }
+      else if (star >= 0) { j = star + 1; retry++; i = retry; }
+      else { break; }
+    }
+    while (scriptChar(pat, j) == 42) { j++; }
+    if (i == length(value) && j == length(pat)) { return true; }
+  }
+  return false;
+}
+deRfun runCase(Script* sh, list[string] lines, int from, int end): void {
+  string target = afterWord(lines[from]);
+  list[string] args = loopWords(sh, "in " + scriptTrim(scriptSlice(target, 0, length(target) - 2)));
+  if (length(args) != 1) { sh.failed = true; return; }
+  int at = from + 1;
+  sh.status = 0L;
+  while (at < end) {
+    string arm = lines[at];
+    int sep = 0;
+    while (sep < length(arm) && (int)arm[sep] != 41) { sep++; }
+    if (sep == length(arm)) { sh.failed = true; return; }
+    int next = at + 1;
+    int depth = 0;
+    while (next < end) {
+      string k = keyword(lines[next]);
+      if (depth == 0 && k == ";;") { break; }
+      if (k == "case") { depth++; }
+      if (k == "esac") { depth--; }
+      next++;
+    }
+    if (caseMatches(args[0], scriptSlice(arm, scriptChar(arm, 0) == 40 ? 1 : 0, sep))) {
+      string first = scriptTrim(scriptSlice(arm, sep + 1, length(arm)));
+      if (first != "") { sh.status = simple(sh, first); }
+      runBlock(sh, lines, at + 1, next); return;
+    }
+    at = next + 1;
+  }
+}
+/* 条件可包含多个命令和短路列表；每轮在当前变量环境里重新展开。 */
+deRfun runCondition(Script* sh, list[string] lines, int from, int stop, string condition): boolean {
+  if (condition == "" && from + 1 == stop) { sh.failed = true; return false; }
+  if (condition != "" && from + 1 == stop) {
+    sh.status = keyword(condition) == "!" ? (simple(sh, afterWord(condition)) == 0L ? 1L : 0L) : simple(sh, condition);
+  } else {
+    string header = lines[from];
+    lines[from] = condition;
+    runBlock(sh, lines, condition == "" ? from + 1 : from, stop);
+    lines[from] = header;
+  }
+  return sh.status == 0L;
+}
+deRfun runBlock(Script* sh, list[string] lines, int from, int end): void {
+  if (sh.depth >= 48) { sh.failed = true; return; }
+  sh.depth++;
+  boolean run = true;
+  for (int i = from; i < end && !sh.failed && sh.leaving == 0L && sh.flow == 0 && bsReturnHit(sh.bs) == 0L; i++) {
+    string line = lines[i];
+    string k = keyword(line);
+    if (line == "&&" || line == "||") {
+      if (i == from || i + 1 >= end) { sh.failed = true; break; }
+      run = line == "&&" ? sh.status == 0L : sh.status != 0L;
+      continue;
+    }
+    if (blockStart(k)) {
+      int mid = -1;
+      int other = -1;
+      int close = -1;
+      int level = 0;
+      for (int j = i + 1; j < end; j++) {
+        string word = keyword(lines[j]);
+        if (blockStart(word)) { level++; }
+        if (blockEnd(word)) {
+          string expected = k == "if" ? "fi" : (k == "case" ? "esac" : (isFunction(k) ? "}" : "done"));
+          if (level == 0) { if (word == expected) { close = j; } break; }
+          level--;
+        } else if (level == 0 && mid < 0 && word == (k == "if" ? "then" : "do")) { mid = j; }
+        else if (level == 0 && other < 0 && (word == "else" || word == "elif")) { other = j; }
+      }
+      if ((mid < 0 && k != "case" && !isFunction(k)) || close < 0) { sh.failed = true; break; }
+      if (run) {
+        string condition = afterWord(line);
+        if (k == "case") { runCase(sh, lines, i, close); }
+        else if (isFunction(k)) {
+          if (condition != "{") { sh.failed = true; break; }
+          string name = scriptSlice(k, 0, length(k) - 2);
+          string body = "";
+          for (int q = i + 1; q < close; q++) { body = body + lines[q] + "\n"; }
+          sh.functions[name] = body;
+          sh.status = 0L;
+        } else if (k == "if") {
+          if (runCondition(sh, lines, i, mid, condition)) { runBlock(sh, lines, mid + 1, other < 0 ? close : other); }
+          else if (other >= 0 && keyword(lines[other]) == "elif") {
+            string original = lines[other];
+            lines[other] = "if " + afterWord(original);
+            runBlock(sh, lines, other, close + 1);
+            lines[other] = original;
+          }
+          else if (other >= 0) { runBlock(sh, lines, other + 1, close); }
+          else { sh.status = 0L; }
+        } else {
+          list[string] items = new list[string]();
+          if (k == "for") { items = loopWords(sh, afterWord(condition)); }
+          int index = 0;
+          long last = 0L;
+          sh.loop++;
+          while (!sh.failed && sh.leaving == 0L && bsReturnHit(sh.bs) == 0L) {
+            if (k == "for") {
+              if (index >= length(items)) { break; }
+              setValue(sh, keyword(condition), items[index]); index++;
+            } else {
+              boolean passed = runCondition(sh, lines, i, mid, condition);
+              if (sh.failed || sh.leaving != 0L || (k == "while" ? !passed : passed)) { break; }
+            }
+            runBlock(sh, lines, mid + 1, close);
+            last = sh.status;
+            int flow = sh.flow; sh.flow = 0;
+            if (flow == 1) { break; }
+          }
+          sh.loop--;
+          sh.status = last;
+        }
+      }
+      i = close;
+    } else if (run) {
+      if (blockEnd(k) || k == "do" || k == "then" || k == "else" || k == "elif" || k == ";;") { sh.failed = true; break; }
+      if (sh.loop > 0 && (k == "break" || k == "continue")) { sh.flow = k == "break" ? 1 : 2; sh.status = 0L; }
+      else if (k == "!" && afterWord(line) != "") { sh.status = simple(sh, afterWord(line)) == 0L ? 1L : 0L; }
+      else { sh.status = simple(sh, line); }
+    }
+    run = true;
+  }
+  sh.depth--;
+}
+deRfun scriptRun(Script* sh, string source): long {
+  boolean open = false;
+  list[string] lines = statements(source, open);
+  sh.failed = open;
+  sh.flow = 0;
+  runBlock(sh, lines, 0, length(lines));
+  if (sh.failed) { sayErr(sh.home, "sh: invalid expression or compound command\n"); sh.status = 2L; }
+  return sh.status;
+}

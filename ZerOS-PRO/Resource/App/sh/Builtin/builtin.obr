@@ -1,5 +1,5 @@
 /* 壳认的内建名字和编号。只辨认，不执行。
-   名字表里没有 sudo。jobs、fg、bg 有名字，执行时由 Run 报不支持。后台 & 不是内建。
+   名字表里没有 sudo。jobs、fg、bg 的逻辑在 bjob，后台 & 由 Parse 和 Run 处理。
    POSIX.1-2017 的特殊内建 15 个：: . break continue eval exec exit export readonly return set shift times trap unset。
    常规内建按标准 2.9.1 的表：alias bg cd command false fc fg getopts hash jobs kill newgrp pwd read true umask unalias wait，
    另有 XSI 的 type、ulimit，以及标准工具面里实现可选内建的 echo。
@@ -9,7 +9,7 @@
 import memory;
 import builtin;
 
-/* 内建名哈希：h = (h * 131 + octet) % 1000000007。表里 39 个名字没有碰撞。
+/* 内建名哈希：h = (h * 131 + octet) % 1000000007。
    只比较命中的那一个名字，外部命令不再逐个跑完所有内建比较。 */
 deRfun bytesEq(long addr, long count, string text): long {
   if (count != (long)length(text)) {
@@ -30,6 +30,10 @@ deRfun bytesEq(long addr, long count, string text): long {
   return 1L;
 }
 
+
+deRfun builtinNames(): string {
+  return ": cd . exit history clear alias bg break command continue echo eval exec export false fc fg getopts hash jobs kill newgrp pwd read readonly return set shift times trap true type ulimit umask unalias unset wait";
+}
 
 deRfun builtinId(long addr, long count): long {
   if (count < 1L || count > 12L) {

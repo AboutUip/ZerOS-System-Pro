@@ -178,8 +178,8 @@ export function syncZxd2Fixture(rootDir = root) {
 }
 
 /** 新客卷的权限/属主侧车。已有条目保留，只补齐标准系统路径。 */
-export function seedVolumeMeta() {
-  const metaPath = path.join(root, ".zeros-meta.json");
+export function seedVolumeMeta(rootDir = root) {
+  const metaPath = path.join(rootDir, ".zeros-meta.json");
   let metadata = {};
   if (fs.existsSync(metaPath)) {
     const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"));
@@ -213,7 +213,7 @@ export function seedVolumeMeta() {
       changed = true;
     }
   }
-  if (!fs.existsSync(path.join(root, "tmp", "zxd2-data.txt")) && metadata["/tmp/zxd2-data.txt"] !== undefined) {
+  if (!fs.existsSync(path.join(rootDir, "tmp", "zxd2-data.txt")) && metadata["/tmp/zxd2-data.txt"] !== undefined) {
     delete metadata["/tmp/zxd2-data.txt"];
     changed = true;
   }
@@ -262,6 +262,11 @@ export function seedUsers() {
 
 /** /etc/profile 登录脚本。缺文件才从资源目录放一份。 */
 export function seedProfile() {
+  for (const leaf of ['terminal.conf', 'shrc']) {
+    const dest = path.join(root, 'etc', leaf);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (!fs.existsSync(dest)) fs.copyFileSync(path.join(path.dirname(resourceProfile), leaf), dest);
+  }
   if (!fs.existsSync(resourceProfile)) {
     throw new Error(`没有登录脚本资源 ${resourceProfile}`);
   }
@@ -401,6 +406,22 @@ export function validateProvisionedImages() {
   return checked.stdout;
 }
 
+/** /app/vim 仍是应用目标。安装到 PATH 的入口使用同一次构建的映像，
+ *  不引入额外进程或 argv 转换；Windows 上也不要求符号链接权限。 */
+export function installVim(guestRoot = root) {
+  const source = path.join(guestRoot, 'app', 'vim');
+  if (!fs.existsSync(source)) return;
+  const dest = path.join(guestRoot, 'bin', 'vim');
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const tmp = `${dest}.install-${process.pid}`;
+  try {
+    fs.copyFileSync(source, tmp);
+    fs.renameSync(tmp, dest);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
 function isDirectRun() {
   const entry = process.argv[1];
   if (entry === undefined) {
@@ -422,6 +443,7 @@ if (isDirectRun()) {
   seedUsers();
   seedNetwork();
   seedRelease();
+  installVim();
   syncZxd2Fixture();
   seedVolumeMeta();
   copyFonts();

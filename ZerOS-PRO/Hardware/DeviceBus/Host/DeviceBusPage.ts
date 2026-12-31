@@ -430,8 +430,13 @@ export namespace ZerOS {
         return generation;
       }
 
+      // 运行时也接受来自消息队列的输入，先独立校验方向再计算邮箱地址。
+      function validDirection(value: unknown): value is DeviceBusRingDirection {
+        return value === "h2g" || value === "g2h";
+      }
+
       export function deviceBusRingState(slotId: number, direction: DeviceBusRingDirection): DeviceBusRingInfo | null {
-        if (!validSlotId(slotId) || (direction !== "h2g" && direction !== "g2h")) {
+        if (!validSlotId(slotId) || !validDirection(direction)) {
           return null;
         }
         const base = ringBaseOffset(slotId, direction);
@@ -484,12 +489,12 @@ export namespace ZerOS {
       }
 
       function validateDescriptor(
-        descriptor: DeviceBusDeviceDescriptor,
+        descriptor: DeviceBusDeviceDescriptor | null,
       ): { readonly ok: true; readonly value: ValidatedDescriptor } | { readonly ok: false; readonly message: string } {
         if (typeof descriptor !== "object" || descriptor === null) {
           return { ok: false, message: "device descriptor must be an object" };
         }
-        const className = descriptor.className !== undefined ? descriptor.className : descriptor.class;
+        const className = descriptor.className ?? descriptor.class;
         if (typeof className !== "string" || className.length === 0) {
           return { ok: false, message: "class must be a non-empty string" };
         }
@@ -508,7 +513,7 @@ export namespace ZerOS {
             return { ok: false, message: `${name} must be a string` };
           }
           if (utf8Length(raw) > SlotByte.StringBytes) {
-            return { ok: false, message: `${name} exceeds ${SlotByte.StringBytes} bytes` };
+            return { ok: false, message: `${name} exceeds ${String(SlotByte.StringBytes)} bytes` };
           }
           if (name === "class") {
             encodedClass = raw;
@@ -620,7 +625,7 @@ export namespace ZerOS {
       /** 在空 slot 上插入设备；generation 自动递增，hotplugSeq 递增。 */
       export function insertDevice(slotId: number, descriptor: DeviceBusDeviceDescriptor): DeviceBusMutationResult {
         if (!validSlotId(slotId)) {
-          return mutation(false, "invalid", slotId, 0n, `slotId must be an integer in 0..${MaxSlots - 1}`);
+          return mutation(false, "invalid", slotId, 0n, `slotId must be an integer in 0..${String(MaxSlots - 1)}`);
         }
         const validated = validateDescriptor(descriptor);
         if (!validated.ok) {
@@ -647,7 +652,7 @@ export namespace ZerOS {
       /** 更新已存在设备的描述并强制换代；旧的 claim/generation 立即失效。 */
       export function updateDevice(slotId: number, descriptor: DeviceBusDeviceDescriptor): DeviceBusMutationResult {
         if (!validSlotId(slotId)) {
-          return mutation(false, "invalid", slotId, 0n, `slotId must be an integer in 0..${MaxSlots - 1}`);
+          return mutation(false, "invalid", slotId, 0n, `slotId must be an integer in 0..${String(MaxSlots - 1)}`);
         }
         const validated = validateDescriptor(descriptor);
         if (!validated.ok) {
@@ -670,7 +675,7 @@ export namespace ZerOS {
       /** 已占用时更新（换代），空 slot 时插入。 */
       export function replaceDevice(slotId: number, descriptor: DeviceBusDeviceDescriptor): DeviceBusMutationResult {
         if (!validSlotId(slotId)) {
-          return mutation(false, "invalid", slotId, 0n, `slotId must be an integer in 0..${MaxSlots - 1}`);
+          return mutation(false, "invalid", slotId, 0n, `slotId must be an integer in 0..${String(MaxSlots - 1)}`);
         }
         const state = Number(loadU64(slotBaseOffset(slotId) + SlotByte.State));
         return state === States.Empty ? insertDevice(slotId, descriptor) : updateDevice(slotId, descriptor);
@@ -679,7 +684,7 @@ export namespace ZerOS {
       /** 移除设备；generation 递增、state 归 0、邮箱环换代并清空计数。 */
       export function removeDevice(slotId: number): DeviceBusMutationResult {
         if (!validSlotId(slotId)) {
-          return mutation(false, "invalid", slotId, 0n, `slotId must be an integer in 0..${MaxSlots - 1}`);
+          return mutation(false, "invalid", slotId, 0n, `slotId must be an integer in 0..${String(MaxSlots - 1)}`);
         }
         const base = slotBaseOffset(slotId);
         const state = Number(loadU64(base + SlotByte.State));
@@ -720,7 +725,7 @@ export namespace ZerOS {
       }
 
       function precheckRing(slotId: number, direction: DeviceBusRingDirection): RingPrecheck {
-        if (!validSlotId(slotId) || (direction !== "h2g" && direction !== "g2h")) {
+        if (!validSlotId(slotId) || !validDirection(direction)) {
           return {
             ok: false,
             code: "invalid",
@@ -861,7 +866,7 @@ export namespace ZerOS {
         maxBytes: number,
       ): DeviceBusIoResult {
         if (!Number.isInteger(maxBytes) || maxBytes < 0 || maxBytes > RingCapacity) {
-          return ioFailure("invalid", `maxBytes must be an integer in 0..${RingCapacity}`);
+          return ioFailure("invalid", `maxBytes must be an integer in 0..${String(RingCapacity)}`);
         }
         const pre = precheckRing(slotId, direction);
         if (!pre.ok) {

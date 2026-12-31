@@ -1,5 +1,7 @@
 /* 命令行编辑，冒号与正反搜索各用自己的历史。进入命令行时暂存可视范围。 */
 import editor;
+import obr.fs.directory;
+import obr.fs.info;
 
 deRfun promptMode(Vim* v, int key): void {
   v.previewX = v.win.x;
@@ -8,6 +10,7 @@ deRfun promptMode(Vim* v, int key): void {
   v.previousPattern = v.pattern;
   v.prompt = key;
   v.cmd = "";
+  v.completeIndex = -1;
   v.historyAt = key == 58 ? length(v.history) : length(v.searches);
   if (v.mode >= Visual && v.mode <= Block) {
     Region r = selection(v);
@@ -33,20 +36,54 @@ deRfun previewSearch(Vim* v): void {
   resetPreview(v);
   if (v.cmd != "") { search(v, v.cmd, v.prompt == 47 ? 1 : -1, high(1, v.count)); }
 }
-deRfun completeCommand(Vim* v): void {
-  static list[string] words = splitText("write wq quit quitall edit enew buffer bnext bprevious bdelete buffers split vsplit tabnew tabclose tabnext tabprevious close only set syntax substitute source saveas sort normal nohlsearch number relativenumber tabstop= shiftwidth= ignorecase smartcase autoindent expandtab cursorline hlsearch wrapscan scrolloff= readonly paste hidden list", 32);
-  int a = v.caret;
-  while (a > 0 && !white(code(v.cmd, a - 1))) { a--; }
-  string prefix = part(v.cmd, a, v.caret);
-  for (string s in words) {
-    if (part(s, 0, length(prefix)) == prefix && s != prefix) {
-      v.cmd = part(v.cmd, 0, a) + s + tail(v.cmd, v.caret);
-      v.caret = a + length(s);
-      return;
+deRfun completeCommand(Vim* v, boolean backwards): void {
+  static list[string] words = splitText("write wq quit quitall edit enew buffer bnext bprevious bdelete buffers split vsplit tabnew tabclose tabnext tabprevious close only set setlocal syntax substitute source saveas sort normal nohlsearch help tag global diffthis diffoff diffget diffput vimgrep cnext cprevious fold foldopen registers marks preserve recover resize read wall wqall nnoremap inoremap imap nmap undo redo", 32);
+  static list[string] opts = splitText("number relativenumber tabstop= shiftwidth= ignorecase smartcase autoindent expandtab cursorline hlsearch wrap wrapscan scrolloff= readonly paste hidden list swapfile fileformat= endofline incsearch", 32);
+  if (v.completeIndex < 0) {
+    v.completions = new list[string]();
+    int a = v.caret;
+    while (a > 0 && !white(code(v.cmd, a - 1))) { a--; }
+    string prefix = part(v.cmd, a, v.caret);
+    string cmd = trim(part(v.cmd, 0, a));
+    if (a == 0 || part(cmd, 0, 3) == "set" || cmd == "se") {
+      list[string] names = a == 0 ? words : opts;
+      string modifier = a > 0 && part(prefix, 0, 2) == "no" ? "no" : "";
+      for (string item in names) {
+        string name = modifier + item;
+        if (part(name, 0, length(prefix)) == prefix) { v.completions.push(name); }
+      }
+    } else if (cmd == "b" || cmd == "buffer") {
+      for (Document* d in v.docs) {
+        if (!d.closed && d.path != "" && part(d.path, 0, length(prefix)) == prefix) { v.completions.push(d.path); }
+      }
+    } else {
+      int at = length(prefix);
+      while (at > 0 && code(prefix, at - 1) != 47) { at--; }
+      string dir = part(prefix, 0, at);
+      string base = tail(prefix, at);
+      try {
+        list[obr::directory::Entry] entries = obr::directory::list(absolute(v, dir == "" ? "." : dir));
+        for (obr::directory::Entry entry in entries) {
+          if (part(entry.name, 0, length(base)) != base || (code(entry.name, 0) == 46 && code(base, 0) != 46)) { continue; }
+          v.completions.push(dir + entry.name + (entry.kind == obr::info::Kind::Directory ? "/" : ""));
+        }
+      } catch (fail err) { return; }
     }
+    if (length(v.completions) == 0) { return; }
+    v.completeStart = a;
+    v.completeIndex = backwards ? length(v.completions) - 1 : 0;
+  } else {
+    int n = length(v.completions);
+    v.completeIndex = (v.completeIndex + n + (backwards ? -1 : 1)) % n;
   }
+  string result = v.completions[v.completeIndex];
+  v.cmd = part(v.cmd, 0, v.completeStart) + result + tail(v.cmd, v.caret);
+  v.caret = v.completeStart + length(result);
+  if (length(v.completions) == 1) { v.completeIndex = -1; }
 }
 deRfun commandKey(Vim* v, int key): void {
+  if ((key == 9 || key == BackTab) && v.prompt == 58) { completeCommand(v, key == BackTab); return; }
+  v.completeIndex = -1;
   list[string] history = v.prompt == 58 ? v.history : v.searches;
   int i = v.caret;
   if (key == 27 || key == 3 || ((key == 8 || key == 127) && v.cmd == "")) {
@@ -92,7 +129,6 @@ deRfun commandKey(Vim* v, int key): void {
   if (key == Left || key == Right) { v.caret = clamp(i + (key == Left ? -1 : 1), 0, length(v.cmd)); return; }
   if (key == Home || key == 2) { v.caret = 0; return; }
   if (key == End || key == 5) { v.caret = length(v.cmd); return; }
-  if (key == 9 && v.prompt == 58) { completeCommand(v); return; }
   if (key == DeleteKey) { v.cmd = part(v.cmd, 0, i) + tail(v.cmd, i + 1); return; }
   if (key == 8 || key == 127 || key == 21 || key == 23) {
     int a = high(0, i - 1);

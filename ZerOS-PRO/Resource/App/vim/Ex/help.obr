@@ -41,6 +41,11 @@ deRfun helpPage(Vim* v, string topic): void {
     lines.push("OPTIONS  :set nu rnu ai et ts=4 sw=4 so=2 ic scs is hls");
     lines.push(":set nonu   :set cul!   :set ff=dos   :syntax on/off");
     lines.push(":source file   :nnoremap Q :q<CR>   :iunmap <Tab>");
+    lines.push("~/.vimrc   -u NONE   -n no swap   -r recover   -es batch");
+    lines.push(":let mapleader=','   :command   :call   :execute   :echo");
+    lines.push(":autocmd BufWritePre *.txt %s/  *$//e   :augroup END");
+    lines.push(":!cmd   :r !cmd   :w !cmd   :% !sort   [c ]c diff blocks");
+    lines.push(":resize +2   :vertical resize 40   Ctrl-W = + - < >");
     v.docs.push(page);
   }
   if (v.doc != page) {

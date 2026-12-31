@@ -381,6 +381,7 @@ export function kernelSources(repoRoot) {
       path.join(kernel, "Fs", "termtheme.obr"),
       path.join(p.display, "monocell.obr"),
       path.join(kernel, "Fs", "console.obr"),
+      path.join(kernel, "Fs", "congrid.obr"),
       path.join(kernel, "Fs", "inputwire.obr"),
       path.join(kernel, "Fs", "keyboard.obr"),
       path.join(kernel, "Fs", "vfs", "GuestDir.obr"),
