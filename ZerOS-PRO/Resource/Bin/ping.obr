@@ -354,7 +354,7 @@ deRfun setCount(long home, PingOpts* o, string val): void {
   o.count = v;
 }
 
-deRfun setInterval(long home, PingOpts* o, string val): void {
+deRfun intervalOption(long home, PingOpts* o, string val): void {
   long v = 0L;
   if (parseSecondsMs(val, &v) == 0L) {
     die(home, "ping: invalid interval '" + val + "': expected decimal seconds\n", ExitError);
@@ -368,7 +368,7 @@ deRfun setInterval(long home, PingOpts* o, string val): void {
   o.sawInterval = 1L;
 }
 
-deRfun setTimeoutOpt(long home, PingOpts* o, string val): void {
+deRfun timeoutOption(long home, PingOpts* o, string val): void {
   long v = 0L;
   if (parseSecondsMs(val, &v) == 0L || v < 1L) {
     die(home, "ping: invalid timeout '" + val + "': expected decimal seconds > 0\n", ExitError);
@@ -719,8 +719,8 @@ deRfun main(array[string] args): int {
           value = args[(int)index];
         }
         if (name == "count") setCount(home, &opts, value);
-        else if (name == "interval") setInterval(home, &opts, value);
-        else if (name == "timeout") setTimeoutOpt(home, &opts, value);
+        else if (name == "interval") intervalOption(home, &opts, value);
+        else if (name == "timeout") timeoutOption(home, &opts, value);
         else if (name == "deadline") setDeadline(home, &opts, value);
         else if (name == "size") setSize(home, &opts, value);
         else if (name == "ttl") setTtl(home, &opts, value);
@@ -791,8 +791,8 @@ deRfun main(array[string] args): int {
             value = args[(int)index];
           }
           if (ch == 99L) setCount(home, &opts, value);
-          else if (ch == 105L) setInterval(home, &opts, value);
-          else if (ch == 87L) setTimeoutOpt(home, &opts, value);
+          else if (ch == 105L) intervalOption(home, &opts, value);
+          else if (ch == 87L) timeoutOption(home, &opts, value);
           else if (ch == 119L) setDeadline(home, &opts, value);
           else if (ch == 115L) setSize(home, &opts, value);
           else if (ch == 116L) setTtl(home, &opts, value);

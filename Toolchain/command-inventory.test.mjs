@@ -1,9 +1,9 @@
 /**
  * E2-command-inventory gate.
  *
- * Verifies the union of real guest build targets (224), the full Resource/Bin
+ * Verifies the union of real guest build targets (225), the full Resource/Bin
  * source tree (214 sources + 2 non-source files), 198 top-level commands,
- * 1531 option literals, 176 historical help samples, per-artifact metadata
+ * 1528 option literals, 176 historical help samples, per-artifact metadata
  * (caller/link/options/output/status/boundaries/positive/negative), the L02
  * direct-4096L sweep, stale detection and negative validator mutations.
  */
@@ -36,11 +36,11 @@ assert.equal(s.sourceFiles, 214);
 assert.equal(s.sourceFilesObr, 206);
 assert.equal(s.sourceFilesMr, 8);
 assert.equal(s.nonSourceFiles, 2);
-assert.equal(s.buildTargets, 224);
+assert.equal(s.buildTargets, 225);
 assert.equal(s.commandsBuilt, 198);
 assert.equal(s.commandsWithCorpus, 198);
 assert.equal(s.commandsWithOptions, 196);
-assert.equal(s.commandOptions, 1531);
+assert.equal(s.commandOptions, 1528);
 assert.equal(s.historicalHelpSamples, 176);
 assert.equal(s.historicalHelpMatched, 176);
 assert.deepEqual(s.historicalHelpRemoved, []);
@@ -51,13 +51,13 @@ assert.equal(s.blockSize.ioOctets, 262144);
 assert.equal(s.sourceOnlyFiles, 11);
 assert.equal(s.binSourceFilesInBuild, 203);
 assert.equal(s.binSourceFilesNotInBuild, 11);
-assert.equal(s.buildOnlySourceFiles, 171);
+assert.equal(s.buildOnlySourceFiles, 180);
 assert.deepEqual(s.targetKinds, {
   app: 6,
   command: 198,
   driver: 5,
   kernel: 1,
-  "shared-library": 8,
+  "shared-library": 9,
   shell: 1,
   "system-image": 3,
   "temporary-check-fixture": 2,
@@ -94,8 +94,8 @@ assert.equal(inventory.buildUnion.sourceOnlyFiles.filter((rel) => rel.endsWith("
 assert.ok(inventory.buildUnion.buildOnlySourceCount > 0);
 
 /* Per-artifact required fields and positive/negative contracts. */
-assert.equal(inventory.artifacts.length, 224);
-assert.equal(new Set(inventory.artifacts.map((item) => item.id)).size, 224);
+assert.equal(inventory.artifacts.length, 225);
+assert.equal(new Set(inventory.artifacts.map((item) => item.id)).size, 225);
 for (const artifact of inventory.artifacts) {
   assert.equal(typeof artifact.caller, "string");
   assert.ok(artifact.caller.length > 0, `${artifact.id} caller`);
@@ -163,4 +163,4 @@ try {
   fs.writeFileSync(path.join(repo, mdRel), originalMarkdown, "utf8");
 }
 
-console.log(`command-inventory: 216 Bin files = 214 sources (206 obr + 8 mr) + 2 non-source; 224 build targets; 198 commands / ${s.commandOptions} options / 198 corpus; 176 historical help samples matched (22 new); L02 214-source sweep direct4096=0; 10 negative mutations rejected`);
+console.log(`command-inventory: 216 Bin files = 214 sources (206 obr + 8 mr) + 2 non-source; 225 build targets; 198 commands / ${s.commandOptions} options / 198 corpus; 176 historical help samples matched (22 new); L02 214-source sweep direct4096=0; 10 negative mutations rejected`);

@@ -250,7 +250,7 @@ function buildInventory(root) {
 
   const inventory = {
     schema: "zeros.migration.command-inventory/1",
-    description: "E2 command/bin inventory: union of real guestTargets build list (224 artifacts), Resource/Bin source tree (214 sources + 2 non-source files) and 176 historical help samples; every artifact lists caller, link mode, options, output, status, boundaries, business positive and negative cases.",
+    description: "E2 command/bin inventory: union of real guestTargets build list (225 artifacts), Resource/Bin source tree (214 sources + 2 non-source files) and 176 historical help samples; every artifact lists caller, link mode, options, output, status, boundaries, business positive and negative cases.",
     policy: {
       sourceUnion: "实际构建清单（Toolchain/Build/Plan.mjs guestTargets）与 Resource/Bin 源树取并集；源文件数 214 不等于命令数 198。",
       oldHelpSamples: "Documents/Migration/HistoricalHelpSamples.json 固定旧 176 项帮助样本；新增 22 条命令单列。",
@@ -323,7 +323,7 @@ function validateCommandInventory(inventory, root) {
   if (s.sourceFilesTotal !== 216) errors.push("source files total must be 216");
   if (s.sourceFiles !== 214 || s.sourceFilesObr !== 206 || s.sourceFilesMr !== 8) errors.push("source tree must be 214 (206 obr + 8 mr)");
   if (s.nonSourceFiles !== 2) errors.push("non-source files must be 2");
-  if (s.buildTargets !== 224) errors.push("build targets must be 224");
+  if (s.buildTargets !== 225) errors.push("build targets must be 225");
   if (s.commandsBuilt !== 198) errors.push("commands must be 198");
   if (s.commandsWithCorpus !== 198) errors.push("every command must have ztrace corpus");
   if (s.historicalHelpSamples !== 176 || s.historicalHelpMatched !== 176 || s.historicalHelpRemoved.length !== 0 || s.newSinceHistorical.length !== 22) errors.push("historical 176 help sample coverage mismatch");
@@ -378,7 +378,7 @@ function renderMarkdown(inventory) {
   lines.push("");
   lines.push("> 机器源：[CommandInventory.json](./CommandInventory.json)（schema `zeros.migration.command-inventory/1`）。");
   lines.push("");
-  lines.push("本归档取实际构建清单（`Toolchain/Build/Plan.mjs` 的 `guestTargets`）与 `ZerOS-PRO/Resource/Bin` 源树的并集，并纳入旧 176 项帮助样本快照 `HistoricalHelpSamples.json`。源文件数不是命令数：214 份 Bin 源（206 `.obr` + 8 `.mr`，另有 2 份非源文件）对应 198 条命令与 224 个构建 target。");
+  lines.push("本归档取实际构建清单（`Toolchain/Build/Plan.mjs` 的 `guestTargets`）与 `ZerOS-PRO/Resource/Bin` 源树的并集，并纳入旧 176 项帮助样本快照 `HistoricalHelpSamples.json`。源文件数不是命令数：214 份 Bin 源（206 `.obr` + 8 `.mr`，另有 2 份非源文件）对应 198 条命令与 225 个构建 target。");
   lines.push("");
   lines.push("## 摘要");
   lines.push("");

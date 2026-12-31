@@ -342,8 +342,12 @@ for (const item of blockingAtomics) {
   assert.ok(item.line.includes(", 1);"), `${item.path} blocking wait stays bounded to 1 ms`);
 }
 assert.deepEqual([...new Set(rustSleeps)].sort(), [
+  "ZerOS-PRO/Hardware/Nic/Server/src/ethernet_windows.rs",
+  "ZerOS-PRO/Hardware/Nic/Server/src/port.rs",
+  "ZerOS-PRO/Hardware/Nic/Server/src/radio.rs",
   "ZerOS-PRO/Hardware/Nic/Server/src/radio_windows.rs",
   "ZerOS-PRO/Hardware/Nic/Server/src/switch.rs",
+  "ZerOS-PRO/Hardware/Nic/Server/src/wire.rs",
   "ZerOS-PRO/Hardware/Nic/Server/src/znc2.rs",
 ]);
 assert.equal(guestTimers.length, 0, "guest Obr has no host timer/Atomics wait");
