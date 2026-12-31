@@ -276,7 +276,7 @@ export namespace ZerOS {
         try {
           const current = await ensureSession();
           const reply = await current.link();
-          if (reply.status !== WireStatus.Ok || reply.link === null || !reply.link.up) {
+          if (reply.status !== WireStatus.Ok || reply.link?.up !== true) {
             return { status: NicStatusNotReady, frameMax: 0, queueDepth: 0, wireKind: 0 };
           }
           return { status: NicStatusOk, frameMax: FrameMax, queueDepth: QueueDepth, wireKind };
