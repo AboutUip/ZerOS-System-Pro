@@ -1,23 +1,23 @@
 {
   "schema": "zeros.migration.command-inventory/1",
-  "description": "E2 command/bin inventory: union of real guestTargets build list (224 artifacts), Resource/Bin source tree (214 sources + 2 non-source files) and 176 historical help samples; every artifact lists caller, link mode, options, output, status, boundaries, business positive and negative cases.",
+  "description": "E2 command/bin inventory: union of real guestTargets build list (226 artifacts), Resource/Bin source tree (218 sources + 2 non-source files) and 176 historical help samples; every artifact lists caller, link mode, options, output, status, boundaries, business positive and negative cases.",
   "policy": {
-    "sourceUnion": "实际构建清单（Toolchain/Build/Plan.mjs guestTargets）与 Resource/Bin 源树取并集；源文件数 214 不等于命令数 198。",
-    "oldHelpSamples": "Documents/Migration/HistoricalHelpSamples.json 固定旧 176 项帮助样本；新增 22 条命令单列。",
+    "sourceUnion": "实际构建清单（Toolchain/Build/Plan.mjs guestTargets）与 Resource/Bin 源树取并集；源文件数 218 不等于命令数 200。",
+    "oldHelpSamples": "Documents/Migration/HistoricalHelpSamples.json 固定旧 176 项帮助样本；新增 24 条命令单列。",
     "blockSize": "L02：41 个命令文件集合统一 obr::proc::ioOctets()=262144，直接 I/O 4096L 命中必须为 0；语义 4096 事实（uudecode/uuencode/lex/tee）单列，dd 的记录块长保留为命令选项边界。",
     "positiveNegative": "命令业务正例来自 ztrace-corpus.json；负例为选项契约探针（未知选项必须非零且无副作用）；非命令制品业务正/负例引用现有构建、装载与 CTest 门禁。"
   },
   "summary": {
-    "sourceFilesTotal": 216,
-    "sourceFiles": 214,
-    "sourceFilesObr": 206,
-    "sourceFilesMr": 8,
+    "sourceFilesTotal": 220,
+    "sourceFiles": 218,
+    "sourceFilesObr": 209,
+    "sourceFilesMr": 9,
     "nonSourceFiles": 2,
-    "buildTargets": 224,
-    "commandsBuilt": 198,
+    "buildTargets": 226,
+    "commandsBuilt": 200,
     "targetKinds": {
       "app": 6,
-      "command": 198,
+      "command": 200,
       "driver": 5,
       "kernel": 1,
       "shared-library": 8,
@@ -41,6 +41,7 @@
       "lscpu",
       "lsof",
       "mount",
+      "nc",
       "passwd",
       "service",
       "stat",
@@ -50,22 +51,23 @@
       "umount",
       "useradd",
       "userdel",
-      "usermod"
+      "usermod",
+      "wget"
     ],
-    "sourceOnlyFiles": 11,
-    "buildOnlySourceFiles": 171,
-    "binSourceFilesInBuild": 203,
-    "binSourceFilesNotInBuild": 11,
+    "sourceOnlyFiles": 12,
+    "buildOnlySourceFiles": 173,
+    "binSourceFilesInBuild": 206,
+    "binSourceFilesNotInBuild": 12,
     "blockSize": {
-      "scannedSources": 214,
+      "scannedSources": 218,
       "ioOctetsSources": 55,
       "directIo4096Hits": 0,
       "semantic4096Sites": 91,
       "ioOctets": 262144
     },
-    "commandsWithOptions": 196,
-    "commandOptions": 1593,
-    "commandsWithCorpus": 198
+    "commandsWithOptions": 198,
+    "commandOptions": 1608,
+    "commandsWithCorpus": 200
   },
   "sourceTree": [
     {
@@ -73,8 +75,8 @@
       "ext": ".md",
       "source": false,
       "kind": "non-source",
-      "bytes": 9118,
-      "sha256": "0f17513c268fd6e87c932f4425256ee32b016e709929cf10451c915c0b2b9af7"
+      "bytes": 11165,
+      "sha256": "cc21e772d406ce80901ec6aa7030bed328e26f279f96c0e6992096eac117f179"
     },
     {
       "path": "ZerOS-PRO/Resource/Bin/admin.obr",
@@ -345,8 +347,8 @@
       "ext": ".obr",
       "source": true,
       "kind": "command-source",
-      "bytes": 21989,
-      "sha256": "f6ffb587ac83f0bbca75fa38b5396b603bf020c00a455db93dc254210575a96a"
+      "bytes": 70762,
+      "sha256": "778495e59f107e2b38112bc961974078a007c1b79e74c9d267a55a29aa569489"
     },
     {
       "path": "ZerOS-PRO/Resource/Bin/delta.obr",
@@ -757,6 +759,22 @@
       "sha256": "d5ff866698b657a1259a054171e4547089b3b1b2157ca911c8ad004ef58451fe"
     },
     {
+      "path": "ZerOS-PRO/Resource/Bin/lib/netcli.mr",
+      "ext": ".mr",
+      "source": true,
+      "kind": "library-header",
+      "bytes": 371,
+      "sha256": "fbd798c738e6ac429eb12e37f9329566e76820c736022a27ae21a1c4e0d75a8b"
+    },
+    {
+      "path": "ZerOS-PRO/Resource/Bin/lib/netcli.obr",
+      "ext": ".obr",
+      "source": true,
+      "kind": "library-object",
+      "bytes": 2184,
+      "sha256": "5aa4e7cbe9e086d4b0cf54d3957f3e9b16ba39410544d27f5374cd0feb890e6e"
+    },
+    {
       "path": "ZerOS-PRO/Resource/Bin/lib/nqslib.mr",
       "ext": ".mr",
       "source": true,
@@ -1019,6 +1037,14 @@
       "kind": "command-source",
       "bytes": 38212,
       "sha256": "c066c91a4b3824e5ae3d9e7a6939cf6b7319e887da42b4d9a2ab7a39f2982114"
+    },
+    {
+      "path": "ZerOS-PRO/Resource/Bin/nc.obr",
+      "ext": ".obr",
+      "source": true,
+      "kind": "command-source",
+      "bytes": 3655,
+      "sha256": "c64217c31ee838b839b4a586d3cb96ff567013d2c739fe22638b4fd2f4340867"
     },
     {
       "path": "ZerOS-PRO/Resource/Bin/ncat.obr",
@@ -1725,6 +1751,14 @@
       "sha256": "b7137af9c2c20ec24b1887154cf58e9df3aece7ecc81a8b25c86f2926e8578a8"
     },
     {
+      "path": "ZerOS-PRO/Resource/Bin/wget.obr",
+      "ext": ".obr",
+      "source": true,
+      "kind": "command-source",
+      "bytes": 10900,
+      "sha256": "7fc99606d967c54699ac3c0093727ac96c49205d6352f3e08bc0f8816c96b5ab"
+    },
+    {
       "path": "ZerOS-PRO/Resource/Bin/what.obr",
       "ext": ".obr",
       "source": true,
@@ -1993,6 +2027,7 @@
       "lscpu",
       "lsof",
       "mount",
+      "nc",
       "passwd",
       "service",
       "stat",
@@ -2002,17 +2037,19 @@
       "umount",
       "useradd",
       "userdel",
-      "usermod"
+      "usermod",
+      "wget"
     ]
   },
   "buildUnion": {
-    "targetSourceCount": 374,
-    "sourceTreeSourceCount": 214,
+    "targetSourceCount": 379,
+    "sourceTreeSourceCount": 218,
     "sourceOnlyFiles": [
       "ZerOS-PRO/Resource/Bin/arg.mr",
       "ZerOS-PRO/Resource/Bin/lib/argblock.obr",
       "ZerOS-PRO/Resource/Bin/lib/binutil.mr",
       "ZerOS-PRO/Resource/Bin/lib/editlib.mr",
+      "ZerOS-PRO/Resource/Bin/lib/netcli.mr",
       "ZerOS-PRO/Resource/Bin/lib/nqslib.mr",
       "ZerOS-PRO/Resource/Bin/lib/nqslib.obr",
       "ZerOS-PRO/Resource/Bin/lib/sccslib.mr",
@@ -2021,7 +2058,7 @@
       "ZerOS-PRO/Resource/Bin/lib/terminfo.obr",
       "ZerOS-PRO/Resource/Bin/lib/userlib.mr"
     ],
-    "buildOnlySourceCount": 171,
+    "buildOnlySourceCount": 173,
     "buildOnlySourceFiles": [
       "Compiler/ObrCompiler/lib/obr/fs/path.obr",
       "Compiler/ObrCompiler/lib/obr/proc/exit.obr",
@@ -2041,10 +2078,12 @@
       "Driver/Input/inputdev.obr",
       "Driver/Input/kbd.obr",
       "Driver/Input/mouse.obr",
+      "Driver/Nic/dns.obr",
       "Driver/Nic/net.obr",
       "Driver/Nic/niccore.obr",
       "Driver/Nic/niclib.obr",
       "Driver/Nic/niczo.obr",
+      "Driver/Nic/tcp.obr",
       "Driver/Time/time.obr",
       "ZerOS-PRO/Kernel/Arch/trap.obr",
       "ZerOS-PRO/Kernel/Drv/clk.obr",
@@ -2199,7 +2238,7 @@
   "blockSizeAudit": {
     "ioOctets": 262144,
     "contract": "Toolchain/command-stream-block.test.mjs",
-    "scannedSources": 214,
+    "scannedSources": 218,
     "ioOctetsSources": [
       "ZerOS-PRO/Resource/Bin/batch.obr",
       "ZerOS-PRO/Resource/Bin/cksum.obr",
@@ -2329,7 +2368,7 @@
       },
       {
         "path": "ZerOS-PRO/Resource/Bin/dd.obr",
-        "count": 2
+        "count": 3
       },
       {
         "path": "ZerOS-PRO/Resource/Bin/df.obr",
@@ -6341,16 +6380,12 @@
         "ZerOS-PRO/Resource/Bin/dd.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
         "Compiler/ObrCompiler/lib/obr/text/text.obr",
-        "Compiler/ObrCompiler/lib/obr/sys/print.obr",
-        "Compiler/ObrCompiler/lib/obr/sys/oct.obr",
         "Compiler/ObrCompiler/lib/obr/proc/exit.obr"
       ],
       "mainSource": "ZerOS-PRO/Resource/Bin/dd.obr",
       "options": [
-        "--append",
         "--help",
-        "--notrunc",
-        "-h"
+        "--version"
       ],
       "output": "ZerOS-PRO/Hardware/Nas/Root/bin/dd",
       "temporary": false,
@@ -6362,12 +6397,12 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 62503,
+        "sourceBytes": 96102,
         "usesIoOctets": true,
         "directIo4096": false,
-        "semantic4096Literals": 2,
-        "optionCount": 4,
-        "sourceCount": 6
+        "semantic4096Literals": 3,
+        "optionCount": 2,
+        "sourceCount": 4
       },
       "positive": {
         "kind": "ztrace-corpus",
@@ -6385,7 +6420,7 @@
         "kind": "option-contract-negative",
         "probe": "dd --definitely-invalid-option",
         "expect": "nonzero usage/error before side effects (Documents/Protocol/Software/CommandInterface.md §1/§3)",
-        "declaredOptionCount": 4,
+        "declaredOptionCount": 2,
         "historicalHelpAvailable": true
       }
     },
@@ -10930,6 +10965,72 @@
         "expect": "nonzero usage/error before side effects (Documents/Protocol/Software/CommandInterface.md §1/§3)",
         "declaredOptionCount": 16,
         "historicalHelpAvailable": true
+      }
+    },
+    {
+      "id": "bin/nc",
+      "kind": "command",
+      "name": "nc",
+      "caller": "os/sh -> exec /bin/nc",
+      "linkMode": "relocatable program/driver: -pie -slot 0",
+      "linkFlags": [
+        "-pie",
+        "-slot",
+        "0"
+      ],
+      "includeCount": 8,
+      "sources": [
+        "ZerOS-PRO/Resource/Bin/nc.obr",
+        "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
+        "Compiler/ObrCompiler/lib/obr/text/text.obr",
+        "Driver/Nic/tcp.obr",
+        "Driver/Nic/dns.obr",
+        "ZerOS-PRO/Resource/Bin/lib/netcli.obr",
+        "Driver/Nic/net.obr",
+        "Driver/Nic/niclib.obr",
+        "Compiler/ObrCompiler/lib/obr/proc/exit.obr"
+      ],
+      "mainSource": "ZerOS-PRO/Resource/Bin/nc.obr",
+      "options": [
+        "--help",
+        "--send-only",
+        "-d",
+        "-h",
+        "-l",
+        "-n",
+        "-v",
+        "-w"
+      ],
+      "output": "ZerOS-PRO/Hardware/Nas/Root/bin/nc",
+      "temporary": false,
+      "status": {
+        "contract": "Documents/Protocol/Software/CommandInterface.md §3 (0 success, 1 general failure, 2 usage, 130 interrupt)",
+        "corpusFile": "Compiler/Debugger/Tools/ztrace-corpus.json",
+        "corpusCommand": "nc --help",
+        "expectedExit": 0,
+        "historicalHelpStatus": null
+      },
+      "boundaries": {
+        "sourceBytes": 163072,
+        "usesIoOctets": false,
+        "directIo4096": false,
+        "semantic4096Literals": 0,
+        "optionCount": 8,
+        "sourceCount": 9
+      },
+      "positive": {
+        "kind": "ztrace-corpus",
+        "file": "Compiler/Debugger/Tools/ztrace-corpus.json",
+        "command": "nc --help",
+        "expectedExit": 0,
+        "historicalHelp": null
+      },
+      "negative": {
+        "kind": "option-contract-negative",
+        "probe": "nc --definitely-invalid-option",
+        "expect": "nonzero usage/error before side effects (Documents/Protocol/Software/CommandInterface.md §1/§3)",
+        "declaredOptionCount": 8,
+        "historicalHelpAvailable": false
       }
     },
     {
@@ -16858,6 +16959,73 @@
         "expect": "nonzero usage/error before side effects (Documents/Protocol/Software/CommandInterface.md §1/§3)",
         "declaredOptionCount": 13,
         "historicalHelpAvailable": true
+      }
+    },
+    {
+      "id": "bin/wget",
+      "kind": "command",
+      "name": "wget",
+      "caller": "os/sh -> exec /bin/wget",
+      "linkMode": "relocatable program/driver: -pie -slot 0",
+      "linkFlags": [
+        "-pie",
+        "-slot",
+        "0"
+      ],
+      "includeCount": 8,
+      "sources": [
+        "ZerOS-PRO/Resource/Bin/wget.obr",
+        "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
+        "Compiler/ObrCompiler/lib/obr/text/text.obr",
+        "Driver/Nic/tcp.obr",
+        "Driver/Nic/dns.obr",
+        "ZerOS-PRO/Resource/Bin/lib/netcli.obr",
+        "Driver/Nic/net.obr",
+        "Driver/Nic/niclib.obr",
+        "Compiler/ObrCompiler/lib/obr/proc/exit.obr"
+      ],
+      "mainSource": "ZerOS-PRO/Resource/Bin/wget.obr",
+      "options": [
+        "--help",
+        "--output-document",
+        "--quiet",
+        "--spider",
+        "--timeout",
+        "-O",
+        "-T",
+        "-h",
+        "-q"
+      ],
+      "output": "ZerOS-PRO/Hardware/Nas/Root/bin/wget",
+      "temporary": false,
+      "status": {
+        "contract": "Documents/Protocol/Software/CommandInterface.md §3 (0 success, 1 general failure, 2 usage, 130 interrupt)",
+        "corpusFile": "Compiler/Debugger/Tools/ztrace-corpus.json",
+        "corpusCommand": "wget --help",
+        "expectedExit": 0,
+        "historicalHelpStatus": null
+      },
+      "boundaries": {
+        "sourceBytes": 170317,
+        "usesIoOctets": false,
+        "directIo4096": false,
+        "semantic4096Literals": 0,
+        "optionCount": 9,
+        "sourceCount": 9
+      },
+      "positive": {
+        "kind": "ztrace-corpus",
+        "file": "Compiler/Debugger/Tools/ztrace-corpus.json",
+        "command": "wget --help",
+        "expectedExit": 0,
+        "historicalHelp": null
+      },
+      "negative": {
+        "kind": "option-contract-negative",
+        "probe": "wget --definitely-invalid-option",
+        "expect": "nonzero usage/error before side effects (Documents/Protocol/Software/CommandInterface.md §1/§3)",
+        "declaredOptionCount": 9,
+        "historicalHelpAvailable": false
       }
     },
     {

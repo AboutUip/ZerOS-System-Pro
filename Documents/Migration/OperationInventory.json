@@ -25,19 +25,19 @@
     "legacyKernelServices": 63,
     "legacyServiceCallSites": 17,
     "bootFaultPaths": 12,
-    "activeLibrariesAndDrivers": 562,
+    "activeLibrariesAndDrivers": 564,
     "legacyUserlandCopies": 62,
     "platformDevices": 1,
     "protocolEndpoints": 20,
-    "commands": 198,
-    "commandOptions": 1593,
+    "commands": 200,
+    "commandOptions": 1608,
     "dispositions": {
       "new-operation": 109,
-      "guest-combination": 900,
+      "guest-combination": 904,
       "explicit-cancel": 39
     },
-    "buildTargets": 224,
-    "buildSourceFiles": 374,
+    "buildTargets": 226,
+    "buildSourceFiles": 379,
     "oldProtocolIdHitsInBuildSources": 0,
     "legacyCopiesInBuildSources": 0,
     "missingCapabilities": 0
@@ -13263,6 +13263,42 @@
         ]
       },
       {
+        "id": "library.ZerOS-PRO/Resource/Bin/lib/netcli.mr",
+        "kind": "library-module",
+        "source": "ZerOS-PRO/Resource/Bin/lib/netcli.mr",
+        "symbols": [
+          "cliConnect",
+          "cliExit",
+          "cliFailure",
+          "cliMessage",
+          "cliNumber",
+          "cliWrite"
+        ],
+        "sourceSha256": "fbd798c738e6ac429eb12e37f9329566e76820c736022a27ae21a1c4e0d75a8b",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.identity"
+        ]
+      },
+      {
+        "id": "library.ZerOS-PRO/Resource/Bin/lib/netcli.obr",
+        "kind": "library-object",
+        "source": "ZerOS-PRO/Resource/Bin/lib/netcli.obr",
+        "symbols": [
+          "cliConnect",
+          "cliExit",
+          "cliFailure",
+          "cliMessage",
+          "cliNumber",
+          "cliWrite"
+        ],
+        "sourceSha256": "5aa4e7cbe9e086d4b0cf54d3957f3e9b16ba39410544d27f5374cd0feb890e6e",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.identity"
+        ]
+      },
+      {
         "id": "library.ZerOS-PRO/Resource/Bin/lib/nqslib.mr",
         "kind": "library-module",
         "source": "ZerOS-PRO/Resource/Bin/lib/nqslib.mr",
@@ -20648,22 +20684,14 @@
       "kind": "command",
       "name": "dd",
       "source": "ZerOS-PRO/Resource/Bin/dd.obr",
-      "sourceSha256": "f6ffb587ac83f0bbca75fa38b5396b603bf020c00a455db93dc254210575a96a",
+      "sourceSha256": "778495e59f107e2b38112bc961974078a007c1b79e74c9d267a55a29aa569489",
       "options": [
-        {
-          "token": "--append",
-          "disposition": "guest-combination"
-        },
         {
           "token": "--help",
           "disposition": "guest-combination"
         },
         {
-          "token": "--notrunc",
-          "disposition": "guest-combination"
-        },
-        {
-          "token": "-h",
+          "token": "--version",
           "disposition": "guest-combination"
         }
       ],
@@ -24335,6 +24363,62 @@
       "corpus": {
         "file": "Compiler/Debugger/Tools/ztrace-corpus.json",
         "command": "mv /temp/test/perf/corpus-copy.txt /temp/test/perf/corpus-copy2.txt",
+        "exit": 0
+      }
+    },
+    {
+      "id": "command.nc",
+      "kind": "command",
+      "name": "nc",
+      "source": "ZerOS-PRO/Resource/Bin/nc.obr",
+      "sourceSha256": "c64217c31ee838b839b4a586d3cb96ff567013d2c739fe22638b4fd2f4340867",
+      "options": [
+        {
+          "token": "--help",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--send-only",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-d",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-h",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-l",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-n",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-v",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-w",
+          "disposition": "guest-combination"
+        }
+      ],
+      "disposition": "guest-combination",
+      "composedOf": [
+        "ZKABI2.KABIOperation.open",
+        "ZKABI2.KABIOperation.read",
+        "ZKABI2.KABIOperation.write",
+        "ZKABI2.KABIOperation.stat",
+        "ZKABI2.KABIOperation.spawn",
+        "ZKABI2.KABIOperation.wait",
+        "ZKABI2.KABIOperation.exit"
+      ],
+      "corpus": {
+        "file": "Compiler/Debugger/Tools/ztrace-corpus.json",
+        "command": "nc --help",
         "exit": 0
       }
     },
@@ -29511,6 +29595,66 @@
       }
     },
     {
+      "id": "command.wget",
+      "kind": "command",
+      "name": "wget",
+      "source": "ZerOS-PRO/Resource/Bin/wget.obr",
+      "sourceSha256": "7fc99606d967c54699ac3c0093727ac96c49205d6352f3e08bc0f8816c96b5ab",
+      "options": [
+        {
+          "token": "--help",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--output-document",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--quiet",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--spider",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--timeout",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-O",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-T",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-h",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-q",
+          "disposition": "guest-combination"
+        }
+      ],
+      "disposition": "guest-combination",
+      "composedOf": [
+        "ZKABI2.KABIOperation.open",
+        "ZKABI2.KABIOperation.read",
+        "ZKABI2.KABIOperation.write",
+        "ZKABI2.KABIOperation.stat",
+        "ZKABI2.KABIOperation.spawn",
+        "ZKABI2.KABIOperation.wait",
+        "ZKABI2.KABIOperation.exit"
+      ],
+      "corpus": {
+        "file": "Compiler/Debugger/Tools/ztrace-corpus.json",
+        "command": "wget --help",
+        "exit": 0
+      }
+    },
+    {
       "id": "command.what",
       "kind": "command",
       "name": "what",
@@ -29978,7 +30122,8 @@
         "ZerOS-PRO/Kernel/Test/iocheck.obr"
       ],
       "buildSourceConsumers": [
-        "Driver/Nic/net.obr"
+        "Driver/Nic/net.obr",
+        "Driver/Nic/tcp.obr"
       ]
     },
     {
@@ -30754,7 +30899,7 @@
     }
   ],
   "buildTargets": {
-    "targets": 224,
+    "targets": 226,
     "sourceFiles": [
       "Compiler/ObrCompiler/lib/obr/fs/path.obr",
       "Compiler/ObrCompiler/lib/obr/proc/exit.obr",
@@ -30774,10 +30919,12 @@
       "Driver/Input/inputdev.obr",
       "Driver/Input/kbd.obr",
       "Driver/Input/mouse.obr",
+      "Driver/Nic/dns.obr",
       "Driver/Nic/net.obr",
       "Driver/Nic/niccore.obr",
       "Driver/Nic/niclib.obr",
       "Driver/Nic/niczo.obr",
+      "Driver/Nic/tcp.obr",
       "Driver/Time/time.obr",
       "ZerOS-PRO/Kernel/Arch/trap.obr",
       "ZerOS-PRO/Kernel/Drv/clk.obr",
@@ -31004,6 +31151,7 @@
       "ZerOS-PRO/Resource/Bin/lex.obr",
       "ZerOS-PRO/Resource/Bin/lib/binutil.obr",
       "ZerOS-PRO/Resource/Bin/lib/editlib.obr",
+      "ZerOS-PRO/Resource/Bin/lib/netcli.obr",
       "ZerOS-PRO/Resource/Bin/lib/sccslib.obr",
       "ZerOS-PRO/Resource/Bin/lib/screen.obr",
       "ZerOS-PRO/Resource/Bin/lib/userlib.obr",
@@ -31030,6 +31178,7 @@
       "ZerOS-PRO/Resource/Bin/more.obr",
       "ZerOS-PRO/Resource/Bin/mount.obr",
       "ZerOS-PRO/Resource/Bin/mv.obr",
+      "ZerOS-PRO/Resource/Bin/nc.obr",
       "ZerOS-PRO/Resource/Bin/ncat.obr",
       "ZerOS-PRO/Resource/Bin/newgrp.obr",
       "ZerOS-PRO/Resource/Bin/nice.obr",
@@ -31118,6 +31267,7 @@
       "ZerOS-PRO/Resource/Bin/val.obr",
       "ZerOS-PRO/Resource/Bin/vi.obr",
       "ZerOS-PRO/Resource/Bin/wc.obr",
+      "ZerOS-PRO/Resource/Bin/wget.obr",
       "ZerOS-PRO/Resource/Bin/what.obr",
       "ZerOS-PRO/Resource/Bin/which.obr",
       "ZerOS-PRO/Resource/Bin/who.obr",

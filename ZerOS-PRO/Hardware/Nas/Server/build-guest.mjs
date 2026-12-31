@@ -1104,6 +1104,9 @@ for (const name of names) {
     extra.push(path.resolve(lib, "obr", "text", "fmt.obr"), text);
   }
   /* 初版用户态网络命令：静态链 net + niclib；输出走 print 源库。 */
+  if (source.includes("import netcli;")) {
+    extra.push(path.join(nicDriver, "tcp.obr"), path.join(nicDriver, "dns.obr"), path.join(bin, "lib", "netcli.obr"));
+  }
   if (source.includes("import net")) {
     extra.push(path.resolve(nicDriver, "net.obr"), path.resolve(nicDriver, "niclib.obr"));
   }

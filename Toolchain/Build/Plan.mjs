@@ -617,6 +617,9 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     if (source.includes("import obr.text.text")) extra.push(text);
     if (source.includes("import obr.text.base")) extra.push(base);
     if (source.includes("import obr.text.fmt")) extra.push(path.join(p.lib, "obr", "text", "fmt.obr"), text);
+    if (source.includes("import netcli;")) {
+      extra.push(path.join(p.nic, "tcp.obr"), path.join(p.nic, "dns.obr"), path.join(bin, "lib", "netcli.obr"));
+    }
     if (source.includes("import net")) extra.push(path.join(p.nic, "net.obr"), path.join(p.nic, "niclib.obr"));
     if (source.includes("import obr.sys.print")) extra.push(path.join(p.lib, "obr", "sys", "print.obr"));
     if (source.includes("import obr.sys.oct")) extra.push(path.join(p.lib, "obr", "sys", "oct.obr"));

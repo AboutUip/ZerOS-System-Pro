@@ -1,0 +1,322 @@
+/* HTTP/1.x download over the guest TCP stack. Never downgrade HTTPS.
+   Parse framing before opening the destination. Body bytes never pass through string decoding. */
+#VERSION 2
+#DYN
+import memory;
+import net;
+import tcp;
+import netcli;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.text.text;
+
+struct WebUrl {
+  string host;
+  string authority;
+  string target;
+  string file;
+  long port;
+}
+
+struct WebInput {
+  long home;
+  long conn;
+  long timeout;
+  long pos;
+  long size;
+  long remaining;
+  long chunked;
+  long offset;
+  long status;
+}
+
+deRfun webIndex(string text, int start, char separator): int {
+  while (start < length(text) && text[start] != separator) { start++; }
+  return start;
+}
+
+deRfun webUrl(string url, WebUrl* dest): long {
+  if (length(url) <= 7 || url.sub(0, 7) != "http://") { return 0L; }
+  int end = webIndex(url, 7, '#');
+  int i = 7;
+  int split = end;
+  while (i < end) {
+    long c = (long)url[i];
+    if (c < 33L || c > 126L || c == 92L) { return 0L; }
+    if (split == end && (url[i] == '/' || url[i] == '?')) { split = i; }
+    i++;
+  }
+  dest.authority = url.sub(7, split - 7);
+  int colon = webIndex(dest.authority, 0, ':');
+  dest.host = dest.authority.sub(0, colon);
+  if (colon < 1 || colon > 253 || webIndex(dest.host, 0, '@') < colon) { return 0L; }
+  dest.port = 80L;
+  if (colon < length(dest.authority)) {
+    dest.port = cliNumber(dest.authority.sub(colon + 1, length(dest.authority) - colon - 1), 65535L);
+    if (dest.port < 1L) { return 0L; }
+  }
+  dest.target = url.sub(split, end - split);
+  if (length(dest.target) == 0 || dest.target[0] == '?') { dest.target = "/" + dest.target; }
+  int queryAt = webIndex(dest.target, 0, '?');
+  int leaf = queryAt;
+  while (leaf > 0 && dest.target[leaf - 1] != '/') { leaf--; }
+  dest.file = dest.target.sub(leaf, queryAt - leaf);
+  if (dest.file == "" || dest.file == "." || dest.file == ".." || dest.file == "-") { dest.file = "index.html"; }
+  return 1L;
+}
+
+/* Preserve the unread tail of each TCP delivery, including body data sharing the header packet. */
+deRfun webFill(WebInput* stream): long {
+  if (stream.pos < stream.size) { return 1L; }
+  stream.pos = 0L;
+  stream.size = tcp::recv(stream.home, stream.conn, stream.timeout);
+  return stream.size;
+}
+
+deRfun webLine(WebInput* stream, string* line): long {
+  long n = 0L;
+  long addr = obr::proc::bytes(stream.home);
+  long cr = 0L;
+  while (n <= 8192L) {
+    if (webFill(stream) <= 0L) { return 4L; }
+    long c = memory::loadOctet(stream.home + 262144L + stream.pos * 8L) & 255L;
+    stream.pos++;
+    if (cr != 0L) {
+      if (c != 10L) { return 7L; }
+      long valid = 0L;
+      *line = obr::text::decode(addr, n, &valid);
+      if (valid != 1L) { return 7L; }
+      return 0L;
+    }
+    if (c == 13L) { cr = 1L; }
+    else {
+      if ((c < 32L && c != 9L) || n == 8192L) { return 7L; }
+      memory::storeOctet(c, addr + n * 8L);
+      n++;
+    }
+  }
+  return 7L;
+}
+
+deRfun webLower(string text): string {
+  string result = "";
+  int i = 0;
+  while (i < length(text)) {
+    long c = (long)text[i];
+    if (c >= 65L && c <= 90L) { c += 32L; }
+    result = result + (char)c;
+    i++;
+  }
+  return result;
+}
+
+deRfun webSize(string value, long radix): long {
+  long n = 0L;
+  int i = 0;
+  while (i < length(value)) {
+    long c = (long)value[i];
+    if (radix == 16L && c == 59L) { break; }
+    if (c >= 48L && c <= 57L) { c -= 48L; }
+    else if (c >= 65L && c <= 70L) { c -= 55L; }
+    else if (c >= 97L && c <= 102L) { c -= 87L; }
+    else { return -1L; }
+    if (c >= radix || n > (9223372036854775807L - c) / radix) { return -1L; }
+    n = n * radix + c;
+    i++;
+  }
+  if (i < 1) { return -1L; }
+  return n;
+}
+
+deRfun webHeaders(WebInput* stream): long {
+  string line = "";
+  long rc = webLine(stream, &line);
+  if (rc != 0L) { return rc; }
+  if (length(line) < 12 || (line.sub(0, 9) != "HTTP/1.1 " && line.sub(0, 9) != "HTTP/1.0 ")) { return 7L; }
+  if (length(line) > 12 && line[12] != ' ') { return 7L; }
+  stream.status = cliNumber(line.sub(9, 3), 599L);
+  if (stream.status < 100L) { return 7L; }
+  if (stream.status < 200L || stream.status >= 300L) { return 8L; }
+  stream.remaining = -1L;
+  stream.chunked = 0L;
+  long total = 0L;
+  while (total < 65536L) {
+    rc = webLine(stream, &line);
+    if (rc != 0L) { return rc; }
+    if (length(line) == 0) {
+      if (stream.status == 204L) { stream.remaining = 0L; stream.chunked = 0L; }
+      return 0L;
+    }
+    total += (long)length(line) + 2L;
+    int colon = webIndex(line, 0, ':');
+    if (colon == 0 || colon == length(line) || colon > 128) { return 7L; }
+    int start = colon + 1;
+    int end = length(line);
+    while (start < end && ((long)line[start] == 32L || (long)line[start] == 9L)) { start++; }
+    while (end > start && ((long)line[end - 1] == 32L || (long)line[end - 1] == 9L)) { end--; }
+    string key = webLower(line.sub(0, colon));
+    if (key == "content-length") {
+      if (stream.chunked != 0L || stream.remaining >= 0L) { return 7L; }
+      stream.remaining = webSize(line.sub(start, end - start), 10L);
+      if (stream.remaining < 0L) { return 7L; }
+    } else if (key == "transfer-encoding") {
+      if (stream.remaining >= 0L || stream.chunked != 0L || end - start != 7
+          || webLower(line.sub(start, 7)) != "chunked") { return 7L; }
+      stream.chunked = 1L;
+    }
+  }
+  return 7L;
+}
+
+deRfun webCopy(WebInput* stream, long fd, long left): long {
+  while (left != 0L) {
+    long got = webFill(stream);
+    if (got == 0L && left < 0L) { return 0L; }
+    if (got <= 0L) { return 4L; }
+    long take = stream.size - stream.pos;
+    if (left > 0L && take > left) { take = left; }
+    if (cliWrite(stream.home, fd, stream.offset, stream.home + 262144L + stream.pos * 8L, take) != 0L) { return 3L; }
+    stream.offset += take;
+    stream.pos += take;
+    if (left > 0L) { left -= take; }
+  }
+  return 0L;
+}
+
+deRfun webBody(WebInput* stream, long fd): long {
+  if (stream.chunked == 0L) { return webCopy(stream, fd, stream.remaining); }
+  string line = "";
+  while (true) {
+    long rc = webLine(stream, &line);
+    if (rc != 0L) { return rc; }
+    long size = webSize(line, 16L);
+    if (size < 0L) { return 7L; }
+    if (size == 0L) { break; }
+    rc = webCopy(stream, fd, size);
+    if (rc != 0L) { return rc; }
+    rc = webLine(stream, &line);
+    if (rc != 0L || line != "") { return 7L; }
+  }
+  long total = 0L;
+  while (total < 65536L) {
+    long rc = webLine(stream, &line);
+    if (rc != 0L || line == "") { return rc; }
+    total += (long)length(line) + 2L;
+  }
+  return 7L;
+}
+
+deRfun webDecimal(long n): string {
+  string digits = "";
+  while (n > 0L) { digits = (char)(48L + n % 10L) + digits; n = n / 10L; }
+  if (digits == "") { return "0"; }
+  return digits;
+}
+
+deRfun webOpen(long home, string file, long explicitName): long {
+  long path = obr::proc::path(home);
+  string name = file;
+  long suffix = 0L;
+  while (suffix < 10000L) {
+    if (obr::text::span(name) > 8191L || obr::text::put(path, name) != 0L) { return -1L; }
+    if (explicitName == 0L) {
+      long st = obr::proc::stat(home);
+      if (st == 0L) {
+        suffix++;
+        name = file + "." + webDecimal(suffix);
+        continue;
+      }
+      if (st != 2L) { return -1L; }
+    }
+    if (obr::proc::open(home, 1L) != 0L) { return -1L; }
+    return obr::proc::slot(home, 192L);
+  }
+  return -1L;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  string usage = "usage: wget [-q] [-O FILE|-] [-T seconds] [--spider] http://host[:port]/path\n";
+  long timeout = 30000L;
+  long quiet = 0L;
+  long spider = 0L;
+  string file = "";
+  int i = 1;
+  while (i < length(args)) {
+    string item = args[i];
+    if (length(item) < 2 || item[0] != '-') { break; }
+    i++;
+    if (item == "--") { break; }
+    if (item == "-h" || item == "--help") { return cliExit(home, 0L, usage); }
+    if (item == "--quiet") { item = "-q"; }
+    if (item == "--output-document") { item = "-O"; }
+    if (item == "--timeout") { item = "-T"; }
+    if (length(item) >= 18 && item.sub(0, 18) == "--output-document=") { item = "-O" + item.sub(18, length(item) - 18); }
+    if (length(item) >= 10 && item.sub(0, 10) == "--timeout=") { item = "-T" + item.sub(10, length(item) - 10); }
+    if (item == "--spider") { spider = 1L; continue; }
+    int j = 1;
+    while (j < length(item)) {
+      string flag = "-" + item.sub(j, 1);
+      j++;
+      if (flag == "-q") { quiet = 1L; }
+      else if (flag == "-T" || flag == "-O") {
+        string value = "";
+        if (j < length(item)) { value = item.sub(j, length(item) - j); }
+        else if (i < length(args)) { value = args[i]; i++; }
+        if (value == "") { return cliExit(home, 2L, usage); }
+        if (flag == "-O") { file = value; }
+        else {
+          timeout = cliNumber(value, 86400L) * 1000L;
+          if (timeout <= 0L) { return cliExit(home, 2L, usage); }
+        }
+        break;
+      } else { return cliExit(home, 2L, usage); }
+    }
+  }
+  if (i + 1 != length(args)) { return cliExit(home, 2L, usage); }
+  string url = args[i];
+  if (length(url) >= 8 && url.sub(0, 8) == "https://") {
+    return cliExit(home, 5L, "wget: HTTPS certificate verification unavailable\n");
+  }
+  WebUrl dest;
+  if (webUrl(url, &dest) != 1L) { return cliExit(home, 2L, "wget: invalid HTTP URL\n"); }
+  string method = "GET";
+  if (spider == 1L) { method = "HEAD"; }
+  string request = method + " " + dest.target + " HTTP/1.1\r\nHost: " + dest.authority
+      + "\r\nUser-Agent: ZerOS-wget\r\nAccept: */*\r\nConnection: close\r\n\r\n";
+  long conn = cliConnect(home, dest.host, dest.port, timeout, 0L);
+  if (conn < 0L) {
+    if (quiet == 1L) { return cliExit(home, 4L, ""); }
+    return cliExit(home, 4L, "wget: " + cliFailure(conn));
+  }
+  WebInput stream;
+  stream.home = home;
+  stream.conn = conn;
+  stream.timeout = timeout;
+  stream.size = 0L;
+  stream.pos = 0L;
+  stream.offset = 0L;
+  stream.status = 0L;
+  long buf = obr::proc::bytes(home);
+  long n = obr::text::encode(buf, 8192L, request);
+  long rc = 4L;
+  if (n > 0L && tcp::sendTimeout(home, conn, buf, n, timeout) == 0L) { rc = webHeaders(&stream); }
+  if (rc == 0L && spider == 0L) {
+    long fd = 1L;
+    if (file == "") { fd = webOpen(home, dest.file, 0L); }
+    else if (file != "-") { fd = webOpen(home, file, 1L); }
+    if (fd < 0L) { rc = 3L; }
+    else {
+      rc = webBody(&stream, fd);
+      if (file != "-" && obr::proc::close(home, fd) != 0L && rc == 0L) { rc = 3L; }
+    }
+  }
+  tcp::closeTimeout(home, conn, 0L);
+  if (quiet == 0L) {
+    if (rc == 3L) { cliMessage(home, 2L, "wget: output error\n"); }
+    else if (rc == 4L) { cliMessage(home, 2L, "wget: transfer failed or incomplete\n"); }
+    else if (rc == 7L) { cliMessage(home, 2L, "wget: invalid HTTP response\n"); }
+    else { cliMessage(home, 2L, "HTTP " + webDecimal(stream.status) + ", " + webDecimal(stream.offset) + " bytes\n"); }
+  }
+  return cliExit(home, rc, "");
+}
