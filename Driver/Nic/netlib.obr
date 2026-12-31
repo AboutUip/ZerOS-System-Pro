@@ -8,9 +8,11 @@ import dns;
 import tcp;
 import http;
 import https;
+import tls;
 import memory;
 import board;
 import obr.sys.os;
+import obr.proc.proc;
 
 /* ------------------------------------------------------------------ */
 /* 绉佹湁宸ヤ綔鍖猴紙浣嶅亸绉伙紝鐩稿璋冪敤鑰?home锛?                             */
@@ -18,7 +20,18 @@ import obr.sys.os;
 
 const long NlStateAt = 33554432L;          /* 4 MiB 瀛楄妭 */
 const long NlMetaWords = 64L;
-const long NlHeaderAt = NlStateAt + 4096L;
+const long NlOptAt = NlStateAt + 4096L;
+const long NlOptBytes = 2048L;
+const long NlOptMagic = 778899001L;
+const long NlOptVerifyOff = 16L;
+const long NlOptProxyLenOff = 24L;
+const long NlOptProxyOff = 32L;
+const long NlOptAuthLenOff = 544L;
+const long NlOptAuthOff = 552L;
+const long NlOptCaLenOff = 1064L;
+const long NlOptCaOff = 1072L;
+const long NlOptTextMax = 512L;
+const long NlHeaderAt = NlOptAt + NlOptBytes * 8L;
 const long NlHeaderBytes = 2048L;
 const long NlHandleAt = NlHeaderAt + NlHeaderBytes * 8L;
 const long NlHandleWords = 64L;
@@ -33,6 +46,10 @@ const long NlScratchBytes = 98304L;
 const long NlPendingAt = NlScratchAt + NlScratchBytes * 8L;
 const long NlPendingBytes = 16384L;
 const long NlPendingStride = NlPendingBytes * 8L;
+const long NlHeaderMaxQueue = 65536L;
+const long NlHeaderMaxBlock = 262144L;
+const long NlPendingMax = 524288L;
+const long NlSendChunk = 1048576L;
 
 /* 鐘舵€佸瓧 */
 const long NlMReady = 0L;
@@ -48,6 +65,8 @@ const long NlMStage = 9L;
 const long NlMHost = 10L;
 const long NlMPort = 11L;
 const long NlMHeaderLen = 12L;
+const long NlMHeaderPtr = 13L;
+const long NlMHeaderCap = 14L;
 
 /* 鍙ユ焺瀛楋紙姣忎釜鍙ユ焺 64 涓瓧锛?*/
 const long NlHKind = 0L;        /* 0 绌猴紝1 TCP锛? HTTP锛? HTTPS锛? ping */
@@ -88,6 +107,21 @@ const long NlHPeerPort = 33L;
 const long NlHHttpDone = 34L;
 const long NlHHttpsConn = 35L;
 const long NlHConn2 = 36L;
+const long NlHPendingPtr = 37L;
+const long NlHPendingCap = 38L;
+const long NlHPendingBytes = 39L;
+const long NlHHdrPtr = 40L;
+const long NlHHdrCap = 41L;
+const long NlHHdrBytes = 42L;
+const long NlHHdrCount = 43L;
+const long NlHUploadMode = 44L;
+const long NlHUploadTotal = 45L;
+const long NlHUploadWritten = 46L;
+const long NlHUploadState = 47L;
+const long NlHReqHead = 48L;
+const long NlHOutPtr = 49L;
+const long NlHIsTls = 50L;
+const long NlHReqFinished = 51L;
 
 /* ping 搴忓彿琛細姣忛」 4 瀛楋細鏈夋晥銆乻eq銆乻endMs銆佺姸鎬?0 鍦ㄩ€?1 宸插簲绛?2 宸茶秴鏃? */
 const long NlPSValid = 0L;
@@ -222,6 +256,62 @@ deRfun nlCopy(long to, long from, long count): void {
   }
 }
 
+deRfun nlAlloc(long home, long bytes): long {
+  if (home <= 0L || bytes <= 0L || bytes > 33554432L) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, bytes * 8L);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  return block;
+}
+
+deRfun nlFree(long home, long block, long bytes): void {
+  if (home > 0L && block != 0L && block >= home && bytes > 0L) {
+    obr::proc::free(home, block, bytes * 8L);
+  }
+}
+
+deRfun nlGrow(long home, long oldPtr, long oldCap, long used, long need, long maxCap, long* outCap): long {
+  if (need < 0L || need > maxCap) {
+    return 0L;
+  }
+  if (oldPtr != 0L && oldPtr >= home && oldCap > 0L && oldCap >= need) {
+    *outCap = oldCap;
+    return oldPtr;
+  }
+  long next = oldCap;
+  if (next < 4096L) {
+    next = 4096L;
+  }
+  while (next < need) {
+    if (next >= maxCap) {
+      return 0L;
+    }
+    if (next > maxCap / 2L) {
+      next = maxCap;
+    } else {
+      next = next * 2L;
+    }
+  }
+  if (next > maxCap) {
+    next = maxCap;
+  }
+  long block = nlAlloc(home, next);
+  if (block == 0L) {
+    return 0L;
+  }
+  if (used > 0L && oldPtr != 0L && oldPtr >= home) {
+    memory::move(block, oldPtr, used);
+  }
+  if (oldPtr != 0L && oldPtr >= home && oldCap > 0L) {
+    nlFree(home, oldPtr, oldCap);
+  }
+  *outCap = next;
+  return block;
+}
+
 /* ------------------------------------------------------------------ */
 /* 鐘舵€?                                                              */
 /* ------------------------------------------------------------------ */
@@ -273,6 +363,26 @@ deRfun nlHandleAlloc(long home, long kind): long {
 
 deRfun nlHandleFree(long home, long index): void {
   nlHandleSet(home, index, NlHKind, 0L);
+}
+
+deRfun nlHxReleaseData(long home, long index): void {
+  long p = nlHandleGet(home, index, NlHPendingPtr);
+  long pc = nlHandleGet(home, index, NlHPendingCap);
+  if (p != 0L && p >= home && pc > 0L && pc <= NlPendingMax) {
+    nlFree(home, p, pc);
+  }
+  nlHandleSet(home, index, NlHPendingPtr, 0L);
+  nlHandleSet(home, index, NlHPendingCap, 0L);
+  nlHandleSet(home, index, NlHPendingBytes, 0L);
+  long h = nlHandleGet(home, index, NlHHdrPtr);
+  long hc = nlHandleGet(home, index, NlHHdrCap);
+  if (h != 0L && h >= home && hc > 0L && hc <= NlHeaderMaxBlock) {
+    nlFree(home, h, hc);
+  }
+  nlHandleSet(home, index, NlHHdrPtr, 0L);
+  nlHandleSet(home, index, NlHHdrCap, 0L);
+  nlHandleSet(home, index, NlHHdrBytes, 0L);
+  nlHandleSet(home, index, NlHHdrCount, 0L);
 }
 
 deRfun nlPendingAddr(long home, long index): long {
@@ -486,15 +596,24 @@ export deRfun netlib::reset(): long {
   if (home <= 0L) {
     return netlib::ErrArg;
   }
+  long qptr = nlMeta(home, NlMHeaderPtr);
+  long qcap = nlMeta(home, NlMHeaderCap);
+  if (qptr != 0L && qptr >= home && qcap > 0L && qcap <= NlHeaderMaxQueue) {
+    nlFree(home, qptr, qcap);
+  }
+  long index = 0L;
+  while (index < NlHandleCount) {
+    long kind = nlHandleGet(home, index, NlHKind);
+    if (kind == 2L || kind == 3L) {
+      nlHxReleaseData(home, index);
+    }
+    nlHandleFree(home, index);
+    index = index + 1L;
+  }
   long word = 0L;
   while (word < NlMetaWords) {
     memory::store64(0L, home + NlStateAt + word * 64L);
     word = word + 1L;
-  }
-  long index = 0L;
-  while (index < NlHandleCount) {
-    nlHandleFree(home, index);
-    index = index + 1L;
   }
   return 0L;
 }
@@ -908,7 +1027,11 @@ export deRfun netlib::resolve(string host, long timeoutMs, long* ip): long {
 /* ------------------------------------------------------------------ */
 
 deRfun nlHeaderBase(long home): long {
-  return home + NlHeaderAt;
+  long ptr = nlMeta(home, NlMHeaderPtr);
+  if (ptr <= 0L || ptr < home) {
+    return 0L;
+  }
+  return ptr;
 }
 
 deRfun nlHeaderLen(long home): long {
@@ -921,7 +1044,7 @@ deRfun nlHeaderSetLen(long home, long length): void {
 
 deRfun nlNameOk(string name): long {
   long count = (long)length(name);
-  if (count < 1L || count > 64L) {
+  if (count < 1L || count > 256L) {
     return 0L;
   }
   long index = 0L;
@@ -958,7 +1081,7 @@ deRfun nlNameOk(string name): long {
 
 deRfun nlValueOk(string value): long {
   long count = (long)length(value);
-  if (count > 1024L) {
+  if (count > NlHeaderMaxQueue) {
     return 0L;
   }
   long index = 0L;
@@ -970,6 +1093,36 @@ deRfun nlValueOk(string value): long {
     index = index + 1L;
   }
   return 1L;
+}
+
+deRfun nlHdrEnsure(long home, long need): long {
+  if (need < 0L || need > NlHeaderMaxQueue) {
+    return netlib::ErrTooLarge;
+  }
+  long length = nlHeaderLen(home);
+  long ptr = nlMeta(home, NlMHeaderPtr);
+  long cap = nlMeta(home, NlMHeaderCap);
+  if (ptr <= 0L || ptr < home) {
+    ptr = 0L;
+    cap = 0L;
+    if (length != 0L) {
+      length = 0L;
+      nlHeaderSetLen(home, 0L);
+    }
+    nlSetMeta(home, NlMHeaderPtr, 0L);
+    nlSetMeta(home, NlMHeaderCap, 0L);
+  }
+  if (ptr != 0L && cap >= need) {
+    return 0L;
+  }
+  long nextCap = cap;
+  long block = nlGrow(home, ptr, cap, length, need, NlHeaderMaxQueue, &nextCap);
+  if (block == 0L) {
+    return netlib::ErrTooLarge;
+  }
+  nlSetMeta(home, NlMHeaderPtr, block);
+  nlSetMeta(home, NlMHeaderCap, nextCap);
+  return 0L;
 }
 
 export deRfun netlib::clearHeaders(): long {
@@ -991,17 +1144,26 @@ export deRfun netlib::header(string name, string value): long {
     return netlib::ErrArg;
   }
   long have = nlHeaderLen(home);
-  if (have < 0L || have > NlHeaderBytes) {
-    have = 0L;
-  }
-  long add = (long)length(name) + 2L + (long)length(value) + 2L;
-  if (have + add > NlHeaderBytes) {
+  if (have < 0L || have > NlHeaderMaxQueue) {
     return netlib::ErrTooLarge;
   }
-  long base = nlHeaderBase(home);
+  long nameLen = (long)length(name);
+  long valueLen = (long)length(value);
+  long add = nameLen + 2L + valueLen + 2L;
+  if (add < 0L || have > NlHeaderMaxQueue - add) {
+    return netlib::ErrTooLarge;
+  }
+  long ensured = nlHdrEnsure(home, have + add);
+  if (ensured != 0L) {
+    return ensured;
+  }
+  long base = nlMeta(home, NlMHeaderPtr);
+  if (base <= 0L || base < home) {
+    return netlib::ErrTooLarge;
+  }
   long at = have;
   long index = 0L;
-  while (index < (long)length(name)) {
+  while (index < nameLen) {
     nlPut8(base, at, (long)name[index]);
     at = at + 1L;
     index = index + 1L;
@@ -1010,7 +1172,7 @@ export deRfun netlib::header(string name, string value): long {
   nlPut8(base, at + 1L, 32L);
   at = at + 2L;
   index = 0L;
-  while (index < (long)length(value)) {
+  while (index < valueLen) {
     nlPut8(base, at, (long)value[index]);
     at = at + 1L;
     index = index + 1L;
@@ -1021,7 +1183,7 @@ export deRfun netlib::header(string name, string value): long {
   return 0L;
 }
 
-/* 浠?home + bitBase + start*8 鏀?count 涓叓浣嶇粍鎴?OBR string锛圓SCII/UTF-8锛夈€?*/
+/* text helper kept below for https header bridge */
 deRfun nlTextAt(long base, long start, long count): string {
   string out = "";
   long index = 0L;
@@ -1984,14 +2146,18 @@ deRfun nlParseUrl(string url, long* tlsFlag, string* hostOut, long* portOut, str
     return netlib::ErrArg;
   }
   long slash = -1L;
+  long query = -1L;
   long cursor = scheme;
   while (cursor < total) {
     long ch = (long)url[cursor];
     if (ch == 47L) {
       slash = cursor;
       cursor = total;
+    } else if (ch == 63L) {
+      query = cursor;
+      cursor = total;
     } else {
-      if (ch < 33L || ch > 126L || ch == 64L || ch == 63L || ch == 35L) {
+      if (ch < 33L || ch > 126L || ch == 64L || ch == 35L) {
         return netlib::ErrArg;
       }
       cursor = cursor + 1L;
@@ -2002,14 +2168,17 @@ deRfun nlParseUrl(string url, long* tlsFlag, string* hostOut, long* portOut, str
   if (slash >= 0L) {
     hostEnd = slash;
     path = url.sub(slash, total - slash);
-    long pi = 0L;
-    while (pi < (long)length(path)) {
-      long ch = (long)path[pi];
-      if (ch < 33L || ch > 126L) {
-        return netlib::ErrArg;
-      }
-      pi = pi + 1L;
+  } else if (query >= 0L) {
+    hostEnd = query;
+    path = "/" + url.sub(query, total - query);
+  }
+  long pi = 0L;
+  while (pi < (long)length(path)) {
+    long ch = (long)path[pi];
+    if (ch < 33L || ch > 126L) {
+      return netlib::ErrArg;
     }
+    pi = pi + 1L;
   }
   long hostStart = scheme;
   if (hostEnd <= hostStart) {
@@ -2536,88 +2705,1442 @@ deRfun nlHttpReadBody(long home, long index, long outBody, long capacity, long t
   return netlib::ErrFormat;
 }
 
-export deRfun netlib::httpOpen(string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs, HttpResult* out): long {
-  long home = nlHome();
-  if (home <= 0L) {
+/* ================================================================== */
+/* HTTP/HTTPS v2 core (generic HTTP/1.1 client + streaming upload)     */
+/* ================================================================== */
+
+/* TLS verification integration hook.  The frozen v2 contract requires
+   tls::handshakeEx(home, conn, host, timeoutMs, verify, caPath) once the
+   TLS branch lands.  Until then keep the legacy handshake call here.
+   Legacy netlib exports pass verify=0; new v2 paths pass
+   HttpOptVerifyTls (default 1) and HttpOptCaBundle.  ErrVerify (-13) and
+   all other negative TLS statuses pass through unmodified. */
+deRfun nlTlsHandshake(long home, long conn, string host, long timeoutMs, long verify, string caPath): long {
+  /* INTEGRATION: replace with
+     return tls::handshakeEx(home, conn, host, timeoutMs, verify, caPath); */
+  return tls::handshake(home, conn, host, timeoutMs);
+}
+
+deRfun nlHxIsToken(long ch): long {
+  if (ch >= 48L && ch <= 57L) return 1L;
+  if (ch >= 65L && ch <= 90L) return 1L;
+  if (ch >= 97L && ch <= 122L) return 1L;
+  if (ch == 33L || ch == 35L || ch == 36L || ch == 37L || ch == 38L || ch == 39L) return 1L;
+  if (ch == 42L || ch == 43L || ch == 45L || ch == 46L) return 1L;
+  if (ch == 94L || ch == 95L || ch == 96L || ch == 124L || ch == 126L) return 1L;
+  return 0L;
+}
+
+deRfun nlHxMethodOk(string method): long {
+  long count = (long)length(method);
+  if (count < 1L || count > 64L) return 0L;
+  long index = 0L;
+  while (index < count) {
+    if (nlHxIsToken((long)method[index]) == 0L) return 0L;
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun nlHxErr(long status): long {
+  if (status > 0L) return 0L - status;
+  if (status == -1L) return netlib::ErrIo;
+  return status;
+}
+
+deRfun nlHxSendConn(long home, long conn, long isTls, long data, long length, long deadline): long {
+  if (length <= 0L) return 0L;
+  long offset = 0L;
+  while (offset < length) {
+    long chunk = length - offset;
+    if (chunk > NlSendChunk) chunk = NlSendChunk;
+    long left = nlLeft(deadline, home);
+    long status = 0L;
+    if (isTls == 1L) {
+      status = tls::sendTimeout(home, conn, data + offset * 8L, chunk, left);
+    } else {
+      status = tcp::sendTimeout(home, conn, data + offset * 8L, chunk, left);
+    }
+    if (status != 0L) return nlHxErr(status);
+    offset = offset + chunk;
+  }
+  return 0L;
+}
+
+/* ---- per-process options (fixed workspace block, survives reset) ---- */
+
+deRfun nlOptBase(long home): long {
+  return home + NlOptAt;
+}
+
+deRfun nlOptEnsure(long home): long {
+  long base = nlOptBase(home);
+  if (memory::load64(base) != NlOptMagic || memory::load64(base + 8L * 8L) != home) {
+    long index = 0L;
+    while (index < NlOptBytes / 8L) {
+      memory::store64(0L, base + index * 64L);
+      index = index + 1L;
+    }
+    memory::store64(NlOptMagic, base);
+    memory::store64(home, base + 8L * 8L);
+    memory::store64(1L, base + NlOptVerifyOff * 8L);
+  }
+  return base;
+}
+
+deRfun nlOptVerify(long home): long {
+  long base = nlOptEnsure(home);
+  return memory::load64(base + NlOptVerifyOff * 8L);
+}
+
+deRfun nlOptSetVerify(long home, long value): long {
+  long base = nlOptEnsure(home);
+  memory::store64(value, base + NlOptVerifyOff * 8L);
+  return 0L;
+}
+
+deRfun nlOptLenOff(long which): long {
+  if (which == 0L) return NlOptProxyLenOff;
+  if (which == 1L) return NlOptAuthLenOff;
+  return NlOptCaLenOff;
+}
+
+deRfun nlOptDataOff(long which): long {
+  if (which == 0L) return NlOptProxyOff;
+  if (which == 1L) return NlOptAuthOff;
+  return NlOptCaOff;
+}
+
+deRfun nlOptRawLen(long home, long which): long {
+  if (which < 0L || which > 2L) return 0L;
+  long base = nlOptEnsure(home);
+  long length = memory::load64(base + nlOptLenOff(which) * 8L);
+  if (length < 0L || length > NlOptTextMax) return 0L;
+  return length;
+}
+
+deRfun nlOptText(long home, long which): string {
+  if (which < 0L || which > 2L) return "";
+  long base = nlOptEnsure(home);
+  long length = nlOptRawLen(home, which);
+  if (length <= 0L) return "";
+  return nlTextAt(base, nlOptDataOff(which), length);
+}
+
+deRfun nlOptSetText(long home, long which, string value): long {
+  if (which < 0L || which > 2L) return netlib::ErrArg;
+  long count = (long)length(value);
+  if (count < 0L || count > NlOptTextMax) return netlib::ErrArg;
+  long index = 0L;
+  while (index < count) {
+    long ch = (long)value[index];
+    if (ch < 32L || ch > 126L) return netlib::ErrArg;
+    index = index + 1L;
+  }
+  long base = nlOptEnsure(home);
+  long off = nlOptDataOff(which);
+  index = 0L;
+  while (index < count) {
+    nlPut8(base, off + index, (long)value[index]);
+    index = index + 1L;
+  }
+  memory::store64(count, base + nlOptLenOff(which) * 8L);
+  return 0L;
+}
+
+/* ---- dynamic pending / response header storage per handle ---- */
+
+deRfun nlHxPendingEnsure(long home, long index, long need): long {
+  if (need < 0L || need > NlPendingMax) return netlib::ErrTooLarge;
+  long ptr = nlHandleGet(home, index, NlHPendingPtr);
+  long cap = nlHandleGet(home, index, NlHPendingCap);
+  long used = nlHandleGet(home, index, NlHPendingBytes);
+  if (ptr <= 0L || ptr < home) {
+    ptr = 0L;
+    cap = 0L;
+    used = 0L;
+    nlHandleSet(home, index, NlHPendingPtr, 0L);
+    nlHandleSet(home, index, NlHPendingCap, 0L);
+    nlHandleSet(home, index, NlHPendingBytes, 0L);
+  }
+  if (ptr != 0L && cap >= need) return 0L;
+  long nextCap = cap;
+  long block = nlGrow(home, ptr, cap, used, need, NlPendingMax, &nextCap);
+  if (block == 0L) return netlib::ErrTooLarge;
+  nlHandleSet(home, index, NlHPendingPtr, block);
+  nlHandleSet(home, index, NlHPendingCap, nextCap);
+  return 0L;
+}
+
+deRfun nlHxPendingDrop(long home, long index, long drop): long {
+  if (drop <= 0L) return nlHandleGet(home, index, NlHPendingBytes);
+  long used = nlHandleGet(home, index, NlHPendingBytes);
+  if (drop >= used) {
+    nlHandleSet(home, index, NlHPendingBytes, 0L);
+    return 0L;
+  }
+  long rest = used - drop;
+  long ptr = nlHandleGet(home, index, NlHPendingPtr);
+  if (ptr != 0L && ptr >= home) {
+    memory::move(ptr, ptr + drop * 8L, rest);
+  }
+  nlHandleSet(home, index, NlHPendingBytes, rest);
+  return rest;
+}
+
+deRfun nlHxFill(long home, long index, long deadline): long {
+  long isTls = nlHandleGet(home, index, NlHIsTls);
+  long used = nlHandleGet(home, index, NlHPendingBytes);
+  long want = 8192L;
+  if (isTls == 1L) want = 16384L;
+  long need = used + want;
+  if (need > NlPendingMax) need = NlPendingMax;
+  if (need <= used) return netlib::ErrTooLarge;
+  long ensured = nlHxPendingEnsure(home, index, need);
+  if (ensured != 0L) return ensured;
+  long ptr = nlHandleGet(home, index, NlHPendingPtr);
+  long cap = nlHandleGet(home, index, NlHPendingCap);
+  long conn = nlHandleGet(home, index, NlHConn);
+  long left = nlLeft(deadline, home);
+  if (isTls == 1L) {
+    long room = cap - used;
+    if (room > want) room = want;
+    if (room <= 0L) return netlib::ErrTooLarge;
+    long got = tls::recv(home, conn, ptr + used * 8L, room, left);
+    if (got > 0L) {
+      nlHandleSet(home, index, NlHPendingBytes, used + got);
+      return got;
+    }
+    return nlHxErr(got);
+  }
+  long got = tcp::recv(home, conn, left);
+  if (got > 0L) {
+    if (got > cap - used) return netlib::ErrTooLarge;
+    memory::move(ptr + used * 8L, home + NlCheckDeliverAt, got);
+    nlHandleSet(home, index, NlHPendingBytes, used + got);
+    return got;
+  }
+  return nlHxErr(got);
+}
+
+deRfun nlHxHdrEnsure(long home, long index, long need): long {
+  if (need < 0L || need > NlHeaderMaxBlock) return netlib::ErrTooLarge;
+  long ptr = nlHandleGet(home, index, NlHHdrPtr);
+  long cap = nlHandleGet(home, index, NlHHdrCap);
+  long used = nlHandleGet(home, index, NlHHdrBytes);
+  if (ptr <= 0L || ptr < home) {
+    ptr = 0L;
+    cap = 0L;
+    used = 0L;
+    nlHandleSet(home, index, NlHHdrPtr, 0L);
+    nlHandleSet(home, index, NlHHdrCap, 0L);
+  }
+  if (ptr != 0L && cap >= need) return 0L;
+  long nextCap = cap;
+  long block = nlGrow(home, ptr, cap, used, need, NlHeaderMaxBlock, &nextCap);
+  if (block == 0L) return netlib::ErrTooLarge;
+  nlHandleSet(home, index, NlHHdrPtr, block);
+  nlHandleSet(home, index, NlHHdrCap, nextCap);
+  return 0L;
+}
+
+deRfun nlHxHdrAdd(long home, long index, long srcPtr, long nameStart, long nameLen, long valStart, long valLen): long {
+  long used = nlHandleGet(home, index, NlHHdrBytes);
+  long need = used + 8L + nameLen + valLen;
+  if (need < used || nameLen < 0L || valLen < 0L || need > NlHeaderMaxBlock) {
+    return netlib::ErrTooLarge;
+  }
+  long ensured = nlHxHdrEnsure(home, index, need);
+  if (ensured != 0L) return ensured;
+  long ptr = nlHandleGet(home, index, NlHHdrPtr);
+  nlPut32(ptr, used, nameLen);
+  nlPut32(ptr, used + 4L, valLen);
+  if (nameLen > 0L) {
+    memory::move(ptr + (used + 8L) * 8L, srcPtr + nameStart * 8L, nameLen);
+  }
+  if (valLen > 0L) {
+    memory::move(ptr + (used + 8L + nameLen) * 8L, srcPtr + valStart * 8L, valLen);
+  }
+  nlHandleSet(home, index, NlHHdrBytes, need);
+  nlHandleSet(home, index, NlHHdrCount, nlHandleGet(home, index, NlHHdrCount) + 1L);
+  return 0L;
+}
+
+deRfun nlHxHdrEntry(long home, long index, long wanted, long* nameOff, long* nameLen, long* valOff, long* valLen): long {
+  long ptr = nlHandleGet(home, index, NlHHdrPtr);
+  long total = nlHandleGet(home, index, NlHHdrBytes);
+  long count = nlHandleGet(home, index, NlHHdrCount);
+  if (ptr <= 0L || ptr < home || total < 0L) return -1L;
+  if (wanted < 0L || wanted >= count) return -1L;
+  long at = 0L;
+  long idx = 0L;
+  while (idx < count) {
+    if (at + 8L > total) return -1L;
+    long nl = nlGet32(ptr, at);
+    long vl = nlGet32(ptr, at + 4L);
+    if (nl < 0L || vl < 0L || at + 8L + nl + vl > total) return -1L;
+    if (idx == wanted) {
+      *nameOff = at + 8L;
+      *nameLen = nl;
+      *valOff = at + 8L + nl;
+      *valLen = vl;
+      return 0L;
+    }
+    at = at + 8L + nl + vl;
+    idx = idx + 1L;
+  }
+  return -1L;
+}
+
+deRfun nlHxEntryNameEq(long ptr, long off, long len, string name): long {
+  long want = (long)length(name);
+  if (len != want) return 0L;
+  long index = 0L;
+  while (index < len) {
+    long got = nlU8(ptr + (off + index) * 8L);
+    long check = (long)name[index];
+    if (check < 0L) check = check + 256L;
+    if (nlLower(got) != nlLower(check)) return 0L;
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun nlHxValueHasToken(long ptr, long off, long len, string token): long {
+  long tlen = (long)length(token);
+  if (tlen < 1L || len < tlen) return 0L;
+  long index = 0L;
+  while (index + tlen <= len) {
+    long matched = 1L;
+    long step = 0L;
+    while (step < tlen) {
+      long got = nlU8(ptr + (off + index + step) * 8L);
+      long want = (long)token[step];
+      if (want < 0L) want = want + 256L;
+      if (nlLower(got) != nlLower(want)) {
+        matched = 0L;
+        step = tlen;
+      } else {
+        step = step + 1L;
+      }
+    }
+    if (matched == 1L) {
+      long before = 32L;
+      long after = 32L;
+      if (index > 0L) before = nlU8(ptr + (off + index - 1L) * 8L);
+      if (index + tlen < len) after = nlU8(ptr + (off + index + tlen) * 8L);
+      if (nlHxIsToken(before) == 0L && nlHxIsToken(after) == 0L) return 1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun nlHxParseDec(long ptr, long start, long len, long* out): long {
+  if (len < 1L) return 0L;
+  long value = 0L;
+  long index = 0L;
+  while (index < len) {
+    long ch = nlU8(ptr + (start + index) * 8L);
+    if (ch < 48L || ch > 57L) return 0L;
+    long digit = ch - 48L;
+    if (value > (9223372036854775807L - digit) / 10L) return 0L;
+    value = value * 10L + digit;
+    index = index + 1L;
+  }
+  *out = value;
+  return 1L;
+}
+
+deRfun nlHxStatusLine(long ptr, long headerLen, long* status, long* nextAt): long {
+  long lineEnd = nlFindCrlf(ptr, headerLen, 0L);
+  if (lineEnd < 13L) return netlib::ErrFormat;
+  if (nlU8(ptr) != 72L || nlU8(ptr + 8L) != 84L || nlU8(ptr + 16L) != 84L || nlU8(ptr + 24L) != 80L) {
+    return netlib::ErrFormat;
+  }
+  if (nlU8(ptr + 32L) != 47L || nlU8(ptr + 40L) != 49L || nlU8(ptr + 48L) != 46L) {
+    return netlib::ErrFormat;
+  }
+  long version = nlU8(ptr + 56L);
+  if (version != 48L && version != 49L) return netlib::ErrFormat;
+  if (nlU8(ptr + 64L) != 32L) return netlib::ErrFormat;
+  long code = 0L;
+  long index = 9L;
+  while (index < 12L) {
+    long ch = nlU8(ptr + index * 8L);
+    if (ch < 48L || ch > 57L) return netlib::ErrFormat;
+    code = code * 10L + ch - 48L;
+    index = index + 1L;
+  }
+  if (code < 100L || code > 599L) return netlib::ErrFormat;
+  if (nlU8(ptr + 12L * 8L) != 32L) return netlib::ErrFormat;
+  index = 13L;
+  while (index < lineEnd) {
+    long ch = nlU8(ptr + index * 8L);
+    if (ch == 9L) {
+      index = index + 1L;
+      continue;
+    }
+    if (ch < 32L || ch == 127L) return netlib::ErrFormat;
+    index = index + 1L;
+  }
+  *status = code;
+  *nextAt = lineEnd + 2L;
+  return 0L;
+}
+
+deRfun nlHxParseHeaders(long home, long index, long ptr, long status, long nextAt, long blank): long {
+  nlHandleSet(home, index, NlHHdrBytes, 0L);
+  nlHandleSet(home, index, NlHHdrCount, 0L);
+  long at = nextAt;
+  while (at < blank) {
+    long lineEnd = nlFindCrlf(ptr, blank + 2L, at);
+    if (lineEnd <= at) return netlib::ErrFormat;
+    long colon = at;
+    while (colon < lineEnd && nlU8(ptr + colon * 8L) != 58L) {
+      long ch = nlU8(ptr + colon * 8L);
+      if (nlHxIsToken(ch) == 0L) return netlib::ErrFormat;
+      colon = colon + 1L;
+    }
+    if (colon <= at || colon >= lineEnd) return netlib::ErrFormat;
+    long nameLen = colon - at;
+    long vstart = colon + 1L;
+    while (vstart < lineEnd) {
+      long ch = nlU8(ptr + vstart * 8L);
+      if (ch != 32L && ch != 9L) break;
+      vstart = vstart + 1L;
+    }
+    long vend = lineEnd;
+    while (vend > vstart) {
+      long ch = nlU8(ptr + (vend - 1L) * 8L);
+      if (ch != 32L && ch != 9L) break;
+      vend = vend - 1L;
+    }
+    long scan = vstart;
+    while (scan < vend) {
+      long ch = nlU8(ptr + scan * 8L);
+      if (ch == 9L) {
+        scan = scan + 1L;
+        continue;
+      }
+      if (ch < 32L || ch == 127L) return netlib::ErrFormat;
+      scan = scan + 1L;
+    }
+    long added = nlHxHdrAdd(home, index, ptr, at, nameLen, vstart, vend - vstart);
+    if (added != 0L) return added;
+    at = lineEnd + 2L;
+  }
+  if (at != blank + 2L) return netlib::ErrFormat;
+  return 0L;
+}
+
+deRfun nlHxReadHeaders(long home, long index, long deadline): long {
+  long guard = 0L;
+  while (true) {
+    long length = nlHandleGet(home, index, NlHPendingBytes);
+    long ptr = nlHandleGet(home, index, NlHPendingPtr);
+    if (ptr <= 0L || ptr < home) {
+      length = 0L;
+      long prepared = nlHxPendingEnsure(home, index, 4096L);
+      if (prepared != 0L) return prepared;
+      ptr = nlHandleGet(home, index, NlHPendingPtr);
+    }
+    long blank = -1L;
+    if (length >= 4L) blank = nlFindBlank(ptr, length);
+    if (blank >= 0L) {
+      long headerLen = blank + 4L;
+      long status = 0L;
+      long nextAt = 0L;
+      long parsed = nlHxStatusLine(ptr, headerLen, &status, &nextAt);
+      if (parsed != 0L) return parsed;
+      if (status >= 100L && status <= 199L) {
+        nlHxPendingDrop(home, index, headerLen);
+        guard = guard + 1L;
+        if (guard > 32L) return netlib::ErrFormat;
+        continue;
+      }
+      long hdr = nlHxParseHeaders(home, index, ptr, status, nextAt, blank);
+      if (hdr != 0L) return hdr;
+      long count = nlHandleGet(home, index, NlHHdrCount);
+      long teChunked = 0L;
+      long hasCl = 0L;
+      long clValue = 0L;
+      long hptr = nlHandleGet(home, index, NlHHdrPtr);
+      long hi = 0L;
+      while (hi < count) {
+        long noff = 0L;
+        long nlen = 0L;
+        long voff = 0L;
+        long vlen = 0L;
+        if (nlHxHdrEntry(home, index, hi, &noff, &nlen, &voff, &vlen) != 0L) {
+          return netlib::ErrFormat;
+        }
+        if (nlHxEntryNameEq(hptr, noff, nlen, "Transfer-Encoding") == 1L) {
+          if (nlHxValueHasToken(hptr, voff, vlen, "chunked") == 1L) teChunked = 1L;
+        } else if (nlHxEntryNameEq(hptr, noff, nlen, "Content-Length") == 1L) {
+          long parsedValue = 0L;
+          if (nlHxParseDec(hptr, voff, vlen, &parsedValue) == 0L) return netlib::ErrFormat;
+          if (hasCl == 1L && parsedValue != clValue) return netlib::ErrFormat;
+          hasCl = 1L;
+          clValue = parsedValue;
+        }
+        hi = hi + 1L;
+      }
+      long reqHead = nlHandleGet(home, index, NlHReqHead);
+      long noBody = 0L;
+      if (reqHead == 1L || status == 204L || status == 304L || status == 205L) noBody = 1L;
+      long mode = 0L;
+      long remaining = 0L;
+      long done = 0L;
+      if (noBody == 1L) {
+        mode = 3L;
+        done = 1L;
+      } else if (teChunked == 1L) {
+        mode = 2L;
+      } else if (hasCl == 1L) {
+        mode = 1L;
+        remaining = clValue;
+        if (clValue == 0L) done = 1L;
+      } else {
+        mode = 0L;
+      }
+      nlHandleSet(home, index, NlHHttpStatus, status);
+      nlHandleSet(home, index, NlHFrameMode, mode);
+      nlHandleSet(home, index, NlHRemaining, remaining);
+      nlHandleSet(home, index, NlHChunkLeft, 0L);
+      nlHandleSet(home, index, NlHChunkState, 0L);
+      nlHandleSet(home, index, NlHHttpDone, done);
+      nlHxPendingDrop(home, index, headerLen);
+      if (noBody == 1L) {
+        nlHandleSet(home, index, NlHPendingBytes, 0L);
+      }
+      return 0L;
+    }
+    if (length > NlHeaderMaxBlock) return netlib::ErrTooLarge;
+    long got = nlHxFill(home, index, deadline);
+    if (got == 0L) return netlib::ErrFormat;
+    if (got < 0L) return got;
+  }
+  return netlib::ErrFormat;
+}
+
+deRfun nlHxReadBody(long home, long index, long outBody, long capacity, long timeoutMs): long {
+  if (timeoutMs < 0L || capacity < 0L || outBody <= 0L) return netlib::ErrArg;
+  if (capacity == 0L) return 0L;
+  if (nlHandleGet(home, index, NlHUploadState) != 1L) return netlib::ErrArg;
+  if (nlHandleGet(home, index, NlHHttpDone) == 1L) return 0L;
+  long deadline = nlNow(home) + timeoutMs;
+  while (true) {
+    long mode = nlHandleGet(home, index, NlHFrameMode);
+    if (mode == 3L) {
+      nlHandleSet(home, index, NlHHttpDone, 1L);
+      return 0L;
+    }
+    if (mode == 1L) {
+      long remaining = nlHandleGet(home, index, NlHRemaining);
+      if (remaining <= 0L) {
+        nlHandleSet(home, index, NlHHttpDone, 1L);
+        return 0L;
+      }
+      long pending = nlHandleGet(home, index, NlHPendingBytes);
+      if (pending > 0L) {
+        long ptr = nlHandleGet(home, index, NlHPendingPtr);
+        long take = pending;
+        if (take > remaining) take = remaining;
+        if (take > capacity) take = capacity;
+        if (take <= 0L) return 0L;
+        memory::move(outBody, ptr, take);
+        nlHxPendingDrop(home, index, take);
+        remaining = remaining - take;
+        nlHandleSet(home, index, NlHRemaining, remaining);
+        if (remaining == 0L) nlHandleSet(home, index, NlHHttpDone, 1L);
+        return take;
+      }
+      long isTls = nlHandleGet(home, index, NlHIsTls);
+      long conn = nlHandleGet(home, index, NlHConn);
+      long left = nlLeft(deadline, home);
+      if (isTls == 1L) {
+        long room = capacity;
+        if (room > remaining) room = remaining;
+        long got = tls::recv(home, conn, outBody, room, left);
+        if (got > 0L) {
+          remaining = remaining - got;
+          nlHandleSet(home, index, NlHRemaining, remaining);
+          if (remaining == 0L) nlHandleSet(home, index, NlHHttpDone, 1L);
+          return got;
+        }
+        if (got == 0L) return netlib::ErrFormat;
+        return nlHxErr(got);
+      }
+      long got = tcp::recv(home, conn, left);
+      if (got == 0L) return netlib::ErrFormat;
+      if (got < 0L) return nlHxErr(got);
+      long take = got;
+      if (take > remaining) take = remaining;
+      if (take > capacity) take = capacity;
+      memory::move(outBody, home + NlCheckDeliverAt, take);
+      long after = remaining - take;
+      if (after > 0L && got > take) {
+        long rest = got - take;
+        if (rest > after) rest = after;
+        long ensured = nlHxPendingEnsure(home, index, rest);
+        if (ensured == 0L) {
+          long ptr = nlHandleGet(home, index, NlHPendingPtr);
+          memory::move(ptr, home + NlCheckDeliverAt + take * 8L, rest);
+          nlHandleSet(home, index, NlHPendingBytes, rest);
+        }
+      }
+      nlHandleSet(home, index, NlHRemaining, after);
+      if (after == 0L) nlHandleSet(home, index, NlHHttpDone, 1L);
+      return take;
+    }
+    if (mode == 0L) {
+      long pending = nlHandleGet(home, index, NlHPendingBytes);
+      if (pending > 0L) {
+        long ptr = nlHandleGet(home, index, NlHPendingPtr);
+        long take = pending;
+        if (take > capacity) take = capacity;
+        if (take <= 0L) return 0L;
+        memory::move(outBody, ptr, take);
+        nlHxPendingDrop(home, index, take);
+        return take;
+      }
+      long isTls = nlHandleGet(home, index, NlHIsTls);
+      long conn = nlHandleGet(home, index, NlHConn);
+      long left = nlLeft(deadline, home);
+      if (isTls == 1L) {
+        long got = tls::recv(home, conn, outBody, capacity, left);
+        if (got == 0L) {
+          nlHandleSet(home, index, NlHHttpDone, 1L);
+          return 0L;
+        }
+        if (got < 0L) return nlHxErr(got);
+        return got;
+      }
+      long got = tcp::recv(home, conn, left);
+      if (got == 0L) {
+        nlHandleSet(home, index, NlHHttpDone, 1L);
+        return 0L;
+      }
+      if (got < 0L) return nlHxErr(got);
+      long take = got;
+      if (take > capacity) take = capacity;
+      memory::move(outBody, home + NlCheckDeliverAt, take);
+      if (got > take) {
+        long rest = got - take;
+        long ensured = nlHxPendingEnsure(home, index, rest);
+        if (ensured == 0L) {
+          long ptr = nlHandleGet(home, index, NlHPendingPtr);
+          memory::move(ptr, home + NlCheckDeliverAt + take * 8L, rest);
+          nlHandleSet(home, index, NlHPendingBytes, rest);
+        }
+      }
+      return take;
+    }
+    if (mode == 2L) {
+      long cstate = nlHandleGet(home, index, NlHChunkState);
+      if (cstate == 4L) {
+        nlHandleSet(home, index, NlHHttpDone, 1L);
+        return 0L;
+      }
+      long pending = nlHandleGet(home, index, NlHPendingBytes);
+      long ptr = nlHandleGet(home, index, NlHPendingPtr);
+      if (cstate == 0L) {
+        long lineEnd = -1L;
+        if (pending > 0L && ptr >= home) lineEnd = nlFindCrlf(ptr, pending, 0L);
+        if (lineEnd < 0L) {
+          if (pending > 4096L) return netlib::ErrFormat;
+          long got = nlHxFill(home, index, deadline);
+          if (got == 0L) return netlib::ErrFormat;
+          if (got < 0L) return got;
+          continue;
+        }
+        long value = 0L;
+        long digits = 0L;
+        long scan = 0L;
+        while (scan < lineEnd) {
+          long dig = nlHexDigit(nlU8(ptr + scan * 8L));
+          if (dig < 0L) break;
+          if (digits >= 15L) return netlib::ErrFormat;
+          value = value * 16L + dig;
+          digits = digits + 1L;
+          scan = scan + 1L;
+        }
+        if (digits < 1L) return netlib::ErrFormat;
+        while (scan < lineEnd) {
+          long ch = nlU8(ptr + scan * 8L);
+          if (ch == 59L) {
+            scan = lineEnd;
+          } else if (ch == 32L || ch == 9L) {
+            scan = scan + 1L;
+          } else {
+            return netlib::ErrFormat;
+          }
+        }
+        nlHxPendingDrop(home, index, lineEnd + 2L);
+        if (value == 0L) {
+          nlHandleSet(home, index, NlHChunkState, 3L);
+        } else {
+          nlHandleSet(home, index, NlHChunkLeft, value);
+          nlHandleSet(home, index, NlHChunkState, 1L);
+        }
+        continue;
+      }
+      if (cstate == 1L) {
+        long chunkLeft = nlHandleGet(home, index, NlHChunkLeft);
+        if (chunkLeft <= 0L) {
+          nlHandleSet(home, index, NlHChunkState, 2L);
+          continue;
+        }
+        long pend = nlHandleGet(home, index, NlHPendingBytes);
+        if (pend <= 0L) {
+          long got = nlHxFill(home, index, deadline);
+          if (got == 0L) return netlib::ErrFormat;
+          if (got < 0L) return got;
+          continue;
+        }
+        ptr = nlHandleGet(home, index, NlHPendingPtr);
+        long take = pend;
+        if (take > chunkLeft) take = chunkLeft;
+        if (take > capacity) take = capacity;
+        if (take <= 0L) return 0L;
+        memory::move(outBody, ptr, take);
+        nlHxPendingDrop(home, index, take);
+        chunkLeft = chunkLeft - take;
+        nlHandleSet(home, index, NlHChunkLeft, chunkLeft);
+        if (chunkLeft == 0L) nlHandleSet(home, index, NlHChunkState, 2L);
+        return take;
+      }
+      if (cstate == 2L) {
+        while (nlHandleGet(home, index, NlHPendingBytes) < 2L) {
+          long got = nlHxFill(home, index, deadline);
+          if (got == 0L) return netlib::ErrFormat;
+          if (got < 0L) return got;
+        }
+        ptr = nlHandleGet(home, index, NlHPendingPtr);
+        if (nlU8(ptr) != 13L || nlU8(ptr + 8L) != 10L) return netlib::ErrFormat;
+        nlHxPendingDrop(home, index, 2L);
+        nlHandleSet(home, index, NlHChunkState, 0L);
+        continue;
+      }
+      if (cstate == 3L) {
+        long pend = nlHandleGet(home, index, NlHPendingBytes);
+        ptr = nlHandleGet(home, index, NlHPendingPtr);
+        if (pend >= 2L && ptr >= home && nlU8(ptr) == 13L && nlU8(ptr + 8L) == 10L) {
+          nlHxPendingDrop(home, index, 2L);
+          nlHandleSet(home, index, NlHChunkState, 4L);
+          nlHandleSet(home, index, NlHHttpDone, 1L);
+          return 0L;
+        }
+        long lineEnd = -1L;
+        if (pend > 0L && ptr >= home) lineEnd = nlFindCrlf(ptr, pend, 0L);
+        if (lineEnd >= 0L) {
+          if (lineEnd > 4096L) return netlib::ErrFormat;
+          nlHxPendingDrop(home, index, lineEnd + 2L);
+          continue;
+        }
+        if (pend > 4096L) return netlib::ErrFormat;
+        long got = nlHxFill(home, index, deadline);
+        if (got == 0L) return netlib::ErrFormat;
+        if (got < 0L) return got;
+        continue;
+      }
+      return netlib::ErrFormat;
+    }
+    return netlib::ErrFormat;
+  }
+  return netlib::ErrFormat;
+}
+
+/* ---- request / proxy building ---- */
+
+deRfun nlHxPutText(long base, long at, string text): long {
+  if (at < 0L) return netlib::ErrArg;
+  long count = (long)length(text);
+  if (at + count > NlScratchBytes) return netlib::ErrTooLarge;
+  long index = 0L;
+  while (index < count) {
+    long ch = (long)text[index];
+    if (ch < 0L || ch > 255L) return netlib::ErrArg;
+    nlPut8(base, at, ch);
+    at = at + 1L;
+    index = index + 1L;
+  }
+  return at;
+}
+
+deRfun nlHxPutByte(long base, long at, long value): long {
+  if (at < 0L || at >= NlScratchBytes) return netlib::ErrTooLarge;
+  nlPut8(base, at, value);
+  return at + 1L;
+}
+
+deRfun nlHxB64Char(long index): long {
+  if (index < 26L) return 65L + index;
+  if (index < 52L) return 97L + index - 26L;
+  if (index < 62L) return 48L + index - 52L;
+  if (index == 62L) return 43L;
+  return 47L;
+}
+
+deRfun nlHxBase64(long destBase, long destAt, long srcBase, long srcOff, long srcLen): long {
+  if (destAt < 0L) return destAt;
+  long index = 0L;
+  while (index + 3L <= srcLen) {
+    long a = nlU8(srcBase + (srcOff + index) * 8L);
+    long b = nlU8(srcBase + (srcOff + index + 1L) * 8L);
+    long c = nlU8(srcBase + (srcOff + index + 2L) * 8L);
+    destAt = nlHxPutByte(destBase, destAt, nlHxB64Char(a / 4L));
+    destAt = nlHxPutByte(destBase, destAt, nlHxB64Char((a % 4L) * 16L + b / 16L));
+    destAt = nlHxPutByte(destBase, destAt, nlHxB64Char((b % 16L) * 4L + c / 64L));
+    destAt = nlHxPutByte(destBase, destAt, nlHxB64Char(c % 64L));
+    if (destAt < 0L) return destAt;
+    index = index + 3L;
+  }
+  if (index < srcLen) {
+    long a = nlU8(srcBase + (srcOff + index) * 8L);
+    long b = 0L;
+    if (index + 1L < srcLen) b = nlU8(srcBase + (srcOff + index + 1L) * 8L);
+    destAt = nlHxPutByte(destBase, destAt, nlHxB64Char(a / 4L));
+    destAt = nlHxPutByte(destBase, destAt, nlHxB64Char((a % 4L) * 16L + b / 16L));
+    if (index + 1L < srcLen) {
+      destAt = nlHxPutByte(destBase, destAt, nlHxB64Char((b % 16L) * 4L));
+    } else {
+      destAt = nlHxPutByte(destBase, destAt, 61L);
+    }
+    destAt = nlHxPutByte(destBase, destAt, 61L);
+  }
+  return destAt;
+}
+
+deRfun nlHxAppendProxyAuth(long home, long base, long at): long {
+  long length = nlOptRawLen(home, 1L);
+  if (length <= 0L) return at;
+  at = nlHxPutText(base, at, "Proxy-Authorization: Basic ");
+  if (at < 0L) return at;
+  long optBase = nlOptBase(home);
+  at = nlHxBase64(base, at, optBase, NlOptAuthOff, length);
+  if (at < 0L) return at;
+  return nlHxPutText(base, at, "\r\n");
+}
+
+deRfun nlHxBuildRequest(long home, string method, string target, string hostHeader, string keyName, string keyValue, long mode, long contentLength, long wantProxyAuth): long {
+  long base = home + NlScratchAt;
+  long at = 0L;
+  at = nlHxPutText(base, at, method);
+  if (at < 0L) return at;
+  at = nlHxPutText(base, at, " ");
+  at = nlHxPutText(base, at, target);
+  at = nlHxPutText(base, at, " HTTP/1.1\r\nHost: ");
+  at = nlHxPutText(base, at, hostHeader);
+  at = nlHxPutText(base, at, "\r\n");
+  if (at < 0L) return at;
+  if (mode == 2L) {
+    at = nlHxPutText(base, at, "Transfer-Encoding: chunked\r\n");
+  } else {
+    at = nlHxPutText(base, at, "Content-Length: ");
+    if (at < 0L) return at;
+    at = nlHxPutText(base, at, nlNumText(contentLength));
+    at = nlHxPutText(base, at, "\r\n");
+  }
+  if (at < 0L) return at;
+  at = nlHxPutText(base, at, "Connection: close\r\n");
+  if (at < 0L) return at;
+  if ((long)length(keyName) > 0L) {
+    at = nlHxPutText(base, at, nlHttpKeyLine(keyName, keyValue));
+    if (at < 0L) return at;
+  }
+  if (wantProxyAuth == 1L) {
+    at = nlHxAppendProxyAuth(home, base, at);
+    if (at < 0L) return at;
+  }
+  long have = nlHeaderLen(home);
+  if (have < 0L || have > NlHeaderMaxQueue) return netlib::ErrTooLarge;
+  if (have > 0L) {
+    if (at + have > NlScratchBytes) return netlib::ErrTooLarge;
+    long qptr = nlMeta(home, NlMHeaderPtr);
+    if (qptr <= 0L || qptr < home) return netlib::ErrTooLarge;
+    memory::move(base + at * 8L, qptr, have);
+    at = at + have;
+  }
+  return nlHxPutText(base, at, "\r\n");
+}
+
+deRfun nlHxProxyParse(string text, string* hostOut, long* portOut): long {
+  long total = (long)length(text);
+  if (total < 1L || total > NlOptTextMax) return netlib::ErrArg;
+  long start = 0L;
+  if (total >= 7L && text.sub(0L, 7L) == "http://") {
+    start = 7L;
+  } else if (total >= 8L && text.sub(0L, 8L) == "https://") {
     return netlib::ErrArg;
   }
+  long colon = -1L;
+  long index = start;
+  while (index < total) {
+    long ch = (long)text[index];
+    if (ch == 58L) {
+      if (colon >= 0L) return netlib::ErrArg;
+      colon = index;
+    } else if (!((ch >= 48L && ch <= 57L) || (ch >= 65L && ch <= 90L) || (ch >= 97L && ch <= 122L)
+        || ch == 45L || ch == 46L || ch == 95L)) {
+      return netlib::ErrArg;
+    }
+    index = index + 1L;
+  }
+  if (colon < 0L || colon == start || colon + 1L >= total) return netlib::ErrArg;
+  long hostLen = colon - start;
+  if (hostLen < 1L || hostLen > 253L) return netlib::ErrArg;
+  if ((long)text[start] == 46L) return netlib::ErrArg;
+  long value = 0L;
+  long digits = 0L;
+  index = colon + 1L;
+  while (index < total) {
+    long ch = (long)text[index];
+    if (ch < 48L || ch > 57L) return netlib::ErrArg;
+    value = value * 10L + ch - 48L;
+    digits = digits + 1L;
+    if (digits > 5L || value > 65535L) return netlib::ErrArg;
+    index = index + 1L;
+  }
+  if (value < 1L || value > 65535L) return netlib::ErrArg;
+  *hostOut = text.sub(start, hostLen);
+  *portOut = value;
+  return 0L;
+}
+
+deRfun nlHxProxyConnect(long home, long conn, string host, long port, long deadline): long {
+  long base = home + NlScratchAt;
+  string authority = host + ":" + nlNumText(port);
+  long at = 0L;
+  at = nlHxPutText(base, at, "CONNECT ");
+  at = nlHxPutText(base, at, authority);
+  at = nlHxPutText(base, at, " HTTP/1.1\r\nHost: ");
+  at = nlHxPutText(base, at, authority);
+  at = nlHxPutText(base, at, "\r\n");
+  if (at < 0L) return at;
+  at = nlHxAppendProxyAuth(home, base, at);
+  if (at < 0L) return at;
+  at = nlHxPutText(base, at, "\r\n");
+  if (at < 0L) return at;
+  long sent = nlHxSendConn(home, conn, 0L, base, at, deadline);
+  if (sent != 0L) return sent;
+  long length = 0L;
+  long guard = 0L;
+  while (true) {
+    long blank = -1L;
+    if (length >= 4L) blank = nlFindBlank(base, length);
+    if (blank >= 0L) {
+      long headerLen = blank + 4L;
+      long status = 0L;
+      long nextAt = 0L;
+      if (nlHxStatusLine(base, headerLen, &status, &nextAt) != 0L) return netlib::ErrFormat;
+      if (status >= 100L && status <= 199L) {
+        long restLen = length - headerLen;
+        if (restLen > 0L) memory::move(base, base + headerLen * 8L, restLen);
+        length = restLen;
+        guard = guard + 1L;
+        if (guard > 32L) return netlib::ErrFormat;
+        continue;
+      }
+      if (status < 200L || status > 299L) return netlib::ErrIo;
+      if (length > headerLen) return netlib::ErrIo;
+      return 0L;
+    }
+    if (length > 16384L) return netlib::ErrFormat;
+    long left = nlLeft(deadline, home);
+    long got = tcp::recv(home, conn, left);
+    if (got == 0L) return netlib::ErrFormat;
+    if (got < 0L) return nlHxErr(got);
+    if (length + got > NlScratchBytes) return netlib::ErrTooLarge;
+    memory::move(base + length * 8L, home + NlCheckDeliverAt, got);
+    length = length + got;
+  }
+  return netlib::ErrFormat;
+}
+
+deRfun nlHxHttpsActive(long home): long {
+  long index = 0L;
+  while (index < NlHandleCount) {
+    if (nlHandleGet(home, index, NlHKind) == 3L) return 1L;
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun nlHxCloseIndex(long home, long index, long graceful): long {
+  long conn = nlHandleGet(home, index, NlHConn);
+  long isTls = nlHandleGet(home, index, NlHIsTls);
+  nlHxReleaseData(home, index);
+  nlHandleFree(home, index);
+  long status = 0L;
+  if (graceful == 1L && isTls == 1L) {
+    tls::shutdown(home, conn);
+  }
+  if (graceful == 1L) {
+    status = tcp::closeTimeout(home, conn, 1000L);
+  } else {
+    status = tcp::closeTimeout(home, conn, 0L);
+  }
+  if (status != 0L) return nlNeg(status);
+  return 0L;
+}
+
+deRfun nlHxOpen(long home, string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs, long verify, string caPath, long uploadMode, long contentLength, HttpResult* out): long {
   out.status = netlib::ErrArg;
   out.bodyLen = 0L;
   out.truncated = 0L;
   out.peerIp = 0L;
   out.port = 0L;
-  if (timeoutMs < 0L || bodyLen < 0L || (bodyLen > 0L && body <= 0L)) {
-    return netlib::ErrArg;
-  }
-  long ready = nlStateReady(home);
-  if (ready != 0L) {
-    out.status = ready;
-    return ready;
+  if (home <= 0L) return netlib::ErrArg;
+  if (timeoutMs < 0L || bodyLen < 0L) return netlib::ErrArg;
+  if (uploadMode == 0L && bodyLen > 0L && body <= 0L) return netlib::ErrArg;
+  if (nlHxMethodOk(method) == 0L) return netlib::ErrArg;
+  long methodNoBody = 0L;
+  if (method == "GET" || method == "HEAD") methodNoBody = 1L;
+  long noReqBody = 0L;
+  if (uploadMode == 0L && methodNoBody == 1L) noReqBody = 1L;
+  if (uploadMode != 0L && methodNoBody == 1L && contentLength != 0L) return netlib::ErrArg;
+  long sendLen = bodyLen;
+  if (noReqBody == 1L) sendLen = 0L;
+  if ((long)length(keyName) > 0L) {
+    if (nlNameOk(keyName) == 0L || nlValueOk(keyValue) == 0L) return netlib::ErrArg;
   }
   long tlsFlag = 0L;
   string host = "";
   long port = 0L;
   string path = "";
-  long parsed = nlParseUrl(url, &tlsFlag, &host, &port, &path);
-  if (parsed != 0L || tlsFlag != 0L) {
-    out.status = netlib::ErrArg;
-    return netlib::ErrArg;
-  }
+  if (nlParseUrl(url, &tlsFlag, &host, &port, &path) != 0L) return netlib::ErrArg;
   out.port = port;
-  long deadline = nlNow(home) + timeoutMs;
-  long ip = 0L;
-  long resolved = netlib::resolve(host, nlLeft(deadline, home), &ip);
-  if (resolved != 0L) {
-    out.status = resolved;
-    return resolved;
+  long ready = nlStateReady(home);
+  if (ready != 0L) {
+    out.status = ready;
+    return ready;
   }
-  out.peerIp = ip;
-  long headerLen = nlBuildHttpRequest(home, method, host, port, 80L, path, keyName, keyValue, bodyLen);
-  if (headerLen < 0L) {
-    out.status = headerLen;
-    return headerLen;
+  if (tlsFlag == 1L && nlHxHttpsActive(home) == 1L) {
+    out.status = netlib::ErrBusy;
+    return netlib::ErrBusy;
+  }
+  long deadline = nlNow(home) + timeoutMs;
+  string proxyText = nlOptText(home, 0L);
+  long hasProxy = 0L;
+  if ((long)length(proxyText) > 0L) hasProxy = 1L;
+  string proxyHost = "";
+  long proxyPort = 0L;
+  if (hasProxy == 1L) {
+    if (nlHxProxyParse(proxyText, &proxyHost, &proxyPort) != 0L) return netlib::ErrArg;
+  }
+  long connectIp = 0L;
+  long connectPort = port;
+  if (hasProxy == 1L) {
+    connectPort = proxyPort;
+    long resolved = netlib::resolve(proxyHost, nlLeft(deadline, home), &connectIp);
+    if (resolved != 0L) {
+      out.status = resolved;
+      return resolved;
+    }
+    if (nlIsLiteralIp(host) == 1L) {
+      long literal = 0L;
+      if (netlib::parseIp(host, &literal) == 0L) out.peerIp = literal;
+    }
+  } else {
+    long resolvedIp = 0L;
+    long resolved = netlib::resolve(host, nlLeft(deadline, home), &resolvedIp);
+    if (resolved != 0L) {
+      out.status = resolved;
+      return resolved;
+    }
+    out.peerIp = resolvedIp;
+    connectIp = resolvedIp;
+    connectPort = port;
   }
   NetConfig cfg = nlCfg(home);
-  long conn = tcp::connect(home, cfg, ip, port, nlLeft(deadline, home));
+  if (tlsFlag == 1L) tls::prepare(home);
+  long conn = tcp::connect(home, cfg, connectIp, connectPort, nlLeft(deadline, home));
   if (conn < 0L) {
-    out.status = conn;
-    return conn;
-  }
-  long status = tcp::sendTimeout(home, conn, home + NlScratchAt, headerLen, nlLeft(deadline, home));
-  if (status == 0L && bodyLen > 0L) {
-    status = tcp::sendTimeout(home, conn, body, bodyLen, nlLeft(deadline, home));
-  }
-  if (status != 0L) {
-    tcp::closeTimeout(home, conn, 0L);
-    long code = nlNeg(status);
+    long code = nlNeg(conn);
     out.status = code;
     return code;
   }
+  if (tlsFlag == 1L && hasProxy == 1L) {
+    long cst = nlHxProxyConnect(home, conn, host, port, deadline);
+    if (cst != 0L) {
+      tcp::closeTimeout(home, conn, 0L);
+      out.status = cst;
+      return cst;
+    }
+  }
+  if (tlsFlag == 1L) {
+    long hs = nlTlsHandshake(home, conn, host, nlLeft(deadline, home), verify, caPath);
+    if (hs != 0L) {
+      tcp::closeTimeout(home, conn, 0L);
+      out.status = hs;
+      return hs;
+    }
+  }
+  long defaultPort = 80L;
+  if (tlsFlag == 1L) defaultPort = 443L;
+  string hostHeader = host;
+  if (port != defaultPort) hostHeader = host + ":" + nlNumText(port);
+  string target = path;
+  if (hasProxy == 1L && tlsFlag == 0L) target = "http://" + hostHeader + path;
+  long buildMode = 0L;
+  if (uploadMode == 2L) buildMode = 2L;
+  long declLen = sendLen;
+  if (uploadMode == 1L) declLen = contentLength;
+  long wantProxyAuth = 0L;
+  if (hasProxy == 1L) wantProxyAuth = 1L;
+  long reqLen = nlHxBuildRequest(home, method, target, hostHeader, keyName, keyValue, buildMode, declLen, wantProxyAuth);
+  if (reqLen < 0L) {
+    tcp::closeTimeout(home, conn, 0L);
+    out.status = reqLen;
+    return reqLen;
+  }
+  long sent = nlHxSendConn(home, conn, tlsFlag, home + NlScratchAt, reqLen, deadline);
+  if (sent != 0L) {
+    tcp::closeTimeout(home, conn, 0L);
+    out.status = sent;
+    return sent;
+  }
   nlHeaderSetLen(home, 0L);
-  long index = nlHandleAlloc(home, 2L);
+  if (uploadMode == 0L && sendLen > 0L) {
+    long offset = 0L;
+    while (offset < sendLen) {
+      long chunk = sendLen - offset;
+      if (chunk > NlSendChunk) chunk = NlSendChunk;
+      long bst = nlHxSendConn(home, conn, tlsFlag, body + offset * 8L, chunk, deadline);
+      if (bst != 0L) {
+        tcp::closeTimeout(home, conn, 0L);
+        out.status = bst;
+        return bst;
+      }
+      offset = offset + chunk;
+    }
+  }
+  long index = nlHandleAlloc(home, tlsFlag == 1L ? 3L : 2L);
   if (index < 0L) {
     tcp::closeTimeout(home, conn, 0L);
     out.status = netlib::ErrBusy;
     return netlib::ErrBusy;
   }
   nlHandleSet(home, index, NlHConn, conn);
-  nlHandleSet(home, index, NlHPendingLen, 0L);
-  nlHandleSet(home, index, NlHPeerIp, ip);
+  nlHandleSet(home, index, NlHPeerIp, out.peerIp);
   nlHandleSet(home, index, NlHPeerPort, port);
-  long header = nlHttpReadHeaders(home, index, deadline);
-  if (header != 0L) {
-    tcp::closeTimeout(home, conn, 0L);
-    nlHandleFree(home, index);
-    out.status = header;
-    return header;
+  nlHandleSet(home, index, NlHIsTls, tlsFlag);
+  nlHandleSet(home, index, NlHReqHead, method == "HEAD" ? 1L : 0L);
+  nlHandleSet(home, index, NlHUploadMode, uploadMode);
+  long total = 0L;
+  if (uploadMode == 0L) total = sendLen;
+  if (uploadMode == 1L) total = contentLength;
+  if (uploadMode == 2L) total = -1L;
+  nlHandleSet(home, index, NlHUploadTotal, total);
+  long written = 0L;
+  if (uploadMode == 0L) written = sendLen;
+  nlHandleSet(home, index, NlHUploadWritten, written);
+  if (uploadMode != 0L) {
+    nlHandleSet(home, index, NlHUploadState, 0L);
+    nlHandleSet(home, index, NlHOutPtr, (long)out);
+    out.status = 0L;
+    return index + 1L;
+  }
+  nlHandleSet(home, index, NlHUploadState, 1L);
+  long hr = nlHxReadHeaders(home, index, deadline);
+  if (hr != 0L) {
+    nlHxCloseIndex(home, index, 0L);
+    out.status = hr;
+    return hr;
   }
   out.status = nlHandleGet(home, index, NlHHttpStatus);
   return index + 1L;
 }
 
-export deRfun netlib::httpsOpen(string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs, HttpResult* out): long {
+/* ---- public v2 API ---- */
+
+export deRfun netlib::apiVersion(): long {
+  return netlib::ApiVersion;
+}
+
+export deRfun netlib::setOption(long option, long value): long {
+  long home = nlHome();
+  if (home <= 0L) return netlib::ErrArg;
+  if (option == netlib::HttpOptVerifyTls) {
+    if (value != 0L && value != 1L) return netlib::ErrArg;
+    return nlOptSetVerify(home, value);
+  }
+  return netlib::ErrArg;
+}
+
+export deRfun netlib::setTextOption(long option, string value): long {
+  long home = nlHome();
+  if (home <= 0L) return netlib::ErrArg;
+  if (option == netlib::HttpOptProxy) return nlOptSetText(home, 0L, value);
+  if (option == netlib::HttpOptProxyAuth) return nlOptSetText(home, 1L, value);
+  if (option == netlib::HttpOptCaBundle) return nlOptSetText(home, 2L, value);
+  return netlib::ErrArg;
+}
+
+export deRfun netlib::httpOpenEx(string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs, HttpResult* out): long {
   long home = nlHome();
   if (home <= 0L) {
+    out.status = netlib::ErrArg;
+    out.bodyLen = 0L;
+    out.truncated = 0L;
+    out.peerIp = 0L;
+    out.port = 0L;
+    return netlib::ErrArg;
+  }
+  long verify = nlOptVerify(home);
+  string caPath = nlOptText(home, 2L);
+  return nlHxOpen(home, method, url, keyName, keyValue, body, bodyLen, timeoutMs, verify, caPath, 0L, 0L, out);
+}
+
+export deRfun netlib::httpOpenUpload(string method, string url, string keyName, string keyValue, long contentLength, long timeoutMs, HttpResult* out): long {
+  long home = nlHome();
+  if (home <= 0L) {
+    out.status = netlib::ErrArg;
+    out.bodyLen = 0L;
+    out.truncated = 0L;
+    out.peerIp = 0L;
+    out.port = 0L;
+    return netlib::ErrArg;
+  }
+  long verify = nlOptVerify(home);
+  string caPath = nlOptText(home, 2L);
+  long uploadMode = 1L;
+  if (contentLength < 0L) uploadMode = 2L;
+  return nlHxOpen(home, method, url, keyName, keyValue, 0L, 0L, timeoutMs, verify, caPath, uploadMode, contentLength, out);
+}
+
+export deRfun netlib::httpWrite(long handle, long data, long length, long timeoutMs): long {
+  long home = nlHome();
+  if (home <= 0L) return netlib::ErrArg;
+  long index = nlHandleIndex(handle);
+  if (index < 0L) return netlib::ErrArg;
+  long kind = nlHandleGet(home, index, NlHKind);
+  if (kind != 2L && kind != 3L) return netlib::ErrArg;
+  long uploadMode = nlHandleGet(home, index, NlHUploadMode);
+  if (uploadMode != 1L && uploadMode != 2L) return netlib::ErrArg;
+  if (nlHandleGet(home, index, NlHUploadState) != 0L) return netlib::ErrArg;
+  if (timeoutMs < 0L || length < 0L) return netlib::ErrArg;
+  if (length > 0L && data <= 0L) return netlib::ErrArg;
+  if (length == 0L) return 0L;
+  long deadline = nlNow(home) + timeoutMs;
+  long conn = nlHandleGet(home, index, NlHConn);
+  long isTls = nlHandleGet(home, index, NlHIsTls);
+  if (uploadMode == 1L) {
+    long total = nlHandleGet(home, index, NlHUploadTotal);
+    long written = nlHandleGet(home, index, NlHUploadWritten);
+    if (written < 0L || total < 0L || length > total - written) return netlib::ErrTooLarge;
+    long status = nlHxSendConn(home, conn, isTls, data, length, deadline);
+    if (status != 0L) return status;
+    nlHandleSet(home, index, NlHUploadWritten, written + length);
+    return 0L;
+  }
+  long base = home + NlScratchAt;
+  string hex = "";
+  long value = length;
+  while (value > 0L) {
+    long digit = value % 16L;
+    string one = "";
+    if (digit < 10L) {
+      one = one + (char)(48L + digit);
+    } else {
+      one = one + (char)(87L + digit);
+    }
+    hex = one + hex;
+    value = value / 16L;
+  }
+  long at = nlHxPutText(base, 0L, hex);
+  at = nlHxPutText(base, at, "\r\n");
+  if (at < 0L) return at;
+  long sent = nlHxSendConn(home, conn, isTls, base, at, deadline);
+  if (sent != 0L) return sent;
+  sent = nlHxSendConn(home, conn, isTls, data, length, deadline);
+  if (sent != 0L) return sent;
+  nlPut8(base, 0L, 13L);
+  nlPut8(base, 1L, 10L);
+  sent = nlHxSendConn(home, conn, isTls, base, 2L, deadline);
+  if (sent != 0L) return sent;
+  nlHandleSet(home, index, NlHUploadWritten, nlHandleGet(home, index, NlHUploadWritten) + length);
+  return 0L;
+}
+
+export deRfun netlib::httpFinish(long handle, long timeoutMs): long {
+  long home = nlHome();
+  if (home <= 0L) return netlib::ErrArg;
+  long index = nlHandleIndex(handle);
+  if (index < 0L) return netlib::ErrArg;
+  long kind = nlHandleGet(home, index, NlHKind);
+  if (kind != 2L && kind != 3L) return netlib::ErrArg;
+  if (timeoutMs < 0L) return netlib::ErrArg;
+  long uploadMode = nlHandleGet(home, index, NlHUploadMode);
+  long state = nlHandleGet(home, index, NlHUploadState);
+  long outPtr = nlHandleGet(home, index, NlHOutPtr);
+  if (uploadMode == 0L) return netlib::ErrArg;
+  if (state == 1L || state == 2L) return nlHandleGet(home, index, NlHHttpStatus);
+  if (state != 0L) return netlib::ErrArg;
+  long deadline = nlNow(home) + timeoutMs;
+  long conn = nlHandleGet(home, index, NlHConn);
+  long isTls = nlHandleGet(home, index, NlHIsTls);
+  if (uploadMode == 1L) {
+    long total = nlHandleGet(home, index, NlHUploadTotal);
+    long written = nlHandleGet(home, index, NlHUploadWritten);
+    if (written != total) return netlib::ErrArg;
+  } else if (uploadMode == 2L) {
+    long base = home + NlScratchAt;
+    nlPut8(base, 0L, 48L);
+    nlPut8(base, 1L, 13L);
+    nlPut8(base, 2L, 10L);
+    nlPut8(base, 3L, 13L);
+    nlPut8(base, 4L, 10L);
+    long sent = nlHxSendConn(home, conn, isTls, base, 5L, deadline);
+    if (sent != 0L) {
+      nlHandleSet(home, index, NlHUploadState, 2L);
+      nlHandleSet(home, index, NlHHttpStatus, sent);
+      if (outPtr != 0L) {
+        HttpResult* outRef = (HttpResult*)outPtr;
+        outRef.status = sent;
+      }
+      return sent;
+    }
+  } else {
+    return netlib::ErrArg;
+  }
+  long hr = nlHxReadHeaders(home, index, deadline);
+  if (hr != 0L) {
+    nlHandleSet(home, index, NlHUploadState, 2L);
+    nlHandleSet(home, index, NlHHttpStatus, hr);
+    if (outPtr != 0L) {
+      HttpResult* outRef = (HttpResult*)outPtr;
+      outRef.status = hr;
+    }
+    return hr;
+  }
+  long status = nlHandleGet(home, index, NlHHttpStatus);
+  nlHandleSet(home, index, NlHUploadState, 1L);
+  if (outPtr != 0L) {
+    HttpResult* outRef = (HttpResult*)outPtr;
+    outRef.status = status;
+  }
+  return status;
+}
+
+export deRfun netlib::httpStatus(long handle): long {
+  long home = nlHome();
+  if (home <= 0L) return netlib::ErrArg;
+  long index = nlHandleIndex(handle);
+  if (index < 0L) return netlib::ErrArg;
+  long kind = nlHandleGet(home, index, NlHKind);
+  if (kind != 2L && kind != 3L) return netlib::ErrArg;
+  return nlHandleGet(home, index, NlHHttpStatus);
+}
+
+export deRfun netlib::httpHeaderCount(long handle): long {
+  long home = nlHome();
+  if (home <= 0L) return netlib::ErrArg;
+  long index = nlHandleIndex(handle);
+  if (index < 0L) return netlib::ErrArg;
+  long kind = nlHandleGet(home, index, NlHKind);
+  if (kind != 2L && kind != 3L) return netlib::ErrArg;
+  return nlHandleGet(home, index, NlHHdrCount);
+}
+
+export deRfun netlib::httpHeaderName(long handle, long index, long buffer, long capacity): long {
+  long home = nlHome();
+  if (home <= 0L) return netlib::ErrArg;
+  long hindex = nlHandleIndex(handle);
+  if (hindex < 0L || capacity < 0L || index < 0L) return netlib::ErrArg;
+  long kind = nlHandleGet(home, hindex, NlHKind);
+  if (kind != 2L && kind != 3L) return netlib::ErrArg;
+  long count = nlHandleGet(home, hindex, NlHHdrCount);
+  if (index >= count) return netlib::ErrArg;
+  long noff = 0L;
+  long nlen = 0L;
+  long voff = 0L;
+  long vlen = 0L;
+  if (nlHxHdrEntry(home, hindex, index, &noff, &nlen, &voff, &vlen) != 0L) return netlib::ErrArg;
+  if (capacity < nlen) return netlib::ErrTooLarge;
+  if (nlen > 0L) {
+    if (buffer <= 0L) return netlib::ErrArg;
+    long ptr = nlHandleGet(home, hindex, NlHHdrPtr);
+    memory::move(buffer, ptr + noff * 8L, nlen);
+  }
+  return nlen;
+}
+
+export deRfun netlib::httpHeaderValue(long handle, long index, long buffer, long capacity): long {
+  long home = nlHome();
+  if (home <= 0L) return netlib::ErrArg;
+  long hindex = nlHandleIndex(handle);
+  if (hindex < 0L || capacity < 0L || index < 0L) return netlib::ErrArg;
+  long kind = nlHandleGet(home, hindex, NlHKind);
+  if (kind != 2L && kind != 3L) return netlib::ErrArg;
+  long count = nlHandleGet(home, hindex, NlHHdrCount);
+  if (index >= count) return netlib::ErrArg;
+  long noff = 0L;
+  long nlen = 0L;
+  long voff = 0L;
+  long vlen = 0L;
+  if (nlHxHdrEntry(home, hindex, index, &noff, &nlen, &voff, &vlen) != 0L) return netlib::ErrArg;
+  if (capacity < vlen) return netlib::ErrTooLarge;
+  if (vlen > 0L) {
+    if (buffer <= 0L) return netlib::ErrArg;
+    long ptr = nlHandleGet(home, hindex, NlHHdrPtr);
+    memory::move(buffer, ptr + voff * 8L, vlen);
+  }
+  return vlen;
+}
+
+export deRfun netlib::httpHeaderGet(long handle, string name, long buffer, long capacity): long {
+  long home = nlHome();
+  if (home <= 0L) return netlib::ErrArg;
+  long hindex = nlHandleIndex(handle);
+  if (hindex < 0L || capacity < 0L) return netlib::ErrArg;
+  long kind = nlHandleGet(home, hindex, NlHKind);
+  if (kind != 2L && kind != 3L) return netlib::ErrArg;
+  long nlen = (long)length(name);
+  if (nlen < 1L || nlen > 256L) return netlib::ErrArg;
+  long ni = 0L;
+  while (ni < nlen) {
+    if (nlHxIsToken((long)name[ni]) == 0L) return netlib::ErrArg;
+    ni = ni + 1L;
+  }
+  long count = nlHandleGet(home, hindex, NlHHdrCount);
+  long ptr = nlHandleGet(home, hindex, NlHHdrPtr);
+  long idx = 0L;
+  while (idx < count) {
+    long noff = 0L;
+    long nl = 0L;
+    long voff = 0L;
+    long vl = 0L;
+    if (nlHxHdrEntry(home, hindex, idx, &noff, &nl, &voff, &vl) != 0L) return netlib::ErrArg;
+    if (nlHxEntryNameEq(ptr, noff, nl, name) == 1L) {
+      if (capacity < vl) return netlib::ErrTooLarge;
+      if (vl > 0L) {
+        if (buffer <= 0L) return netlib::ErrArg;
+        memory::move(buffer, ptr + voff * 8L, vl);
+      }
+      return vl;
+    }
+    idx = idx + 1L;
+  }
+  return netlib::ErrNotFound;
+}
+
+export deRfun netlib::httpAbort(long handle): long {
+  return netlib::httpClose(handle);
+}
+
+/* ---- legacy ABI 1 entry points (same engine, legacy TLS/verify policy) ---- */
+
+export deRfun netlib::httpOpen(string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs, HttpResult* out): long {
+  long home = nlHome();
+  if (home <= 0L) {
+    out.status = netlib::ErrArg;
+    out.bodyLen = 0L;
+    out.truncated = 0L;
+    out.peerIp = 0L;
+    out.port = 0L;
     return netlib::ErrArg;
   }
   out.status = netlib::ErrArg;
@@ -2625,188 +4148,68 @@ export deRfun netlib::httpsOpen(string method, string url, string keyName, strin
   out.truncated = 0L;
   out.peerIp = 0L;
   out.port = 0L;
-  if (timeoutMs < 0L || bodyLen < 0L || (bodyLen > 0L && body <= 0L)) {
-    return netlib::ErrArg;
-  }
-  long ready = nlStateReady(home);
-  if (ready != 0L) {
-    out.status = ready;
-    return ready;
-  }
+  if (timeoutMs < 0L || bodyLen < 0L || (bodyLen > 0L && body <= 0L)) return netlib::ErrArg;
+  if (nlMethodOk(method) == 0L) return netlib::ErrArg;
   long tlsFlag = 0L;
   string host = "";
   long port = 0L;
   string path = "";
-  long parsed = nlParseUrl(url, &tlsFlag, &host, &port, &path);
-  if (parsed != 0L || tlsFlag != 1L) {
+  if (nlParseUrl(url, &tlsFlag, &host, &port, &path) != 0L || tlsFlag != 0L) return netlib::ErrArg;
+  return nlHxOpen(home, method, url, keyName, keyValue, body, bodyLen, timeoutMs, 0L, "", 0L, 0L, out);
+}
+
+export deRfun netlib::httpsOpen(string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs, HttpResult* out): long {
+  long home = nlHome();
+  if (home <= 0L) {
     out.status = netlib::ErrArg;
+    out.bodyLen = 0L;
+    out.truncated = 0L;
+    out.peerIp = 0L;
+    out.port = 0L;
     return netlib::ErrArg;
   }
-  out.port = port;
-  long active = 0L;
-  long scan = 0L;
-  while (scan < NlHandleCount) {
-    if (nlHandleGet(home, scan, NlHKind) == 3L) {
-      active = 1L;
-    }
-    scan = scan + 1L;
-  }
-  if (active != 0L) {
-    out.status = netlib::ErrBusy;
-    return netlib::ErrBusy;
-  }
-  long pushed = nlPushHeadersHttps(home);
-  if (pushed != 0L) {
-    https::clearHeaders(home);
-    out.status = pushed;
-    return pushed;
-  }
-  nlHeaderSetLen(home, 0L);
-  NetConfig cfg = nlCfg(home);
-  long conn = https::openWith(home, cfg, nlMeta(home, NlMDns), method, url, keyName, keyValue, body, bodyLen, timeoutMs);
-  if (conn < 0L) {
-    https::clearHeaders(home);
-    out.status = conn;
-    return conn;
-  }
-  long index = nlHandleAlloc(home, 3L);
-  if (index < 0L) {
-    https::close(home, conn);
-    out.status = netlib::ErrBusy;
-    return netlib::ErrBusy;
-  }
-  long status = memory::load64(home + https::StatusAt);
-  nlHandleSet(home, index, NlHConn, conn);
-  nlHandleSet(home, index, NlHPendingLen, 0L);
-  nlHandleSet(home, index, NlHPeerIp, 0L);
-  nlHandleSet(home, index, NlHPeerPort, port);
-  nlHandleSet(home, index, NlHHttpStatus, status);
-  out.status = status;
-  return index + 1L;
+  out.status = netlib::ErrArg;
+  out.bodyLen = 0L;
+  out.truncated = 0L;
+  out.peerIp = 0L;
+  out.port = 0L;
+  if (timeoutMs < 0L || bodyLen < 0L || (bodyLen > 0L && body <= 0L)) return netlib::ErrArg;
+  if (nlMethodOk(method) == 0L) return netlib::ErrArg;
+  long tlsFlag = 0L;
+  string host = "";
+  long port = 0L;
+  string path = "";
+  if (nlParseUrl(url, &tlsFlag, &host, &port, &path) != 0L || tlsFlag != 1L) return netlib::ErrArg;
+  return nlHxOpen(home, method, url, keyName, keyValue, body, bodyLen, timeoutMs, 0L, "", 0L, 0L, out);
 }
 
 export deRfun netlib::httpRead(long handle, long outBody, long capacity, long timeoutMs): long {
   long home = nlHome();
-  if (home <= 0L) {
-    return netlib::ErrArg;
-  }
+  if (home <= 0L) return netlib::ErrArg;
   long index = nlHandleIndex(handle);
-  if (index < 0L) {
-    return netlib::ErrArg;
-  }
+  if (index < 0L) return netlib::ErrArg;
   long kind = nlHandleGet(home, index, NlHKind);
-  if (kind == 2L) {
-    if (outBody <= 0L) {
-      return netlib::ErrArg;
-    }
-    return nlHttpReadBody(home, index, outBody, capacity, timeoutMs);
-  }
-  if (kind == 3L) {
-    return netlib::httpsRead(handle, outBody, capacity, timeoutMs);
-  }
-  return netlib::ErrArg;
+  if (kind != 2L && kind != 3L) return netlib::ErrArg;
+  if (outBody <= 0L || capacity < 0L || timeoutMs < 0L) return netlib::ErrArg;
+  return nlHxReadBody(home, index, outBody, capacity, timeoutMs);
 }
 
 export deRfun netlib::httpsRead(long handle, long outBody, long capacity, long timeoutMs): long {
-  long home = nlHome();
-  if (home <= 0L) {
-    return netlib::ErrArg;
-  }
-  long index = nlHandleIndex(handle);
-  if (index < 0L) {
-    return netlib::ErrArg;
-  }
-  long kind = nlHandleGet(home, index, NlHKind);
-  if (kind == 2L) {
-    if (outBody <= 0L) {
-      return netlib::ErrArg;
-    }
-    return nlHttpReadBody(home, index, outBody, capacity, timeoutMs);
-  }
-  if (kind != 3L) {
-    return netlib::ErrArg;
-  }
-  if (outBody <= 0L || capacity < 0L || timeoutMs < 0L) {
-    return netlib::ErrArg;
-  }
-  if (capacity == 0L) {
-    return 0L;
-  }
-  long pending = nlHandleGet(home, index, NlHPendingLen);
-  if (pending > 0L) {
-    long take = pending;
-    if (take > capacity) take = capacity;
-    memory::move(outBody, nlPendingAddr(home, index), take);
-    nlPendingShift(home, index, take);
-    return take;
-  }
-  long conn = nlHandleGet(home, index, NlHConn);
-  long got = https::read(home, conn, timeoutMs);
-  if (got <= 0L) {
-    return got;
-  }
-  long take = got;
-  if (take > capacity) take = capacity;
-  memory::move(outBody, home + https::BodyAt, take);
-  if (got > take) {
-    long rest = got - take;
-    if (rest <= NlPendingBytes) {
-      long base = nlPendingAddr(home, index);
-      memory::move(base, home + https::BodyAt + take * 8L, rest);
-      nlHandleSet(home, index, NlHPendingLen, rest);
-    }
-  }
-  return take;
+  return netlib::httpRead(handle, outBody, capacity, timeoutMs);
 }
 
 export deRfun netlib::httpClose(long handle): long {
   long home = nlHome();
-  if (home <= 0L) {
-    return netlib::ErrArg;
-  }
+  if (home <= 0L) return netlib::ErrArg;
   long index = nlHandleIndex(handle);
-  if (index < 0L) {
-    return netlib::ErrArg;
-  }
+  if (index < 0L) return netlib::ErrArg;
   long kind = nlHandleGet(home, index, NlHKind);
-  if (kind == 3L) {
-    return netlib::httpsClose(handle);
-  }
-  if (kind != 2L) {
-    return netlib::ErrArg;
-  }
-  long conn = nlHandleGet(home, index, NlHConn);
-  nlHandleFree(home, index);
-  long status = tcp::closeTimeout(home, conn, 1000L);
-  if (status != 0L) {
-    return nlNeg(status);
-  }
-  return 0L;
+  if (kind != 2L && kind != 3L) return netlib::ErrArg;
+  return nlHxCloseIndex(home, index, 1L);
 }
 
 export deRfun netlib::httpsClose(long handle): long {
-  long home = nlHome();
-  if (home <= 0L) {
-    return netlib::ErrArg;
-  }
-  long index = nlHandleIndex(handle);
-  if (index < 0L) {
-    return netlib::ErrArg;
-  }
-  long kind = nlHandleGet(home, index, NlHKind);
-  if (kind == 2L) {
-    return netlib::httpClose(handle);
-  }
-  if (kind != 3L) {
-    return netlib::ErrArg;
-  }
-  long conn = nlHandleGet(home, index, NlHConn);
-  nlHandleFree(home, index);
-  long status = https::close(home, conn);
-  if (status != 0L) {
-    return nlNeg(status);
-  }
-  return 0L;
+  return netlib::httpClose(handle);
 }
 
 deRfun nlRequestRun(long home, long useTls, string method, string url, string keyName, string keyValue, long body, long bodyLen, long outBody, long outCapacity, long timeoutMs, HttpResult* out): long {
