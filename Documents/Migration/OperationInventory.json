@@ -30,7 +30,7 @@
     "platformDevices": 1,
     "protocolEndpoints": 20,
     "commands": 198,
-    "commandOptions": 1575,
+    "commandOptions": 1593,
     "dispositions": {
       "new-operation": 109,
       "guest-combination": 900,
@@ -6097,7 +6097,7 @@
       ],
       "sourceHashes": {
         "ZerOS-PRO/Boot/Load.obr": "97f0e238f20d90b603e2d7ad4c3c3e0f4361c027867ef625ec87f5b0769c8a26",
-        "ZerOS-PRO/Kernel/Exec/loader.obr": "66a1a39d58ad3cd5d7b6d59e2e57889321bd78a3ec9d77b582bcd8d0b102bb0c",
+        "ZerOS-PRO/Kernel/Exec/loader.obr": "16e316e0809535d90d75c0fabbd11530c5f7f63cf0f243d368680bbb67086834",
         "ZerOS-PRO/Kernel/Exec/dynbind.obr": "2ccc00c085b57299138ca17453f2ecdecaa52d60643caaa1c8e4be4554c282da",
         "ZerOS-PRO/Kernel/Exec/spawn.obr": "564ba57c4aef11e214cfd8e4229ee105bfe1ff5b22c2848a3e5c60aee6dde403"
       }
@@ -6618,8 +6618,8 @@
       ],
       "sourceHashes": {
         "ZerOS-PRO/Kernel/Sys/syscall.mr": "95da47118bf242ba95a5284bc563792514c05797d61912735064fada3e8a1af9",
-        "ZerOS-PRO/Kernel/Sys/syscall.obr": "4f3e75451543a0a39eafeae3ed42b6e0e830b1ae793f84f114b764a5e1eac245",
-        "ZerOS-PRO/Kernel/Sys/dispatch.obr": "6a5e490fe34bc82289bc46b4373d4cbb9b43f60f3648c1e71b84cb2fe94c3834"
+        "ZerOS-PRO/Kernel/Sys/syscall.obr": "f49e276aa6fe649cb30988dfcb610d4478c0a4496f4b27968a5b4d0cb2cffb61",
+        "ZerOS-PRO/Kernel/Sys/dispatch.obr": "b49d46df40298144da095f49a0f74cddffb54b2d41f2429fe55af232cbbe7fe7"
       }
     },
     {
@@ -7161,7 +7161,7 @@
           "abiTermPath",
           "abiTextOctets"
         ],
-        "sourceSha256": "d7b8ae9d1ca0244646ff2ede3984cdf29c31bc789c91f9c0b262f41ca2dae07c",
+        "sourceSha256": "2405d4cfa9dc8e34bd90d347ccef805dd46200b602a15fce66bff1e10f6b5a17",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.identity"
@@ -9384,7 +9384,7 @@
           "write",
           "writeFrom"
         ],
-        "sourceSha256": "0cc7421b3d907d366c21b2347e5082524853eebd3559f039d44fd44878568014",
+        "sourceSha256": "6489cc51569cd5c42f9e19d8cbd9d22bb272a9b95add6e6edff20c02519e7818",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.identity",
@@ -9405,7 +9405,7 @@
           "procPathPut",
           "procScalarOk"
         ],
-        "sourceSha256": "dbe6e112570a7d34ec9364cac84518d0037d677bde77be7d683ae5fdfd8dff8e",
+        "sourceSha256": "cb51dd62152bbe67287b6059db69bcb6a5f4a757cbcf299f4ba075e8e668d21f",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.identity",
@@ -12467,7 +12467,7 @@
           "historyEntry",
           "lineBytes"
         ],
-        "sourceSha256": "afbca7d42975564e36e8dc25d2af0c8cef6a94837d84723dc78d86d733b65c1b",
+        "sourceSha256": "09bdb34d852fef5bc6de1e3460fd3957b1f55a43e2d85e11a85cc1f166b98af7",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.read",
@@ -12528,7 +12528,7 @@
           "viCommand",
           "wordStep"
         ],
-        "sourceSha256": "099229b9b72628458460ddfc2daaf73e08ca2f2aca8c989ec4c9108b708d270e",
+        "sourceSha256": "bdf08b18f9d231bc5c4e401429e2936e4beece8197306cfaa85f6737d7880823",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.read",
@@ -13589,7 +13589,7 @@
         "symbols": [
           "monoColumns"
         ],
-        "sourceSha256": "4734b8249a0e6d297a2be53a45d2e5cda54be9ba0f49c6e8fba7fc185cfa6faf",
+        "sourceSha256": "ac82d07732d8acb54d94b9e031c7e66a68c85a5e6e5dd2d0b53c836b4f34b69c",
         "disposition": "guest-combination",
         "composedOf": [
           "ZDP2.DPOperation.configure",
@@ -26615,7 +26615,7 @@
       "kind": "command",
       "name": "sh",
       "source": "ZerOS-PRO/Resource/Bin/sh.obr",
-      "sourceSha256": "2b78e902c1be483b7a74a06c458a1e0408c4752a1c3e17aabe336950e1cb88f3",
+      "sourceSha256": "a2afb28cffc579b9062fe13c4a0315d6bb4598bdc839d266d4aa31ba9dcca1db",
       "options": [
         {
           "token": "--help",
@@ -27195,14 +27195,86 @@
       "kind": "command",
       "name": "sudo",
       "source": "ZerOS-PRO/Resource/Bin/sudo.obr",
-      "sourceSha256": "8134b2adf64cc28a3e31a633a17707a928ae88016d1606d5e6e791abbf0649f2",
+      "sourceSha256": "3b87c8c5fb1bd464b3bdf895de563ec9fea1130e9b8a844196a49abe0108eb9a",
       "options": [
         {
           "token": "--help",
           "disposition": "guest-combination"
         },
         {
+          "token": "--list",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--login",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--non-interactive",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--set-home",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--shell",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--stdin",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--user",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--validate",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--version",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-H",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-S",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-V",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "-h",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-i",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-l",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-n",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-s",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-u",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-v",
           "disposition": "guest-combination"
         }
       ],
