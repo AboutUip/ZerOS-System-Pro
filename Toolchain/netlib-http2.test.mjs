@@ -10,6 +10,7 @@
  * - v2 HTTPS over TLS 1.3 (test server is self-signed; probe disables verify).
  */
 import assert from "node:assert/strict";
+import { guestRandom } from "./fixtures/netlib-random.mjs";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1305,6 +1306,7 @@ function handleGuestFrame(net, guest, frame) {
 }
 function handleSvc(net, guest, service) {
   const memory = guest.memory;
+  if (service === 16n) return guestRandom(memory, homeBit, readI64);
   if (service === 5n) {
     const len = Number(readI64(memory, homeBit + 16384n));
     const pathText = Buffer.from(readBytes(memory, homeBit + 16448n, len)).toString("utf8");

@@ -360,6 +360,16 @@ async function main() {
       const wokeRuntime = await runtime.receiveFrame(64, 100);
       assert.equal(wokeRuntime.status, 0);
       assert.equal(sameBytes(wokeRuntime.bytes, wakeAgain), true);
+      /* An oversized frame must be dropped after reporting TooLong instead of
+         wedging queue head for fixed small guest buffers (DHCP/ARP retry). */
+      const oversized = makeFrame(13, 80, 5);
+      const afterOversize = makeFrame(14, 48, 5);
+      assert.equal(await runtime.sendFrame(oversized), 0);
+      assert.equal(await runtime.sendFrame(afterOversize), 0);
+      assert.equal((await runtime.receiveFrame(64)).status, 4);
+      const survived = await runtime.receiveFrame(64);
+      assert.equal(survived.status, 0);
+      assert.equal(sameBytes(survived.bytes, afterOversize), true);
       const info = await runtime.readInfo();
       assert.equal(info.status, 0);
       assert.equal(info.frameMax, 1048576);

@@ -1,15 +1,18 @@
 /* JSON 文本。语言没有 JSON 类型。一次 parse 留一棵树，下一次 parse 换掉它。
    parse 成功返回 1。root 是根节点。kind 是下面的枚举。
    count、child 走数组和对象的子节点。find 按对象的键找，没有是 -1。
-   key 是这个子节点的键。text 是字符串或整数的原文。number 把整数字段收成 long，不是整数时是 0。
-   只接受对象、数组、字符串、整数、true、false、null。不接受小数、指数、\u、\b、\f。
-   转义只认 \" \\ \/ \n \r \t。源文本和节点列表按需增长，不设 512/64 固定上限；
+   key 是这个子节点的键。text 返回解码后的字符串或数字原文。
+   number 转换 long 范围内的整数记法；非整数记法或越界时返回 0。
+   raw 返回节点在源文本中的精确片段，无效节点返回空字符串。quote 生成完整的 JSON 字符串值。
    对象/数组嵌套最多 64 层（内部资源上限），超过按格式错误失败，不无限递归。 */
 namespace obr {
 namespace json {
-/* 0 空，1 假，2 真，3 整数，4 字符串，5 数组，6 对象。 */
+/* 0 空，1 假，2 真，3 数字，4 字符串，5 数组，6 对象。 */
 enum Kind: long { Null, False, True, Number, String, Array, Object }
 deRfun parse(string text): long;
+/* Reject an untrusted document before allocating more than maxNodes entries;
+   the root counts as one. Invalid/non-positive limits reject the input. */
+deRfun parseLimited(string text, long maxNodes): long;
 deRfun ok(): long;
 deRfun root(): long;
 deRfun kind(long node): long;
@@ -19,5 +22,7 @@ deRfun find(long node, string name): long;
 deRfun key(long node): string;
 deRfun text(long node): string;
 deRfun number(long node): long;
+deRfun raw(long node): string;
+deRfun quote(string value): string;
 }
 }

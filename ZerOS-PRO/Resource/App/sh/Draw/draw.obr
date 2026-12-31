@@ -249,6 +249,7 @@ deRfun paintEdit(long home, long state, long work): void {
 deRfun paintMark(long home, long work): void {
   buildPrompt(home, work, true);
   EditSurface* s = surface(work);
+  if (s.interactive == 2L) { errPut(home, s.prompt, s.length); return; }
   echoSpan(home, s.prompt, s.length);
   s.anchor = 1L;
   memory::store64(s.columns, prevAt(work));
@@ -258,6 +259,7 @@ deRfun paintPrompt(long home, long work, long code): void {
   EditSurface* s = surface(work);
   s.status = code;
   buildPrompt(home, work, false);
+  if (s.interactive == 2L) { errPut(home, s.prompt, s.length); return; }
   if (obr::proc::gridInfo(home) == 0L) {
     s.width = obr::proc::slot(home, 128L);
     s.height = obr::proc::slot(home, 192L);

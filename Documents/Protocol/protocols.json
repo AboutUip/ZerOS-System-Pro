@@ -521,6 +521,31 @@
         "sha256": "4a2d766dc934c5bf393ecd55aed68af793c27fa643592f502e865a33bf9ee5b9"
       },
       "documentSha256": "de2ea13b0dfd20c08a089cba583b72919f65661d761b73c883e5d4a5e36cb629"
+    },
+    {
+      "id": "ZCR1",
+      "shortName": "ZCR",
+      "fullName": "ZerOS Cryptographic Operations Protocol",
+      "displayName": "密码运算协议",
+      "category": "physical-hardware",
+      "status": "normative",
+      "scope": "密钥协商、认证加解密、消息认证与验签",
+      "document": "PhysicalHardware/Expansion/ZCR1.md",
+      "index": "PhysicalHardware/Expansion/README.md",
+      "reference": "ZerOS-PRO/Hardware/Crypto/",
+      "schema": {
+        "path": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+        "version": 1,
+        "sha256": "9a21210e068c4680d1b427578f18e8214f5c5451efbcc443d1201a4cc39c9e09"
+      },
+      "consumers": [
+        {
+          "path": "ZerOS-PRO/Hardware/Crypto/Provider/ReferenceCryptoProvider.ts",
+          "symbol": "ReferenceCryptoProvider"
+        }
+      ],
+      "consumerPhase": "P1",
+      "documentSha256": "2b3f992796af3be3a7074993db64f7b0f8237443d311dfdcffe674d7d3c5540b"
     }
   ],
   "tombstones": [

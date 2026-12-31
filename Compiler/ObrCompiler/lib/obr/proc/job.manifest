@@ -1,0 +1,6 @@
+module obr.proc.job
+impl job.obr
+impl ../abi/core.obr
+impl proc.obr
+impl ../text/text.obr
+impl ../sys/status.obr

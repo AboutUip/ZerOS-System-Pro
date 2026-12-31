@@ -9,6 +9,8 @@ import vm;
 import proc;
 import sched;
 import cpu;
+import clk;
+import clkoffset;
 import vfs;
 import fd;
 import ptty;
@@ -83,6 +85,20 @@ deRfun bootDiagMode(): long {
   return 1L;
 }
 
+/* 从主板时间芯片取 Unix 毫秒，给客机实时钟写上偏移；单调钟仍沿原来的纳秒轴。 */
+deRfun syncWallClock(): void {
+  long wallMs = query(0L, 3L, 0L);
+  long monoNs = 0L;
+  if (wallMs <= 0L) {
+    return;
+  }
+  if (clkMonotonic(&monoNs) != 0L) {
+    return;
+  }
+  long check = clkOffset(wallMs * 1000000L - monoNs);
+  bootLogNum("clock sync ", check);
+}
+
 /* 同一依赖计划服务正常启动与诊断子集：标准模式选中全部设备，诊断模式只选核心镜像。
    波次内设备互不依赖，波次之间严格按 readinessDeps 位图排序；依赖失败时后续设备跳过并记账。 */
 deRfun initializePlan(long mode, long selection, long waves): long {
@@ -149,6 +165,9 @@ deRfun initializePlan(long mode, long selection, long waves): long {
     bootLogNum("s6 ", sc);
     long clockCode = (sl == 0L && sc >= 3L) ? 0L : -1L;
     readinessMark(ReadyDev::Clock, clockCode);
+    if (clockCode == 0L) {
+      syncWallClock();
+    }
   }
 
   readinessWave(4L);

@@ -450,7 +450,8 @@ assert.ok(loader.includes("ImagecheckRoleExec") && dynbind.includes("ImagecheckR
 assert.ok(systemLoader.includes("ImagecheckRoleLibrary") && systemLoader.includes("ImagecheckRoleExec"));
 assert.ok(imagecheck.includes("MachineImageBudgetOctets"));
 assert.ok(plan.includes("imagecheck.obr"), "kernel target links shared imagecheck.obr");
-assert.ok(buildGuest.includes("imagecheck.obr"), "serial guest build links shared imagecheck.obr");
+assert.ok(buildGuest.includes('...serialKernel.sources') && buildGuest.includes('...kernelZbinArgs'),
+  'serial guest build uses the common ZBIN kernel target and its image checks');
 assert.ok(vite.includes("imagecheck.obr"), "firmware Load build links shared imagecheck.obr");
 
 assert.ok(cpuRuntime.includes("ImageContractRoot.Hardware.Cpu.inspectImage"));

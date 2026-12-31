@@ -309,7 +309,7 @@ deRfun affinityProcessWindowTest(): long {
   long slot = loaderSlot();
   long record = 1130000L + 50L * 64L;
   memory::store64(1L, 1136000L + (43L) * 64L);
-  obr::os::bound(core, window, slot);
+  procBound(core, window, slot);
   memory::store64(procCoreHome(core), record + 6L * 64L);
   memory::store64(procCoreSpan(core), record + 7L * 64L);
   long table = fdTableAlloc();
@@ -317,7 +317,7 @@ deRfun affinityProcessWindowTest(): long {
     memory::store64(1L, record + 2L * 64L);
     return 1L;
   }
-  long pid = procSpawn(1L, core, table);
+  long pid = procSpawnImage(1L, core, table, 0L);
   if (pid <= 0L) {
     fdTableFree(table);
     memory::store64(1L, record + 2L * 64L);
@@ -410,7 +410,7 @@ deRfun affinityLoadUser(string path, long core, long* size): long {
   /* 先划窗口，再 install；host seatImage 现在保留窗口，不再清成 0/-1。 */
   long origin = loaderArena(core);
   long slot = loaderSlot();
-  obr::os::bound(core, origin, slot);
+  procBound(core, origin, slot);
   affinityUserStatus(64L, 1L);
   obr::os::install(core, loaderImageAt(), bytes);
   affinityUserStatus(65L, 1L);
@@ -434,7 +434,8 @@ deRfun affinityUserSpawn(long core): long {
     affinityUserStatus(66L, table);
     return table;
   }
-  long pid = procSpawn(1L, core, table);
+  procArgsBuild(procCoreHome(core) + MachineWindowArgBlockBits, "/bin/afftest", "");
+  long pid = procSpawn(1L, core, table, "/bin/afftest");
   affinityUserStatus(66L, pid);
   if (pid <= 0L) {
     fdTableFree(table);

@@ -17,6 +17,7 @@
 |[ZPP2](./PhysicalHardware/Pointer/ZPP2.md)|ZerOS Pointer Protocol|指针采样、相对位移与滚轮|
 |[ZXP2](./PhysicalHardware/Expansion/ZXP2.md)|ZerOS Expansion Port Protocol|逻辑端口、多队列绑定与热拔插|
 |[ZXD2](./PhysicalHardware/Expansion/ZXD2.md)|ZerOS Expansion Data Exchange Protocol|统一二进制提交、完成与流控|
+|[ZCR1](./PhysicalHardware/Expansion/ZCR1.md)|ZerOS Cryptographic Operations Protocol|密钥协商、认证加解密、消息认证与验签|
 |[ZSP2](./PhysicalHardware/Sandbox/ZSP2.md)|ZerOS Sandbox Protocol|隔离程序运行与资源结算|
 |[ZNP2](./PhysicalHardware/Nas/ZNP2.md)|ZerOS NAS Protocol|二进制文件、目录快照与持久化|
 |[ZNC2](./PhysicalHardware/Nic/ZNC2.md)|ZerOS NIC Protocol|内链批传、外链帧与收发队列|

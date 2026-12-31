@@ -23,6 +23,72 @@ deRfun obr::proc::path(long home): long {
   return home + 16384L;
 }
 
+deRfun obr::proc::cryptoOffer(long home, long frame, long count, long limit): long {
+  memory::store64(frame, home + 128L);
+  memory::store64(count, home + 192L);
+  memory::store64(limit, home + 256L);
+  return obr::os::svc(176L);
+}
+
+/* getrandom(2) 接收字节地址。 */
+deRfun obr::proc::randomInto(long home, long dest, long count): long {
+  if (dest <= 0L || dest % 8L != 0L || count < 0L) { return -22L; }
+  memory::store64(112L, home);
+  memory::store64(0L, home + 128L);
+  memory::store64(count, home + 384L);
+  memory::store64(dest / 8L, home + 448L);
+  memory::store64(112L, home + 1024L);
+  memory::store64(112L, home + 1088L);
+  memory::store64(0L, home + 1152L);
+  return obr::os::svc(16L);
+}
+
+/* 不借用 bytes(home)，调用者可能还在使用它。只在完整成功后发布结果。 */
+deRfun obr::proc::cryptoRun(long op, long key, long k, long aux, long a, long data, long n, long dest, long nonce, long tag): long {
+  return obr::proc::cryptoBuffered(op, key, k, aux, a, data, n, dest, nonce, tag, 0L, 0L);
+}
+
+deRfun obr::proc::cryptoBuffered(long op, long key, long k, long aux, long a, long data, long n, long dest, long nonce, long tag, long scratch, long capacity): long {
+  if (query(5L, 0L, 0L) != 2L) { return -95L; }
+  if (k < 0L || k > 65536L || a < 0L || a > 65536L || n < 0L || n > 65536L) { return -22L; }
+  long iv = op == 2L || op == 3L ? 12L : 0L;
+  long tail = op == 3L ? 16L : 0L;
+  long count = 16L + k + iv + a + n + tail;
+  long limit = op >= 10L ? 1L : (iv == 0L ? 32L : n + (op == 2L ? 16L : 0L));
+  if (count > 65536L || limit > 65536L) { return -95L; }
+  long home = obr::proc::home();
+  long size = count > limit ? count : limit;
+  long frame = scratch;
+  if (size > capacity || scratch <= 0L) { frame = obr::proc::alloc(home, size * 8L); }
+  if (frame <= 0L) { return -12L; }
+  memory::store32(op, frame);
+  memory::store32(k, frame + 32L);
+  memory::store32(a + iv, frame + 64L);
+  memory::store32(n + tail, frame + 96L);
+  long at = frame + 128L;
+  memory::move(at, key, k);
+  at += k * 8L;
+  if (iv != 0L) { memory::move(at, nonce, iv); at += iv * 8L; }
+  if (a > 0L) { memory::move(at, aux, a); at += a * 8L; }
+  if (n > 0L) { memory::move(at, data, n); at += n * 8L; }
+  if (tail > 0L) { memory::move(at, tag, tail); }
+  long got = obr::proc::cryptoOffer(home, frame, count, limit);
+  long status = -13L;
+  if (got == -95L || got == -38L) { status = -95L; }
+  if (got == limit) {
+    if (op >= 10L) {
+      if (memory::loadOctet(frame) == 1L) { status = 0L; }
+    } else {
+      memory::move(dest, frame, iv == 0L ? 32L : n);
+      if (op == 2L) { memory::move(tag, frame + n * 8L, 16L); }
+      status = 0L;
+    }
+  }
+  memory::repeat(frame, 0L, size);
+  if (frame != scratch) { obr::proc::free(home, frame, size * 8L); }
+  return status;
+}
+
 /* 读写字节的起点。一次最多 262144 个八位组。 */
 deRfun obr::proc::bytes(long home): long {
   return home + 131072L;
@@ -52,6 +118,14 @@ deRfun obr::proc::read(long home, long fd, long offset, long count): long {
   memory::store64(count, home + 256L);
   memory::store64(obr::proc::bytes(home), home + 384L);
   return obr::os::svc(7L);
+}
+
+deRfun obr::proc::tryRead(long home, long fd, long address, long count): long {
+  if (address <= 0L || address % 8L != 0L || count < 0L) { return -22L; }
+  memory::store64(fd, home + 128L);
+  memory::store64(address / 8L, home + 192L);
+  memory::store64(count, home + 256L);
+  return obr::os::svc(177L);
 }
 
 deRfun obr::proc::readInto(long home, long fd, long offset, long address, long count): long {

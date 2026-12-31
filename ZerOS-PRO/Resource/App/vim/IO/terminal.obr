@@ -16,6 +16,11 @@ deRfun resizeScreen(Vim* v, int rows, int cols): boolean {
   }
   v.rows = rows;
   v.cols = cols;
+  // Obr 的结构体数组赋值会装箱；用固定槽避免滚动时每行每帧重新分配。
+  v.images = new array[RowImage*](rows);
+  long slots = storage((long)rows * sizeof(RowImage));
+  for (int i = 0; i < rows; i++) { v.images[i] = (RowImage*)(slots + i * sizeof(RowImage)); }
+  v.frameNumber++;
   memory::repeat(v.shadow, 255L, (long)rows * cols * 16L);
   return true;
 }
@@ -50,6 +55,7 @@ deRfun suspendEditor(Vim* v): void {
   }
   initScreen(v);
   if (!v.alternateScreen) { v.failed = true; return; }
+  v.frameNumber++;
   memory::repeat(v.shadow, 255L, (long)v.rows * v.cols * 16L);
 }
 deRfun cell(Vim* v, int row, int col, int cp, int style): void {
@@ -144,20 +150,31 @@ deRfun gridAttr(int style, int width): long {
 }
 deRfun presentScreen(Vim* v): void {
   if (!v.grid) { writeStream(v); return; }
+  static array[long] inks = new array[long](11);
+  if (inks[0] == 0L) {
+    for (int i = 0; i < length(inks); i++) { inks[i] = gridAttr(i, 1); }
+  }
   for (int y = 0; y < v.rows; y++) {
     long base = v.screen + y * v.cols * 128L;
     long previous = v.shadow + y * v.cols * 128L;
     if (memory::compare(previous, base, v.cols * 16L) == 0L) { continue; }
-    memory::move(previous, base, v.cols * 16L);
-    for (int x = 0; x < v.cols; x++) {
+    // 状态栏上的行列号往往只改一个数字。用整块比较收缩左右边界，
+    // 保留两端相邻格，覆盖双宽字符的两个单元。
+    int first = 0;
+    int end = v.cols;
+    while (first + 8 <= end && memory::compare(previous + first * 128L, base + first * 128L, 128L) == 0L) { first += 8; }
+    while (end - 8 >= first && memory::compare(previous + (end - 8) * 128L, base + (end - 8) * 128L, 128L) == 0L) { end -= 8; }
+    first = high(0, first - 1); end = low(v.cols, end + 1);
+    memory::move(previous + first * 128L, base + first * 128L, (end - first) * 16L);
+    for (int x = first; x < end; x++) {
       long offset = x * 128L;
       int cp = (int)memory::load64(base + offset);
       int style = (int)memory::load64(base + offset + 64L);
-      long attr = gridAttr(style, cp == 0 ? 0 : cellWidth(cp, x, 8));
+      long attr = cp > 0 && cp < 128 ? inks[style] : gridAttr(style, cp == 0 ? 0 : cellWidth(cp, x, 8));
       memory::store64(attr, base + offset + 64L);
     }
-    long result = obr::proc::gridWrite(v.home, y, 0L, v.cols, base);
-    if (result != 0L || obr::proc::slot(v.home, 384L) != (long)v.cols) {
+    long result = obr::proc::gridWrite(v.home, y, first, end - first, base + first * 128L);
+    if (result != 0L || obr::proc::slot(v.home, 384L) != (long)(end - first)) {
       int oldCols = v.cols;
       int oldRows = v.rows;
       if (syncScreen(v) && (oldCols != v.cols || oldRows != v.rows)) { return; }
@@ -167,7 +184,10 @@ deRfun presentScreen(Vim* v): void {
       return;
     }
   }
-  if (obr::proc::gridCursor(v.home, 1L, v.cursorY, v.cursorX) != 0L) { memory::repeat(v.shadow, 255L, (long)v.rows * v.cols * 16L); }
+  if (obr::proc::gridCursor(v.home, 1L, v.cursorY, v.cursorX) != 0L) {
+    v.frameNumber++;
+    memory::repeat(v.shadow, 255L, (long)v.rows * v.cols * 16L);
+  }
 }
 deRfun leaveScreen(Vim* v): void {
   if (v.alternateScreen) {

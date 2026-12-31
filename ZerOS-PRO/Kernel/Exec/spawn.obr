@@ -294,6 +294,17 @@ deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, l
   if (userArgsOk(fromHome) == 0L) {
     return -7L;
   }
+  /* 路径暂存区会复用。在装载前保存与权限检查相同的路径，不使用调用方提供的 argv[0]。 */
+  long image = procImagePrepare(launchPath, "");
+  if (image < 0L) { return image; }
+  long result = userSpawnPrepared(parent, fromHome, stdIn, stdOut, core, hold, node, launchPath, image);
+  procImageRelease(image);
+  return result;
+}
+
+deRfun userSpawnPrepared(long parent, long fromHome, long stdIn, long stdOut, long core, long hold,
+                        long node, long launchPath, long image): long {
+  long token = spawnProgramToken(launchPath, memory::load64(launchPath));
   long prepared = procPrepareInstall(core);
   if (prepared != 0L) {
     return prepared;
@@ -309,7 +320,7 @@ deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, l
   procBound(core, procCoreHome(core), procCoreSpan(core));
   long table = fdTableAlloc();
   if (table < 0L) {
-    procUnbound(core);
+    procAbortInstall(core);
     return table;
   }
   long parentTable = procFdTable(parent);
@@ -318,18 +329,18 @@ deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, l
       || (stdOut >= 0L && fdTransfer(parentTable, stdOut, table, 1L) < 0L)
       || fdTransfer(parentTable, 2L, table, 2L) < 0L) {
     fdTableFree(table);
-    procUnbound(core);
+    procAbortInstall(core);
     return -9L;
   }
   long childHome = procCoreHome(core);
   userCopyArgs(fromHome, childHome);
-  long child = procSpawn(parent, core, table);
+  long child = procSpawnImage(parent, core, table, image);
   if (child < 0L) {
     fdTableFree(table);
-    procUnbound(core);
+    procAbortInstall(core);
     return child;
   }
-  procSetProgramToken(child, spawnProgramToken(launchPath, normalized), core);
+  procSetProgramToken(child, token, core);
   procSetWindowOwned(child, 1L);
   /* 只取实际匹配节点的文件能力，不能按最后一个路径分量借用另一文件的能力。 */
   long binNode = node;

@@ -9,6 +9,15 @@ deRfun checkRecovery(Vim* v, Document* d): void {
   if (!d.swapfile || d.path == "" || d.closed) { return; }
   d.recoveryPath = d.path + ".vim-swap";
   d.recoveryConflict = inspectPath(v.home, d.recoveryPath) == 0L;
+  d.deltaRecovery = false;
+  if (!d.recoveryConflict) {
+    string delta = d.path + ".vim-delta";
+    d.recoveryConflict = inspectPath(v.home, delta) == 0L;
+    if (d.recoveryConflict || (d.file > 0L && d.size > 0L && (d.size / 1024L >= 1024L || d.blocks[0] == 0))) {
+      d.deltaRecovery = true;
+      d.recoveryPath = delta;
+    }
+  }
   if (d.recoveryConflict) { tell(v, "E325: Recovery file exists. :recover to inspect"); }
 }
 
@@ -33,16 +42,18 @@ deRfun checkpoint(Vim* v, boolean force): void {
   for (Document* d in v.docs) {
     if (d.closed || !d.swapfile || d.path == "" || d.readonly || d.recoveryConflict) { continue; }
     if (!dirty(d)) { removeRecovery(v, d); continue; }
-    if (d.recoveredHead == d.head && d.ownsRecovery) { continue; }
+    if (d.recoveredHead == d.head && d.ownsRecovery && d.recoveredFormat == formatBits(d)) { continue; }
     if (d.recoveryPath == "") { checkRecovery(v, d); }
     if (d.recoveryConflict || (d.ownsRecovery && !sameRecovery(v, d))) {
       d.recoveryConflict = true; tell(v, "E325: Recovery file changed"); continue;
     }
     string message = v.message;
     boolean error = v.error;
-    if (writeDoc(v, d, d.recoveryPath, 0, lineCount(d) - 1, d.ownsRecovery, false)) {
+    int end = d.deltaRecovery ? 0 : lineCount(d) - 1;
+    if (writeTarget(v, d, d.recoveryPath, 0, end, d.ownsRecovery, false, d.deltaRecovery)) {
       d.ownsRecovery = true;
       d.recoveredHead = d.head;
+      d.recoveredFormat = formatBits(d);
       d.recoveryDevice = obr::proc::slot(v.home, 704L);
       d.recoverySize = obr::proc::slot(v.home, 192L);
       d.recoveryId = obr::proc::slot(v.home, 768L);
@@ -66,7 +77,10 @@ deRfun recover(Vim* v, boolean force): void {
   if (v.doc.path == "") { problem(v, "E32: No file name"); return; }
   if (dirty(v.doc) && !force) { problem(v, "E37: No write since last change"); return; }
   string path = v.doc.path + ".vim-recover";
-  if (v.doc.recoveryConflict && inspectPath(v.home, v.doc.recoveryPath) == 0L) { path = v.doc.recoveryPath; }
+  if (v.doc.recoveryConflict && inspectPath(v.home, v.doc.recoveryPath) == 0L) {
+    path = v.doc.recoveryPath;
+    if (v.doc.deltaRecovery) { loadDelta(v, path); return; }
+  }
   Document* saved = readDoc(v, path, false);
   if (saved == null) { return; }
   defer releaseSource(saved);

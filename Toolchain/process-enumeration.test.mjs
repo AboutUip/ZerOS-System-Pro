@@ -1,149 +1,26 @@
-/**
- * Real guest coverage for obr.proc.process enumeration/liveness and tail --pid.
- *
- * The standard headless build is not present in this worktree.  This probe uses
- * the preserved headless product bundles, supplies their worker bootstrap in a
- * temporary directory, and rebuilds the current firmware/kernel into that
- * temporary guest Root.  It compiles fresh guest programs and stages them under
- * unique /bin and /temp names.  Cleanup in finally is best-effort because the
- * preserved headless runtime does not expose worker termination.
- */
+// Real guest coverage for obr.proc.process enumeration/liveness and tail --pid.
+// The current kernel needs the matching CPU dispatcher (including query field 21).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import WebSocket from "ws";
-import { firmwareTargets, kernelTarget, kernelZbinArgs } from "./Build/Plan.mjs";
+import { assertIsolated, compile, compileProbe, configureConsoles, root, stage, testFlags, withBrowser, work } from "./terminal-browser.mjs";
 
-class LargeFrameWebSocket extends WebSocket {
-  constructor(url) {
-    super(url, { maxPayload: 536870912 + 1024, perMessageDeflate: false });
+const flags = testFlags();
+if (!flags.includes("--prepared")) {
+  stage();
+  if (!flags.includes("--installed")) {
+    compile(["kernel", "lib/obr.text.line", "lib/obr.sys.print", "os/sh", "bin/sh", "bin/sleep", "bin/false", "bin/tail"]);
   }
 }
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const suffix = process.platform === "win32" ? ".exe" : "";
-const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
-const lib = path.join(repo, "Compiler/ObrCompiler/lib");
-const memory = path.join(repo, "ZerOS-PRO/Hardware/Memory");
-const motherboard = path.join(repo, "ZerOS-PRO/Hardware/Motherboard");
-const preservedWork = path.join(
-  repo,
-  "dev/Debug/ZAP-Rewrite/20261226-w60-final-closeout/scaling/nonblocking/work",
-);
-const srcBuild = path.join(preservedWork, "headless");
-const preservedRoot = path.join(preservedWork, "Root");
-const nasPort = 18837;
+assertIsolated();
 const unique = `${process.pid}-${Date.now()}`;
 const guestMain = `/bin/process-enumeration-${unique}`;
-const guestTail = `/bin/process-tail-${unique}`;
+const guestTail = "/bin/tail";
 const guestWriter = `/bin/process-writer-${unique}`;
 const followPath = `/temp/process-follow-${unique}.txt`;
 const retryPath = `/temp/process-retry-${unique}.txt`;
 const followMarker = `PROCESS_TAIL_F_${unique}`;
 const retryMarker = `PROCESS_TAIL_RETRY_${unique}`;
-
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "process-enumeration-"));
-const rootDir = path.join(work, "Root");
-const rootBin = path.join(rootDir, "bin");
-const rootTemp = path.join(rootDir, "temp");
-const rootTmp = path.join(rootDir, "tmp");
-const createdRootFiles = [];
-const debugArtifacts = [];
-const evidence = { ok: false, schema: "zeros.process-enumeration/1", nasPort, guestMain };
-let session = null;
-let closeServer = null;
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-async function waitFor(predicate, label, timeout = 180000, interval = 500) {
-  const started = Date.now();
-  for (;;) {
-    const value = await predicate();
-    if (value) return value;
-    if (Date.now() - started > timeout) throw new Error(`timeout waiting ${label}`);
-    await sleep(interval);
-  }
-}
-function runTool(tool, args) {
-  const result = spawnSync(tool, args, {
-    cwd: work,
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 300000,
-  });
-  assert.equal(
-    result.status,
-    0,
-    `${path.basename(tool)} ${args.join(" ")} failed:\n${result.stdout}\n${result.stderr}`,
-  );
-  return result;
-}
-function compile(source, name, guestPath, extraIncludes = []) {
-  const sourcePath = path.join(work, `${name}.obr`);
-  fs.writeFileSync(sourcePath, source, "utf8");
-  const outputPath = path.join(rootDir, guestPath.slice(1));
-  assert.equal(fs.existsSync(outputPath), false, `refusing to overwrite ${outputPath}`);
-  const includes = [lib, memory, motherboard, ...extraIncludes].flatMap((dir) => ["-I", dir]);
-  runTool(obrc, [
-    sourcePath,
-    path.join(lib, "obr/proc/exit.obr"),
-    "--legacy",
-    "-pie",
-    "-slot",
-    "0",
-    "-debug",
-    "-zap",
-    ...includes,
-    "-o",
-    outputPath,
-  ]);
-  createdRootFiles.push(outputPath);
-  debugArtifacts.push(sourcePath, `${outputPath}.debug`, `${outputPath}.zap`);
-}
-function buildCurrentBootAssets(outBuild) {
-  const kernel = kernelTarget(repo);
-  const kernelOutput = path.join(rootDir, "kernel", "start");
-  runTool(obrc, [
-    ...kernel.sources,
-    ...kernel.includes.flatMap((dir) => ["-I", dir]),
-    ...kernelZbinArgs,
-    ...kernel.linkFlags,
-    "-o",
-    kernelOutput,
-  ]);
-
-  const firmwareDir = path.join(work, "firmware");
-  fs.mkdirSync(firmwareDir, { recursive: true });
-  const programs = new Map();
-  for (const target of firmwareTargets(repo)) {
-    const output = path.join(firmwareDir, target.id);
-    runTool(obrc, [
-      ...target.sources,
-      "--legacy",
-      ...target.flags.filter((flag) => flag !== "-debug"),
-      "-o",
-      output,
-    ]);
-    programs.set(target.exportName, output);
-  }
-  const machinePath = path.join(outBuild, "Machine.mjs");
-  const machineText = fs.readFileSync(machinePath, "utf8");
-  const start = machineText.indexOf("    logoProgram = [");
-  const endMarker = "    loadProgramSites = [];";
-  const end = machineText.indexOf(endMarker, start);
-  assert.ok(start >= 0 && end >= 0, "cannot locate inlined firmware in preserved Machine.mjs");
-  const assignments = ["logoProgram", "biosProgram", "loadProgram"].map((name) => {
-    const bytes = JSON.stringify(Array.from(fs.readFileSync(programs.get(name))));
-    return `    ${name} = ${bytes};\n    ${name}Sites = [];`;
-  }).join("\n");
-  fs.writeFileSync(machinePath, machineText.slice(0, start) + assignments + machineText.slice(end + endMarker.length));
-  evidence.currentBootAssets = true;
-}
 
 const writerSource = `#VERSION 2
 import obr.fs.stream;
@@ -671,159 +548,18 @@ const mainSource = mainTemplate
   .replaceAll("@MARK1@", followMarker)
   .replaceAll("@MARK2@", retryMarker);
 
-const tailSource = fs.readFileSync(path.join(repo, "ZerOS-PRO/Resource/Bin/tail.obr"), "utf8");
-
+const config = path.join(root, "etc/init.conf");
+const previous = fs.readFileSync(config);
+const dir = fs.mkdtempSync(path.join(work, "process-enumeration-"));
+const created = [];
 try {
-  assert.ok(fs.existsSync(obrc), `missing compiler ${obrc}`);
-  assert.ok(fs.existsSync(path.join(srcBuild, "Machine.mjs")), `missing preserved headless build ${srcBuild}`);
-  assert.ok(fs.existsSync(path.join(preservedRoot, "kernel/start")), `missing preserved guest Root ${preservedRoot}`);
-  fs.cpSync(preservedRoot, rootDir, { recursive: true });
-  fs.mkdirSync(rootBin, { recursive: true });
-  fs.mkdirSync(rootTemp, { recursive: true });
-  fs.mkdirSync(rootTmp, { recursive: true });
-  /* 保留 Root 的 boot.log 是历史产物；只验收本次启动，不能把旧成功当成当前证据。 */
-  fs.rmSync(path.join(rootTmp, "boot.log"), { force: true });
-  /* 无界面探针不经过登录门禁；服务管理器仍以独立控制台进程启动旧 Root 的 shell。 */
-  fs.writeFileSync(path.join(rootDir, "etc", "init.conf"), [
-    "# process-enumeration headless probe",
-    "[console-shell]",
-    "exec=/os/sh",
-    "user=0",
-    "group=0",
-    "console=1",
-    "restart=never",
-    "enabled=yes",
-    "",
-  ].join("\n"), "utf8");
-  evidence.headlessShell = true;
-  /* tail 直接 import obr.sys.print，运行时装载 Root/lib 下的共享库；不能只重建
-     动态调用方，否则对 print.obr 的修复不会进入本次真实客机。 */
-  const sharedPrint = path.join(rootDir, "lib", "obr.sys.print.zdll");
-  runTool(obrc, [
-    path.join(lib, "obr/sys/print.obr"),
-    path.join(lib, "obr/proc/proc.obr"),
-    "--legacy",
-    ...[memory, motherboard, lib].flatMap((dir) => ["-I", dir]),
-    "-shared",
-    "-slot",
-    "0",
-    "-o",
-    sharedPrint,
-  ]);
-  assert.ok(fs.existsSync(sharedPrint), `missing rebuilt shared print ${sharedPrint}`);
-  evidence.currentSharedPrint = true;
-  compile(mainSource, "process-enumeration-probe", guestMain);
-  compile(tailSource, "tail", guestTail, [
-    path.join(repo, "ZerOS-PRO/Resource/User"),
-    path.join(repo, "ZerOS-PRO/Resource/Bin"),
-    path.join(repo, "ZerOS-PRO/Resource/Bin/lib"),
-  ]);
-  compile(writerSource, "process-writer", guestWriter);
-
-  const outBuild = path.join(work, "headless");
-  fs.mkdirSync(outBuild, { recursive: true });
-  for (const name of fs.readdirSync(srcBuild)) {
-    const from = path.join(srcBuild, name);
-    if (!fs.statSync(from).isFile()) continue;
-    const to = path.join(outBuild, name);
-    if (name.endsWith(".mjs")) {
-      let text = fs.readFileSync(from, "utf8")
-        .split("ws://127.0.0.1:8765/fs")
-        .join(`ws://127.0.0.1:${nasPort}/fs`);
-      if (name === "CoreDispatch.mjs") {
-        const finishSite = `        const job = accessJob;\n        if (job !== null) {\n          emitAccessTrace();\n        }`;
-        assert.ok(text.includes(finishSite), "cannot locate preserved worker access completion");
-        text = text.replace(finishSite, `        const job = accessJob;\n        if (!ok && job !== null) {\n          console.error("PROCESS_WORKER_ACCESS_FAULT", JSON.stringify({\n            cursor: job.cursor, origin: job.origin, end: job.end,\n            step: program?.[job.cursor], activeProgramKey, boundOrigin, boundLength,\n            registers: registers.slice(),\n          }, (key, value) => typeof value === "bigint" ? value.toString() : value));\n        }\n        if (job !== null) {\n          emitAccessTrace();\n        }`);
-        debugArtifacts.push(to);
-        evidence.workerFaultDiagnostics = true;
-      }
-      if (name === "CpuDispatch.mjs") {
-        const faultSite = `                if (!outcome.ok) {\n                  requireOrdinal(ordinal).faultIndex = cursor;\n                  raiseAccessFault(outcome.hostFault, outcome.message);\n                }`;
-        assert.ok(text.includes(faultSite), "cannot locate preserved access fault site");
-        text = text.replace(faultSite, `                if (!outcome.ok) {\n                  requireOrdinal(ordinal).faultIndex = cursor;\n                  const faultCore = requireOrdinal(ordinal);\n                  const trapStarts = zap?.range?.starts instanceof Map ? [...zap.range.starts.entries()] : [];\n                  console.error("PROCESS_CPU_ACCESS_FAULT", JSON.stringify({\n                    ordinal, cursor, message: outcome.message, hostFault: outcome.hostFault,\n                    boundOrigin: faultCore.boundOrigin, boundLength: faultCore.boundLength,\n                    installedKey: faultCore.installedKey, heldProgramKey: faultCore.heldProgramKey,\n                    installedMatches: faultCore.installed === steps, heldMatches: faultCore.heldProgram === steps,\n                    activeMatches: activeProgram.get(ordinal) === steps, programLength: steps.length,\n                    trapActive: zap?.trapActive, trapReturnCursor: zap?.trapReturnCursor, trapEnd: zap?.trapEnd,\n                    trapStarts, nearby: steps.slice(Math.max(0, cursor - 4), cursor + 2),\n                  }, (key, value) => typeof value === "bigint" ? value.toString() : value));\n                  raiseAccessFault(outcome.hostFault, outcome.message);\n                }`);
-        debugArtifacts.push(to);
-        evidence.cpuFaultDiagnostics = true;
-      }
-      if (name === "BoardDispatch.mjs") {
-        const queueCatch = `        } catch {\n          return { status: 7, detail: 0, used: 0, result: new Uint8Array(0) };\n        }\n      }\n      Nas2.queueCall = queueCall;`;
-        assert.ok(text.includes(queueCatch), "cannot locate preserved queueCall catch");
-        text = text.replace(queueCatch, `        } catch (error) {\n          console.error("ZXD2_QUEUE_ERROR", { queue, op, totalBytes, error: error?.stack ?? String(error) });\n          return { status: 7, detail: 0, used: 0, result: new Uint8Array(0) };\n        }\n      }\n      Nas2.queueCall = queueCall;`);
-        const deviceCatch = `          } catch {\n            setError(14);\n            putCq(queueIndex, tag, 7, 0, empty());`;
-        assert.ok(text.includes(deviceCatch), "cannot locate preserved ZXD2 device catch");
-        text = text.replace(deviceCatch, `          } catch (error) {\n            console.error("ZXD2_DEVICE_ERROR", { queue: queueIndex, tag: String(tag), error: error?.stack ?? String(error) });\n            setError(14);\n            putCq(queueIndex, tag, 7, 0, empty());`);
-        evidence.hostDiagnostics = true;
-      }
-      fs.writeFileSync(to, text);
-    } else {
-      fs.copyFileSync(from, to);
-    }
+  configureConsoles(false);
+  for (const [file, source] of [[guestMain, mainSource], [guestWriter, writerSource]]) {
+    const input = path.join(dir, path.basename(file) + ".obr");
+    fs.writeFileSync(input, source);
+    created.push(compileProbe(input, path.basename(file)));
   }
-  buildCurrentBootAssets(outBuild);
-  const workerEntry = path.join(outBuild, "worker-entry.mjs");
-  fs.writeFileSync(workerEntry, `
-import { parentPort, workerData } from "node:worker_threads";
-import { pathToFileURL } from "node:url";
-import WebSocket from ${JSON.stringify(import.meta.resolve("ws"))};
-class LargeFrameWebSocket extends WebSocket {
-  constructor(url) {
-    super(url, { maxPayload: 536870912 + 1024, perMessageDeflate: false });
-  }
-}
-globalThis.WebSocket = LargeFrameWebSocket;
-globalThis.self = globalThis;
-globalThis.crossOriginIsolated = true;
-globalThis.__zerosHeadless = workerData.host;
-if (typeof globalThis.ImageBitmap !== "function") globalThis.ImageBitmap = class ImageBitmap {};
-globalThis.postMessage = (message) => parentPort.postMessage(message);
-const pending = [];
-let accept = null;
-parentPort.on("message", (data) => {
-  if (accept === null) pending.push(data);
-  else accept(data);
-});
-const mod = await import(pathToFileURL(workerData.bundle).href);
-let value = mod;
-for (const part of workerData.acceptPath.split(".")) value = value?.[part];
-if (typeof value !== "function") throw new Error("missing accept " + workerData.acceptPath);
-accept = value;
-for (const data of pending.splice(0)) accept(data);
-parentPort.postMessage({ kind: "ready" });
-`, "utf8");
-  const manifestPath = path.join(outBuild, "manifest.json");
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  manifest.workerEntry = workerEntry;
-  manifest.outputDir = outBuild;
-  manifest.machine = path.join(outBuild, "Machine.mjs");
-  for (const key of Object.keys(manifest.bundles)) {
-    manifest.bundles[key] = path.join(outBuild, path.basename(manifest.bundles[key]));
-  }
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
-  globalThis.__zerosHeadless = {
-    workerEntry: manifest.workerEntry,
-    readyKind: manifest.readyKind,
-    faultKind: manifest.faultKind,
-    bundles: manifest.bundles,
-  };
-
-  const serve = await import(pathToFileURL(path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/serve.mjs")).href);
-  const provision = await import(pathToFileURL(path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/provision.mjs")).href);
-  provision.seedDisplay();
-  provision.seedDebug();
-  const started = await serve.startServer(rootDir, nasPort);
-  closeServer = started.close;
-  globalThis.WebSocket = LargeFrameWebSocket;
-  const machine = await import(pathToFileURL(path.join(outBuild, "Machine.mjs")).href);
-  session = await machine.start({ width: 640, height: 480, hertz: 60, quietFrames: true });
-  await waitFor(() => session.bootMarks().some((mark) => mark.Name === "prompt"), "shell prompt", 75000, 1000);
-  evidence.booted = true;
-  await session.feed(`${guestMain.slice(5)}\n`, 20);
-  const grid = async () => (await session.readGridText()).text;
-  await waitFor(async () => /PROCESS_RESULT=\d+/u.test(await grid()), "process probe result", 120000, 400);
-  await sleep(500);
-  const output = await grid();
-  const result = Number(/PROCESS_RESULT=(\d+)/u.exec(output)?.[1] ?? -1);
-  evidence.result = result;
-  evidence.markers = [
+  const markers = [
     "PROCESS_BASIC_OK",
     "PROCESS_LIFECYCLE_OK",
     "PROCESS_TERMIO_OK",
@@ -836,54 +572,24 @@ parentPort.postMessage({ kind: "ready" });
     "PROCESS_ASYNC_SIGNAL_OK",
     "PROCESS_SIGNAL_OK",
     "PROCESS_ENUMERATION_OK",
-  ].filter((marker) => output.includes(marker));
-  evidence.output = output;
-  assert.equal(result, 0, `guest process probe failed:\n${output}`);
-  for (const marker of ["PROCESS_BASIC_OK", "PROCESS_LIFECYCLE_OK", "PROCESS_TERMIO_OK", "PROCESS_PTY_OK", "TAIL_F_OK", "TAIL_F_RETRY_OK", "PROCESS_SESSION_OK", "PROCESS_RAW_OK", "PROCESS_WRITE_BYTES_OK", "PROCESS_ASYNC_SIGNAL_OK", "PROCESS_SIGNAL_OK", "PROCESS_ENUMERATION_OK", followMarker, retryMarker]) {
-    assert.ok(output.includes(marker), `guest output is missing ${marker}:\n${output}`);
-  }
-  assert.ok(!output.includes("WRITER_OPEN_ERROR") && !output.includes("WRITER_WRITE_ERROR"), output);
-  evidence.faults = session.faults();
-  assert.deepEqual(evidence.faults, [], `guest reported hidden faults:\n${JSON.stringify(evidence.faults, null, 2)}`);
-  evidence.ok = true;
-  process.stdout.write(`${JSON.stringify({
-    ok: evidence.ok,
-    schema: evidence.schema,
-    nasPort,
-    result,
-    markers: evidence.markers,
-    followMarker,
-    retryMarker,
-  }, null, 2)}\n`);
-} catch (error) {
-  evidence.error = error instanceof Error ? `${error.stack ?? error.message}` : String(error);
-  const debugDir = path.join(repo, "dev", "tmp", `process-enumeration-diagnostics-${unique}`);
-  fs.mkdirSync(debugDir, { recursive: true });
-  for (const artifact of debugArtifacts) {
-    if (fs.existsSync(artifact)) {
-      fs.copyFileSync(artifact, path.join(debugDir, path.basename(artifact)));
+  ];
+  await withBrowser(async ({ text, wait }) => {
+    // An interactive job leader cannot call setsid(). Let sh -c start the probe
+    // in its inherited process group so the session tests exercise a normal child.
+    await text(`sh -c '${path.basename(guestMain)}'\n`);
+    const grid = await wait(g => /PROCESS_RESULT=\d+/u.test(g.text) && g.text.endsWith("root@zeros:/#"), 120000);
+    const output = grid.text;
+    const result = Number(/PROCESS_RESULT=(\d+)/u.exec(output)?.[1] ?? -1);
+    assert.equal(result, 0, `guest process probe failed:\n${output}`);
+    for (const marker of [...markers, followMarker, retryMarker]) {
+      assert.ok(output.includes(marker), `guest output is missing ${marker}:\n${output}`);
     }
-  }
-  evidence.debugDir = debugDir;
-  try { evidence.grid = (await session?.readGridText?.())?.text ?? null; } catch { /* closed */ }
-  try { evidence.bootMarks = session?.bootMarks?.() ?? null; } catch { /* closed */ }
-  try { evidence.faults = session?.faults?.() ?? null; } catch { /* closed */ }
-  try { evidence.lastFault = session?.lastFault?.() ?? null; } catch { /* closed */ }
-  try { evidence.nasDiagnostics = session?.nasDiagnostics?.() ?? null; } catch { /* closed */ }
-  try { evidence.bootLog = await session?.readNasFile?.("/tmp/boot.log") ?? null; } catch { /* closed */ }
-  try { evidence.traceStatus = session?.traceStatus?.() ?? null; } catch { /* closed */ }
-  try { evidence.traceReport = session?.traceReport?.() ?? null; } catch { /* closed */ }
-  process.stderr.write(`${evidence.error}\n`);
-  process.stdout.write(`${JSON.stringify(evidence, null, 2)}\n`);
-  process.exitCode = 1;
+    assert.ok(!output.includes("WRITER_OPEN_ERROR") && !output.includes("WRITER_WRITE_ERROR"), output);
+  }, { isolatedPorts: true, software: true });
+  console.log(JSON.stringify({ ok: true, schema: "zeros.process-enumeration/1", result: 0, markers, followMarker, retryMarker }));
 } finally {
-  try { session?.stop?.(); } catch { /* closed */ }
-  /* 保留宿主包不能终止全部 worker/upgrade 连接；失败报告不能被旧关闭路径无限拖住。 */
-  try { await Promise.race([closeServer?.(), sleep(5000)]); } catch { /* closed */ }
-  for (const file of createdRootFiles) {
-    try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
-  }
-  try { fs.rmSync(work, { recursive: true, force: true }); } catch { /* ignore */ }
-  await sleep(300);
-  process.exit(process.exitCode ?? 0);
+  fs.writeFileSync(config, previous);
+  for (const file of created) fs.rmSync(file, { force: true });
+  for (const file of [followPath, retryPath]) fs.rmSync(path.join(root, file.slice(1)), { force: true });
+  fs.rmSync(dir, { recursive: true, force: true });
 }

@@ -14,4 +14,4 @@ deRfun termInk(long style): long;
 deRfun termBackground(long style): long;
 deRfun termSurface(long active): void;
 deRfun termRun(long cell, long count, long col, long row, long style): void;
-deRfun termCaret(long col, long row, boolean inside, boolean visible): void;
+deRfun termCaret(long col, long row, boolean inside, boolean visible, long cells, long attrs): void;

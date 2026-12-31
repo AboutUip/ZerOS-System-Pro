@@ -251,6 +251,12 @@ deRfun schedClearRunning(long cpu): long {
 
 /* 写入这一枚线程的调度策略。记账槽与抢占计数相同，下标是 tid % 16。
    负的线程号、以及不是 0/1/2 的策略号，都返回现有的非法码 -22，并且不改字段。 */
+deRfun schedPolicy(long tid): long {
+  array[ThreadSched] threads = schedThreadsFor(0L);
+  if (tid <= 0L || tid >= (long)length(threads)) { return 0L; }
+  return threads[tid].policy;
+}
+
 deRfun schedSetPolicy(long tid, long policy): long {
   if (tid < 0L) {
     return -22L;

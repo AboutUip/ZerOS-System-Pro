@@ -11,6 +11,7 @@
    发送放在 home + 131072，接收放在 home + 163840。调用方要先把线打开。 */
 
 import dhcp;
+import net;
 import nic;
 import memory;
 import obr.sys.os;
@@ -90,25 +91,9 @@ deRfun dhcpGetMac(long base, long offset): long {
   return value;
 }
 
-deRfun dhcpFold(long sum): long {
-  while (sum / 65536L > 0L) {
-    sum = sum % 65536L + sum / 65536L;
-  }
-  return sum;
-}
-
 /* 把头里的校验和字段也加进去。合法的 IPv4 头得到 0。 */
 deRfun dhcpChecksum(long base, long offset, long count): long {
-  long sum = 0L;
-  long index = 0L;
-  while (index + 1L < count) {
-    sum = sum + dhcpGet16(base, offset + index);
-    index = index + 2L;
-  }
-  if (index < count) {
-    sum = sum + dhcpU8(base + (offset + index) * 8L) * 256L;
-  }
-  return 65535L - dhcpFold(sum);
+  return 65535L - memory::sum16(base + offset * 8L, count, 0L);
 }
 
 /* 伪首部加上 UDP。校验和字段当时是什么就加什么。合法报文折叠后是 65535。 */
@@ -119,15 +104,7 @@ deRfun dhcpUdpFold(long frame, long srcIp, long dstIp, long udpLen): long {
   sum = sum + (dstIp % 65536L);
   sum = sum + 17L;
   sum = sum + udpLen;
-  long index = 0L;
-  while (index + 1L < udpLen) {
-    sum = sum + dhcpGet16(frame, 34L + index);
-    index = index + 2L;
-  }
-  if (index < udpLen) {
-    sum = sum + dhcpU8(frame + (34L + index) * 8L) * 256L;
-  }
-  return dhcpFold(sum);
+  return memory::sum16(frame + 34L * 8L, udpLen, sum);
 }
 
 deRfun dhcpMacOk(long mac): long {
@@ -361,19 +338,63 @@ deRfun dhcpPaint(long frame, long mac, long kind, long requested, long server): 
   return DhcpBytes;
 }
 
-/* 不合格的帧丢掉，而且不占用超时。空读才等 10 毫秒。
-   装不下的长帧是 -4，继续等，不当成这次失败。
-   预算用尽返回 -4，不写出参。 */
+/* Opt in only when the caller owns the sequential receive queue. */
+deRfun dhcp::receiveBatch(long enabled): long {
+  static long batch = 0L;
+  if (enabled == 0L || enabled == 1L) batch = enabled;
+  return batch;
+}
+
+/* Check the same absolute deadline even if unrelated packets never stop. */
 deRfun dhcpWait(long home, long timeoutMs, long kind, long mac, long* ip, long* mask, long* gateway, long* server): long {
-  long deadline = dhcpNow(home) + timeoutMs;
+  long started = dhcpNow(home);
+  long deadline = started + timeoutMs;
+  long retryMs = 4000L;
+  long retryAt = started + retryMs;
   long rx = home + 163840L;
+  long batch = 0L;
+  if (dhcp::receiveBatch(-1L) == 1L) batch = home + net::BatchAt;
+  long first = 1L;
   while (true) {
     long now = dhcpNow(home);
     long wait = deadline - now;
     if (wait < 0L) {
       wait = 0L;
     }
-    long got = nic::recvWait(rx, 1600L, wait);
+    if (first == 0L && wait == 0L) return -4L;
+    first = 0L;
+    /* A lost broadcast or response must not consume the entire lease budget.
+       The serialized discover/request remains in tx until this phase exits. */
+    if (now >= retryAt && now < deadline) {
+      long sent = nic::send(home + 131072L, DhcpBytes);
+      if (sent != 0L) return sent < 0L ? sent : -5L;
+      if (retryMs < 64000L) retryMs = retryMs * 2L;
+      retryAt = now + retryMs;
+    }
+    if (retryAt < deadline && wait > 0L) wait = retryAt - now;
+    long got = 0L;
+    if (batch > 0L) {
+      got = nic::recvBatch(1L, batch, net::BatchBytes, wait);
+      if (got > net::BatchBytes) return -5L;
+      long pos = 0L;
+      while (pos < got) {
+        if (got - pos < 8L) return -5L;
+        long size = memory::load64(batch + pos * 8L);
+        pos += 8L;
+        if (size < 1L || size > got - pos) return -5L;
+        long frame = batch + pos * 8L;
+        pos += size;
+        if (size < 282L || size > 1600L || (long)(memory::loadOctet(frame + 23L * 8L) & 255L) != 17L || dhcpGet16(frame, 36L) != 68L) continue;
+        if (dhcp::read(frame, size, kind, dhcp::Transaction, mac, ip, mask, gateway, server) == 0L) {
+          /* lease/nameServer read the accepted ACK options here. */
+          memory::move(rx, frame, size);
+          return 0L;
+        }
+      }
+      if (got > 0L) continue;
+    } else {
+      got = nic::recvWait(rx, 1600L, wait);
+    }
     if (got > 0L) {
       long status = dhcp::read(rx, got, kind, dhcp::Transaction, mac, ip, mask, gateway, server);
       if (status == 0L) {
@@ -385,6 +406,9 @@ deRfun dhcpWait(long home, long timeoutMs, long kind, long mac, long* ip, long* 
       return got;
     }
     if (got == -4L) {
+      if (dhcpNow(home) >= deadline) {
+        return -4L;
+      }
       continue;
     }
     if (wait == 0L || dhcpNow(home) >= deadline) {

@@ -183,7 +183,7 @@ deRfun normalKey(Vim* v, int key): void {
   if (key == 58 || key == 47 || key == 63) { promptMode(v, key); return; }
   if (v.op != 0) {
     if (key == v.op) {
-      operate(v, rows(y, low(last(v), y + count - 1)), key);
+      operate(v, rows(y, low(indexedRows(v.doc, y + count - 1) - 1, y + count - 1)), key);
       if (v.mode != Insert) { finish(v); }
     } else {
       int kind = motion(v, key, count, v.count > 0 || v.multiplier > 0);
@@ -247,7 +247,7 @@ deRfun normalKey(Vim* v, int key): void {
       v.op = key == 68 ? 100 : 99;
       applyMotion(v, y, x, motion(v, 36, count, true));
       return;
-    case 89: case 83: operate(v, rows(y, low(last(v), y + count - 1)), key == 89 ? 121 : 99);
+    case 89: case 83: operate(v, rows(y, low(indexedRows(v.doc, y + count - 1) - 1, y + count - 1)), key == 89 ? 121 : 99);
     case 126: shortRegion(v, x, x + count, 126); locate(v, y, x + count);
     case 74: joinLines(v, y, y + high(2, count) - 1, true);
     case 112: case 80: pasteText(v, readReg(v, v.reg), regKind(v, v.reg), key == 112, count);

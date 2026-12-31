@@ -3961,7 +3961,7 @@ export namespace ZerOS {
              停机和系统调用都会放开这把闩。 */
           const parkForGuest = async (): Promise<boolean> => {
             /* 已经取走的调用还在分发。键和客程序都不能把这一次回复截掉。 */
-            if (serving) {
+            if (serving || nativePreemptRequested(ordinal)) {
               return false;
             }
             if (forceRun > 0) {
@@ -3974,6 +3974,7 @@ export namespace ZerOS {
             if (dataOctets() > 0) {
               await flush(false);
             }
+            if (nativePreemptRequested(ordinal)) { return false; }
             serving = false;
             await nativeWaitLatch();
             /* 回来先走一圈。拍号可能已经变了，再睡会把显示程序留到下一次系统调用。 */

@@ -317,7 +317,11 @@ deRfun x509ShaRound(): void {
   }
   i = 16L;
   while (i < 64L) {
-    w[i] = (w[i - 16L] + x509ShaS2(w[i - 15L]) + w[i - 7L] + x509ShaS3(w[i - 2L])) & X509WordMask;
+    long x15 = w[i - 15L];
+    long s2 = ((((x15 >> 7L) | (x15 << 25L)) ^ ((x15 >> 18L) | (x15 << 14L)) ^ (x15 >> 3L))) & X509WordMask;
+    long x2 = w[i - 2L];
+    long s3 = ((((x2 >> 17L) | (x2 << 15L)) ^ ((x2 >> 19L) | (x2 << 13L)) ^ (x2 >> 10L))) & X509WordMask;
+    w[i] = (w[i - 16L] + s2 + w[i - 7L] + s3) & X509WordMask;
     i = i + 1L;
   }
   long a = h[0L];
@@ -330,8 +334,12 @@ deRfun x509ShaRound(): void {
   long hh = h[7L];
   i = 0L;
   while (i < 64L) {
-    long t1 = (hh + x509ShaS1(e) + x509ShaCh(e, f, g) + k[i] + w[i]) & X509WordMask;
-    long t2 = (x509ShaS0(a) + x509ShaMaj(a, b, c)) & X509WordMask;
+    long s1 = ((((e >> 6L) | (e << 26L)) ^ ((e >> 11L) | (e << 21L)) ^ ((e >> 25L) | (e << 7L)))) & X509WordMask;
+    long ch = ((e & f) ^ ((e ^ X509WordMask) & g)) & X509WordMask;
+    long s0 = ((((a >> 2L) | (a << 30L)) ^ ((a >> 13L) | (a << 19L)) ^ ((a >> 22L) | (a << 10L)))) & X509WordMask;
+    long maj = ((a & b) ^ (a & c) ^ (b & c)) & X509WordMask;
+    long t1 = (hh + s1 + ch + k[i] + w[i]) & X509WordMask;
+    long t2 = (s0 + maj) & X509WordMask;
     hh = g;
     g = f;
     f = e;
@@ -364,8 +372,14 @@ deRfun x509Sha256(long srcAt, long length, long outAt): long {
   long index = 0L;
   while (length - offset >= 64L) {
     index = 0L;
+    long at = srcAt + offset * 8L;
     while (index < 64L) {
-      block[index] = x509U8(srcAt, offset + index);
+      long octet = memory::loadOctet(at);
+      if (octet < 0L) {
+        octet = octet + 256L;
+      }
+      block[index] = octet;
+      at = at + 8L;
       index = index + 1L;
     }
     x509ShaRound();
@@ -378,8 +392,14 @@ deRfun x509Sha256(long srcAt, long length, long outAt): long {
     index = index + 1L;
   }
   index = 0L;
+  long tailAt = srcAt + offset * 8L;
   while (index < remaining) {
-    block[index] = x509U8(srcAt, offset + index);
+    long tailOct = memory::loadOctet(tailAt);
+    if (tailOct < 0L) {
+      tailOct = tailOct + 256L;
+    }
+    block[index] = tailOct;
+    tailAt = tailAt + 8L;
     index = index + 1L;
   }
   block[remaining] = 128L;
@@ -980,7 +1000,8 @@ deRfun x509BigFromBytesZ(long tmp): void {
     place r3, 0
     x509ZFBZero:
     sti.64 r3, r0
-    lea r0, r0, 64
+    place r1, 64
+    add r0, r0, r1
     place r4, 1
     sub r2, r2, r4
     jnz r2, x509ZFBZero
@@ -1004,7 +1025,8 @@ deRfun x509BigFromBytesZ(long tmp): void {
     ldi.octet r4, r0
     place r7, 255
     and r4, r4, r7
-    lea r0, r0, 8
+    place r1, 8
+    add r0, r0, r1
     load.64 r6, 70729728
     lea r7, r6, 64
     ldi.64 r6, r7
@@ -1019,7 +1041,8 @@ deRfun x509BigFromBytesZ(long tmp): void {
     shr r4, r6, r7
     and r6, r6, r3
     sti.64 r6, r1
-    lea r1, r1, 64
+    place r6, 64
+    add r1, r1, r6
     lt r7, r1, r2
     jnz r7, x509ZFBLimb
     place r6, 1
@@ -1054,8 +1077,10 @@ deRfun x509BigToBytesZ(long tmp): void {
     x509ZBTinitCopy:
     ldi.64 r3, r0
     sti.64 r3, r2
-    lea r0, r0, 64
-    lea r2, r2, 64
+    place r3, 64
+    add r0, r0, r3
+    place r3, 64
+    add r2, r2, r3
     place r4, 1
     sub r1, r1, r4
     jnz r1, x509ZBTinitCopy
@@ -1127,7 +1152,8 @@ deRfun x509BigToBytesZ(long tmp): void {
     x509ZBTCheck:
     ldi.64 r6, r1
     or r3, r3, r6
-    lea r1, r1, 64
+    place r0, 64
+    add r1, r1, r0
     lt r7, r1, r2
     jnz r7, x509ZBTCheck
     jz r3, x509ZBTFit
@@ -1199,7 +1225,8 @@ deRfun x509MontMulZ(long tmp): void {
     place r4, 0
     x509ZMZero:
     sti.64 r4, r0
-    lea r0, r0, 64
+    place r2, 64
+    add r0, r0, r2
     place r5, 1
     sub r3, r3, r5
     jnz r3, x509ZMZero
@@ -1241,23 +1268,30 @@ deRfun x509MontMulZ(long tmp): void {
     mul r7, r4, r7
     add r6, r6, r7
     add r6, r6, r5
-    div r7, r6, r2
-    mod r6, r6, r2
+    place r2, 31
+    shr r2, r6, r2
+    place r7, 2147483647
+    and r6, r6, r7
     sti.64 r6, r0
-    or r5, r7, r7
-    lea r0, r0, 64
-    lea r1, r1, 64
+    or r5, r2, r2
+    place r6, 64
+    add r0, r0, r6
+    place r6, 64
+    add r1, r1, r6
     lt r6, r1, r3
     jnz r6, x509ZMMulRow
     jz r5, x509ZMMulCarryEnd
     x509ZMMulCarry:
     ldi.64 r6, r0
     add r6, r6, r5
-    div r7, r6, r2
-    mod r6, r6, r2
+    place r2, 31
+    shr r2, r6, r2
+    place r7, 2147483647
+    and r6, r6, r7
     sti.64 r6, r0
-    or r5, r7, r7
-    lea r0, r0, 64
+    or r5, r2, r2
+    place r1, 64
+    add r0, r0, r1
     jnz r5, x509ZMMulCarry
     x509ZMMulCarryEnd:
     load.64 r4, 70729728
@@ -1270,11 +1304,13 @@ deRfun x509MontMulZ(long tmp): void {
     sti.64 r0, r6
     lea r6, r7, 20992
     ldi.64 r0, r6
-    lea r0, r0, 64
+    place r1, 64
+    add r0, r0, r1
     sti.64 r0, r6
     lea r6, r7, 21056
     ldi.64 r0, r6
-    lea r0, r0, 64
+    place r1, 64
+    add r0, r0, r1
     sti.64 r0, r6
     place r0, 1
     jnz r0, x509ZMMulLoop
@@ -1303,8 +1339,8 @@ deRfun x509MontMulZ(long tmp): void {
     lea r6, r7, 20800
     ldi.64 r6, r6
     mul r4, r4, r6
-    place r2, 2147483648
-    mod r4, r4, r2
+    place r2, 2147483647
+    and r4, r4, r2
     lea r6, r7, 20672
     ldi.64 r1, r6
     lea r6, r7, 20736
@@ -1319,23 +1355,30 @@ deRfun x509MontMulZ(long tmp): void {
     mul r7, r4, r7
     add r6, r6, r7
     add r6, r6, r5
-    div r7, r6, r2
-    mod r6, r6, r2
+    place r2, 31
+    shr r2, r6, r2
+    place r7, 2147483647
+    and r6, r6, r7
     sti.64 r6, r0
-    or r5, r7, r7
-    lea r0, r0, 64
-    lea r1, r1, 64
+    or r5, r2, r2
+    place r6, 64
+    add r0, r0, r6
+    place r6, 64
+    add r1, r1, r6
     lt r6, r1, r3
     jnz r6, x509ZMRedRow
     jz r5, x509ZMRedCarryEnd
     x509ZMRedCarry:
     ldi.64 r6, r0
     add r6, r6, r5
-    div r7, r6, r2
-    mod r6, r6, r2
+    place r2, 31
+    shr r2, r6, r2
+    place r7, 2147483647
+    and r6, r6, r7
     sti.64 r6, r0
-    or r5, r7, r7
-    lea r0, r0, 64
+    or r5, r2, r2
+    place r1, 64
+    add r0, r0, r1
     jnz r5, x509ZMRedCarry
     x509ZMRedCarryEnd:
     load.64 r4, 70729728
@@ -1348,7 +1391,8 @@ deRfun x509MontMulZ(long tmp): void {
     sti.64 r0, r6
     lea r6, r7, 21056
     ldi.64 r0, r6
-    lea r0, r0, 64
+    place r1, 64
+    add r0, r0, r1
     sti.64 r0, r6
     place r0, 1
     jnz r0, x509ZMRedLoop
@@ -1369,8 +1413,10 @@ deRfun x509MontMulZ(long tmp): void {
     x509ZMCopy:
     ldi.64 r6, r0
     sti.64 r6, r1
-    lea r0, r0, 64
-    lea r1, r1, 64
+    place r6, 64
+    add r0, r0, r6
+    place r6, 64
+    add r1, r1, r6
     place r6, 1
     sub r5, r5, r6
     jnz r5, x509ZMCopy
@@ -1424,8 +1470,10 @@ deRfun x509MontMulZ(long tmp): void {
     place r4, 0
     x509ZMSubStore:
     sti.64 r5, r1
-    lea r1, r1, 64
-    lea r3, r3, 64
+    place r0, 64
+    add r1, r1, r0
+    place r0, 64
+    add r3, r3, r0
     place r6, 1
     sub r2, r2, r6
     jnz r2, x509ZMSubLoop
@@ -1463,8 +1511,10 @@ deRfun x509ToMontZ(long tmp): void {
     x509ZTCopy:
     ldi.64 r4, r0
     sti.64 r4, r2
-    lea r0, r0, 64
-    lea r2, r2, 64
+    place r5, 64
+    add r0, r0, r5
+    place r5, 64
+    add r2, r2, r5
     place r5, 1
     sub r3, r3, r5
     jnz r3, x509ZTCopy
@@ -1503,7 +1553,8 @@ deRfun x509ToMontZ(long tmp): void {
     place r5, 0
     x509ZTStore:
     sti.64 r6, r0
-    lea r0, r0, 64
+    place r1, 64
+    add r0, r0, r1
     lt r7, r0, r4
     jnz r7, x509ZTDbl
     load.64 r7, 70729728
@@ -1567,8 +1618,10 @@ deRfun x509ToMontZ(long tmp): void {
     place r3, 0
     x509ZTSubStore:
     sti.64 r4, r0
-    lea r0, r0, 64
-    lea r1, r1, 64
+    place r5, 64
+    add r0, r0, r5
+    place r5, 64
+    add r1, r1, r5
     place r6, 1
     sub r2, r2, r6
     jnz r2, x509ZTSubLoop
@@ -1614,9 +1667,11 @@ deRfun x509E2MontMulZ(long tmp): void {
     add r5, r7, r5
     place r6, 0
     sti.64 r6, r5
-    lea r5, r5, 64
+    place r2, 64
+    add r5, r5, r2
     sti.64 r6, r5
-    lea r5, r5, 64
+    place r2, 64
+    add r5, r5, r2
     sti.64 r6, r5
     place r3, 536870911
     place r4, 29
@@ -1628,7 +1683,8 @@ deRfun x509E2MontMulZ(long tmp): void {
     and r5, r5, r3
     shr r2, r6, r4
     sti.64 r5, r0
-    lea r0, r0, 64
+    place r5, 64
+    add r0, r0, r5
     place r6, 1
     sub r1, r1, r6
     jnz r1, x509E2NormProd
@@ -1688,7 +1744,8 @@ deRfun x509E2MontMulZ(long tmp): void {
     and r5, r5, r3
     shr r2, r6, r4
     sti.64 r5, r0
-    lea r0, r0, 64
+    place r5, 64
+    add r0, r0, r5
     place r6, 1
     sub r1, r1, r6
     jnz r1, x509E2RedNorm
@@ -1702,7 +1759,8 @@ deRfun x509E2MontMulZ(long tmp): void {
     and r5, r5, r3
     shr r2, r6, r4
     sti.64 r5, r0
-    lea r0, r0, 64
+    place r1, 64
+    add r0, r0, r1
     place r6, 1
     jnz r6, x509E2RedPropCheck
     x509E2RedPropDone:
@@ -1733,8 +1791,10 @@ deRfun x509E2MontMulZ(long tmp): void {
     x509E2CopyOut:
     ldi.64 r4, r0
     sti.64 r4, r1
-    lea r0, r0, 64
-    lea r1, r1, 64
+    place r5, 64
+    add r0, r0, r5
+    place r5, 64
+    add r1, r1, r5
     place r4, 1
     sub r6, r6, r4
     jnz r6, x509E2CopyOut
@@ -1788,8 +1848,10 @@ deRfun x509E2MontMulZ(long tmp): void {
     place r4, 0
     x509E2SubStore:
     sti.64 r6, r1
-    lea r1, r1, 64
-    lea r3, r3, 64
+    place r0, 64
+    add r1, r1, r0
+    place r0, 64
+    add r3, r3, r0
     place r7, 1
     sub r2, r2, r7
     jnz r2, x509E2SubLoop
@@ -1824,7 +1886,8 @@ deRfun x509ToMontDivZ(long tmp): void {
     place r6, 0
     x509TDZeroU:
     sti.64 r6, r4
-    lea r4, r4, 64
+    place r1, 64
+    add r4, r4, r1
     place r7, 1
     sub r5, r5, r7
     jnz r5, x509TDZeroU
@@ -1836,8 +1899,10 @@ deRfun x509ToMontDivZ(long tmp): void {
     x509TDCopyA:
     ldi.64 r7, r5
     sti.64 r7, r4
-    lea r4, r4, 64
-    lea r5, r5, 64
+    place r0, 64
+    add r4, r4, r0
+    place r0, 64
+    add r5, r5, r0
     place r7, 1
     sub r6, r6, r7
     jnz r6, x509TDCopyA
@@ -1888,8 +1953,10 @@ deRfun x509ToMontDivZ(long tmp): void {
     shr r6, r7, r0
     and r7, r7, r5
     sti.64 r7, r1
-    lea r1, r1, 64
-    lea r2, r2, 64
+    place r7, 64
+    add r1, r1, r7
+    place r7, 64
+    add r2, r2, r7
     place r7, 1
     sub r3, r3, r7
     jnz r3, x509TDNormV
@@ -1929,7 +1996,8 @@ deRfun x509ToMontDivZ(long tmp): void {
     shr r6, r7, r0
     and r7, r7, r5
     sti.64 r7, r1
-    lea r1, r1, 64
+    place r3, 64
+    add r1, r1, r3
     place r7, 1
     sub r2, r2, r7
     jnz r2, x509TDNormU
@@ -2073,8 +2141,10 @@ deRfun x509ToMontDivZ(long tmp): void {
     place r5, 0
     x509TDStore:
     sti.64 r7, r0
-    lea r0, r0, 64
-    lea r1, r1, 64
+    place r6, 64
+    add r0, r0, r6
+    place r6, 64
+    add r1, r1, r6
     place r6, 1
     sub r2, r2, r6
     jnz r2, x509TDInner
@@ -2109,8 +2179,10 @@ deRfun x509ToMontDivZ(long tmp): void {
     place r7, 31
     shr r4, r6, r7
     sti.64 r5, r0
-    lea r0, r0, 64
-    lea r1, r1, 64
+    place r5, 64
+    add r0, r0, r5
+    place r5, 64
+    add r1, r1, r5
     place r6, 1
     sub r2, r2, r6
     jnz r2, x509TDAddBack
@@ -2543,7 +2615,7 @@ deRfun x509RsaCheckPkcs1(long state, long hashKind, long digestAt, long emAt, lo
   return 0L;
 }
 
-deRfun x509RsaVerifyPkcs1(long state, long keyBase, long spkiStart, long spkiEnd, long hashKind, long digestAt, long sigBase, long sigStart, long sigLen): long {
+deRfun x509RsaVerifyPkcs1(long state, long keyBase, long spkiStart, long spkiEnd, long hashKind, long msgAt, long msgLen, long sigBase, long sigStart, long sigLen): long {
   long exp = 0L;
   long limbs = 0L;
   long modBytes = 0L;
@@ -2553,6 +2625,10 @@ deRfun x509RsaVerifyPkcs1(long state, long keyBase, long spkiStart, long spkiEnd
   if (x509RsaLoadSig(state, S_T0, S_T1, sigBase, sigStart, sigLen, limbs, modBytes) != 0L) {
     return X509Fail;
   }
+  long accelerated = obr::proc::cryptoRun(9L + hashKind, keyBase + spkiStart * 8L, spkiEnd - spkiStart, sigBase + sigStart * 8L, sigLen, msgAt, msgLen, 0L, 0L, 0L);
+  if (accelerated != -95L) { return accelerated == 0L ? X509Ok : X509Fail; }
+  long digestAt = x509HashBuf(state);
+  if (x509Hash(hashKind, msgAt, msgLen, digestAt) != X509Ok) { return X509Fail; }
   if (x509RsaPow(state, S_T0, S_T1, S_T4, exp, limbs) != 0L) {
     return X509Fail;
   }
@@ -2595,7 +2671,7 @@ deRfun x509Mgf1(long state, long hashKind, long seedAt, long seedLen, long outAt
   return 0L;
 }
 
-deRfun x509RsaVerifyPss(long state, long keyBase, long spkiStart, long spkiEnd, long hashKind, long digestAt, long sigBase, long sigStart, long sigLen): long {
+deRfun x509RsaVerifyPss(long state, long keyBase, long spkiStart, long spkiEnd, long hashKind, long msgAt, long msgLen, long sigBase, long sigStart, long sigLen): long {
   long exp = 0L;
   long limbs = 0L;
   long modBytes = 0L;
@@ -2603,9 +2679,6 @@ deRfun x509RsaVerifyPss(long state, long keyBase, long spkiStart, long spkiEnd, 
     return X509Fail;
   }
   if (x509RsaLoadSig(state, S_T0, S_T1, sigBase, sigStart, sigLen, limbs, modBytes) != 0L) {
-    return X509Fail;
-  }
-  if (x509RsaPow(state, S_T0, S_T1, S_T4, exp, limbs) != 0L) {
     return X509Fail;
   }
   long bitLen = x509BigBitLength(x509Slot(state, S_T0), limbs);
@@ -2621,6 +2694,11 @@ deRfun x509RsaVerifyPss(long state, long keyBase, long spkiStart, long spkiEnd, 
   if (hLen == 0L || emLen < 2L * hLen + 2L) {
     return X509Fail;
   }
+  long accelerated = obr::proc::cryptoRun(12L + hashKind, keyBase + spkiStart * 8L, spkiEnd - spkiStart, sigBase + sigStart * 8L, sigLen, msgAt, msgLen, 0L, 0L, 0L);
+  if (accelerated != -95L) { return accelerated == 0L ? X509Ok : X509Fail; }
+  long digestAt = x509HashBuf(state);
+  if (x509Hash(hashKind, msgAt, msgLen, digestAt) != X509Ok) { return X509Fail; }
+  if (x509RsaPow(state, S_T0, S_T1, S_T4, exp, limbs) != 0L) { return X509Fail; }
   long em = x509EmBuf(state);
   if (x509BigToBytesT(x509Slot(state, S_T4), limbs, em, emLen, x509Slot(state, S_T5), x509MontTmp(state)) != 0L) {
     return X509Fail;
@@ -2710,6 +2788,128 @@ deRfun x509PointInfinity(long x, long y, long z, long nf): void {
 }
 
 /* ---------------- X.509 certificate parsing ---------------- */
+
+/* Extract only the Subject DN TLV offsets.  CA bundle scanning uses this to
+   skip the full extension/SPKI parse for the many non-matching roots. */
+/* Like x509DerContent but allows content to extend past limit (prefix decode). */
+deRfun x509DerContentLoose(long base, long start, long limit, long* lenOut): long {
+  if (start < 0L || start + 2L > limit) {
+    return -1L;
+  }
+  long tag = x509U8(base, start);
+  if ((long)(tag & 31L) == 31L) {
+    return -1L;
+  }
+  long pos = start + 1L;
+  long b = x509U8(base, pos);
+  pos = pos + 1L;
+  long len = 0L;
+  if (b < 128L) {
+    len = b;
+  } else {
+    long count = b & 127L;
+    if (count < 1L || count > 4L || pos + count > limit) {
+      return -1L;
+    }
+    long i = 0L;
+    while (i < count) {
+      len = len * 256L + x509U8(base, pos);
+      pos = pos + 1L;
+      i = i + 1L;
+    }
+  }
+  if (len < 0L) {
+    return -1L;
+  }
+  *lenOut = len;
+  return pos;
+}
+
+deRfun x509CertSubject(long state, long base, long certStart, long certEnd): long {
+  if (certStart < 0L || certEnd <= certStart || certEnd - certStart > 16384L) {
+    return -1L;
+  }
+  if (x509U8(base, certStart) != 48L) {
+    return -1L;
+  }
+  long outerLen = 0L;
+  long outer = x509DerContentLoose(base, certStart, certEnd, &outerLen);
+  if (outer < 0L || outer + outerLen < certEnd) {
+    return -1L;
+  }
+  long limit = certEnd;
+  long p = outer;
+  if (p >= limit || x509U8(base, p) != 48L) {
+    return -1L;
+  }
+  long tbsLen = 0L;
+  long tbsC = x509DerContentLoose(base, p, limit, &tbsLen);
+  if (tbsC < 0L) {
+    return -1L;
+  }
+  long tbsEnd = tbsC + tbsLen;
+  if (tbsEnd > limit) {
+    tbsEnd = limit;
+  }
+  p = tbsC;
+  if (p < tbsEnd && x509U8(base, p) == 160L) {
+    long vlen = 0L;
+    long vc = x509DerContent(base, p, tbsEnd, &vlen);
+    if (vc < 0L) {
+      return -1L;
+    }
+    p = vc + vlen;
+  }
+  if (p >= tbsEnd || x509U8(base, p) != 2L) {
+    return -1L;
+  }
+  long serialLen = 0L;
+  long serial = x509DerContent(base, p, tbsEnd, &serialLen);
+  if (serial < 0L) {
+    return -1L;
+  }
+  p = serial + serialLen;
+  if (p >= tbsEnd || x509U8(base, p) != 48L) {
+    return -1L;
+  }
+  long algLen = 0L;
+  long alg = x509DerContent(base, p, tbsEnd, &algLen);
+  if (alg < 0L) {
+    return -1L;
+  }
+  p = alg + algLen;
+  if (p >= tbsEnd || x509U8(base, p) != 48L) {
+    return -1L;
+  }
+  long issuerLen = 0L;
+  long issuer = x509DerContent(base, p, tbsEnd, &issuerLen);
+  if (issuer < 0L) {
+    return -1L;
+  }
+  p = issuer + issuerLen;
+  if (p >= tbsEnd || x509U8(base, p) != 48L) {
+    return -1L;
+  }
+  long valLen = 0L;
+  long val = x509DerContent(base, p, tbsEnd, &valLen);
+  if (val < 0L) {
+    return -1L;
+  }
+  p = val + valLen;
+  if (p >= tbsEnd || x509U8(base, p) != 48L) {
+    return -1L;
+  }
+  long subjLen = 0L;
+  /* Prefix search only: a complete length field suffices to reject names
+     of different lengths. Candidates are re-parsed in full before trust. */
+  long subj = x509DerContentLoose(base, p, tbsEnd, &subjLen);
+  if (subj < 0L || subj + subjLen > tbsC + tbsLen) {
+    return -1L;
+  }
+  x509SetD(state, D_SubjectOff, p);
+  x509SetD(state, D_SubjectLen, subj + subjLen - p);
+  return 0L;
+}
 
 deRfun x509CertParse(long state, long base, long certStart, long certEnd): long {
   x509SetD(state, D_Ok, 0L);
@@ -3039,14 +3239,7 @@ deRfun x509DnEqual(long b1, long o1, long l1, long b2, long o2, long l2): long {
   if (l1 != l2) {
     return 0L;
   }
-  long i = 0L;
-  while (i < l1) {
-    if (x509U8(b1, o1 + i) != x509U8(b2, o2 + i)) {
-      return 0L;
-    }
-    i = i + 1L;
-  }
-  return 1L;
+  return memory::compare(b1 + o1 * 8L, b2 + o2 * 8L, l1) == 0L ? 1L : 0L;
 }
 
 /* Find extension by OID; returns 0/-1, sets found/value offsets. */
@@ -3451,13 +3644,25 @@ deRfun x509StartsWith(long base, long pos, long limit, string pat): long {
 
 deRfun x509FindPem(long base, long limit, long from): long {
   long i = from;
-  while (i < limit) {
-    if (x509U8(base, i) == 45L) {
-      if (x509StartsWith(base, i, limit, "-----BEGIN CERTIFICATE-----") == 1L) {
-        return i;
-      }
+  if (i < 0L) {
+    i = 0L;
+  }
+  long markerLen = (long)length("-----BEGIN CERTIFICATE-----");
+  if (i + markerLen > limit) {
+    return -1L;
+  }
+  long at = base + i * 8L;
+  long end = base + (limit - markerLen) * 8L;
+  while (at <= end) {
+    long b = memory::loadOctet(at);
+    if (b < 0L) {
+      b = b + 256L;
+    }
+    if (b == 45L && x509StartsWith(base, i, limit, "-----BEGIN CERTIFICATE-----") == 1L) {
+      return i;
     }
     i = i + 1L;
+    at = at + 8L;
   }
   return -1L;
 }
@@ -3482,8 +3687,9 @@ deRfun x509B64Val(long c): long {
 }
 
 deRfun x509PemDecode(long state, long base, long start, long limit, long* outNext): long {
-  long certBase = x509CertBuf(state);
+  long writeAt = x509CertBuf(state);
   long pos = start;
+  long at = base + start * 8L;
   long outLen = 0L;
   long c0 = 0L;
   long c1 = 0L;
@@ -3492,7 +3698,10 @@ deRfun x509PemDecode(long state, long base, long start, long limit, long* outNex
   long count = 0L;
   long pad = 0L;
   while (pos < limit) {
-    long b = x509U8(base, pos);
+    long b = memory::loadOctet(at);
+    if (b < 0L) {
+      b = b + 256L;
+    }
     if (b == 45L) {
       if (x509StartsWith(base, pos, limit, "-----END CERTIFICATE-----") == 0L) {
         return -1L;
@@ -3504,12 +3713,12 @@ deRfun x509PemDecode(long state, long base, long start, long limit, long* outNex
         }
         if (count == 2L) {
           if (outLen + 1L > X509CertBufMax) return -1L;
-          x509Put8(certBase, outLen, c0 * 4L + c1 / 16L);
+          memory::storeOctet((c0 * 4L + c1 / 16L) & 255L, writeAt);
           outLen = outLen + 1L;
         } else if (count == 3L) {
           if (outLen + 2L > X509CertBufMax) return -1L;
-          x509Put8(certBase, outLen, c0 * 4L + c1 / 16L);
-          x509Put8(certBase, outLen + 1L, (c1 % 16L) * 16L + c2 / 4L);
+          memory::storeOctet((c0 * 4L + c1 / 16L) & 255L, writeAt);
+          memory::storeOctet(((c1 % 16L) * 16L + c2 / 4L) & 255L, writeAt + 8L);
           outLen = outLen + 2L;
         } else {
           return -1L;
@@ -3520,8 +3729,9 @@ deRfun x509PemDecode(long state, long base, long start, long limit, long* outNex
       *outNext = pos + endMarkerLen;
       return outLen;
     }
+    pos = pos + 1L;
+    at = at + 8L;
     if (b == 10L || b == 13L || b == 32L || b == 9L) {
-      pos = pos + 1L;
       continue;
     }
     if (b == 61L) {
@@ -3529,13 +3739,23 @@ deRfun x509PemDecode(long state, long base, long start, long limit, long* outNex
       if (pad > 2L) {
         return -1L;
       }
-      pos = pos + 1L;
       continue;
     }
     if (pad > 0L) {
       return -1L;
     }
-    long val = x509B64Val(b);
+    long val = 0L - 1L;
+    if (b >= 65L && b <= 90L) {
+      val = b - 65L;
+    } else if (b >= 97L && b <= 122L) {
+      val = b - 71L;
+    } else if (b >= 48L && b <= 57L) {
+      val = b + 4L;
+    } else if (b == 43L) {
+      val = 62L;
+    } else if (b == 47L) {
+      val = 63L;
+    }
     if (val < 0L) {
       return -1L;
     }
@@ -3553,13 +3773,163 @@ deRfun x509PemDecode(long state, long base, long start, long limit, long* outNex
       if (outLen + 3L > X509CertBufMax) {
         return -1L;
       }
-      x509Put8(certBase, outLen, c0 * 4L + c1 / 16L);
-      x509Put8(certBase, outLen + 1L, (c1 % 16L) * 16L + c2 / 4L);
-      x509Put8(certBase, outLen + 2L, (c2 % 4L) * 64L + c3);
+      memory::storeOctet((c0 * 4L + c1 / 16L) & 255L, writeAt);
+      memory::storeOctet(((c1 % 16L) * 16L + c2 / 4L) & 255L, writeAt + 8L);
+      memory::storeOctet(((c2 % 4L) * 64L + c3) & 255L, writeAt + 16L);
+      writeAt = writeAt + 24L;
       outLen = outLen + 3L;
       count = 0L;
     }
+  }
+  return -1L;
+}
+
+/* Decode only a prefix of a PEM certificate; skip the rest of the block. */
+deRfun x509SkipPemEnd(long base, long pos, long limit, long* outNext): long {
+  long at = base + pos * 8L;
+  while (pos < limit) {
+    /* Skip runs that cannot contain the '-' delimiter. */
+    long skip = memory::span(at, limit - pos, 46L, 255L);
+    pos += skip;
+    at += skip * 8L;
+    if (pos >= limit) { return -1L; }
+    long b = memory::loadOctet(at);
+    if (b < 0L) {
+      b = b + 256L;
+    }
+    if (b == 45L) {
+      if (x509StartsWith(base, pos, limit, "-----END CERTIFICATE-----") == 0L) {
+        return -1L;
+      }
+      *outNext = pos + (long)length("-----END CERTIFICATE-----");
+      return 0L;
+    }
     pos = pos + 1L;
+    at = at + 8L;
+  }
+  return -1L;
+}
+
+deRfun x509PemDecodePrefix(long state, long base, long start, long limit, long maxBytes, long* outNext): long {
+  long writeAt = x509CertBuf(state);
+  long pos = start;
+  long at = base + start * 8L;
+  long outLen = 0L;
+  long c0 = 0L;
+  long c1 = 0L;
+  long c2 = 0L;
+  long c3 = 0L;
+  long count = 0L;
+  long pad = 0L;
+  /* Consume complete Base64 quartets directly. The original scalar decoder
+     handles whitespace, tails, padding and malformed input. */
+  long lut = state + (X509OffMisc + 512L) * 8L;
+  while (pos + 4L <= limit && outLen < maxBytes && outLen + 3L <= X509CertBufMax) {
+    long v = memory::load32(at);
+    long q0 = memory::loadOctet(lut + (v & 255L) * 8L);
+    if (q0 == 64L) { at += 8L; pos += 1L; continue; }
+    long q1 = memory::loadOctet(lut + ((v >> 8L) & 255L) * 8L);
+    long q2 = memory::loadOctet(lut + ((v >> 16L) & 255L) * 8L);
+    long q3 = memory::loadOctet(lut + ((v >> 24L) & 255L) * 8L);
+    long combined = q0 | q1 | q2 | q3;
+    if (combined >= 64L) { break; }
+    memory::storeOctet(q0 * 4L + q1 / 16L, writeAt);
+    memory::storeOctet((q1 * 16L + q2 / 4L) & 255L, writeAt + 8L);
+    memory::storeOctet((q2 * 64L + q3) & 255L, writeAt + 16L);
+    writeAt += 24L;
+    outLen += 3L;
+    at += 32L;
+    pos += 4L;
+  }
+  while (pos < limit) {
+    if (outLen >= maxBytes) {
+      if (x509SkipPemEnd(base, pos, limit, outNext) != 0L) {
+        return -1L;
+      }
+      return outLen;
+    }
+    long b = memory::loadOctet(at);
+    if (b < 0L) {
+      b = b + 256L;
+    }
+    if (b == 45L) {
+      if (x509StartsWith(base, pos, limit, "-----END CERTIFICATE-----") == 0L) {
+        return -1L;
+      }
+      long endMarkerLen = (long)length("-----END CERTIFICATE-----");
+      if (pad > 0L) {
+        if (count + pad != 4L) {
+          return -1L;
+        }
+        if (count == 2L) {
+          if (outLen + 1L > X509CertBufMax) return -1L;
+          memory::storeOctet((c0 * 4L + c1 / 16L) & 255L, writeAt);
+          outLen = outLen + 1L;
+        } else if (count == 3L) {
+          if (outLen + 2L > X509CertBufMax) return -1L;
+          memory::storeOctet((c0 * 4L + c1 / 16L) & 255L, writeAt);
+          memory::storeOctet(((c1 % 16L) * 16L + c2 / 4L) & 255L, writeAt + 8L);
+          outLen = outLen + 2L;
+        } else {
+          return -1L;
+        }
+      } else if (count != 0L) {
+        return -1L;
+      }
+      *outNext = pos + endMarkerLen;
+      return outLen;
+    }
+    pos = pos + 1L;
+    at = at + 8L;
+    if (b == 10L || b == 13L || b == 32L || b == 9L) {
+      continue;
+    }
+    if (b == 61L) {
+      pad = pad + 1L;
+      if (pad > 2L) {
+        return -1L;
+      }
+      continue;
+    }
+    if (pad > 0L) {
+      return -1L;
+    }
+    long val = 0L - 1L;
+    if (b >= 65L && b <= 90L) {
+      val = b - 65L;
+    } else if (b >= 97L && b <= 122L) {
+      val = b - 71L;
+    } else if (b >= 48L && b <= 57L) {
+      val = b + 4L;
+    } else if (b == 43L) {
+      val = 62L;
+    } else if (b == 47L) {
+      val = 63L;
+    }
+    if (val < 0L) {
+      return -1L;
+    }
+    if (count == 0L) {
+      c0 = val;
+      count = 1L;
+    } else if (count == 1L) {
+      c1 = val;
+      count = 2L;
+    } else if (count == 2L) {
+      c2 = val;
+      count = 3L;
+    } else {
+      c3 = val;
+      if (outLen + 3L > X509CertBufMax) {
+        return -1L;
+      }
+      memory::storeOctet((c0 * 4L + c1 / 16L) & 255L, writeAt);
+      memory::storeOctet(((c1 % 16L) * 16L + c2 / 4L) & 255L, writeAt + 8L);
+      memory::storeOctet(((c2 % 4L) * 64L + c3) & 255L, writeAt + 16L);
+      writeAt = writeAt + 24L;
+      outLen = outLen + 3L;
+      count = 0L;
+    }
   }
   return -1L;
 }
@@ -3680,34 +4050,58 @@ deRfun x509VerifyCertSig(long state, long keyBase, long spkiStart, long spkiEnd,
   } else {
     return X509Fail;
   }
-  long hashBuf = x509HashBuf(state);
-  if (x509Hash(hashKind, msgBase + msgOff * 8L, msgLen, hashBuf) != X509Ok) {
-    return X509Fail;
-  }
+  long msgAt = msgBase + msgOff * 8L;
   if (sigKind == 1L) {
-    return x509RsaVerifyPkcs1(state, keyBase, spkiStart, spkiEnd, hashKind, hashBuf, sigBase, sigOff, sigLen);
+    return x509RsaVerifyPkcs1(state, keyBase, spkiStart, spkiEnd, hashKind, msgAt, msgLen, sigBase, sigOff, sigLen);
   }
-  return x509E2Verify(state, keyBase, spkiStart, spkiEnd, 0L, hashKind, hashBuf, sigBase, sigOff, sigLen);
+  return x509E2Verify(state, keyBase, spkiStart, spkiEnd, 0L, hashKind, msgAt, msgLen, sigBase, sigOff, sigLen);
 }
 
 deRfun x509VerifyByBundle(long state, long fileBuf, long fileLen, long curBase, long tbsOff, long tbsLen, long sigOidBase, long sigOidOff, long sigOidLen, long sigBase, long sigOff, long sigLen, long issuerBase, long issuerOff, long issuerLen, long nowSec, long below): long {
   long certBase = x509CertBuf(state);
+  long lut = state + (X509OffMisc + 512L) * 8L;
+  memory::repeat(lut, 65L, 256L);
+  long ch = 0L;
+  while (ch < 128L) {
+    long val = x509B64Val(ch);
+    if (val >= 0L) { memory::storeOctet(val, lut + ch * 8L); }
+    if (ch == 10L || ch == 13L || ch == 9L || ch == 32L) { memory::storeOctet(64L, lut + ch * 8L); }
+    ch += 1L;
+  }
   long pos = 0L;
   while (pos < fileLen) {
     long found = x509FindPem(fileBuf, fileLen, pos);
     if (found < 0L) {
-      if (pos == 0L) 
       return 0L;
     }
     long next = 0L;
-    long certLen = x509PemDecode(state, fileBuf, found + (long)length("-----BEGIN CERTIFICATE-----"), fileLen, &next);
+    long certLen = x509PemDecodePrefix(state, fileBuf, found + (long)length("-----BEGIN CERTIFICATE-----"), fileLen, 240L, &next);
     if (certLen <= 0L) {
       return 0L;
     }
-    if (x509CertParse(state, certBase, 0L, certLen) == 0L) {
-      long subjOff = x509D(state, D_SubjectOff);
-      long subjLen = x509D(state, D_SubjectLen);
-      if (x509DnEqual(certBase, subjOff, subjLen, issuerBase, issuerOff, issuerLen) == 1L) {
+    if (x509CertSubject(state, certBase, 0L, certLen) != 0L) {
+      long fullNext = 0L;
+      certLen = x509PemDecode(state, fileBuf, found + (long)length("-----BEGIN CERTIFICATE-----"), fileLen, &fullNext);
+      if (certLen <= 0L) {
+        return 0L;
+      }
+      next = fullNext;
+      if (x509CertSubject(state, certBase, 0L, certLen) != 0L) {
+        pos = next;
+        continue;
+      }
+    }
+    long subjOff = x509D(state, D_SubjectOff);
+    long subjLen = x509D(state, D_SubjectLen);
+    if (subjLen == issuerLen && (subjOff + subjLen > certLen || x509DnEqual(certBase, subjOff, subjLen, issuerBase, issuerOff, issuerLen) == 1L)) {
+      long fullNext = 0L;
+      certLen = x509PemDecode(state, fileBuf, found + (long)length("-----BEGIN CERTIFICATE-----"), fileLen, &fullNext);
+      if (certLen <= 0L) {
+        return 0L;
+      }
+      next = fullNext;
+      if (x509CertParse(state, certBase, 0L, certLen) == 0L
+          && x509DnEqual(certBase, x509D(state, D_SubjectOff), x509D(state, D_SubjectLen), issuerBase, issuerOff, issuerLen) == 1L) {
         long okRoot = 1L;
         if (x509CheckValidity(state, certBase, nowSec) != 0L) {
           okRoot = 0L;
@@ -3739,7 +4133,6 @@ deRfun x509VerifyByBundle(long state, long fileBuf, long fileLen, long curBase, 
           }
         }
       }
-    } else {
     }
     pos = next;
   }
@@ -3881,8 +4274,10 @@ deRfun x509E2ToMontZ(long tmp): void {
     x509E2TCopy:
     ldi.64 r4, r0
     sti.64 r4, r2
-    lea r0, r0, 64
-    lea r2, r2, 64
+    place r5, 64
+    add r0, r0, r5
+    place r5, 64
+    add r2, r2, r5
     place r5, 1
     sub r3, r3, r5
     jnz r3, x509E2TCopy
@@ -3915,7 +4310,8 @@ deRfun x509E2ToMontZ(long tmp): void {
     shr r5, r6, r2
     and r6, r6, r3
     sti.64 r6, r0
-    lea r0, r0, 64
+    place r1, 64
+    add r0, r0, r1
     lt r7, r0, r4
     jnz r7, x509E2TDbl
     jz r5, x509E2TNoCarry
@@ -3978,8 +4374,10 @@ deRfun x509E2ToMontZ(long tmp): void {
     place r3, 0
     x509E2TSubStore:
     sti.64 r5, r0
-    lea r0, r0, 64
-    lea r1, r1, 64
+    place r5, 64
+    add r0, r0, r5
+    place r5, 64
+    add r1, r1, r5
     place r6, 1
     sub r2, r2, r6
     jnz r2, x509E2TSubLoop
@@ -4062,9 +4460,12 @@ deRfun x509E2ModAddZ(long tmp): void {
     place r7, 536870911
     and r5, r5, r7
     sti.64 r5, r2
-    lea r0, r0, 64
-    lea r1, r1, 64
-    lea r2, r2, 64
+    place r5, 64
+    add r0, r0, r5
+    place r5, 64
+    add r1, r1, r5
+    place r5, 64
+    add r2, r2, r5
     place r7, 1
     sub r3, r3, r7
     jnz r3, x509E2ZAAdd
@@ -4125,8 +4526,10 @@ deRfun x509E2ModAddZ(long tmp): void {
     place r3, 0
     x509E2ZASubStore:
     sti.64 r5, r0
-    lea r0, r0, 64
-    lea r1, r1, 64
+    place r5, 64
+    add r0, r0, r5
+    place r5, 64
+    add r1, r1, r5
     place r6, 1
     sub r2, r2, r6
     jnz r2, x509E2ZASubLoop
@@ -4174,9 +4577,12 @@ deRfun x509E2ModSubZ(long tmp): void {
     place r4, 0
     x509E2ZSStore:
     sti.64 r5, r2
-    lea r0, r0, 64
-    lea r1, r1, 64
-    lea r2, r2, 64
+    place r5, 64
+    add r0, r0, r5
+    place r5, 64
+    add r1, r1, r5
+    place r5, 64
+    add r2, r2, r5
     place r6, 1
     sub r3, r3, r6
     jnz r3, x509E2ZSSub
@@ -4201,8 +4607,10 @@ deRfun x509E2ModSubZ(long tmp): void {
     place r7, 536870911
     and r5, r5, r7
     sti.64 r5, r0
-    lea r0, r0, 64
-    lea r1, r1, 64
+    place r5, 64
+    add r0, r0, r5
+    place r5, 64
+    add r1, r1, r5
     place r6, 1
     sub r2, r2, r6
     jnz r2, x509E2ZSAddM
@@ -4527,6 +4935,11 @@ deRfun x509E2ParseSig(long state, long nf, long sigBase, long sigOff, long sigLe
   if (rLen > orderBytes || sLen > orderBytes) {
     return -1L;
   }
+  /* WebCrypto accepts fixed-width r || s. DER validation stays in the guest. */
+  long raw = x509EmBuf(state);
+  memory::repeat(raw, 0L, 2L * orderBytes);
+  memory::move(raw + (orderBytes - rLen) * 8L, sigBase + rPos * 8L, rLen);
+  memory::move(raw + (2L * orderBytes - sLen) * 8L, sigBase + sPos * 8L, sLen);
   long rBase = x509Slot(state, rSlot);
   long sBase = x509Slot(state, sSlot);
   if (x509E2FromBytes(rBase, nf, sigBase + rPos * 8L, rLen) != 0L) {
@@ -4538,7 +4951,7 @@ deRfun x509E2ParseSig(long state, long nf, long sigBase, long sigOff, long sigLe
   return 0L;
 }
 
-deRfun x509E2Verify(long state, long keyBase, long spkiStart, long spkiEnd, long curveWanted, long hashKind, long digestAt, long sigBase, long sigOff, long sigLen): long {
+deRfun x509E2Verify(long state, long keyBase, long spkiStart, long spkiEnd, long curveWanted, long hashKind, long msgAt, long msgLen, long sigBase, long sigOff, long sigLen): long {
   long kind = 0L;
   long curve = 0L;
   long keyOff = 0L;
@@ -4621,6 +5034,10 @@ deRfun x509E2Verify(long state, long keyBase, long spkiStart, long spkiEnd, long
   if (x509E2ParseSig(state, nf, sigBase, sigOff, sigLen, S_T16, S_T17) != 0L) { return X509Fail; }
   if (x509BigIsZero(rSlot, nf) == 1L || x509BigIsZero(sSlot, nf) == 1L) { return X509Fail; }
   if (x509BigCmp(rSlot, nBase, nf) >= 0L || x509BigCmp(sSlot, nBase, nf) >= 0L) { return X509Fail; }
+  long accelerated = obr::proc::cryptoRun(12L + curve * 3L + hashKind, keyBase + spkiStart * 8L, spkiEnd - spkiStart, x509EmBuf(state), 2L * coordBytes, msgAt, msgLen, 0L, 0L, 0L);
+  if (accelerated != -95L) { return accelerated == 0L ? X509Ok : X509Fail; }
+  long digestAt = x509HashBuf(state);
+  if (x509Hash(hashKind, msgAt, msgLen, digestAt) != X509Ok) { return X509Fail; }
   long hLen = x509HashLen(hashKind);
   if (hLen == 0L) return X509Fail;
   long takeBytes = hLen;
@@ -5038,17 +5455,14 @@ deRfun x509::verifyCertVerify(long state, long scheme, long sigAt, long sigLen):
   } else {
     return X509Fail;
   }
-  long hashBuf = x509HashBuf(state);
-  if (x509Hash(hashKind, content, 65L + ctxLen + 32L, hashBuf) != X509Ok) {
-    return X509Fail;
-  }
+  long msgLen = 65L + ctxLen + 32L;
   long keyBase = state + X509OffSpki * 8L;
   if (mode == 1L) {
-    return x509RsaVerifyPkcs1(state, keyBase, 0L, spkiLen, hashKind, hashBuf, sigAt, 0L, sigLen);
+    return x509RsaVerifyPkcs1(state, keyBase, 0L, spkiLen, hashKind, content, msgLen, sigAt, 0L, sigLen);
   }
   if (mode == 2L) {
-    return x509RsaVerifyPss(state, keyBase, 0L, spkiLen, hashKind, hashBuf, sigAt, 0L, sigLen);
+    return x509RsaVerifyPss(state, keyBase, 0L, spkiLen, hashKind, content, msgLen, sigAt, 0L, sigLen);
   }
-  return x509E2Verify(state, keyBase, 0L, spkiLen, curveWanted, hashKind, hashBuf, sigAt, 0L, sigLen);
+  return x509E2Verify(state, keyBase, 0L, spkiLen, curveWanted, hashKind, content, msgLen, sigAt, 0L, sigLen);
 }
 

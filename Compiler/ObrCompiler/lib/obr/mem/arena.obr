@@ -1,0 +1,76 @@
+import obr.mem.arena;
+import obr.proc.proc;
+import obr.sys.os;
+import memory;
+
+deRfun obr::arena::init(ObrArena* a, long prefixBytes, long bytes): long {
+  long h = obr::proc::home();
+  memory::store64(prefixBytes, h + 128L);
+  memory::store64(bytes, h + 192L);
+  long status = obr::os::svc(180L);
+  if (status != 0L) { return status; }
+  a.home = h;
+  a.start = memory::load64(h + 128L);
+  a.cell = memory::load64(h + 192L);
+  a.statics = memory::load64(h + 256L);
+  a.bytes = memory::load64(h + 320L);
+  a.limit = a.start + bytes * 8L;
+  a.saved = obr::proc::alloc(h, a.bytes * 8L);
+  if (a.saved <= 0L) { return -12L; }
+  memory::store64(a.start, a.cell);
+  a.mark = a.start;
+  memory::move(a.saved, a.statics, a.bytes);
+  return 0L;
+}
+
+deRfun obr::arena::checkpoint(ObrArena* a): void {
+  a.mark = memory::load64(a.cell);
+  memory::move(a.saved, a.statics, a.bytes);
+  // Mutable caches created inside the generation may own temporary objects.
+  // Do not let them mutate a cache that outlives the generation.
+  memory::repeat(a.statics, 0L, a.bytes);
+}
+
+deRfun obr::arena::remaining(ObrArena* a): long {
+  return (a.limit - memory::load64(a.cell)) / 8L;
+}
+
+deRfun obr::arena::reset(ObrArena* a): void {
+  long top = memory::load64(a.cell);
+  if (top > a.mark && top <= a.limit) { memory::repeat(a.mark, 0L, (top - a.mark) / 8L); }
+  memory::store64(a.mark, a.cell);
+  memory::repeat(a.statics, 0L, a.bytes);
+}
+
+deRfun obr::arena::finish(ObrArena* a): void {
+  obr::arena::reset(a);
+  memory::move(a.statics, a.saved, a.bytes);
+  obr::proc::free(a.home, a.saved, a.bytes * 8L);
+  a.saved = 0L;
+}
+
+deRfun arenaClone(array[string] roots, int count): void {
+  for (int i = 0; i < count; i++) {
+    string s = roots[i];
+    roots[i] = s.sub(0, length(s));
+  }
+}
+
+deRfun obr::arena::compact(ObrArena* a, array[string] roots, int count): boolean {
+  if (count < 0 || count > length(roots)) { return false; }
+  long bits = 0L;
+  for (int i = 0; i < count; i++) { bits += 64L + (long)length(roots[i]) * 32L; }
+  if (bits == 0L) { obr::arena::reset(a); return true; }
+  if (bits > a.limit - a.mark) { return false; }
+  long copy = obr::proc::alloc(a.home, bits);
+  if (copy <= 0L) { return false; }
+  long resume = memory::load64(a.cell);
+  memory::store64(copy, a.cell);
+  arenaClone(roots, count);
+  memory::store64(resume, a.cell);
+  obr::arena::reset(a);
+  arenaClone(roots, count);
+  memory::repeat(copy, 0L, bits / 8L);
+  obr::proc::free(a.home, copy, bits);
+  return true;
+}

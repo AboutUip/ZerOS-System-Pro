@@ -1,0 +1,115 @@
+/* Pi application state. Only complete, self-contained turns enter history. */
+import ui;
+import terminal;
+import obr.mem.arena;
+
+const int PiMaxCalls = 8;
+const int PiMaxRounds = 8;
+const long PiContextBytes = 65536L;
+const long PiEventBytes = 32768L;
+const long PiReadBytes = 8192L;
+const int PiDeny = 0;
+const int PiAsk = 1;
+const int PiAllow = 2;
+
+struct PiConfig {
+  string endpoint;
+  string model;
+  string authHeader;
+  string extra;
+  string ca;
+  string proxy;
+  list[string] names;
+  list[string] values;
+  long timeout;
+  boolean stream;
+  boolean tools;
+  boolean stats;
+  boolean omitHeaders;
+  boolean zh;
+  boolean full;
+  boolean expanded;
+  boolean animate;
+  boolean remember;
+  boolean privateConfig;
+  boolean configAllowed;
+  int policy;
+  string keyFile;
+  string apiKey;
+  string path;
+}
+
+struct Pi {
+  long home;
+  PiConfig cfg;
+  PiUI screen;
+  PiTerminal term;
+  ObrArena arena;
+  array[string] roots;
+  array[long] eventBuffer;
+  string current;
+  string key;
+  int keySource;
+  boolean keyLoadError;
+  boolean skipKeyLoad;
+  boolean toolAccess;
+  boolean unsafeAllow;
+  boolean ready;
+  boolean reused;
+  boolean quit;
+  long history;
+  int turns;
+  array[long] sizes;
+  long bytes;
+  long started;
+  long sent;
+  long opened;
+  long first;
+  long tokens;
+  string failure;
+}
+
+struct PiReply {
+  list[string] parts;
+  list[string] thoughts;
+  array[string] ids;
+  array[string] names;
+  array[string] arguments;
+  list[string] deltas;
+  list[int] indices;
+  int calls;
+  int fragments;
+  long chars;
+  string finish;
+  boolean done;
+  boolean visible;
+}
+
+deRfun piNow(Pi* p): long;
+deRfun piCancel(): boolean;
+deRfun piFail(Pi* p, string why): boolean;
+deRfun piJoin(list[string] parts): string;
+deRfun piCollect(Pi* p, PiReply* r): boolean;
+deRfun piField(long node, string key): string;
+deRfun piPublicUrl(string url): string;
+deRfun piSync(Pi* p): void;
+deRfun piLocale(string locale): int;
+deRfun piPermission(string mode): int;
+deRfun piKeyValid(string key): boolean;
+deRfun piUiError(Pi* p, string error): void;
+deRfun piLocal(Pi* p, string text): string;
+deRfun piPermissions(Pi* p): string;
+deRfun piOption(PiConfig* c, string name, string value): boolean;
+deRfun piValidate(PiConfig* c): boolean;
+deRfun piSetup(Pi* p, string path, boolean required): boolean;
+deRfun piClear(Pi* p): void;
+deRfun piForgetNetwork(Pi* p): void;
+deRfun piConnect(Pi* p): boolean;
+deRfun piWarm(Pi* p): void;
+deRfun piChat(Pi* p, string prompt): boolean;
+deRfun piRequest(Pi* p, string current, PiReply* reply): boolean;
+deRfun piBeginReply(PiReply* reply): void;
+deRfun piFinishArguments(PiReply* reply): boolean;
+deRfun piReceive(Pi* p, PiReply* r, string payload, boolean streaming): boolean;
+deRfun piAppendTools(Pi* p, PiReply* r, string* turn): boolean;
+deRfun piToolSchema(): string;

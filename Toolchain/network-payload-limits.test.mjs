@@ -5,6 +5,7 @@
  * message ceiling.
  */
 import assert from "node:assert/strict";
+import console from "node:console";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,7 +34,13 @@ assert.ok(!netMr.includes("<=1472"), "net header no longer documents 1472 cap");
 assert.ok(net.includes("udpChecksumSum") && net.includes("udpChecksumFor"), "full-datagram UDP checksum computed across fragments");
 
 assert.ok(!tcp.includes("4200L"), "TCP no longer uses a 4200-byte frame buffer");
-assert.ok(tcp.includes("const long TcpRxFrame = 5242880L;"), "TCP receive frame moved to larger non-overlapping area");
+const layout = read("ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts");
+const field = (source, name) => Number(new RegExp(`\\b${name} = (\\d+)L?;`).exec(source)?.[1]);
+const frameStart = field(tcp, 'TcpRxFrame');
+const frameEnd = frameStart + (field(tcp, 'TcpRxMax') + 8) * 8;
+assert.ok(frameStart >= field(layout, 'UserImageLimitBits') - field(layout, 'DataFloorBits'),
+  'RX must not overwrite the relocated PIE stack, scratch, frame pointer, statics or heap');
+assert.ok(frameEnd <= field(tcp, 'TcpRingBase'), 'a full ZNC2 batch including the length must fit before the first receive ring');
 assert.ok(tcp.includes("const long TcpRxMax = 65549L;"), "TCP receive capacity matches IPv4 16-bit total length");
 assert.ok(tcp.includes("nic::recvWait(rx, TcpRxMax"), "TCP receive passes protocol-sized capacity");
 assert.ok(tcpE2E.includes("testLargeSingleFrame") && tcpE2E.includes("6000"), "TCP E2E delivers one 6000-byte payload frame past old 4200 cap");

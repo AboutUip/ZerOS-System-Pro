@@ -4,6 +4,8 @@
  * validating every pixel, copying the whole frame, then validating again.
  */
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import console from "node:console";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,4 +105,21 @@ function makeDisplay() {
   assert.equal(context.putCount, putsBefore, "direct Redraw still rejects invalid framebuffer atomically");
 }
 
-console.log("display-frame-path: PresentFrame fuses validation+RGBA and takes pixel ownership; no full-frame copy or second validation; invalid frame atomic");
+/* A dark terminal with blue text or a highlighted row can have exactly the
+   same sample colors as the loader. Handoff must persist even after resize. */
+{
+  const { device, context } = makeDisplay();
+  device.SetResolution(640, 480);
+  device.EndLoading();
+  device.SetResolution(800, 480);
+  const pixels = new Uint32Array(800 * 480);
+  const row = Math.trunc((480 - 176) / 2) + 8;
+  pixels.fill(0x1e2539, row * 800, (row + 24) * 800);
+  device.PresentFrame(pixels);
+  assert.equal(device.loading, false, "software frame must not reactivate the boot overlay");
+  device.Redraw();
+  assert.equal(device.loading, false, "software redraw keeps the terminal visible");
+  assert.equal(context.lastImage.data[row * 800 * 4 + 2], 0x39);
+}
+
+console.log("display-frame-path: frame ownership, atomic validation and terminal handoff verified");

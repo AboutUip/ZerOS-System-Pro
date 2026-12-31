@@ -36,7 +36,7 @@ assert.equal(check.status, 0, check.stderr || check.stdout);
 assert.match(check.stdout, /generated artifacts ok/);
 
 const identity = model.identity;
-assert.equal(identity.protocolCount, 20);
+assert.equal(identity.protocolCount, 21);
 assert.equal(identity.tombstoneCount, 21);
 assert.equal(identity.formatCount, 5);
 assert.equal(identity.protocolRegistrySha256, sha256(readBytes("Documents/Protocol/protocols.json")));
@@ -68,7 +68,7 @@ const tsModule = await import("data:text/javascript;base64," + Buffer.from(outpu
 const ts = tsModule;
 assert.deepEqual(ts.PROTOCOL_SOURCE_IDENTITY, identity);
 assert.equal(ts.ProtocolIds.ZMP2, "ZMP2");
-assert.equal(ts.ProtocolList.length, 20);
+assert.equal(ts.ProtocolList.length, 21);
 assert.equal(ts.SoftwareFormats.length, 5);
 assert.equal(ts.ProtocolDirectoryLayout.length, model.directoryLayout.length);
 assert.equal(ts.ProtocolVectors.vectorsSha256, model.vectorsSha256);
@@ -106,7 +106,7 @@ const cpp = read("Compiler/ObrCompiler/src/protocol/ProtocolConstants.generated.
 assert.ok(cpp.includes(`kSourceIdentitySha256 = "${identity.sourceIdentitySha256}"`));
 assert.ok(cpp.includes(`kLayoutSha256 = "${identity.layoutSha256}"`));
 assert.ok(cpp.includes(`kVectorsSha256 = "${model.vectorsSha256}"`));
-assert.ok(cpp.includes("kProtocolCount = 20"));
+assert.ok(cpp.includes("kProtocolCount = 21"));
 assert.ok(cpp.includes("kFormatCount = 5"));
 assert.ok(cpp.includes(`kConfigFields[${String(model.protocols.reduce((count, protocol) => count + protocol.config.length, 0))}]`));
 assert.ok(cpp.includes("kWireSqBytes = 96"));
@@ -118,7 +118,7 @@ assert.ok(rust.includes(`SOURCE_IDENTITY_SHA256: &str = "${identity.sourceIdenti
 assert.ok(rust.includes(`LAYOUT_SHA256: &str = "${identity.layoutSha256}"`));
 assert.ok(rust.includes(`PROTOCOL_TREE_SHA256: &str = "${identity.protocolTreeSha256}"`));
 assert.ok(rust.includes(`VECTORS_SHA256: &str = "${model.vectorsSha256}"`));
-assert.ok(rust.includes("PROTOCOL_COUNT: usize = 20"));
+assert.ok(rust.includes("PROTOCOL_COUNT: usize = 21"));
 assert.ok(rust.includes("FORMAT_COUNT: usize = 5"));
 assert.ok(rust.includes("WIRE_SQ_BYTES: usize = 96"));
 assert.ok(rust.includes("WIRE_CQ_BYTES: usize = 64"));
@@ -135,7 +135,7 @@ assert.ok(obr.includes(`const string ProtocolLayoutSha = "${identity.layoutSha25
 assert.ok(obr.includes(`const string ProtocolTreeSha = "${identity.protocolTreeSha256}";`));
 assert.ok(obr.includes(`const string ProtocolVectorsSha = "${model.vectorsSha256}";`));
 assert.ok(obr.includes("const string ProtocolVectorsJson = \""));
-assert.ok(obr.includes("const long ProtocolCount = 20L;"));
+assert.ok(obr.includes("const long ProtocolCount = 21L;"));
 assert.ok(obr.includes("const long ProtocolTombstoneCount = 21L;"));
 assert.ok(obr.includes("const long ProtocolFormatCount = 5L;"));
 assert.ok(obr.includes("const long ProtocolWireSqBytes = 96L;"));
@@ -317,7 +317,7 @@ for (const protocol of ts.ProtocolList) {
     assert.equal(table.rows.some((row) => "unit" in row), false);
   }
 }
-assert.equal(cacheKeys.size, 20);
+assert.equal(cacheKeys.size, 21);
 assert.equal(units.size >= 30, true, `unit set covered: ${String(units.size)}`);
 assert.equal(model.tombstones.length, 21);
 assert.equal(new Set(model.tombstones.map((tomb) => tomb.id)).size, 21);
@@ -353,7 +353,7 @@ if (fs.existsSync(obrc)) {
       "import obr.protocol.generated;",
       "deRfun main(): int {",
       "  if (ProtocolWireSqBytes != 96L || ProtocolRightsMask != 31L) { return 1; }",
-      "  if (ProtocolFormatCount != 5L || ProtocolCount != 20L) { return 2; }",
+      "  if (ProtocolFormatCount != 5L || ProtocolCount != 21L) { return 2; }",
       "  return 0;",
       "}",
       "",
@@ -484,4 +484,4 @@ try {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-console.log(`protocol-source: 20 protocols / 21 tombstones / 5 formats / ${String(model.vectors.config.length)} config roots / ${String(model.vectors.tables.length)} tables / ${String(model.vectors.formats.length)} format fixtures; ${String(outputPaths.length)} generated artifacts tamper-checked; TS/C++/Rust/Obr/assembler/disassembler/editor/debugger constants + vectors verified; identity ${identity.sourceIdentitySha256.slice(0, 16)} layout ${identity.layoutSha256.slice(0, 16)}`);
+console.log(`protocol-source: ${identity.protocolCount} protocols / 21 tombstones / 5 formats / ${String(model.vectors.config.length)} config roots / ${String(model.vectors.tables.length)} tables / ${String(model.vectors.formats.length)} format fixtures; ${String(outputPaths.length)} generated artifacts tamper-checked; TS/C++/Rust/Obr/assembler/disassembler/editor/debugger constants + vectors verified; identity ${identity.sourceIdentitySha256.slice(0, 16)} layout ${identity.layoutSha256.slice(0, 16)}`);

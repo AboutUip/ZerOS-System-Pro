@@ -90,19 +90,7 @@ deRfun isBroadcast(long mac): long {
 }
 
 deRfun checksum(long base, long offset, long count): long {
-  long sum = 0L;
-  long index = 0L;
-  while (index + 1L < count) {
-    sum = sum + get16(base, offset + index);
-    index = index + 2L;
-  }
-  if (index < count) {
-    sum = sum + u8(base + (offset + index) * 8L) * 256L;
-  }
-  while (sum / 65536L > 0L) {
-    sum = sum % 65536L + sum / 65536L;
-  }
-  return 65535L - sum;
+  return 65535L - memory::sum16(base + offset * 8L, count, 0L);
 }
 
 deRfun fold16(long sum): long {
@@ -121,15 +109,7 @@ deRfun udpAccum(long frame, long srcIp, long dstIp, long udpLen): long {
   sum = sum + (dstIp % 65536L);
   sum = sum + 17L;
   sum = sum + udpLen;
-  long index = 0L;
-  while (index + 1L < udpLen) {
-    sum = sum + get16(frame, 34L + index);
-    index = index + 2L;
-  }
-  if (index < udpLen) {
-    sum = sum + get8(frame, 34L + index) * 256L;
-  }
-  return fold16(sum);
+  return memory::sum16(frame + 34L * 8L, udpLen, sum);
 }
 
 /* 先把校验和字段清零再求和。和为 0 时写成 0xFFFF，所以发出的字段不会是 0。
@@ -532,7 +512,21 @@ deRfun applyWire(NetConfig cfg): long {
   return net::StatusBad;
 }
 
+deRfun net::receiveBatch(long enabled): long {
+  static long batch = 0L;
+  if (enabled == 0L || enabled == 1L) batch = enabled;
+  return batch;
+}
+
 deRfun net::ready(long home, NetConfig cfg): long {
+  /* A sequential netlib client has already selected radio:link at startup.
+     Check the current wire before asking the host to reconfigure it. */
+  if (cfg.wire == net::WireRadio && net::receiveBatch(-1L) == 1L) {
+    long limit = 0L;
+    long queues = 0L;
+    long current = 0L;
+    if (nic::info(&limit, &queues, &current) == 0L && nicKind(current) == cfg.wire) return net::StatusOk;
+  }
   long applied = applyWire(cfg);
   if (applied != net::StatusOk) {
     return applied;
@@ -650,6 +644,43 @@ deRfun learnedNeighbor(long cache, long targetIp, long* mac): long {
   return 0L;
 }
 
+/* One batch per call. Only candidate frames enter the full protocol parser.
+   Retain the cursor for fragments and for rejected candidates in this wait. */
+deRfun netCandidate(long home, long capacity, long wait, long port, long* cursor, long* end): long {
+  long dest = home + 163840L;
+  if (net::receiveBatch(-1L) == 0L) return nic::recvWait(dest, capacity, wait);
+  long base = home + net::BatchAt;
+  long pos = *cursor;
+  long bytes = *end;
+  if (pos >= bytes) {
+    bytes = nic::recvBatch(1L, base, net::BatchBytes, wait);
+    if (bytes <= 0L) return bytes;
+    if (bytes > net::BatchBytes) return -5L;
+    *end = bytes;
+    pos = 0L;
+  }
+  while (pos < bytes) {
+    if (bytes - pos < 8L) return -5L;
+    long size = memory::load64(base + pos * 8L);
+    pos = pos + 8L;
+    if (size < 1L || size > bytes - pos) return -5L;
+    long rx = base + pos * 8L;
+    pos = pos + size;
+    if (size < 34L || size > capacity) continue;
+    if (port < 0L) {
+      if (size < 42L || (long)(memory::loadOctet(rx + 13L * 8L) & 255L) != 6L || get16(rx, 12L) != 2054L) continue;
+    } else {
+      if ((long)(memory::loadOctet(rx + 23L * 8L) & 255L) != 17L || get16(rx, 12L) != 2048L) continue;
+      if ((long)(get16(rx, 20L) & 8191L) == 0L && (size < 42L || get16(rx, 36L) != port)) continue;
+    }
+    memory::move(dest, rx, size);
+    *cursor = pos;
+    return size;
+  }
+  *cursor = bytes;
+  return -4L;
+}
+
 deRfun arpAttempt(long home, NetConfig cfg, long targetIp, long timeoutMs, long* mac): long {
   long tx = home + 131072L;
   putMac(tx, 0L, 281474976710655L);
@@ -674,16 +705,15 @@ deRfun arpAttempt(long home, NetConfig cfg, long targetIp, long timeoutMs, long*
   if (sendFrame(home, 60L) != 0L) {
     return net::StatusUnsupported;
   }
-  /* 超时按空等累计，不按看见的帧数累计。
-     链路上其它帧先读走：它不是这次的应答，也不该把 50 毫秒的名额吃掉。
-     只有空读才 dwell 10 毫秒并计一次。装不下的长帧同样继续等。 */
+  /* 持续有无关帧时仍使用同一个截止时间。 */
   long deadline = netNow(home) + timeoutMs;
   long rx = home + 163840L;
+  long cursor = 0L;
+  long end = 0L;
   while (true) {
     long wait = netWaitMs(deadline, netNow(home));
-    /* 512 装不下普通以太网帧。装不下时是 -4，这一帧不是 ARP 应答，继续等。
-       已经收下的 IPv4 只用来记下一跳，不在这里回答。 */
-    long got = nic::recvWait(rx, 1600L, wait);
+    /* 单帧模式保留 ping 使用的邻居观测；顺序批量模式只接收 ARP 候选帧。 */
+    long got = netCandidate(home, 1600L, wait, -1L, &cursor, &end);
     if (got > 0L) {
       noteIpv4Neighbor(home + net::NeighborCache, rx, got, cfg, targetIp);
     }
@@ -694,7 +724,14 @@ deRfun arpAttempt(long home, NetConfig cfg, long targetIp, long timeoutMs, long*
     if (got < 0L && got != -1L && got != -4L) {
       return net::StatusUnsupported;
     }
-    if (got > 0L || got == -4L) {
+    if (got == -4L) {
+      if (netNow(home) >= deadline) {
+        return net::StatusTimeout;
+      }
+      continue;
+    }
+    if (got > 0L) {
+      if (wait == 0L) return net::StatusTimeout;
       continue;
     }
     if (wait == 0L || netNow(home) >= deadline) {
@@ -853,18 +890,7 @@ deRfun udpIdent(): long {
 }
 
 deRfun udpPayloadSum(long payload, long length): long {
-  long sum = 0L;
-  long index = 0L;
-  while (index + 1L < length) {
-    long high = u8(payload + index * 8L);
-    long low = u8(payload + (index + 1L) * 8L);
-    sum = sum + high * 256L + low;
-    index = index + 2L;
-  }
-  if (index < length) {
-    sum = sum + u8(payload + index * 8L) * 256L;
-  }
-  return fold16(sum);
+  return memory::sum16(payload, length, 0L);
 }
 
 deRfun udpChecksumSum(long srcIp, long dstIp, long srcPort, long dstPort, long udpLen, long checksumField, long payload, long payloadLen): long {
@@ -925,6 +951,23 @@ deRfun buildUdpFragment(long home, NetConfig cfg, long targetMac, long dstIp, lo
   return sendFrame(home, 14L + ipLen);
 }
 
+deRfun sameSubnet(long left, long right, long prefix): long {
+  if (prefix <= 0L || prefix > 32L) {
+    return 1L;
+  }
+  long shift = 32L - prefix;
+  long unit = 1L;
+  long index = 0L;
+  while (index < shift) {
+    unit = unit * 2L;
+    index = index + 1L;
+  }
+  if (left / unit == right / unit) {
+    return 1L;
+  }
+  return 0L;
+}
+
 deRfun udpSendWithin(long home, NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length, long timeoutMs): long {
   if (cfg.ok == 0L || dstIp < 0L || dstIp > 4294967295L
       || srcPort < 0L || srcPort > 65535L || dstPort < 0L || dstPort > 65535L
@@ -934,8 +977,15 @@ deRfun udpSendWithin(long home, NetConfig cfg, long dstIp, long srcPort, long ds
   if (length > UdpPayloadMax) {
     return net::StatusUnsupported;
   }
+  long hop = dstIp;
+  if (sameSubnet(cfg.ip, dstIp, cfg.prefix) == 0L) {
+    if (cfg.gateway <= 0L || cfg.gateway >= 4294967295L) {
+      return net::StatusBad;
+    }
+    hop = cfg.gateway;
+  }
   long mac = 0L;
-  long status = net::arpResolve(home, cfg, dstIp, timeoutMs, &mac);
+  long status = net::arpResolve(home, cfg, hop, timeoutMs, &mac);
   if (status != net::StatusOk) {
     return status;
   }
@@ -1041,7 +1091,7 @@ deRfun udpFragmentTake(long home, NetConfig cfg, long port, long rx, long got): 
     return 0L;
   }
   long total = get16(rx, 16L);
-  if (total < 20L || total > got || checksum(rx, 14L, 20L) != 0L) {
+  if (total < 20L || total > got - 14L || checksum(rx, 14L, 20L) != 0L) {
     return 0L;
   }
   long offBytes = (long)(fragField & 8191L) * 8L;
@@ -1123,7 +1173,7 @@ deRfun udpPayload(long home, NetConfig cfg, long port, long got): long {
   /* 偏移 20 是标志和片偏移。16384 只表示不许再分片（DF）。
      网关的 DHCP 和 DNS 都带这一位。片偏移不是 0，或后面还有片，就不是完整的 UDP。 */
   long frag = get16(rx, 20L);
-  if (total < 28L || total > got || (frag != 0L && frag != 16384L)) {
+  if (total < 28L || total > got - 14L || (frag != 0L && frag != 16384L)) {
     return 0L;
   }
   if (checksum(rx, 14L, 20L) != 0L || get32(rx, 30L) != cfg.ip) {
@@ -1141,15 +1191,31 @@ deRfun udpPayload(long home, NetConfig cfg, long port, long got): long {
 }
 
 deRfun net::udpRecv(long home, NetConfig cfg, long port, long timeoutMs): long {
+  return net::udpReply(home, cfg, port, timeoutMs, 0L, 0L);
+}
+
+deRfun net::udpReply(long home, NetConfig cfg, long port, long timeoutMs, long peer, long peerPort): long {
   if (cfg.ok == 0L || port < 0L || port > 65535L || timeoutMs < 0L) {
     return 0L - net::StatusBad;
   }
   /* 超过绝对截止时间返回超时；无关帧不消耗预算。 */
   long deadline = netNow(home) + timeoutMs;
+  long cursor = 0L;
+  long end = 0L;
+  long first = 1L;
   while (true) {
     long wait = netWaitMs(deadline, netNow(home));
-    long got = nic::recvWait(home + 163840L, 4096L, wait);
+    if (first == 0L && wait == 0L) return 0L - net::StatusTimeout;
+    first = 0L;
+    long got = 0L;
+    if (peer == 0L) got = nic::recvWait(home + 163840L, 4096L, wait);
+    else got = netCandidate(home, 4096L, wait, port, &cursor, &end);
     if (got > 0L) {
+      if (peer != 0L) {
+        long rx = home + 163840L;
+        if (got < 34L || get32(rx, 26L) != peer) continue;
+        if ((long)(get16(rx, 20L) & 8191L) == 0L && (got < 42L || get16(rx, 34L) != peerPort)) continue;
+      }
       long fragmented = udpFragmentTake(home, cfg, port, home + 163840L, got);
       if (fragmented > 0L) {
         return fragmented - 1L;
@@ -1171,6 +1237,9 @@ deRfun net::udpRecv(long home, NetConfig cfg, long port, long timeoutMs): long {
       return got;
     }
     if (got == -4L) {
+      if (netNow(home) >= deadline) {
+        return 0L - net::StatusTimeout;
+      }
       continue;
     }
     if (wait == 0L || netNow(home) >= deadline) {
@@ -1205,7 +1274,13 @@ deRfun net::ping(long home, NetConfig cfg, long targetIp, long count, long timeo
         replies = replies + 1L;
         break;
       }
-      if (got > 0L || got == -4L) {
+      if (got == -4L) {
+        if (netNow(home) >= deadline) {
+          break;
+        }
+        continue;
+      }
+      if (got > 0L) {
         continue;
       }
       if (got < 0L && got != -1L) {

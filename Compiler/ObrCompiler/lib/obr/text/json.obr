@@ -1,474 +1,478 @@
-/* 把一小段 JSON 收成节点。子节点用头指针和右兄弟串起来。键存在子节点上。 */
+/* 节点元数据只保留源文偏移及兄弟链。重复 parse 复用表和标量暂存区。 */
 import obr.text.json;
 import obr.text.text;
 
-/* 递归嵌套是内部资源上限：超过时按格式错误失败，不让栈无限增长。 */
-const long JsonDepthMax = 64L;
+const int JsonDepthMax = 64;
+const int JsonFields = 10;
+const int JsonKind = 0;
+const int JsonStart = 1;
+const int JsonEnd = 2;
+const int JsonHead = 3;
+const int JsonTail = 4;
+const int JsonNext = 5;
+const int JsonCount = 6;
+const int JsonNameStart = 7;
+const int JsonNameEnd = 8;
+const int JsonEscaped = 9;
 
-deRfun jsonSpan(string text): int {
-  return length(text);
+deRfun jsonCapacity(array[long] values): int { return length(values); }
+deRfun jsonSpan(string value): int { return length(value); }
+deRfun jsonSlice(string value, int start, int stop): string {
+  if (start == stop) { return ""; }
+  if (start == 0 && stop == jsonSpan(value)) { return value; }
+  return value.sub(start, stop - start);
 }
 
-deRfun jsonRows(list[long] items): long {
-  long count = length(items);
-  return count;
+deRfun jsonDigit(long c): boolean {
+  return c >= 48L && c <= 57L;
 }
 
-deRfun jsonNames(list[string] items): long {
-  long count = length(items);
-  return count;
+deRfun jsonShortControl(long c): boolean {
+  return c >= 8L && c <= 13L && c != 11L;
+}
+
+deRfun jsonHex(string source, int start, int end): long {
+  if (end - start < 4) { return -1L; }
+  long value = 0L;
+  int at = start;
+  while (at < start + 4) {
+    long c = source[at];
+    if (jsonDigit(c)) { c = c - 48L; }
+    else if (c >= 97L && c <= 102L) { c = c - 87L; }
+    else if (c >= 65L && c <= 70L) { c = c - 55L; }
+    else { return -1L; }
+    value = value * 16L + c;
+    at = at + 1;
+  }
+  return value;
+}
+
+/* cursor 已跳过反斜线。返回一个标量，或 -1 表示非法转义。 */
+deRfun jsonEscape(string source, int end, int* cursor): long {
+  int at = *cursor;
+  if (at >= end) { return -1L; }
+  char c = source[at];
+  at = at + 1;
+  *cursor = at;
+  if (c == '"' || c == '\\' || c == '/') { return (long)c; }
+  if (c == 'b') { return 8L; }
+  if (c == 'f') { return 12L; }
+  if (c == 'n') { return 10L; }
+  if (c == 'r') { return 13L; }
+  if (c == 't') { return 9L; }
+  if (c != 'u') { return -1L; }
+  long high = jsonHex(source, at, end);
+  at = at + 4;
+  *cursor = at;
+  if (high < 55296L || high > 57343L) { return high; }
+  if (high > 56319L || end - at < 6 || source[at] != '\\' || source[at + 1] != 'u') { return -1L; }
+  long low = jsonHex(source, at + 2, end);
+  if (low < 56320L || low > 57343L) { return -1L; }
+  *cursor = at + 6;
+  return 65536L + (high - 55296L) * 1024L + low - 56320L;
 }
 
 class Json {
   string source;
   int at;
-  int bad;
-  int depth;
-  list[long] kinds;
-  list[long] heads;
-  list[long] links;
-  list[long] sizes;
-  list[string] bodies;
-  list[string] names;
-  long top;
+  int end;
+  int used;
+  int top;
+  long maxNodes;
+  array[long] nodes;
+  array[long] scratch;
 
-  deRfun read(string input): void {
-    source = input;
-    at = 0;
-    bad = 0;
-    depth = 0;
-    kinds = new list[long]();
-    heads = new list[long]();
-    links = new list[long]();
-    sizes = new list[long]();
-    bodies = new list[string]();
-    names = new list[string]();
-    top = -1L;
-    top = parseValue();
-    skip();
-    if (bad != 0 || top < 0L || at < jsonSpan(source)) {
-      bad = 1;
-    }
+  deRfun Json(): void {
+    source = "";
+    top = -1;
+    nodes = new array[long](32 * JsonFields);
+    scratch = new array[long](64);
   }
 
-  deRfun Json(string input): void {
-    read(input);
+  deRfun reserve(int need): void {
+    int cap = jsonCapacity(scratch);
+    if (need <= cap) { return; }
+    while (cap < need) { cap = cap * 2; }
+    scratch = new array[long](cap);
+  }
+
+  deRfun read(string input, long limit): void {
+    source = input;
+    maxNodes = limit;
+    end = jsonSpan(input);
+    at = 0;
+    used = 0;
+    top = parseValue(0);
+    skip();
+    if (top < 0 || at != end) {
+      source = "";
+      top = -1;
+      used = 0;
+    }
   }
 
   deRfun ok(): long {
-    if (bad != 0) {
-      return 0L;
-    }
+    if (top < 0) { return 0L; }
     return 1L;
   }
 
   deRfun root(): long {
-    return top;
+    if (top < 0) { return -1L; }
+    return (long)(top / JsonFields);
+  }
+
+  deRfun offset(long node): int {
+    if (node < 0L || node >= (long)(used / JsonFields)) { return -1; }
+    return (int)node * JsonFields;
   }
 
   deRfun kind(long node): long {
-    if (node < 0L || node >= jsonRows(kinds)) {
-      return -1L;
-    }
-    return kinds[node];
+    int item = offset(node);
+    if (item < 0) { return -1L; }
+    return nodes[item + JsonKind];
   }
 
   deRfun count(long node): long {
-    if (node < 0L || node >= jsonRows(sizes)) {
-      return 0L;
-    }
-    return sizes[node];
+    int item = offset(node);
+    if (item < 0) { return 0L; }
+    return nodes[item + JsonCount];
   }
 
   deRfun child(long node, long index): long {
-    if (index < 0L || node < 0L || node >= jsonRows(sizes)) {
-      return -1L;
+    int item = offset(node);
+    if (item < 0 || index < 0L || index >= nodes[item + JsonCount]) { return -1L; }
+    int cursor = (int)nodes[item + JsonHead];
+    while (index > 0L) {
+      cursor = (int)nodes[cursor + JsonNext];
+      index = index - 1L;
     }
-    if (index >= sizes[node]) {
-      return -1L;
-    }
-    long cursor = heads[node];
-    long step = 0L;
-    while (step < index) {
-      cursor = links[cursor];
-      step = step + 1L;
-    }
-    return cursor;
+    return (long)(cursor / JsonFields);
   }
 
   deRfun find(long node, string name): long {
-    if (kind(node) != obr::json::Kind::Object) {
-      return -1L;
-    }
-    long total = count(node);
-    long index = 0L;
-    while (index < total) {
-      long item = child(node, index);
-      if (obr::text::same(names[item], name) == 1L) {
-        return item;
+    int item = offset(node);
+    if (item < 0 || nodes[item + JsonKind] != obr::json::Kind::Object) { return -1L; }
+    int cursor = (int)nodes[item + JsonHead];
+    int size = jsonSpan(name);
+    while (cursor >= 0) {
+      int start = (int)nodes[cursor + JsonNameStart];
+      int stop = (int)nodes[cursor + JsonNameEnd];
+      int index = 0;
+      while (start < stop && index < size) {
+        long c = source[start];
+        start = start + 1;
+        if (c == 92L) { c = jsonEscape(source, stop, &start); }
+        if (c != (long)name[index]) { break; }
+        index = index + 1;
       }
-      index = index + 1L;
+      if (start == stop && index == size) { return (long)(cursor / JsonFields); }
+      cursor = (int)nodes[cursor + JsonNext];
     }
     return -1L;
+  }
+
+  deRfun decode(int start, int stop): string {
+    int index = start;
+    while (index < stop && source[index] != '\\') { index = index + 1; }
+    if (index == stop) { return jsonSlice(source, start, stop); }
+    reserve(stop - start);
+    int filled = 0;
+    while (start < stop) {
+      long c = source[start];
+      start = start + 1;
+      if (c == 92L) { c = jsonEscape(source, stop, &start); }
+      scratch[filled] = c;
+      filled = filled + 1;
+    }
+    return obr::text::from(scratch, filled);
   }
 
   deRfun key(long node): string {
-    if (node < 0L || node >= jsonNames(names)) {
-      return "";
-    }
-    return names[node];
+    int item = offset(node);
+    if (item < 0 || nodes[item + JsonNameStart] < 0L) { return ""; }
+    return decode((int)nodes[item + JsonNameStart], (int)nodes[item + JsonNameEnd]);
+  }
+
+  deRfun raw(long node): string {
+    int item = offset(node);
+    if (item < 0) { return ""; }
+    int start = (int)nodes[item + JsonStart];
+    return jsonSlice(source, start, (int)nodes[item + JsonEnd]);
   }
 
   deRfun text(long node): string {
-    if (node < 0L || node >= jsonNames(bodies)) {
-      return "";
-    }
-    return bodies[node];
+    int item = offset(node);
+    if (item < 0) { return ""; }
+    long k = nodes[item + JsonKind];
+    if (k == obr::json::Kind::Number) { return raw(node); }
+    if (k != obr::json::Kind::String) { return ""; }
+    int start = (int)nodes[item + JsonStart] + 1;
+    int stop = (int)nodes[item + JsonEnd] - 1;
+    if (nodes[item + JsonEscaped] == 0L) { return jsonSlice(source, start, stop); }
+    return decode(start, stop);
   }
 
   deRfun number(long node): long {
-    if (kind(node) != obr::json::Kind::Number) {
-      return 0L;
+    int item = offset(node);
+    if (item < 0 || nodes[item + JsonKind] != obr::json::Kind::Number) { return 0L; }
+    int index = (int)nodes[item + JsonStart];
+    int stop = (int)nodes[item + JsonEnd];
+    boolean negative = source[index] == '-';
+    long last = 7L;
+    if (negative) {
+      index = index + 1;
+      last = 8L;
     }
-    string body = bodies[node];
-    int count = jsonSpan(body);
-    int index = 0;
-    int neg = 0;
-    if (count > 0 && body[0] == '-') {
-      neg = 1;
-      index = 1;
-    }
+    /* 用负数累积，允许 LONG_MIN，并在乘法前检查溢出。 */
     long value = 0L;
-    while (index < count) {
-      long digit = body[index];
-      value = value * 10L + (digit - 48L);
+    while (index < stop) {
+      long digit = (long)source[index] - 48L;
+      if (digit < 0L || digit > 9L || value < -922337203685477580L
+          || (value == -922337203685477580L && digit > last)) { return 0L; }
+      value = value * 10L - digit;
       index = index + 1;
     }
-    if (neg == 1) {
-      value = 0L - value;
-    }
-    return value;
+    if (negative) { return value; }
+    return -value;
   }
 
   deRfun skip(): void {
-    int count = jsonSpan(source);
-    while (at < count) {
-      char unit = source[at];
-      if (unit != ' ' && unit != '\t' && unit != '\n' && unit != '\r') {
-        return;
-      }
+    while (at < end) {
+      char c = source[at];
+      if (c != ' ' && c != '\t' && c != '\n' && c != '\r') { return; }
       at = at + 1;
     }
   }
 
-  deRfun add(long k, string body, string name): long {
-    long id = jsonRows(kinds);
-    kinds.push(k);
-    heads.push(-1L);
-    links.push(-1L);
-    sizes.push(0L);
-    bodies.push(body);
-    names.push(name);
-    return id;
-  }
-
-  deRfun link(long parent, long child): void {
-    long total = sizes[parent];
-    if (total == 0L) {
-      heads[parent] = child;
-    } else {
-      long cursor = heads[parent];
-      while (links[cursor] != -1L) {
-        cursor = links[cursor];
+  deRfun add(long kind, int start): int {
+    int cap = jsonCapacity(nodes);
+    if (used == cap) {
+      array[long] larger = new array[long](cap * 2);
+      int index = 0;
+      while (index < cap) {
+        larger[index] = nodes[index];
+        index = index + 1;
       }
-      links[cursor] = child;
+      nodes = larger;
     }
-    sizes[parent] = total + 1L;
+    int item = used;
+    used = used + JsonFields;
+    nodes[item + JsonKind] = kind;
+    nodes[item + JsonStart] = (long)start;
+    nodes[item + JsonEnd] = (long)at;
+    nodes[item + JsonHead] = -1L;
+    nodes[item + JsonTail] = -1L;
+    nodes[item + JsonNext] = -1L;
+    nodes[item + JsonCount] = 0L;
+    nodes[item + JsonNameStart] = -1L;
+    nodes[item + JsonEscaped] = 0L;
+    return item;
   }
 
-  deRfun cut(int from, int to): string {
-    string out = "";
-    while (from < to) {
-      out = out + source[from];
-      from = from + 1;
-    }
-    return out;
+  deRfun link(int parent, int child): void {
+    int tail = (int)nodes[parent + JsonTail];
+    if (tail < 0) { nodes[parent + JsonHead] = (long)child; }
+    else { nodes[tail + JsonNext] = (long)child; }
+    nodes[parent + JsonTail] = (long)child;
+    nodes[parent + JsonCount] = nodes[parent + JsonCount] + 1L;
   }
 
-  deRfun readString(): string {
-    if (at >= jsonSpan(source) || source[at] != '"') {
-      bad = 1;
-      return "";
-    }
-    at = at + 1;
-    string body = "";
-    while (at < jsonSpan(source)) {
-      char unit = source[at];
-      at = at + 1;
-      if (unit == '"') {
-        return body;
+  /* 进入时位于引号；返回 0（无转义）、1（有转义）、-1（非法）。 */
+  deRfun scanString(): long {
+    if (at >= end || source[at] != '"') { return -1L; }
+    int cursor = at + 1;
+    long escaped = 0L;
+    while (cursor < end) {
+      long c = source[cursor];
+      cursor = cursor + 1;
+      if (c == 34L) {
+        at = cursor;
+        return escaped;
       }
-      if (unit == '\\') {
-        if (at >= jsonSpan(source)) {
-          bad = 1;
-          return "";
-        }
-        char escaped = source[at];
-        at = at + 1;
-        if (escaped == '"' || escaped == '\\' || escaped == '/') {
-          body = body + escaped;
-        } else {
-          if (escaped == 'n') {
-            body = body + '\n';
-          } else {
-            if (escaped == 'r') {
-              body = body + '\r';
-            } else {
-              if (escaped == 't') {
-                body = body + '\t';
-              } else {
-                bad = 1;
-                return "";
-              }
-            }
-          }
-        }
-      } else {
-        body = body + unit;
+      if (c == 92L) {
+        if (jsonEscape(source, end, &cursor) < 0L) { return -1L; }
+        escaped = 1L;
+      } else if (c < 32L || c > 1114111L || (c >= 55296L && c <= 57343L)) {
+        return -1L;
       }
     }
-    bad = 1;
-    return "";
+    return -1L;
   }
 
-  deRfun parseString(): long {
-    string body = readString();
-    if (bad != 0) {
-      return -1L;
-    }
-    return add(obr::json::Kind::String, body, "");
-  }
-
-  deRfun parseNumber(): long {
+  deRfun digits(): boolean {
     int start = at;
-    long unit = source[at];
-    if (unit == 45L) {
-      at = at + 1;
-      if (at >= jsonSpan(source)) {
-        bad = 1;
-        return -1L;
-      }
-      unit = source[at];
-    }
-    if (unit < 48L || unit > 57L) {
-      bad = 1;
-      return -1L;
-    }
-    int digits = 0;
-    while (at < jsonSpan(source)) {
-      long digit = source[at];
-      if (digit < 48L || digit > 57L) {
-        break;
-      }
-      at = at + 1;
-      digits = digits + 1;
-    }
-    if (digits > 18) {
-      bad = 1;
-      return -1L;
-    }
-    if (at < jsonSpan(source)) {
-      long digit = source[at];
-      if (digit == 46L || digit == 101L || digit == 69L) {
-        bad = 1;
-        return -1L;
-      }
-    }
-    return add(obr::json::Kind::Number, cut(start, at), "");
+    while (at < end && jsonDigit((long)source[at])) { at = at + 1; }
+    return at > start;
   }
 
-  deRfun parseWord(string word, long k): long {
-    int count = jsonSpan(word);
+  deRfun parseNumber(): int {
+    int start = at;
+    if (source[at] == '-') { at = at + 1; }
+    if (at >= end) { return -1; }
+    if (source[at] == '0') { at = at + 1; }
+    else if (!digits()) { return -1; }
+    if (at < end && source[at] == '.') {
+      at = at + 1;
+      if (!digits()) { return -1; }
+    }
+    if (at < end && (source[at] == 'e' || source[at] == 'E')) {
+      at = at + 1;
+      if (at < end && (source[at] == '+' || source[at] == '-')) { at = at + 1; }
+      if (!digits()) { return -1; }
+    }
+    return add(obr::json::Kind::Number, start);
+  }
+
+  deRfun parseWord(string word, long k): int {
+    int start = at;
+    int size = jsonSpan(word);
+    if (end - start < size) { return -1; }
     int index = 0;
-    while (index < count) {
-      if (at >= jsonSpan(source) || source[at] != word[index]) {
-        bad = 1;
-        return -1L;
-      }
+    while (index < size) {
+      if (source[at] != word[index]) { return -1; }
       at = at + 1;
       index = index + 1;
     }
-    return add(k, "", "");
+    return add(k, start);
   }
 
-  deRfun parseArray(): long {
+  deRfun parseContainer(char close, long k, int depth): int {
+    int start = at;
     at = at + 1;
-    long node = add(obr::json::Kind::Array, "", "");
-    if (node < 0L) {
-      return -1L;
-    }
+    int parent = add(k, start);
     skip();
-    if (at < jsonSpan(source) && source[at] == ']') {
+    if (at < end && source[at] == close) {
       at = at + 1;
-      return node;
+      nodes[parent + JsonEnd] = (long)at;
+      return parent;
     }
-    while (bad == 0) {
-      long item = parseValue();
-      if (item < 0L) {
-        return -1L;
-      }
-      link(node, item);
-      skip();
-      if (at >= jsonSpan(source)) {
-        bad = 1;
-        return -1L;
-      }
-      if (source[at] == ']') {
+    boolean object = k == obr::json::Kind::Object;
+    while (at < end) {
+      int nameStart = -1;
+      int nameEnd = 0;
+      if (object) {
+        skip();
+        nameStart = at + 1;
+        if (scanString() < 0L) { return -1; }
+        nameEnd = at - 1;
+        skip();
+        if (at >= end || source[at] != ':') { return -1; }
         at = at + 1;
-        return node;
       }
-      if (source[at] != ',') {
-        bad = 1;
-        return -1L;
-      }
+      int item = parseValue(depth);
+      if (item < 0) { return -1; }
+      nodes[item + JsonNameStart] = (long)nameStart;
+      nodes[item + JsonNameEnd] = (long)nameEnd;
+      link(parent, item);
+      skip();
+      if (at >= end) { return -1; }
+      char delim = source[at];
       at = at + 1;
+      if (delim == close) {
+        nodes[parent + JsonEnd] = (long)at;
+        return parent;
+      }
+      if (delim != ',') { return -1; }
     }
-    return -1L;
+    return -1;
   }
 
-  deRfun parseObject(): long {
-    at = at + 1;
-    long node = add(obr::json::Kind::Object, "", "");
-    if (node < 0L) {
-      return -1L;
-    }
+  deRfun parseValue(int depth): int {
+    if ((long)(used / JsonFields) >= maxNodes) { return -1; }
     skip();
-    if (at < jsonSpan(source) && source[at] == '}') {
-      at = at + 1;
-      return node;
+    if (at >= end) { return -1; }
+    char c = source[at];
+    if (c == '{' || c == '[') {
+      if (depth >= JsonDepthMax) { return -1; }
+      if (c == '{') { return parseContainer('}', obr::json::Kind::Object, depth + 1); }
+      return parseContainer(']', obr::json::Kind::Array, depth + 1);
     }
-    while (bad == 0) {
-      skip();
-      string name = readString();
-      if (bad != 0) {
-        return -1L;
-      }
-      skip();
-      if (at >= jsonSpan(source) || source[at] != ':') {
-        bad = 1;
-        return -1L;
-      }
-      at = at + 1;
-      long item = parseValue();
-      if (item < 0L) {
-        return -1L;
-      }
-      names[item] = name;
-      link(node, item);
-      skip();
-      if (at >= jsonSpan(source)) {
-        bad = 1;
-        return -1L;
-      }
-      if (source[at] == '}') {
-        at = at + 1;
-        return node;
-      }
-      if (source[at] != ',') {
-        bad = 1;
-        return -1L;
-      }
-      at = at + 1;
+    if (c == '"') {
+      int start = at;
+      long escaped = scanString();
+      if (escaped < 0L) { return -1; }
+      int item = add(obr::json::Kind::String, start);
+      nodes[item + JsonEscaped] = escaped;
+      return item;
     }
-    return -1L;
+    if (c == 't') { return parseWord("true", obr::json::Kind::True); }
+    if (c == 'f') { return parseWord("false", obr::json::Kind::False); }
+    if (c == 'n') { return parseWord("null", obr::json::Kind::Null); }
+    if (c == '-' || jsonDigit((long)c)) { return parseNumber(); }
+    return -1;
   }
 
-  deRfun parseValue(): long {
-    skip();
-    if (at >= jsonSpan(source)) {
-      bad = 1;
-      return -1L;
-    }
-    char unit = source[at];
-    if (unit == '{' || unit == '[') {
-      if ((long)depth >= JsonDepthMax) {
-        bad = 1;
-        return -1L;
+  deRfun quote(string value): string {
+    int size = jsonSpan(value);
+    int need = 2;
+    int index = 0;
+    while (index < size) {
+      long c = value[index];
+      need = need + 1;
+      if (c == 34L || c == 92L) { need = need + 1; }
+      else if (c < 32L) {
+        if (jsonShortControl(c)) { need = need + 1; }
+        else { need = need + 5; }
       }
-      depth = depth + 1;
-      long nested = -1L;
-      if (unit == '{') {
-        nested = parseObject();
-      } else {
-        nested = parseArray();
+      index = index + 1;
+    }
+    reserve(need);
+    scratch[0] = 34L;
+    string hex = "0123456789abcdef";
+    string controls = "btn?fr";
+    int filled = 1;
+    index = 0;
+    while (index < size) {
+      long c = value[index];
+      if (c == 34L || c == 92L) {
+        scratch[filled] = 92L;
+        filled = filled + 1;
+      } else if (c < 32L) {
+        scratch[filled] = 92L;
+        if (jsonShortControl(c)) {
+          c = (long)controls[(int)(c - 8L)];
+          filled = filled + 1;
+        } else {
+          scratch[filled + 1] = 117L;
+          scratch[filled + 2] = 48L;
+          scratch[filled + 3] = 48L;
+          scratch[filled + 4] = (long)hex[(int)(c / 16L)];
+          c = (long)hex[(int)(c % 16L)];
+          filled = filled + 5;
+        }
       }
-      depth = depth - 1;
-      return nested;
+      scratch[filled] = c;
+      filled = filled + 1;
+      index = index + 1;
     }
-    if (unit == '"') {
-      return parseString();
-    }
-    if (unit == 't') {
-      return parseWord("true", obr::json::Kind::True);
-    }
-    if (unit == 'f') {
-      return parseWord("false", obr::json::Kind::False);
-    }
-    if (unit == 'n') {
-      return parseWord("null", obr::json::Kind::Null);
-    }
-    long code = unit;
-    if (code == 45L || (code >= 48L && code <= 57L)) {
-      return parseNumber();
-    }
-    bad = 1;
-    return -1L;
+    scratch[filled] = 34L;
+    return obr::text::from(scratch, filled + 1);
   }
 }
 
 deRfun jsonDoc(): Json {
-  static Json value = new Json("");
+  static Json value = new Json();
   return value;
 }
 
 deRfun obr::json::parse(string text): long {
+  return obr::json::parseLimited(text, 2147483647L);
+}
+
+deRfun obr::json::parseLimited(string text, long maxNodes): long {
   Json doc = jsonDoc();
-  doc.read(text);
+  doc.read(text, maxNodes);
   return doc.ok();
 }
 
-deRfun obr::json::ok(): long {
-  return jsonDoc().ok();
-}
-
-deRfun obr::json::root(): long {
-  return jsonDoc().root();
-}
-
-deRfun obr::json::kind(long node): long {
-  return jsonDoc().kind(node);
-}
-
-deRfun obr::json::count(long node): long {
-  return jsonDoc().count(node);
-}
-
-deRfun obr::json::child(long node, long index): long {
-  return jsonDoc().child(node, index);
-}
-
-deRfun obr::json::find(long node, string name): long {
-  return jsonDoc().find(node, name);
-}
-
-deRfun obr::json::key(long node): string {
-  return jsonDoc().key(node);
-}
-
-deRfun obr::json::text(long node): string {
-  return jsonDoc().text(node);
-}
-
-deRfun obr::json::number(long node): long {
-  return jsonDoc().number(node);
-}
+deRfun obr::json::ok(): long { return jsonDoc().ok(); }
+deRfun obr::json::root(): long { return jsonDoc().root(); }
+deRfun obr::json::kind(long node): long { return jsonDoc().kind(node); }
+deRfun obr::json::count(long node): long { return jsonDoc().count(node); }
+deRfun obr::json::child(long node, long index): long { return jsonDoc().child(node, index); }
+deRfun obr::json::find(long node, string name): long { return jsonDoc().find(node, name); }
+deRfun obr::json::key(long node): string { return jsonDoc().key(node); }
+deRfun obr::json::text(long node): string { return jsonDoc().text(node); }
+deRfun obr::json::number(long node): long { return jsonDoc().number(node); }
+deRfun obr::json::raw(long node): string { return jsonDoc().raw(node); }
+deRfun obr::json::quote(string value): string { return jsonDoc().quote(value); }

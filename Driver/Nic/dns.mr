@@ -42,19 +42,19 @@ deRfun read(long payload, long length, long id, string name, long* ip): long;
 deRfun resolveServer(long home, NetConfig cfg, long server, string name, long timeoutMs, long* ip): long;
 
 /* 优先问 server（server<=0 或广播时跳过），再问 cfg.gateway，最后问 Public。
-   每次尝试只拿剩余预算的一部分，静默服务器不会独吞整个预算；回答没有 A 记录
-   记为未解析。成功写出 *ip 并返回 1；都没有结果为 -3（至少一台给出过合法
-   无 A 应答）或 -4（超时/发送/坏报文），名字或参数不合法返回 -7。
+   每次尝试只拿剩余预算的一部分，且每次最多等 2000 ms，静默服务器不会独吞
+   整个预算（例如 curl 默认 600 s open 预算）；回答没有 A 记录记为未解析。
+   成功写出 *ip 并返回 1；都没有结果为 -3（至少一台给出过合法无 A 应答）
+   或 -4（超时/发送/坏报文），名字或参数不合法返回 -7。
    失败时 *ip 保持调用前的值。 */
 deRfun resolveEx(long home, NetConfig cfg, long server, string name, long timeoutMs, long* ip): long;
 
 /* 先问 cfg.gateway 的 53 端口，再在没有 A 记录时问 Public。
    名字用 encode 检查。不合法就返回 -7，一次也不发送。
-   8.8.8.8 往往不在本网段。udpSend 按目的地址做 ARP。
-   若这一次已经从网关学到 MAC，就把它记成 Public 的下一跳再调用 udpSend：
-   以太网目的是网关，IPv4 目的仍是 8.8.8.8。没有这份 MAC 时仍直接 ARP 8.8.8.8。
+   两个地址都交由 net::udpSend 按本机前缀/网关选路（跨网段时 Ethernet 目的为
+   网关 MAC，IPv4 目的仍是原服务器），每次最多等待 min(剩余预算, 2000 ms)。
    成功返回 1（网关回答）或 2（Public 回答），并写出 IPv4。
    两处都没有合格的 A 记录时返回 -4。失败时 *ip 保持调用前的值。
-   只调用 net::udpSend 和 net::udpRecv。timeoutMs 是每一处收取的上限。 */
+   只调用 net::udpSend 和 net::udpRecv。timeoutMs 是两处共用的总预算上限。 */
 deRfun resolve(long home, NetConfig cfg, string name, long timeoutMs, long* ip): long;
 }

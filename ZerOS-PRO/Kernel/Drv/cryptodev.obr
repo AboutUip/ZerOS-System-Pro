@@ -1,0 +1,19 @@
+import cryptodev;
+import board;
+import proc;
+import memory;
+
+deRfun cryptoOffer(long pid, long home): long {
+  if (home <= 0L || home % 8L != 0L || procUserAccessOk(pid, home / 8L, 40L) == 0L) { return -14L; }
+  long frame = memory::load64(home + 128L);
+  long count = memory::load64(home + 192L);
+  long limit = memory::load64(home + 256L);
+  if (count < 16L || count > 65536L || limit < 0L || limit > 65536L) { return -22L; }
+  long span = count > limit ? count : limit;
+  if (frame <= 0L || frame % 8L != 0L || procUserAccessOk(pid, frame / 8L, span) == 0L) { return -14L; }
+  /* Check the whole identifier before exposing any input to an optional port. */
+  if (query(5L, 0L, 0L) != 2L) { return -95L; }
+  if (query(5L, 1L, 0L) != 90L || query(5L, 1L, 1L) != 67L || query(5L, 1L, 2L) != 82L
+      || query(5L, 1L, 3L) != 49L || query(5L, 1L, 4L) != 0L) { return -95L; }
+  return offer(0L, frame, count, frame, limit);
+}

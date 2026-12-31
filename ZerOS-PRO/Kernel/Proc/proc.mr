@@ -98,7 +98,12 @@ deRfun procBound(long core, long origin, long span): void;
 deRfun procUnbound(long core): void;
 deRfun procCoreLow(long mask): long;
 deRfun procQueuedState(long mode, long delta): long;
-deRfun procSpawn(long ppid, long core, long fdTable): long;
+/* prepare 返回一个拥有的引用（失败为负 errno）。spawn/exec 只借用该引用，
+   提交时自行持有；调用方无论成功或失败都应 release。0 仅用于没有映像的内核任务。 */
+deRfun procImagePrepare(long counted, string path): long;
+deRfun procImageRelease(long image): void;
+deRfun procSpawnImage(long ppid, long core, long fdTable, long image): long;
+deRfun procSpawn(long ppid, long core, long fdTable, string execPath): long;
 /* 上下文/地址窗与核解耦的调度接口。 */
 deRfun procSetActive(long core, long pid): void;
 deRfun procWindowBase(long pid): long;
@@ -120,6 +125,8 @@ deRfun procCtxCapture(long pid, long core, long allowSvc): long;
 deRfun procCtxRestore(long pid, long core): long;
 deRfun procRelocate(long pid, long core): long;
 deRfun procPrepareInstall(long core): long;
+/* loaderInstall 已成功，但进程还未接管这个独立窗口。 */
+deRfun procAbortInstall(long core): void;
 deRfun procSetWait(long pid, long statusAt): long;
 deRfun procWaiting(long pid): long;
 deRfun procExitNotify(long pid, long code, long* parentPid): long;
@@ -127,7 +134,12 @@ deRfun procFreeCore(long core): long;
 deRfun procPpid(long pid): long;
 /* 进程表只读视图：index 是第 N 个存活/僵尸槽。 */
 deRfun procCount(): long;
+/* ProcRead 使用字节地址，写 48 字节；服务 33 使用位地址，写 12 个字及至多 32 字节的名称。 */
 deRfun procRead(long index, long address): long;
+deRfun procTaskRead(long index, long dest): long;
+deRfun procAccountTick(long millis): void;
+deRfun procWindowPages(): long;
+deRfun procView(long home, long caller): long;
 deRfun procUid(long pid): long;
 deRfun procEuid(long pid): long;
 deRfun procGid(long pid): long;
@@ -146,6 +158,16 @@ deRfun procRootCaps(): long;
 deRfun procCapsPermitted(long pid): long;
 deRfun procCapsEffective(long pid): long;
 deRfun procCapsBounding(long pid): long;
+deRfun procSupervise(long pid): void;
+deRfun procSupervised(long pid): boolean;
+/* Kernel-only managed file restrictions. A record stores NAS dev/ino,
+   VFS node, then an aligned counted absolute path. Sizes are octets. */
+deRfun procFileRuleSize(long pid): long;
+deRfun procFileRuleBegin(long pid): long;
+deRfun procFileRuleAppend(long pid, long path, long dev, long ino, long node): long;
+deRfun procFileRuleRestore(long pid, long previous): void;
+deRfun procFileDenied(long pid, long path, long dev, long ino, long node): boolean;
+deRfun procAbandonManaged(long parent, long pid): long;
 deRfun procSetCaps(long pid, long permitted, long effective): long;
 deRfun procCap(long pid, long bit): long;
 deRfun procGroupsCopy(long parent, long child): void;
@@ -220,7 +242,7 @@ deRfun procForkUser(long parent, long childCore): long;
 deRfun procForkShadowAbort(long child): long;
 deRfun procForkShadowRelease(long child): long;
 deRfun procForkHold(long pid): long;
-deRfun procExecSwitch(long pid, long oldCore, long newCore, long base, long span): long;
+deRfun procExecSwitch(long pid, long oldCore, long newCore, long base, long span, long image, long token): long;
 deRfun procIdleCore(long exclude): long;
 deRfun procSetWindow(long pid, long base, long span, long owned, long loaded): long;
 deRfun procWindowOwned(long pid): long;

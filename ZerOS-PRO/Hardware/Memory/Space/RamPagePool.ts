@@ -95,6 +95,9 @@ export namespace ZerOS {
         }
         const maxSlots = Math.floor(pool.length / PageBytes);
         if (nextSlot > maxSlots) {
+          // SparseByteSpace will allocate a private page. Negative entries are
+          // resident but are never used as offsets into the shared pool.
+          Atomics.store(directory, globalPageIndex, -1);
           return null;
         }
         const slot = nextSlot;
@@ -102,6 +105,18 @@ export namespace ZerOS {
         const offset = (slot - 1) * PageBytes;
         Atomics.store(directory, globalPageIndex, slot);
         return pool.subarray(offset, offset + PageBytes);
+      }
+
+      /** Count materialized pages without faulting them in. -1 means no directory. */
+      export function residentRamPages(first: number, count: number): number {
+        const directory = viewDirectory;
+        if (directory === null || !Number.isSafeInteger(first) || !Number.isSafeInteger(count)
+          || first < 0 || count < 0 || first + count > directory.length) return -1;
+        let total = 0;
+        for (let i = first; i < first + count; i += 1) {
+          if (Atomics.load(directory, i) !== 0) total += 1;
+        }
+        return total;
       }
 
       /** CPU-worker side: map the same shared pool and directory. */

@@ -25,7 +25,7 @@ const imports = file => [...source(file).matchAll(/^\s*import\s+([\w.]+)\s*;/gmu
 const lib = name => path.join(p.lib, ...name.split(".")) + ".obr";
 // 交互程序使用与整卷构建相同的源顺序、导入选择和链接参数。
 const planned = new Map(guestTargets(p.repoRoot)
-  .filter(t => ["os/sh", "bin/sh", "app/vim", "lib/obr.text.line", "lib/obr.proc.exit", "lib/netlib", "lib/curl"].includes(t.id))
+  .filter(t => ["os/sh", "bin/sh", "app/vim", "app/pi", "lib/obr.text.line", "lib/obr.proc.exit", "lib/netlib", "lib/curl"].includes(t.id))
   .map(t => [t.linkFlags.includes("-shared") ? t.id + ".zdll" : t.id, t]));
 const targets = new Map([...planned].map(([id, target]) => [id, target.sources]));
 for (const file of fs.readdirSync(bin).sort()) {

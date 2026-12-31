@@ -1,0 +1,275 @@
+/* Incremental UTF-8 and SSE framing. Only data fields are retained. */
+import obr.text.sse;
+import obr.text.text;
+import obr.sys.status;
+import memory;
+
+const long SseInvalid = obr::status::Status::Invalid;
+const long SseTooBig = obr::status::Status::TooBig;
+/* Array indices and their doubling must fit in int. */
+const long SseMaxLimit = 1073741823L;
+
+deRfun obr::sse::init(SseReader* r, long maxBytes): void {
+  if (r == null) { return; }
+  (*r).limit = maxBytes;
+  (*r).status = 0L;
+  if (maxBytes <= 0L || maxBytes > SseMaxLimit) { (*r).status = SseInvalid; }
+  (*r).finished = false;
+  (*r).skipLf = false;
+  (*r).firstScalar = true;
+  (*r).utfNeed = 0;
+  (*r).utfScalar = 0L;
+  (*r).utfLow = 128L;
+  (*r).utfHigh = 191L;
+  (*r).field = 0;
+  (*r).lineSize = 0L;
+  (*r).dataSize = 0L;
+  (*r).dataLength = 0;
+  (*r).pending = null;
+  (*r).head = 0;
+  (*r).queued = 0;
+  (*r).queuedSize = 0L;
+  (*r).events = null;
+  (*r).sizes = null;
+}
+
+deRfun sseReserve(SseReader* r, int required): array[long] {
+  array[long] pending = (*r).pending;
+  int cap = 64;
+  if (pending != null) {
+    cap = length(pending);
+    if (cap >= required) { return pending; }
+  }
+  while (cap < required) { cap = cap * 2; }
+  if ((long)cap > (*r).limit) { cap = (int)(*r).limit; }
+  array[long] grown = new array[long](cap);
+  int filled = (*r).dataLength;
+  int i = 0;
+  while (i < filled) {
+    grown[i] = pending[i];
+    i = i + 1;
+  }
+  (*r).pending = grown;
+  return grown;
+}
+
+deRfun sseAppend(SseReader* r, long scalar): long {
+  long width = 1L;
+  if (scalar >= 65536L) { width = 4L; }
+  else if (scalar >= 2048L) { width = 3L; }
+  else if (scalar >= 128L) { width = 2L; }
+  if ((*r).dataSize + (*r).queuedSize + width > (*r).limit) { return SseTooBig; }
+  int filled = (*r).dataLength;
+  array[long] pending = (*r).pending;
+  if (pending == null || filled == length(pending)) { pending = sseReserve(r, filled + 1); }
+  pending[filled] = scalar;
+  (*r).dataLength = filled + 1;
+  (*r).dataSize = (*r).dataSize + width;
+  return 0L;
+}
+
+/* A printable ASCII value run has no framing or UTF-8 state transitions. */
+deRfun sseAscii(SseReader* r, long address, long room): long {
+  if (room > 262144L) { room = 262144L; }
+  long count = memory::span(address, room, 32L, 127L);
+  if (count <= 0L) { return count; }
+  if ((*r).lineSize + count > (*r).limit || (*r).dataSize + (*r).queuedSize + count > (*r).limit) {
+    return SseTooBig;
+  }
+  int filled = (*r).dataLength;
+  int required = filled + (int)count;
+  array[long] pending = sseReserve(r, required);
+  while (filled < required) {
+    pending[filled] = memory::loadOctet(address);
+    filled = filled + 1;
+    address = address + 8L;
+  }
+  (*r).lineSize = (*r).lineSize + count;
+  (*r).dataSize = (*r).dataSize + count;
+  (*r).dataLength = required;
+  return count;
+}
+
+deRfun sseDispatch(SseReader* r): long {
+  int filled = (*r).dataLength;
+  if (filled == 0) { return 0L; }
+  array[string] events = (*r).events;
+  array[long] sizes = (*r).sizes;
+  int used = (*r).queued;
+  int head = (*r).head;
+  if (events == null) {
+    events = new array[string](8);
+    sizes = new array[long](8);
+    (*r).events = events;
+    (*r).sizes = sizes;
+  } else if (used == length(events)) {
+    array[string] grown = new array[string](used * 2);
+    array[long] grownSizes = new array[long](used * 2);
+    int i = 0;
+    while (i < used) {
+      int src = (head + i) % used;
+      grown[i] = events[src];
+      grownSizes[i] = sizes[src];
+      i = i + 1;
+    }
+    events = grown;
+    sizes = grownSizes;
+    head = 0;
+    (*r).events = grown;
+    (*r).sizes = grownSizes;
+    (*r).head = head;
+  }
+  int slot = (head + used) % length(events);
+  string data = "";
+  if (filled > 1) { data = obr::text::from((*r).pending, filled - 1); }
+  events[slot] = data;
+  sizes[slot] = (*r).dataSize;
+  (*r).queued = used + 1;
+  (*r).queuedSize = (*r).queuedSize + (*r).dataSize;
+  (*r).dataSize = 0L;
+  (*r).dataLength = 0;
+  return 1L;
+}
+
+/* field = 0..4: matched a prefix of "data"; 5: just read ':';
+   6: reading the value; -1: ignore this line. */
+deRfun sseScalar(SseReader* r, long c): long {
+  if ((*r).firstScalar) {
+    (*r).firstScalar = false;
+    if (c == 65279L) { return 0L; }
+  }
+  if ((*r).skipLf) {
+    (*r).skipLf = false;
+    if (c == 10L) { return 0L; }
+  }
+  int field = (*r).field;
+  if (c == 10L || c == 13L) {
+    (*r).skipLf = c == 13L;
+    (*r).lineSize = 0L;
+    (*r).field = 0;
+    if (field == 0) { return sseDispatch(r); }
+    if (field >= 4) { return sseAppend(r, 10L); }
+    return 0L;
+  }
+  if (field == 6) { return sseAppend(r, c); }
+  if (field == 5) {
+    (*r).field = 6;
+    if (c != 32L) { return sseAppend(r, c); }
+    return 0L;
+  }
+  if (field == 4 && c == 58L) {
+    (*r).field = 5;
+  } else if (field >= 0) {
+    string name = "data";
+    if (field < 4 && c == (long)name[field]) { (*r).field = field + 1; }
+    else { (*r).field = -1; }
+  }
+  return 0L;
+}
+
+/* UTF-8 replacement follows the streaming decoder: on a bad continuation,
+   emit U+FFFD for the incomplete prefix and reprocess the offending byte. */
+deRfun sseByte(SseReader* r, long byte): long {
+  int need = (*r).utfNeed;
+  if (need > 0) {
+    if (byte >= (*r).utfLow && byte <= (*r).utfHigh) {
+      long scalar = (*r).utfScalar * 64L + byte - 128L;
+      (*r).utfNeed = need - 1;
+      (*r).utfScalar = scalar;
+      (*r).utfLow = 128L;
+      (*r).utfHigh = 191L;
+      if (need == 1) { return sseScalar(r, scalar); }
+      return 0L;
+    }
+    (*r).utfNeed = 0;
+    long status = sseScalar(r, 65533L);
+    if (status < 0L) { return status; }
+  }
+  if (byte < 128L) { return sseScalar(r, byte); }
+  (*r).utfLow = 128L;
+  (*r).utfHigh = 191L;
+  if (byte >= 194L && byte <= 223L) {
+    (*r).utfNeed = 1;
+    (*r).utfScalar = byte - 192L;
+  } else if (byte >= 224L && byte <= 239L) {
+    (*r).utfNeed = 2;
+    (*r).utfScalar = byte - 224L;
+    if (byte == 224L) { (*r).utfLow = 160L; }
+    if (byte == 237L) { (*r).utfHigh = 159L; }
+  } else if (byte >= 240L && byte <= 244L) {
+    (*r).utfNeed = 3;
+    (*r).utfScalar = byte - 240L;
+    if (byte == 240L) { (*r).utfLow = 144L; }
+    if (byte == 244L) { (*r).utfHigh = 143L; }
+  } else {
+    return sseScalar(r, 65533L);
+  }
+  return 0L;
+}
+
+deRfun obr::sse::feed(SseReader* r, long bytes, long count): long {
+  if (r == null) { return SseInvalid; }
+  if ((*r).status < 0L) { return (*r).status; }
+  if ((*r).finished || (*r).limit <= 0L || count < 0L
+      || (count > 0L && (bytes < 0L || count - 1L > (9223372036854775807L - bytes) / 8L))) {
+    (*r).status = SseInvalid;
+    return SseInvalid;
+  }
+  long added = 0L;
+  long index = 0L;
+  boolean aligned = bytes % 8L == 0L;
+  while (index < count) {
+    long address = bytes + index * 8L;
+    long c = memory::loadOctet(address) & 255L;
+    if (c >= 32L && c < 128L && count - index >= 16L && aligned && (*r).field == 6 && (*r).utfNeed == 0) {
+      long copied = sseAscii(r, address, count - index);
+      if (copied < 0L) {
+        (*r).status = copied;
+        return copied;
+      }
+      if (copied > 0L) {
+        index = index + copied;
+        continue;
+      }
+    }
+    if (c != 10L && c != 13L) {
+      (*r).lineSize = (*r).lineSize + 1L;
+      if ((*r).lineSize > (*r).limit) {
+        (*r).status = SseTooBig;
+        return SseTooBig;
+      }
+    }
+    long status = sseByte(r, c);
+    if (status < 0L) {
+      (*r).status = status;
+      return status;
+    }
+    added = added + status;
+    index = index + 1L;
+  }
+  return added;
+}
+
+deRfun obr::sse::finish(SseReader* r): long {
+  if (r == null) { return SseInvalid; }
+  (*r).finished = true;
+  (*r).utfNeed = 0;
+  (*r).lineSize = 0L;
+  (*r).dataSize = 0L;
+  (*r).dataLength = 0;
+  if ((*r).limit <= 0L) { return SseInvalid; }
+  return (*r).status;
+}
+
+deRfun obr::sse::next(SseReader* r, string* data): boolean {
+  if (r == null || data == null || (*r).queued == 0) { return false; }
+  int slot = (*r).head;
+  array[string] events = (*r).events;
+  array[long] sizes = (*r).sizes;
+  *data = events[slot];
+  events[slot] = "";
+  (*r).queuedSize = (*r).queuedSize - sizes[slot];
+  (*r).head = (slot + 1) % length(events);
+  (*r).queued = (*r).queued - 1;
+  return true;
+}

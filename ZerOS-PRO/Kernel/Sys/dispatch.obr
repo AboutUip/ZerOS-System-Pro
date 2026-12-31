@@ -1,9 +1,16 @@
 /* 鐩戠潱鏍稿彧璐熻矗鍒嗗彂涓庡洖澶嶃€傚浐浠剁嫭鍗犻敭鐩樺彛锛岃皟搴︽椂閽熶笉闅忕郴缁熻皟鐢ㄩ搴﹀彉蹇€?   16 鏄?ABI v2 鐢ㄦ埛甯с€?7 鍙湁鍦ㄦ病鏈夎皟鐢ㄨ€呮椂鎵嶆槸璁℃椂鍚戦噺銆?*/
 import dispatch;
+import fd;
+import ptty;
+import vfs;
+import obr.text.text;
 import handoff;
 import syscall;
 import guestsvc;
+import guestdir;
+import arena;
 import nicguest;
+import cryptodev;
 import conline;
 import congrid;
 import console;
@@ -25,6 +32,7 @@ import clk;
 import machine;
 import board;
 import obr.sys.os;
+import obr.sys.nas;
 
 /* 鐩戠潱鏍镐竴娆″鍦堟渶澶氳繛缁敹鍓茶繖涔堝宸插氨缁湇鍔°€傚埌涓婇檺灏卞洖澶栧湀鍠傝緭鍏ャ€?   鏀堕樆濉炵瓑寰呫€佹鏌?Ctrl+C 鍜屽埛鏂扮敾闈紝閬垮厤鏈嶅姟娲按楗挎杈撳叆鎴栧叾瀹冮槦鍒椼€?*/
 const long DispatchBatchMax = 16L;
@@ -366,12 +374,15 @@ deRfun dispatchWallState(): array[long] {
   return state;
 }
 
-deRfun dispatchWallTick(): void {
+deRfun dispatchWallTick(boolean scheduling): void {
   array[long] state = dispatchWallState();
   long now = 0L;
   if (clkMonotonic(&now) != 0L) {
     return;
   }
+  procAccountTick(now / 1000000L);
+  /* 复用单调钟采样；空闲时只更新可见终端的光标，不推进进程调度。 */
+  if (!scheduling) { consoleBlink(now); return; }
   if (state[0L] == 0L) {
     state[0L] = 1L;
     state[1L] = now;
@@ -379,6 +390,7 @@ deRfun dispatchWallTick(): void {
   }
   if (now - state[1L] >= 10000000L) {
     state[1L] = now;
+    consoleBlink(now);
     dispatchTimerSched();
   }
 }
@@ -952,6 +964,95 @@ deRfun dispatchGuestDone(long core, long pid, long service, long result): long {
   return result;
 }
 
+/* A protected launch supplies up to eight absolute counted names. Snapshot
+   the complete extension before parsing. Missing targets still reserve their
+   name; an unavailable identity service must never degrade to path-only. */
+deRfun dispatchFileRules(long pid, long home, long at): long {
+  /* Use the same linear path normalization as guestOpen, in a separate
+     scratch window so neither argv nor the executable path is clobbered. */
+  long base = at + 262144L;
+  if (procUserAccessOk(pid, home / 8L + 32768L, 32768L) != 1L) { return -14L; }
+  memory::move(at, home + 262144L, 32768L);
+  long end = at + 262144L;
+  long count = memory::load64(at);
+  if (count < 1L || count > 8L) { return -7L; }
+  at += 64L;
+  for (long i = 0L; i < count; i++) {
+    if (at + 64L > end) { return -7L; }
+    long n = memory::load64(at);
+    at += 64L;
+    if (n < 2L || n >= VfsPathMax || at + n * 8L > end) { return -36L; }
+    if (memory::loadOctet(at) != 47L || memory::span(at, n, 1L, 255L) != n) { return -74L; }
+    long path = base + 16384L;
+    memory::move(path, at - 64L, n + 8L);
+    at += ((n + 7L) / 8L) * 64L;
+    long address = guestPath(base);
+    if (address < 0L || memory::load64(path) < 2L) { return -20L; }
+    long node = vfsResolveUser(procCwd(pid), address);
+    if (node >= 0L && vfsKind(node) != 2L && vfsKind(node) != 7L) { return -21L; }
+    long kind; long dev = 0L; long ino = 0L; long unused;
+    long st = obr::nas::statxAt(path, &kind, &unused, &unused, &unused, &unused, &dev, &ino, &unused, 0L, 0L, &unused);
+    if (st == 2L) { dev = 0L; ino = 0L; }
+    else if (st != 0L || dev <= 0L || ino <= 0L || kind != 1L) { return -13L; }
+    long result = procFileRuleAppend(pid, path, dev, ino, node);
+    if (result != 0L) { return result; }
+  }
+  return 0L;
+}
+
+deRfun dispatchJobStream(long table, long fd): boolean {
+  return fdPipeOf(table, fd) > 0L || fdPty(table, fd, 2L) >= 0L || fdNode(table, fd) == 9L;
+}
+
+/* SVC 175: managed guest process. The cwd is resolved with the caller's
+   normal chdir checks, then restored before loading the executable. */
+deRfun dispatchManagedSpawn(long core, long pid, long home): long {
+  long input = memory::load64(home + 128L);
+  long output = memory::load64(home + 192L);
+  long err = memory::load64(home + 256L);
+  long tty = memory::load64(home + 320L);
+  long table = procFdTable(pid);
+  if (input < 0L || output < 0L || err < 0L || tty < 0L || tty > 3L) { return -22L; }
+  boolean protectedLaunch = tty >= 2L;
+  tty = tty % 2L;
+  if (protectedLaunch && (!dispatchJobStream(table, input) || !dispatchJobStream(table, output) || !dispatchJobStream(table, err))) { return -13L; }
+  long slave = fdPty(table, input, 2L);
+  if (tty == 1L && (slave < 0L || !pttyCreatedBy(slave, pid))) { return -25L; }
+  long original = procCwd(pid);
+  long status = syscallDispatch(SyscallNo::Chdir, (home + 131136L) / 8L, 0L, 0L, 0L, 0L, 0L);
+  if (status != 0L) { return status; }
+  long cwd = procCwd(pid);
+  procSetCwd(pid, original);
+  /* The supervisor serializes this call. Narrow the parent's checks during
+     executable lookup too, then restore its original prefix on every exit. */
+  long previous = 0L;
+  if (protectedLaunch) {
+    previous = procFileRuleBegin(pid);
+    if (previous < 0L) { return previous; }
+    long scratch = kernelArenaAlloc(524288L);
+    status = -12L;
+    if (scratch != 0L) {
+      status = dispatchFileRules(pid, home, scratch);
+      kernelArenaFree(scratch, 524288L);
+    }
+    if (status != 0L) { procFileRuleRestore(pid, previous); return status; }
+  }
+  long child = userSpawn(core, home + 16384L, input, output, -1L, 1L);
+  if (protectedLaunch) { procFileRuleRestore(pid, previous); }
+  if (child < 1L) { return child; }
+  long cpu = procCore(child);
+  if (fdTransfer(table, err, procFdTable(child), 2L) < 0L) {
+    procBindCore(child, -1L); procUnbound(cpu); procExit(child, 1L); procWaitFor(pid, child); return -9L;
+  }
+  procSupervise(child);
+  procSetCwd(child, cwd);
+  procSetSid(child);
+  procSetCtty(child, tty == 1L ? fdNode(table, input) : -1L);
+  if (tty == 1L) { pttyManage(slave, child); }
+  obr::os::schedule(cpu);
+  return child;
+}
+
 deRfun dispatchUser(long core, long service): long {
   long pid = procByCore(core);
   if (pid <= 0L) { return -3L; }
@@ -1009,7 +1110,7 @@ deRfun dispatchUser(long core, long service): long {
       || service == 11L || service == 14L || service == 15L || service == 20L
       || service == 24L || service == 25L || service == 29L || service == 31L
       || service == 35L || service == 36L || service == 65L || service == 156L
-      || service == 167L || service == 168L || service == 169L) {
+      || service == 167L || service == 168L || service == 169L || service == 180L) {
     return dispatchGuestDone(core, pid, service, guestSvc(core, service));
   }
   if (service == 17L) {
@@ -1022,9 +1123,17 @@ deRfun dispatchUser(long core, long service): long {
   if (service == 173L) {
     /* 终端会话进程才可建立作业。子进程第一次执行之前就已入组，避免后台进程
        抢到第一批键盘输入或误收前台 Ctrl-C。后续管道成员只能加入自己的直接子组。 */
-    if (!terminalIsShell(pid) || consoleOwner() != pid || procCtty(pid) != 11L) { return -25L; }
     long group = memory::load64(home + 128L);
     long background = memory::load64(home + 256L);
+    long node = procCtty(pid);
+    long slave = -1L;
+    if (node >= 19L && vfsKind(node) == 5L) {
+      /* The job may have all three streams redirected. Use the controlling
+         slave, not the pipeline fds. Later stages join the first group. */
+      slave = node - 19L;
+      long fg = pttyGetFg(slave);
+      if (fg < 1L || (fg != procPgid(pid) && fg != group)) { return -1L; }
+    } else if (node != 11L || !terminalIsShell(pid) || consoleOwner() != pid) { return -25L; }
     if (group < 0L || group > procCapacity() || background < 0L || background > 1L) { return -22L; }
     if (group != 0L && (procPpid(group) != pid || procSid(group) != procSid(pid) || procPgid(group) != group)) { return -1L; }
     long child = userSpawn(core, home + 16384L, 0L, 1L, -1L, 1L);
@@ -1034,7 +1143,10 @@ deRfun dispatchUser(long core, long service): long {
     if (procSetPgid(child, group) != 0L) {
       procBindCore(child, -1L); procUnbound(cpu); procExit(child, 1L); procWaitFor(pid, child); return -1L;
     }
-    if (background == 0L) { consoleSetFg(group); consoleTermios(1L, 4L); }
+    if (background == 0L) {
+      if (slave >= 0L) { pttySetFg(slave, group); }
+      else { consoleSetFg(group); consoleTermios(1L, 4L); }
+    }
     memory::store64(child, home + 192L);
     obr::os::schedule(cpu);
     return 0L;
@@ -1063,6 +1175,35 @@ deRfun dispatchUser(long core, long service): long {
     return 0L;
   }
   if (service == 33L) { return parkTask(home); }
+  if (service == 174L) { return procView(home, pid); }
+  if (service == 175L) { return dispatchManagedSpawn(core, pid, home); }
+  if (service == 176L) { return cryptoOffer(pid, home); }
+  if (service == 179L) {
+    long target = memory::load64(home + 128L);
+    long now = 0L;
+    if (clkMonotonic(&now) != 0L) { now = -1000000L; }
+    memory::store64(now / 1000000L, home + 320L);
+    memory::store64(procSignalPending(pid), home + 384L);
+    if (target == 0L) { return 0L; }
+    if (target < 1L || procPpid(target) != pid || !procSupervised(target)) { return -10L; }
+    if (memory::load64(home + 256L) == 3L) {
+      /* A live job can change directory between requests. Never inspect
+         unrelated tasks, or consume a pending exit in this query. */
+      if (procEuid(pid) != 0L && procEuid(pid) != procEuid(target)) { return -13L; }
+      return obr::text::encode(home + 131072L, VfsPathMax, vfsPathOf(procCwd(target)));
+    }
+    long result = procWaitFor(pid, target);
+    if (result > 0L) { memory::store64(procWaitStatus(), home + 192L); }
+    if (result == 0L && memory::load64(home + 256L) == 1L) { procSignal(target, 9L); }
+    if (result == 0L && memory::load64(home + 256L) == 2L) { return procAbandonManaged(pid, target); }
+    return result;
+  }
+  /* Same access checks and PTY signal delivery as read/write, but return
+     EAGAIN to the caller instead of parking its only thread. */
+  if (service == 177L || service == 178L) {
+    return syscallDispatch(service == 177L ? SyscallNo::Read : SyscallNo::Write,
+      memory::load64(home + 128L), memory::load64(home + 192L), memory::load64(home + 256L), 0L, 0L, 0L);
+  }
   if (service == 87L) {
     return procSetUid(pid, memory::load64(home + 128L), memory::load64(home + 192L));
   }
@@ -1120,6 +1261,7 @@ deRfun dispatchUser(long core, long service): long {
 if (service == 93L) { return accountSudo(procUid(pid)); }
   /* 41 鍒?45 鏄綉鍗°€傞€昏緫鍦?nicguest锛岃繖閲屽彧鎶婃湇鍔″彿浜よ繃鍘汇€?*/
   if (service == 41L || service == 42L || service == 43L || service == 44L || service == 45L) {
+    if (service == 43L) { return parkNicReceive(core); }
     return nicGuest(core, service);
   }
   if (service == 46L) { return drvSpawnFlat(pid, home); }
@@ -1271,9 +1413,7 @@ deRfun dispatchLoop(): void {
         parkEventService();
       }
     }
-    if (batch > 0L) {
-      dispatchWallTick();
-    }
+    if (batch > 0L) { dispatchWallTick(true); }
     long syncActed = dispatchSyncPoll();
     long signalActed = dispatchSignalPump();
     if (syncActed != 0L || signalActed != 0L) { io = 1L; }
@@ -1287,7 +1427,10 @@ deRfun dispatchLoop(): void {
         consoleFeed();
         idleLoops = 0L;
       } else if (!worked) {
-        if (idleLoops % 4L == 0L) { consoleFeed(); }
+        if (idleLoops % 4L == 0L) {
+          consoleFeed();
+          if (batch == 0L) { dispatchWallTick(false); }
+        }
         idleLoops = idleLoops + 1L;
       } else {
         idleLoops = 0L;

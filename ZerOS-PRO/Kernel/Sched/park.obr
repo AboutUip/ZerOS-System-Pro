@@ -4,15 +4,16 @@ import park;
 import proc;
 import user;
 import guestsvc;
+import nicguest;
 import terminals;
 import console;
 import conline;
 import fd;
+import ptty;
 import clk;
 import sched;
 import swaitq;
 import memory;
-import loader;
 import machine;
 import board;
 import obr.sys.os;
@@ -23,6 +24,7 @@ class PendingCall {
   long target;
   long address;
   long deadline;
+  long rxBatch;
   long stopped;
   /* Waitqueue registration for this blocked core. Slot tag is the real
      primary thread id; thread state follows RUNNABLE <-> BLOCKED and the
@@ -176,6 +178,7 @@ deRfun parkForget(long caller): void {
   call.target = 0L;
   call.address = 0L;
   call.deadline = 0L;
+  call.rxBatch = 0L;
   call.stopped = 0L;
   call.queue = 0L;
   call.tid = 0L;
@@ -303,11 +306,16 @@ deRfun parkRead(long caller, long service): long {
 deRfun parkReap(long caller, long target, long address, long service): long {
   /* 只有控制终端所有者等待前台子作业时接收停止事件；保留子进程供 fg/bg 继续。 */
   long parent = procByCore(caller);
-  if (service == 21L && target > 0L && procPpid(target) == parent && terminalIsShell(parent) && procState(target) == 1L) {
+  if (service == 21L && target > 0L && procPpid(target) == parent && procState(target) == 1L) {
     long cpu = procCore(target);
     if (procCoreSchedulable(cpu) == 1L && procByCore(cpu) == target && pendingCallsFor(cpu + 1L)[cpu].stopped != 0L) {
-      consoleRoute(terminalOf(parent));
-      if (consoleGetFg() == procPgid(target)) { return -4L; }
+      if (terminalIsShell(parent)) {
+        consoleRoute(terminalOf(parent));
+        if (consoleGetFg() == procPgid(target)) { return -4L; }
+      } else {
+        long slave = fdPty(procFdTable(parent), 0L, 2L);
+        if (slave >= 0L && pttyGetFg(slave) == procPgid(target)) { return -4L; }
+      }
     }
   }
   long pid = procWaitFor(procByCore(caller), target);
@@ -362,6 +370,58 @@ deRfun parkTimerDeadline(long caller, long deadline): long {
   } else {
     swqSetDeadline(queue, call.tid, call.deadline);
   }
+  return UserBlocked;
+}
+
+/* carry 的宿主等待同步占用监督核。限制单次占用；仅当没有帧时才挂起
+   调用线程，让键盘、其他进程和信号继续工作。仍用一次绝对截止时间。
+   niccore 消费 wait 和 batch 两个槽，其余参数留在调用窗口内；每次返回
+   都经 nicGuest 重新检查调用者及接收区。0 超时仍只尝试一次。 */
+const long ParkRxSliceMs = 8L;
+const long ParkRxGapNs = 4000000L;
+
+deRfun parkNicReceive(long caller): long {
+  long home = userHome(caller);
+  if (home == 0L) { return -38L; }
+  long wait = memory::load64(home + 384L);
+  if (wait <= ParkRxSliceMs) { return nicGuest(caller, 43L); }
+  if (wait > 60000L) { wait = 60000L; }
+  long now = 0L;
+  if (clkMonotonic(&now) != 0L) { return -5L; }
+  long end = now + wait * 1000000L;
+  long batch = memory::load64(home + 512L);
+  memory::store64(ParkRxSliceMs, home + 384L);
+  long got = nicGuest(caller, 43L);
+  if (got != -1L) { return got; }
+  if (clkMonotonic(&now) != 0L) { return -5L; }
+  if (now >= end) { return -1L; }
+  long next = now + ParkRxGapNs;
+  long result = parkTimerDeadline(caller, next < end ? next : end);
+  if (result == UserBlocked) {
+    PendingCall call = pendingCallsFor(caller + 1L)[caller];
+    call.service = 43L;
+    call.target = end;
+    call.rxBatch = batch;
+  }
+  return result;
+}
+
+deRfun parkTimedResult(long core, PendingCall call, long now): long {
+  if (now < call.deadline) { return UserBlocked; }
+  if (call.service != 43L) { return 0L; }
+  long home = userHome(core);
+  if (home == 0L) { return -38L; }
+  long left = (call.target - now) / 1000000L;
+  if (left < 0L) { left = 0L; }
+  procSetCurrent(procByCore(core));
+  memory::store64(left > ParkRxSliceMs ? ParkRxSliceMs : left, home + 384L);
+  memory::store64(call.rxBatch, home + 512L);
+  long got = nicGuest(core, 43L);
+  if (got != -1L) { return got; }
+  if (clkMonotonic(&now) != 0L) { return -5L; }
+  if (now >= call.target) { return -1L; }
+  call.deadline = now + ParkRxGapNs;
+  if (call.deadline > call.target) { call.deadline = call.target; }
   return UserBlocked;
 }
 
@@ -556,115 +616,27 @@ deRfun parkSignal(long sender, long target, long signal): long {
   return procSignal(target, signal);
 }
 
-/* 服务 33 交给 ps 的 12 个字：pid、ppid、状态、核心、uid、gid、euid、egid、
-   控制终端、长度、档、名字长度。名字是启动参数的最后一段，写在第 12 个字后面，最多 32 个八位组。
-   读不到参数时用 init，避免命令名变成问号。控制终端没有时按这块控制台记成 11。
-   ProcRead 的六个字顺序不同，不能原样留下，否则命令名会印出孤立的 S 和 R。 */
-deRfun parkArgBase(long core): long {
-  return loaderArena(core) + MachineWindowArgBlockBits;
+/* 0 可运行，-1 暂停，正数为内核等待类别。排队中的进程不能借用驻核者的等待信息。 */
+deRfun parkWaitKind(long pid, long core): long {
+  if (core < 0L || procByCore(core) != pid) { return 0L; }
+  array[PendingCall] calls = pendingCallsFor(0L);
+  if (core >= (long)length(calls)) { return 0L; }
+  if (calls[core].stopped != 0L) { return -1L; }
+  if (calls[core].kind == 3L && calls[core].service == 43L) { return 5L; }
+  return calls[core].kind;
 }
 
-deRfun parkStoreName(long dest, long from, long len): void {
-  if (len > 32L) {
-    len = 32L;
-  }
-  long index = 0L;
-  while (index < len) {
-    memory::storeOctet(memory::loadOctet(from + index * 8L), dest + 768L + index * 8L);
-    index = index + 1L;
-  }
-  memory::store64(len, dest + 11L * 64L);
-}
-
-deRfun parkFallbackName(long dest): void {
-  memory::storeOctet(105L, dest + 768L);
-  memory::storeOctet(110L, dest + 768L + 8L);
-  memory::storeOctet(105L, dest + 768L + 16L);
-  memory::storeOctet(116L, dest + 768L + 24L);
-  memory::store64(4L, dest + 11L * 64L);
-}
-
-/* 参数块：字 0 是个数，长度从 +256 起，八位组从 +16640 起。只要最后一段。 */
-deRfun parkFillName(long dest, long core): void {
-  if (core < 0L || core >= MachineCoreCount) {
-    parkFallbackName(dest);
-    return;
-  }
-  long args = parkArgBase(core);
-  if (args == 0L) {
-    parkFallbackName(dest);
-    return;
-  }
-  long argc = memory::load64(args);
-  long nlen = memory::load64(args + 256L);
-  if (argc < 1L || nlen < 1L || nlen > 512L) {
-    parkFallbackName(dest);
-    return;
-  }
-  long from = args + 16640L;
-  long start = 0L;
-  long index = 0L;
-  while (index < nlen) {
-    long octet = memory::loadOctet(from + index * 8L);
-    if (octet < 0L) {
-      octet = octet + 256L;
-    }
-    if (octet == 47L) {
-      start = index + 1L;
-    }
-    index = index + 1L;
-  }
-  if (start >= nlen) {
-    parkFallbackName(dest);
-    return;
-  }
-  parkStoreName(dest, from + start * 8L, nlen - start);
-}
-
+/* 服务 33 的记录归进程表所有。仅当前驻核的进程可使用该核的暂停标记。 */
 deRfun parkTask(long home): long {
   long index = memory::load64(home + 128L);
   long dest = home + 131072L;
-  if (procRead(index, dest / 8L) != 0L) { return 2L; }
-  long pid = memory::load64(dest);
-  long ppid = memory::load64(dest + 64L);
-  long uid = memory::load64(dest + 128L);
-  long state = memory::load64(dest + 192L);
-  long core = memory::load64(dest + 256L);
-  long word = 0L;
-  while (word < 12L) {
-    memory::store64(0L, dest + word * 64L);
-    word = word + 1L;
+  long status = procTaskRead(index, dest);
+  if (status != 0L) { return status; }
+  long core = memory::load64(dest + 192L);
+  if (procCoreSchedulable(core) == 1L && procByCore(core) == memory::load64(dest)
+      && pendingCallsFor(core + 1L)[core].stopped != 0L) {
+    memory::store64(4L, dest + 128L);
   }
-  if (state == 2L) { state = 5L; }
-  else if (procCoreSchedulable(core) == 1L && pendingCallsFor(core + 1L)[core].stopped != 0L) { state = 4L; }
-  long gid = 0L;
-  long euid = uid;
-  long egid = 0L;
-  if (pid >= 1L && pid <= procCapacity()) {
-    gid = procGid(pid);
-    euid = procEuid(pid);
-    egid = procEgid(pid);
-    if (gid < 0L) { gid = 0L; }
-    if (euid < 0L) { euid = uid; }
-    if (egid < 0L) { egid = 0L; }
-  }
-  memory::store64(pid, dest);
-  memory::store64(ppid, dest + 64L);
-  memory::store64(state, dest + 128L);
-  memory::store64(core, dest + 192L);
-  memory::store64(uid, dest + 256L);
-  memory::store64(gid, dest + 320L);
-  memory::store64(euid, dest + 384L);
-  memory::store64(egid, dest + 448L);
-  long tty = -1L;
-  if (pid >= 1L && pid <= procCapacity()) {
-    tty = procCtty(pid);
-  }
-  if (tty < 0L) {
-    tty = 11L;
-  }
-  memory::store64(tty, dest + 8L * 64L);
-  parkFillName(dest, core);
   memory::store64(index + 1L, home + 320L);
   return 0L;
 }
@@ -892,10 +864,8 @@ deRfun parkResolve(long core): void {
     long now = 0L;
     if (clkMonotonic(&now) != 0L) {
       result = -5L;
-    } else if (now >= call.deadline) {
-      result = 0L;
     } else {
-      result = UserBlocked;
+      result = parkTimedResult(core, call, now);
     }
   } else if (call.kind == 4L) {
     procSetCurrent(pid);
@@ -910,6 +880,8 @@ deRfun parkResolve(long core): void {
     if (call.queue != 0L) {
       if (parkWaitRearm(core) == 0L) {
         call.queue = 0L;
+      } else if (call.kind == 3L) {
+        swqSetDeadline(call.queue, call.tid, call.deadline);
       }
     }
     if (waitTid > 0L) {
@@ -1039,7 +1011,7 @@ deRfun parkPump(long input, long io): void {
       }
     } else if (call.kind == 3L) {
       if (now == 0L && clkMonotonic(&now) != 0L) { result = -5L; }
-      else if (now >= call.deadline) { result = 0L; }
+      else { result = parkTimedResult(core, call, now); }
     } else if (call.kind == 4L) {
       procSetCurrent(pid);
       consoleRoute(terminalOf(pid));

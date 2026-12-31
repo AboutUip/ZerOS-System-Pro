@@ -44,15 +44,15 @@ const ps = read("ZerOS-PRO/Resource/Bin/ps.obr");
 for (const old of ["sessionBox", "deRfun lineAt(", "if (count >= 16L)", "if (n >= 16L)", "240L"]) {
   assert.equal(ps.includes(old), false, `ps removed old fixed display/selection cap: ${old}`);
 }
-assert.ok(ps.includes("deRfun ensureLongArray(") && ps.includes("deRfun growBytes("),
-  "ps selection/column arrays grow by capacity");
-assert.ok(ps.includes("deRfun lineEnsure(") && ps.includes("deRfun lineBuf("),
-  "ps row buffer grows dynamically instead of a 240-byte cap");
-assert.ok(ps.includes("optGet(home, 6L)") && ps.includes("optGet(home, 12L)")
-  && ps.includes("listBase(long listId)"), "ps stores dynamic column, row and selection pointers");
-assert.ok(ps.includes("long needBytes = (count + 1L) * 160L;")
-  && ps.includes("deRfun takeTasks("), "ps task snapshot grows dynamically");
-assert.ok(ps.includes("while (guard <= rows)"), "ps session walk is bounded by the real snapshot row count");
+const view = read("ZerOS-PRO/Resource/Procps/procview.obr");
+assert.ok(ps.includes("p.selectors.push(") && ps.includes("p.keys.push(") && ps.includes("p.widths.push("),
+  "ps selections and format columns use growing lists");
+assert.ok(view.includes("deRfun pvRoom(") && view.includes("room = room * 2L") && view.includes("v.used + extra"),
+  "output rows grow to fit the actual columns and headers");
+assert.ok(ps.includes("pvTake(v,") && view.includes("pvReserve(v, v.rows, bytes)") && view.includes("v.capacity * 2L"),
+  "ps snapshots grow by row count and by payload size");
+assert.ok(view.includes("step < v.rows - at") && ps.includes("pvWord(row, 13L)"),
+  "tree walks are bounded and session IDs come from the kernel");
 
 const make = read("ZerOS-PRO/Resource/Bin/make.obr");
 for (const old of [

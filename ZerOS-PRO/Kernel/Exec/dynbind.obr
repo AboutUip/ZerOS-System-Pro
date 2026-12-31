@@ -687,7 +687,7 @@ deRfun dynImageVerifyImports(
 
 /* 发现阶段：按名字表物理顺序逐个读库并登记其依赖边；读库前轻触主映像缓存槽，
    避免多模块/大库顺序读取时把仍要校验的主映像挤出缓存。 */
-deRfun dynDiscover(long size, long pinBase, long pinBytes): long {
+deRfun dynDiscover(long size, long pinBase, long pinBytes, long* singleBase, long* singleBytes): long {
   long kept = memory::load64(dynScratch(size));
   long index = 0L;
   while (index < kept) {
@@ -708,11 +708,20 @@ deRfun dynDiscover(long size, long pinBase, long pinBytes): long {
     if (checked != 0L) {
       return checked == ImagecheckSizeError ? -7L : -8L;
     }
+    if (base < pinBase + pinBytes * 8L && pinBase < base + bytes * 8L) {
+      return -12L;
+    }
     long scanned = dynLibraryScanDeps(size, base, bytes, index);
     if (scanned != 0L) {
       return scanned;
     }
     kept = memory::load64(dynScratch(size));
+    /* No later read can evict this library if the entire graph has one node.
+       Keep the validated bytes only for this bind, never across executions. */
+    if (kept == 1L) {
+      *singleBase = base;
+      *singleBytes = bytes;
+    }
     index = index + 1L;
   }
   return 0L;
@@ -1140,7 +1149,9 @@ deRfun dynbindZbinRole(long core, long size, long base, long role): long {
     dynbindKept(1L, 0L);
     return 0L;
   }
-  long discovered = dynDiscover(size, base, size);
+  long singleBase = 0L;
+  long singleBytes = 0L;
+  long discovered = dynDiscover(size, base, size, &singleBase, &singleBytes);
   if (discovered != 0L) {
     return discovered;
   }
@@ -1149,6 +1160,15 @@ deRfun dynbindZbinRole(long core, long size, long base, long role): long {
     return ordered;
   }
   kept = memory::load64(dynScratch(size));
+  if (kept == 1L && singleBase != 0L) {
+    long moduleItem = dynRawEntry(size, 0L);
+    if (dynVerifyZbinLib(singleBase, singleBytes, base, strAt, strSize, symAt, symSize, moduleItem) != 0L) {
+      return -8L;
+    }
+    dynbindKept(1L, kept);
+    long attached = obr::os::attach(core, singleBase, singleBytes);
+    return attached < 0L ? attached : 0L;
+  }
   /* Preflight every required library and export before staging any attach:
      a missing later library must not leave earlier staged libraries on the
      target core and poison the next launch. */
@@ -1286,13 +1306,23 @@ deRfun dynbindAfterAt(long core, long size, long base): long {
   memory::store64(kept, dynScratch(size));
   memory::store64(kept, dynScratch(size) + DynMainAt);
   long mainSafe = dynKeepStage(base, size);
-  long discovered = dynDiscover(size, mainSafe, size);
+  long singleBase = 0L;
+  long singleBytes = 0L;
+  long discovered = dynDiscover(size, mainSafe, size, &singleBase, &singleBytes);
   if (discovered != 0L) {
     return discovered;
   }
   long ordered = dynSort(size);
   if (ordered != 0L) {
     return ordered;
+  }
+  if (singleBase != 0L) {
+    long item = dynRawEntry(size, 0L);
+    long verify = dynPzb1VerifyImports(size, mainSafe, size, singleBase, singleBytes, item + 64L, dynLen(item));
+    if (verify != 0L) { return verify; }
+    dynbindKept(1L, 1L);
+    long attached = obr::os::attach(core, singleBase, singleBytes);
+    return attached < 0L ? attached : 0L;
   }
   long mainChecked = dynVerifyMainPzb1(size, mainSafe, size);
   if (mainChecked != 0L) {

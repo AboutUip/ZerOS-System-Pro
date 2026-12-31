@@ -348,6 +348,8 @@ export function kernelSources(repoRoot) {
          驱动阶段还没有收口。 */
       path.join(kernel, "Drv", "rng.obr"),
       path.join(kernel, "Drv", "clk.obr"),
+      path.join(kernel, "Drv", "clkoffset.obr"),
+      path.join(kernel, "Drv", "cryptodev.obr"),
       path.join(kernel, "Drv", "clkdeadline.obr"),
       path.join(kernel, "Drv", "clkirq.obr"),
       path.join(kernel, "Drv", "irqdispatch.obr"),
@@ -652,6 +654,11 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     if (source.includes("import sccslib")) extra.push(path.join(bin, "lib", "sccslib.obr"));
     if (source.includes("import userlib")) extra.push(path.join(bin, "lib", "userlib.obr"));
     const binDirs = new Set([...binIncludes, bin, path.join(bin, "lib")]);
+    if (source.includes("import procview;")) {
+      const monitors = path.join(p.product, "Resource/Procps");
+      binDirs.add(monitors);
+      extra.push(path.join(monitors, "procview.obr"), text, path.join(p.lib, "obr/sys/print.obr"));
+    }
     if (source.includes("import panel")) {
       extra.push(path.join(p.display, "panel.obr"), path.join(p.gpu, "gl.obr"));
       binDirs.add(p.display);

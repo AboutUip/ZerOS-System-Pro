@@ -123,6 +123,28 @@ deRfun column(string s, int x, int ts): int {
   for (int i = 0; i < x && i < length(s); i++) { col += cellWidth(s[i], col, ts); }
   return col;
 }
+/* 跳过已知单宽的连续区段。保留双宽字符前的折行空格；当 stop 位于
+   双宽字符内部时停在它前面，让投影逻辑照常处理该字符。 */
+deRfun skipColumns(Document* d, string s, int end, int width, int stop, ref int col, ref int offset): int {
+  int i = 0;
+  for (int pos in d.wideAt) {
+    if (pos >= end || pos - i >= stop - offset) { break; }
+    col += pos - i; offset += pos - i; i = pos;
+    int cells = cellWidth(s[pos], col, d.tabstop);
+    int pad = width > 0 && cells == 2 && offset % width == width - 1 ? 1 : 0;
+    if (offset + cells + pad > stop) { return i; }
+    col += cells; offset += cells + pad; i++;
+  }
+  int tail = low(end - i, stop - offset);
+  col += tail; offset += tail;
+  return i + tail;
+}
+deRfun rowColumn(Document* d, string s, int x): int {
+  if (x < 256 || d.measured != s) { return column(s, x, d.tabstop); }
+  int col = 0; int offset = 0;
+  skipColumns(d, s, low(x, length(s)), 0, 2147483647, col, offset);
+  return col;
+}
 deRfun columnIndex(string s, int goal, int ts): int {
   int col = 0;
   int i = 0;

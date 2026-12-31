@@ -149,6 +149,7 @@ deRfun nasfdOpen(long table, long path, long flags, long node): long {
       return -1L;
     }
   } else if (est == 2L) {
+    if (procFileDenied(pid, counted, 0L, 0L, node)) { return -13L; }
     if (mode == 0L) {
       return -2L;
     }

@@ -1,0 +1,2 @@
+/* SVC 176：仅在调用进程的窗口内原地交换一个 ZCR1 帧。 */
+deRfun cryptoOffer(long pid, long home): long;

@@ -12,25 +12,25 @@ import { paths } from './Build/Plan.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const installed = process.argv.includes('--installed');
 const sourceRoot = paths(path.resolve(here, '..')).root;
-const images = ['kernel/start', 'os/sh', 'bin/login', 'bin/sh', 'bin/vim', 'app/vim', 'lib/obr.text.line.zdll'];
+const images = ['kernel/start', 'os/sh', 'bin/login', 'bin/sh', 'bin/ps', 'bin/vim', 'app/vim', 'lib/obr.text.line.zdll'];
 const digest = (dir, file) => createHash('sha256').update(fs.readFileSync(path.join(dir,file))).digest('hex');
 const fingerprints = dir => Object.fromEntries(images.map(file => [file, digest(dir,file)]));
 const report = path.join(work,'acceptance.json');
 const flags = process.argv.slice(2);
 if (flags.includes('--help') || flags.includes('--dry-run')) {
-  console.log('Usage: node terminal-verify.mjs [--installed] [--bundle]\nSerial suites: terminal-e2e, vim-parity, terminal-stress, terminal-login, optional terminal-bundle.\n' + images.join(', '));
+  console.log('Usage: node terminal-verify.mjs [--installed] [--bundle]\nSerial suites: terminal-e2e, terminal-cursor, vim-parity, terminal-stress, terminal-login, optional terminal-bundle.\n' + images.join(', '));
   process.exit(0);
 }
 for (const flag of flags) assert.ok(['--installed','--bundle'].includes(flag), `unknown option: ${flag}`);
 if (flags.includes('--bundle')) assert.ok(fs.existsSync(path.join(here,'Dist/index.html')), 'run npm run build first');
 stage();
 fs.rmSync(report, {force:true});
-if (!installed) compile(['kernel', 'lib/obr.text.line','os/sh','bin/login','bin/sh','app/vim']);
+if (!installed) compile(['kernel', 'lib/obr.text.line','os/sh','bin/login','bin/sh','bin/ps','app/vim']);
 const sha256 = fingerprints(root);
 assert.equal(sha256['bin/vim'], sha256['app/vim']);
 if (installed) assert.deepEqual(sha256, fingerprints(sourceRoot));
 const result = { date:new Date().toISOString(), installed, sha256 };
-const suites = [['terminal-e2e','result'], ['vim-parity','parity'], ['terminal-stress','stress'], ['terminal-login','login']];
+const suites = [['terminal-e2e','result'], ['terminal-cursor','cursor'], ['vim-parity','parity'], ['terminal-stress','stress'], ['terminal-login','login']];
 if (flags.includes('--bundle')) suites.push(['terminal-bundle','bundle']);
 for (const [test, filename] of suites) {
   const target = path.join(work, filename + '.json');

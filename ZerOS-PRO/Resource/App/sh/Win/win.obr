@@ -21,6 +21,28 @@ deRfun winInvoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5):
   return obr::os::svc(16L);
 }
 
+/* Query the stream itself: a redirection must not be mistaken for /dev/con. */
+deRfun winPty(long home, long fd): boolean {
+  long path = obr::proc::bytes(home);
+  if (winInvoke(159L, path / 8L, fd, fd < 0L ? 0L : 1L, 0L, 0L, 0L) != 0L) { return false; }
+  string prefix = "/dev/pts/";
+  for (int i = 0; i < length(prefix); i++) {
+    if (memory::loadOctet(path + (long)i * 8L) != (long)prefix[i]) { return false; }
+  }
+  return true;
+}
+
+deRfun winPtyEnter(long home): boolean {
+  long group = winInvoke(141L, 0L, 0L, 0L, 0L, 0L, 0L);
+  if (group <= 0L || winInvoke(145L, 0L, 0L, 0L, 0L, 0L, 0L) != group) { return false; }
+  long pid = winInvoke(3L, 0L, 0L, 0L, 0L, 0L, 0L);
+  if (pid != group && winInvoke(140L, 0L, 0L, 0L, 0L, 0L, 0L) != 0L) { return false; }
+  if (winInvoke(137L, 2L, 2L, 0L, 0L, 0L, 0L) != 0L) { return false; }
+  if (winInvoke(144L, 0L, pid, 0L, 0L, 0L, 0L) != 0L) { return false; }
+  long mode = 7L;
+  return winInvoke(111L, 0L, 0x5402L, (long)&mode / 8L, 0L, 0L, 0L) >= 0L;
+}
+
 deRfun winNext(long home): long {
   long path = obr::proc::path(home);
   if (obr::text::put(path, "/os/sh") != 0L) { return -22L; }
@@ -35,6 +57,7 @@ deRfun winForeground(long home, long group): void {
   while (fd <= 2L && winInvoke(144L, fd, pgid, 0L, 0L, 0L, 0L) != 0L) { fd++; }
   if (fd <= 2L) {
     long mode = group > 0L ? 4L : 0L;
+    if (winPty(home, fd)) { mode = 7L; }
     winInvoke(111L, fd, 0x5402L, (long)&mode / 8L, 0L, 0L, 0L);
   }
 }

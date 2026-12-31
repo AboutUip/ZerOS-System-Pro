@@ -113,6 +113,7 @@ deRfun vfsPermitPid(long node, long pid, long caps, long want): long {
   if (pid < 1L || node < 0L || node >= vfsCapacity() || vfsKind(node) == 0L) {
     return -1L;
   }
+  if (procFileDenied(pid, 0L, 0L, 0L, node)) { return -1L; }
   long uid = procEuid(pid);
   long gid = procEgid(pid);
   if (securityPermitText(vfsContext(node), uid, gid, caps, want) != 0L) {
@@ -291,7 +292,15 @@ deRfun nasPermitPath(long counted, long pid, long caps, long want): long {
   long fuid = 0L;
   long fgid = 0L;
   long fctx = 0L;
-  long st = nasPermitRead(counted, &kind, &size, &mode, &fuid, &fgid, &fctx);
+  long st = 0L;
+  if (procFileRuleSize(pid) == 0L) {
+    st = nasPermitRead(counted, &kind, &size, &mode, &fuid, &fgid, &fctx);
+  } else {
+    long dev = 0L; long ino = 0L; long links = 0L;
+    st = obr::nas::statxAt(counted, &kind, &size, &mode, &fuid, &fgid, &dev, &ino, &links, NasPermitCtxBits, 255L, &fctx);
+    if (st == 0L && (dev <= 0L || ino <= 0L)) { return -1L; }
+    if (procFileDenied(pid, counted, dev, ino, -1L)) { return -1L; }
+  }
   if (st == 2L) {
     return 2L;
   }

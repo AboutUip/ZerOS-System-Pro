@@ -29,6 +29,18 @@ deRfun sendTimeout(long home, long conn, long payload, long length, long timeout
    握手完成后对端沉默、到点仍没有新的按序数据，也是 -4。 */
 deRfun recv(long home, long conn, long timeoutMs): long;
 
+/* 主动连接在发 SYN 前继承 net::receiveBatch；建连后可逐连接选择。
+   收包、发送等待 ACK、空闲检查和关闭均适用。默认单帧。 */
+deRfun receiveBatch(long home, long conn, long enabled): long;
+/* 可选的用户态取消信号，默认 0。只观察 pending，不消费信号。 */
+deRfun interruptMask(long mask): long;
+deRfun interrupted(): boolean;
+const long Interrupted = -15L;
+deRfun abort(long home, long conn): void;
+/* Flush delayed ACK before parking; poll=1 also drains queued control frames
+   without waiting before the next sequential request. */
+deRfun idle(long home, long conn, long poll): long;
+
 /* 主动 FIN 关闭。0 成功；-4 超时；-5 RST 或发送失败；-7 参数或状态不对。
    发出最终 ACK 后立即释放连接号，不等待 2MSL。释放后的号可以再 connect。 */
 deRfun close(long home, long conn): long;

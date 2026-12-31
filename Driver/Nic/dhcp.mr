@@ -4,6 +4,8 @@
    不解析 HTTP，不发 ARP 或 ICMP。 */
 
 namespace dhcp {
+/* Select sequential ZNC2 receive batching for a lease. Default off. */
+deRfun receiveBatch(long enabled): long;
 /* 本驱动发出的事务号。没有硬件随机数，同一块网卡用这一个固定值。
    应答里的 xid 必须等于它，否则那一帧不是给我们的。 */
 const long Transaction = 16909060L;
@@ -14,7 +16,8 @@ const long Transaction = 16909060L;
    成功时写出 DHCPACK 里的本机 IPv4、子网掩码和网关，返回 0。
    这三项只来自 yiaddr、选项 1 和选项 3，不来自扫描帧，也不来自配置文件。
    不读选项 6，也不写域名服务器。
-   每一阶段先收一次；timeoutMs 大于等于 10 时，两次收取之间等 10 毫秒。
+   每一阶段先收一次，等待使用剩余毫秒预算，连续无关帧也受截止时间限制。
+   等待超过 4 秒时可重发本阶段请求；以后退避到 8、16、32、64 秒，保留原截止时间。
    到点还没有合格的 offer 或 ack，返回 -4。网卡的其它负数原样返回。
    参数不合法返回 -7。失败时三个出参保持调用前的值。 */
 deRfun request(long home, long mac, long timeoutMs, long* ip, long* mask, long* gateway): long;

@@ -1,0 +1,27 @@
+/* Lifetime boundaries for single-threaded legacy PIE programs. Call init
+   before any proc::alloc. Objects made before init (argv, constants) survive.
+   checkpoint starts a temporary generation with private static cells. A reset
+   rolls back both allocations and static cells: never retain references into
+   the discarded generation. proc::alloc blocks have independent lifetimes. */
+struct ObrArena {
+  long home;
+  long cell;
+  long start;
+  long limit;
+  long mark;
+  long statics;
+  long bytes;
+  long saved;
+}
+namespace obr {
+namespace arena {
+deRfun init(ObrArena* a, long prefixBytes, long bytes): long;
+deRfun checkpoint(ObrArena* a): void;
+deRfun remaining(ObrArena* a): long;
+deRfun reset(ObrArena* a): void;
+deRfun finish(ObrArena* a): void;
+/* Copy the live strings to a disjoint staging block, reset and restore them.
+   roots must have been allocated before checkpoint. No action on failure. */
+deRfun compact(ObrArena* a, array[string] roots, int count): boolean;
+}
+}

@@ -1,0 +1,183 @@
+/* The sole model tool. Validate the entire batch before presenting any request.
+   A denial terminates the turn. No model text can grant execution permission. */
+import pi;
+import ui;
+import terminal;
+import obr.text.json;
+import obr.text.num;
+import obr.text.text;
+
+struct PiAction {
+  string action;
+  string command;
+  string input;
+  string cwd;
+  long timeout;
+}
+
+deRfun piToolSchema(): string {
+  return ",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"description\":\"Run ZerOS guest commands. run uses a fresh /os/sh -c. For persistent state start /os/sh -i, write input with newline, read and stop. One PTY. Use batch commands for full-screen apps.\","
+    + "\"parameters\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{"
+    + "\"action\":{\"type\":\"string\",\"enum\":[\"run\",\"start\",\"write\",\"read\",\"stop\"]},"
+    + "\"command\":{\"type\":\"string\"},\"cwd\":{\"type\":\"string\",\"description\":\"Directory for run only\"},"
+    + "\"input\":{\"type\":\"string\"},\"timeout_ms\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":120000}}}}}]";
+}
+
+deRfun piPlain(string text, boolean data): boolean {
+  for (char c in text) {
+    int x = c;
+    if (x == 0 || x == 1564 || (x >= 8234 && x <= 8238) || (x >= 8294 && x <= 8297) || x == 8203 || x == 8206 || x == 8207) { return false; }
+    if (!data && ((x < 32 && x != 10 && x != 9) || (x >= 127 && x <= 159))) { return false; }
+  }
+  return true;
+}
+
+deRfun piParseAction(string raw, PiAction* a): boolean {
+  if (obr::json::parseLimited(raw, 6L) != 1L) { return false; }
+  long root = obr::json::root();
+  if (obr::json::kind(root) != obr::json::Kind::Object || obr::json::count(root) > 5L) { return false; }
+  a.action = "run";
+  a.input = "";
+  a.command = "";
+  a.cwd = "";
+  a.timeout = 0L;
+  map[string,int] keys = new map[string,int]();
+  for (long i = 0L; i < obr::json::count(root); i++) {
+    long field = obr::json::child(root, i);
+    string name = obr::json::key(field);
+    if (keys.has(name)) { return false; }
+    keys[name] = 1;
+    string text = obr::json::text(field);
+    if (name == "timeout_ms") {
+      if (obr::json::kind(field) != obr::json::Kind::Number) { return false; }
+      try { a.timeout = obr::num::parse(text); } catch (fail invalid) { return false; }
+      if (a.timeout < 1L || a.timeout > 120000L) { return false; }
+    } else {
+      if (obr::json::kind(field) != obr::json::Kind::String || !piPlain(text, name == "input")) { return false; }
+      if (name == "action") { a.action = text; }
+      else if (name == "command") { a.command = text; }
+      else if (name == "input") { a.input = text; }
+      else if (name == "cwd") { a.cwd = text; }
+      else { return false; }
+    }
+  }
+  if (a.timeout == 0L) { a.timeout = a.action == "run" ? 15000L : 350L; }
+  if (a.action != "run" && a.cwd != "") { return false; }
+  if (a.action == "run" || a.action == "start") {
+    return a.command != "" && obr::text::span(a.command) <= 8184L && obr::text::span(a.cwd) <= 8192L && a.input == "";
+  }
+  if (a.command != "") { return false; }
+  if (a.action == "write") { return a.input != "" && obr::text::span(a.input) <= 8192L; }
+  return (a.action == "read" || a.action == "stop") && a.input == "";
+}
+
+/* JSON quoting already makes LF, ESC, tabs and backslashes visible. Also
+   spell out C1 and zero-width scalars: the display filter must not silently
+   remove any part of the request being approved. The original goes to sh. */
+deRfun piEscapeUnit(array[long] dest, int at, int unit): int {
+  string digits = "0123456789abcdef";
+  dest[at++] = 92L; dest[at++] = 117L;
+  for (int shift = 4096; shift > 0; shift /= 16) { dest[at++] = (long)digits[unit / shift % 16]; }
+  return at;
+}
+
+deRfun piReviewText(string raw): string {
+  string s = obr::json::quote(raw);
+  int size = length(s);
+  for (char ch in s) {
+    int cp = (int)ch;
+    if (cp >= 127 && (!piPrintable(cp) || piWidth(cp) == 0)) { size += cp < 65536 ? 5 : 11; }
+  }
+  if (size == length(s)) { return s; }
+  array[long] dest = new array[long](size);
+  int at = 0;
+  for (char c in s) {
+    int cp = (int)c;
+    if (cp < 127 || (piPrintable(cp) && piWidth(cp) > 0)) { dest[at++] = (long)cp; }
+    else if (cp < 65536) { at = piEscapeUnit(dest, at, cp); }
+    else {
+      at = piEscapeUnit(dest, at, 55296 + (cp - 65536) / 1024);
+      at = piEscapeUnit(dest, at, 56320 + (cp - 65536) % 1024);
+    }
+  }
+  return obr::text::from(dest, at);
+}
+
+deRfun piPerform(Pi* p, PiAction* a): boolean {
+  if (!p.toolAccess || !p.cfg.tools || p.cfg.policy == PiDeny) { return piFail(p, "Terminal access unavailable"); }
+  string display = a.action + "  " + obr::num::text(a.timeout) + " ms";
+  if (a.cwd != "") { display = display + "  cwd=" + piReviewText(a.cwd); }
+  if (a.command != "") { display = display + "  " + piReviewText(a.command); }
+  if (a.input != "") { display = display + "  " + piReviewText(a.input); }
+  boolean ask = p.cfg.policy != PiAllow;
+  if (ask && !piUiFreshInput(&p.screen)) { return piFail(p, "Cannot verify fresh terminal input"); }
+  piUiAction(&p.screen, display, ask);
+  if (ask) {
+    string approve = "";
+    string prompt = p.cfg.zh ? "允许执行并将结果发送给模型？[y/N] " : "Run in ZerOS and send output to model? [y/N] ";
+    if (piUiRead(&p.screen, prompt, true, &approve) != 1L || (approve != "y" && approve != "Y") || !piGridReviewed(&p.screen) || piCancel()) { return piFail(p, "Terminal request declined"); }
+  }
+  if (piCancel()) { return piFail(p, "Cancelled"); }
+  piUiBusy(&p.screen, 3);
+  long before = piNow(p);
+  if (a.action == "run") { piTermRun(&p.term, a.command, a.cwd, a.timeout); }
+  else { piTermInteract(&p.term, a.action, a.action == "start" ? a.command : a.input, a.timeout); }
+  long elapsed = piNow(p) - before;
+  piUiBusy(&p.screen, 0);
+  if (piCancel()) { return piFail(p, "Cancelled"); }
+  string status = (p.cfg.zh ? "退出码 " : "exit ") + obr::num::text(p.term.code) + " | " + obr::num::text(elapsed) + " ms";
+  if (p.term.session > 0L && a.action != "run") { status = (p.cfg.zh ? "终端已连接 | " : "PTY active | ") + obr::num::text(elapsed) + " ms"; }
+  if (!p.screen.expanded || p.screen.full) { status = a.action + "  " + status; }
+  if (p.term.truncated) { status = status + (p.cfg.zh ? " | 已截断" : " | truncated"); }
+  piUiResult(&p.screen, p.term.output, p.term.error, status);
+  return true;
+}
+
+// Tool output is serialized twice (JSON text inside message.content). Bound
+// the escaped wire size even for binary data composed of control characters.
+deRfun piClip(string text, long* room): string {
+  for (int i = 0; i < length(text); i++) {
+    long x = text[i];
+    long width = x < 32L ? 7L : (x == 92L || x == 34L ? 4L : (x < 128L ? 1L : (x < 2048L ? 2L : (x < 65536L ? 3L : 4L))));
+    if (width > *room) { return text.sub(0, i); }
+    *room = *room - width;
+  }
+  return text;
+}
+
+deRfun piToolResult(PiTerminal* t, long room): string {
+  if (room > 16384L) { room = 16384L; }
+  string output = piClip(t.output, &room);
+  string errors = piClip(t.error, &room);
+  if (length(output) != length(t.output) || length(errors) != length(t.error)) { t.truncated = true; }
+  string meta = "{\"exit_code\":" + obr::num::text(t.code) + ",\"cwd\":" + obr::json::quote(t.cwd) +
+    ",\"session\":" + obr::num::text(t.session) + ",\"truncated\":" + (t.truncated ? "true" : "false");
+  return meta + ((",\"stdout\":" + obr::json::quote(output)) + (",\"stderr\":" + obr::json::quote(errors) + "}"));
+}
+
+deRfun piAppendTools(Pi* p, PiReply* r, string* turn): boolean {
+  list[string] descriptions = new list[string]();
+  for (int i = 0; i < r.calls; i++) {
+    string id = r.ids[i];
+    if (id == "" || !piPlain(id, false) || r.names[i] != "terminal") { return piFail(p, "Unknown tool or missing call ID"); }
+    for (int j = 0; j < i; j++) { if (r.ids[j] == id) { return piFail(p, "Duplicate tool call ID"); } }
+    PiAction action;
+    if (!piParseAction(r.arguments[i], &action)) { return piFail(p, "Invalid terminal arguments"); }
+    string head = i == 0 ? ",\"tool_calls\":[" : ",";
+    descriptions.push(head + "{\"id\":" + obr::json::quote(id) + ",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":" + obr::json::quote(r.arguments[i]) + "}}");
+  }
+  *turn = *turn + (piJoin(descriptions) + "]}");
+  for (int i = 0; i < r.calls; i++) {
+    long room = PiContextBytes - obr::text::span(*turn) - 1024L;
+    if (room < 0L) { return piFail(p, "Tool turn exceeded context limit"); }
+    if (!piCollect(p, r)) { return false; }
+    // A collection may have moved strings. Resolve the validated arguments
+    // again from the current root before showing the exact command.
+    PiAction item;
+    if (!piParseAction(r.arguments[i], &item)) { return piFail(p, "Invalid terminal arguments"); }
+    if (piCancel() || !piPerform(p, &item)) { return false; }
+    string prefix = ",{\"role\":\"tool\",\"tool_call_id\":" + obr::json::quote(r.ids[i]) + ",\"content\":";
+    *turn = *turn + (prefix + obr::json::quote(piToolResult(&p.term, room)) + "}");
+  }
+  return true;
+}

@@ -883,6 +883,19 @@ async function runCommand(session, cmd, timeout = 15000) {
   return await waitCommandOutput(session, cmd, timeout);
 }
 
+// Raw HID input reaches the same kernel decoder with or without the keyboard
+// driver. No browser key translation or text commit is used for these keys.
+async function verifyKeypad(session) {
+  assert.ok(session.sendTextCommit('echo ') > 0);
+  // Keypad 7 + 0 . 5 / 2 - 1, then keypad Enter.
+  for (const usage of [95, 87, 98, 99, 93, 84, 90, 86, 89, 88]) {
+    assert.equal(session.sendKeyDown(usage,0),true);
+    session.sendKeyUp(usage,0);
+  }
+  const {out} = await waitCommandOutput(session, 'echo 7+0.5/2-1');
+  assert.deepEqual(out,['7+0.5/2-1']);
+}
+
 async function runCount(session, tag) {
   const { out } = await runCommand(session, `drv count ${tag}`);
   const line = out.find((entry) => entry.startsWith("count "));
@@ -1266,6 +1279,7 @@ async function scenarioMain(session, req) {
   assert.ok(mouseLine, `mouse.zo missing from physical drv list: ${stringify(physicalList.out)}`);
   assert.equal(driverLine(physicalList.out, "inputdev.zo"), null, "inputdev should not be loaded before insert");
   assert.equal(await runCount(session, "c0"), 2, "initial managed driver count");
+  await verifyKeypad(session);
 
   const kbdMailboxAfterFeed = await assertMailboxMatchesSlot(session, req, 0, "after physical feed");
   const kbdH2g = kbdMailboxAfterFeed.mailboxes.find((item) => item.slotId === 0).h2g;
@@ -1572,6 +1586,7 @@ async function scenarioFallback(session, req) {
     `fallback drv list should have no tasks: ${JSON.stringify(list0.out)}`,
   );
   assert.equal(await runCount(session, "fc0"), 0, "fallback driver count");
+  await verifyKeypad(session);
   const wireBefore = await session.inputWireState();
 
   const echo = await runCommand(session, "echo fallback-legacy-ok");

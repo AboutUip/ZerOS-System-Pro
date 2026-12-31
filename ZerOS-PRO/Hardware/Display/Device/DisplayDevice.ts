@@ -401,10 +401,14 @@ export namespace ZerOS {
             this.holdLoading();
             return;
           }
+          this.updateLoading(hold);
+        }
+
+        /** 位图和像素路径共用交接状态，正常工作期间不再让图案识别接管面板。 */
+        private updateLoading(hold: boolean): void {
           if (this.settled) {
             return;
           }
-          /* 整幅仍是四块方标就立刻盖上自己的拖影。固件这帧的相位经常是停住的。 */
           if (hold) {
             this.sawLoading = true;
             this.holdLoading();
@@ -444,6 +448,8 @@ export namespace ZerOS {
           }
           this.bootLoading = false;
           this.settled = true;
+          this.splash = null;
+          this.splashDone = true;
           this.stopLoading();
           const context = this.context;
           if (context !== null) {
@@ -772,12 +778,8 @@ export namespace ZerOS {
             this.holdLoading();
             return;
           }
-          /* 像素路径送来的方标同样接上拖影。换成别的画面就停，免得圆圈盖住终端。 */
-          if (this.bufferLooksLoading()) {
-            this.holdLoading();
-          } else if (this.loading) {
-            this.stopLoading();
-          }
+          /* 黑底应用的蓝色文字或高亮条也可能经过方标采样点。 */
+          this.updateLoading(!this.settled && this.bufferLooksLoading());
         }
 
         /**

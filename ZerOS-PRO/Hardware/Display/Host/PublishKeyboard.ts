@@ -37,6 +37,7 @@ export namespace ZerOS {
       const Zkp2Status = InputProtocolRoot.Hardware.Keyboard.Zkp2Status;
       const serializeKeyboardEvent = InputProtocolRoot.Hardware.Keyboard.serializeKeyboardEvent;
       const hidUsageOfCode = LayoutRoot.Hardware.Keyboard.hidUsageOfCode;
+      const keypadUsage = LayoutRoot.Hardware.Keyboard.keypadUsage;
       type KeyboardHostCounters = BridgeRoot.Hardware.Keyboard.HostKeyboardCounters;
       type KeyboardSnapshotResult = InputProtocolRoot.Hardware.Keyboard.KeyboardSnapshotResult;
 
@@ -78,12 +79,23 @@ export namespace ZerOS {
         return modifiers;
       }
 
-      function recordProtocolKey(kind: number, event: KeyboardEvent): boolean {
-        if (kind === EventKindPress) {
-          return false;
+      // 按住小键盘键时切换 NumLock 或 Shift，松开仍需配对按下时发布的 usage。
+      const heldKeypad = new Map<string, number>();
+      function eventUsage(kind: number, event: KeyboardEvent): number | null {
+        if (!event.code.startsWith("Numpad")) return hidUsageOfCode(event.code);
+        const held = heldKeypad.get(event.code);
+        if (kind === EventKindUp) {
+          heldKeypad.delete(event.code);
+          return held ?? keypadUsage(event.code, event.key);
         }
-        const usage = hidUsageOfCode(event.code);
-        if (usage === null) {
+        if (event.repeat && held !== undefined) return held;
+        const usage = keypadUsage(event.code, event.key);
+        if (usage !== null) heldKeypad.set(event.code, usage);
+        return usage;
+      }
+
+      function recordProtocolKey(kind: number, event: KeyboardEvent, usage: number): boolean {
+        if (kind === EventKindPress) {
           return false;
         }
         const action = kind === EventKindUp
@@ -168,7 +180,9 @@ export namespace ZerOS {
           return;
         }
         /* 只有按下/连按产生字形与输入；松开只更新协议按下快照。 */
-        const accepted = recordProtocolKey(kind, event);
+        const usage = eventUsage(kind, event);
+        if (usage === null) return;
+        const accepted = recordProtocolKey(kind, event, usage);
         if (!accepted && kind !== EventKindUp) {
           return;
         }
@@ -176,7 +190,6 @@ export namespace ZerOS {
         if (kind === EventKindDown) {
           noteProbeInput(id);
         }
-        const usage = hidUsageOfCode(event.code) ?? 0;
         perfMark(PerfProbeKind.PageKey, id, kind, usage, 0);
         perfCounter(PerfProbeKind.PageKey);
         if (kind !== EventKindUp) {

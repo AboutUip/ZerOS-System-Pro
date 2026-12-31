@@ -21,6 +21,7 @@ class PtySlot {
   long fgPgid;
   long ownerUid;
   long creatorPid;
+  boolean managed;
   long rows;
   long cols;
   long hangup;
@@ -167,7 +168,8 @@ deRfun pttyGrowLine(PtySlot view, long need): void {
 deRfun pttyPushIn(long id, long octet): long {
   array[PtySlot] slots = pttySlots(0L);
   pttyGrowIn(slots[id], slots[id].inCount + 1L);
-  slots[id].input[slots[id].inTail] = octet % 256L;
+  /* 256 is an ordered canonical EOF record, never a user byte. */
+  slots[id].input[slots[id].inTail] = octet;
   slots[id].inTail = (slots[id].inTail + 1L) % slots[id].inCap;
   slots[id].inCount = slots[id].inCount + 1L;
   return 0L;
@@ -207,6 +209,7 @@ deRfun pttyInitSlot(long index, long uid, long pid): void {
   slots[index].fgPgid = 1L;
   slots[index].ownerUid = uid;
   slots[index].creatorPid = pid;
+  slots[index].managed = false;
   slots[index].rows = 24L;
   slots[index].cols = 80L;
   slots[index].hangup = 0L;
@@ -445,7 +448,7 @@ deRfun pttyMasterWrite(long id, long address, long count): long {
       continue;
     }
     if (canonical == 1L) {
-      if (octet == 10L) {
+      if (octet == 10L || octet == 4L || octet == 13L) {
         long lineIndex = 0L;
         while (lineIndex < slots[id].lineCount) {
           if (pttyPushIn(id, slots[id].line[lineIndex]) != 0L) {
@@ -454,12 +457,19 @@ deRfun pttyMasterWrite(long id, long address, long count): long {
           }
           lineIndex = lineIndex + 1L;
         }
-        if (pttyPushIn(id, 10L) != 0L) {
+        /* VEOF releases the pending line without a newline. Only an empty
+           line yields a zero-length read; subsequent records stay queued. */
+        if (octet == 4L && slots[id].lineCount > 0L) {
+          slots[id].lineCount = 0L;
+          index++;
+          continue;
+        }
+        if (pttyPushIn(id, octet == 4L ? 256L : 10L) != 0L) {
           pttyWakeBoth(id);
           return index > 0L ? index : -11L;
         }
         slots[id].lineCount = 0L;
-        if (echo == 1L) {
+        if (echo == 1L && octet != 4L) {
           pttyPushOut(id, 10L);
         }
         index = index + 1L;
@@ -498,6 +508,15 @@ deRfun pttyMasterWrite(long id, long address, long count): long {
   return count;
 }
 
+deRfun pttyCreatedBy(long id, long pid): boolean {
+  return pttyReady(id) == 1L && pttySlots(0L)[id].creatorPid == pid;
+}
+
+deRfun pttyManage(long id, long pgid): void {
+  pttySlots(0L)[id].managed = true;
+  pttySetFg(id, pgid);
+}
+
 deRfun pttyMasterRead(long id, long address, long count): long {
   if (pttyReady(id) == 0L || count < 0L) {
     return -22L;
@@ -517,6 +536,7 @@ deRfun pttyMasterRead(long id, long address, long count): long {
     memory::storeOctet(octet, address * 8L + index * 8L);
     index = index + 1L;
   }
+  if (slots[id].managed) { swqEventWake(SwqEventPtyOut, id, 1000000L); }
   return index;
 }
 
@@ -536,6 +556,7 @@ deRfun pttySlaveRead(long id, long address, long count): long {
     long octet = slots[id].input[slots[id].inHead];
     slots[id].inHead = (slots[id].inHead + 1L) % slots[id].inCap;
     slots[id].inCount = slots[id].inCount - 1L;
+    if (octet == 256L) { break; }
     memory::storeOctet(octet, address * 8L + index * 8L);
     index = index + 1L;
     if (octet == 10L) {
@@ -555,6 +576,12 @@ deRfun pttySlaveWrite(long id, long address, long count): long {
   }
   long index = 0L;
   while (index < count) {
+    /* A managed PTY may be unattended between requests. Reserve room for
+       the entire CRLF before publishing either byte. */
+    if (slots[id].managed && slots[id].outCount >= 65535L) {
+      if (index == 0L) { return -11L; }
+      break;
+    }
     long octet = memory::loadOctet(address * 8L + index * 8L);
     if (octet < 0L) {
       octet = octet + 256L;
@@ -572,7 +599,7 @@ deRfun pttySlaveWrite(long id, long address, long count): long {
     index = index + 1L;
   }
   swqEventWake(SwqEventPtyOut, id, 1000000L);
-  return count;
+  return index;
 }
 
 deRfun pttyTermios(long id, long mode, long value): long {

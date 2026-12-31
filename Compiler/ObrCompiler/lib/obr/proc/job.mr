@@ -1,0 +1,31 @@
+/* Guest-only managed jobs. One caller at a time per process (shared ABI
+   window). Keep the Job between PTY operations. Empty cwd inherits cwd. */
+#VERSION 2
+namespace obr {
+namespace job {
+struct Job {
+  long pid;
+  long master;
+  long code;
+  string output;
+  string error;
+  boolean truncated;
+  string cwd;
+  long utf8Tail;
+  int protectedCount;
+  array[string] protectedPaths;
+}
+deRfun init(obr::job::Job* j): void;
+/* Optional absolute file names, resolved at launch. The caller retains the
+   array until run/start. Invalid policies prevent launch; init clears it. */
+deRfun protect(obr::job::Job* j, array[string] paths): boolean;
+/* Same monotonic clock as kernel timers, in ms. */
+deRfun now(): long;
+/* Empty environment, explicit argv. timeoutMs <= 0 uses 30 seconds. */
+deRfun run(obr::job::Job* j, string path, array[string] argv, string cwd, long timeoutMs): void;
+deRfun start(obr::job::Job* j, string path, array[string] argv, string cwd, long waitMs): void;
+/* Send input literally, then collect output. Empty input only reads. */
+deRfun exchange(obr::job::Job* j, string input, long waitMs): void;
+deRfun stop(obr::job::Job* j): void;
+}
+}

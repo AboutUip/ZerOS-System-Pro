@@ -53,6 +53,33 @@ deRfun u8(long addr): long {
 }
 
 
+/* The PTY line discipline already edits and echoes canonical input. Keep
+   submitted bytes in the ordinary line buffer so parsing, here-documents,
+   expansion, variables and builtins share the console execution path. */
+deRfun readPtyLine(long home, long state): long {
+  long bytes = obr::proc::bytes(home);
+  while (true) {
+    long status = obr::proc::read(home, 0L, 0L, 4096L);
+    if (status == -4L) {
+      long pending = winInvoke(138L, 0L, 0L, 0L, 0L, 0L, 0L);
+      if (pending >= 0L && pending / 4L % 2L == 1L) {
+        obr::line::editClear(state);
+        return 3L;
+      }
+    }
+    if (status != 0L) { return -1L; }
+    long got = obr::proc::slot(home, 320L);
+    if (got == 0L) { return obr::line::editLen(state) == 0L ? 2L : 1L; }
+    boolean submitted = u8(bytes + (got - 1L) * 8L) == 10L;
+    long count = submitted ? got - 1L : got;
+    long before = obr::line::editLen(state);
+    if (count > 0L) { obr::line::editSplice(state, before, 0L, bytes, count); }
+    if (obr::line::editLen(state) != before + count) { return -1L; }
+    if (submitted) { return 1L; }
+  }
+  return -1L;
+}
+
 deRfun linger(): void {
   while (1) {
     obr::os::yield();
@@ -360,7 +387,15 @@ deRfun main(array[string] args): int {
   if (!batch && !forced && obr::proc::parent() > 1L) {
     try { if (!obr::termio::isTerminal(0L)) { batch = true; input = "-"; } } catch (fail ignored) { }
   }
-  if (!batch && attach(home) != 0L) {
+  boolean pty = !batch && winPty(home, 0L);
+  if (!batch && !pty && forced && winPty(home, -1L)) {
+    writeFd(home, 2L, "sh: interactive input is not the controlling PTY\n"); return shStop(1L);
+  }
+  if (pty && !winPtyEnter(home)) {
+    writeFd(home, 2L, "sh: no foreground controlling PTY\n"); return shStop(1L);
+  }
+  if (!batch && !pty && attach(home) != 0L) {
+    if (forced) { return shStop(1L); }
     linger();
     return shStop(0L);
   }
@@ -372,6 +407,7 @@ deRfun main(array[string] args): int {
   long body = obr::proc::alloc(home, 131072L);
   long bs = obr::proc::alloc(home, bsSpan());
   if (state == 0L || out == 0L || work == 0L || env == 0L || envTmp == 0L || body == 0L || bs == 0L) {
+    if (pty) { return shStop(1L); }
     linger();
     return shStop(0L);
   }
@@ -383,6 +419,7 @@ deRfun main(array[string] args): int {
   ui.state = state;
   ui.width = 80L;
   ui.height = 24L;
+  ui.blinkMs = -1L;
   Script session;
   session.home = home; session.work = work; session.env = env; session.tmp = envTmp;
   session.state = state; session.bs = bs; session.name = name0;
@@ -430,7 +467,7 @@ deRfun main(array[string] args): int {
     envSet(env, name, nameLen, value, valueLen);
   }
   /* 用户环境按 $HOME 取，不再固定 /home/root。 */
-  if (!batch) {
+  if (!batch && !pty) {
     envLoadFile(home, env, "/etc/terminal.conf", 0L);
     if (envHomePath(env, homePathAt(work), "/.environment") > 0L) { envLoadPath(home, env, homePathAt(work), 1L); }
   }
@@ -465,14 +502,16 @@ deRfun main(array[string] args): int {
     return shStop(exitTrap(home, bs, state, work, env, envTmp, result));
   }
   string userHome = shellValue(&session, "HOME");
-  for (int profile = 0; profile < 4; profile++) {
+  for (int profile = 0; !pty && profile < 4; profile++) {
     string path = profile == 0 ? "/etc/profile" : (profile == 1 ? userHome + "/.profile" : (profile == 2 ? "/etc/shrc" : userHome + "/.shrc"));
     string source = scriptRead(&session, path, true);
     if (source != "") { scriptRun(&session, source); }
     if (session.leaving != 0L) { return shStop(session.status); }
   }
-  historyLoad(&session);
-  ui.interactive = 1L;
+  /* Non-login PTYs neither read private startup files nor persist commands
+     to the console user's history. 1 = console editor, 2 = canonical PTY. */
+  if (!pty) { historyLoad(&session); }
+  ui.interactive = pty ? 2L : 1L;
   string continuation = "";
   paintPrompt(home, work, 0L);
   long code = 0L;
@@ -486,8 +525,9 @@ deRfun main(array[string] args): int {
       code = exitTrap(home, bs, state, work, env, envTmp, code);
       return shStop(code);
     }
-    long action = readLine(home, state, work, env, gathering);
+    long action = pty ? readPtyLine(home, state) : readLine(home, state, work, env, gathering);
     if (action < 0L) {
+      if (pty) { return shStop(1L); }
       /* 重定向/子任务退出可能把壳的 0/1/2 拆掉；先重新挂 console，
          挂回来就继续读下一行，不要把整台会话停在 linger。 */
       if (attach(home) == 0L) {
@@ -515,7 +555,7 @@ deRfun main(array[string] args): int {
       gathering = 0L;
       obr::line::editBodySet(state, 0L);
       code = 130L;
-      echoText(home, work, "^C\n");
+      if (!pty) { echoText(home, work, "^C\n"); }
       paintPrompt(home, work, code);
     } else if (gathering == 1L) {
       long closed = absorbLine(home, state, out, hdCursor, &tooBig);
@@ -545,7 +585,7 @@ deRfun main(array[string] args): int {
         paintMark(home, work);
       }
     } else {
-      historyRecord(&session);
+      if (!pty) { historyRecord(&session); }
       long valid = 0L;
       string raw = obr::text::decode(obr::line::lineBytes(state), obr::line::editLen(state), &valid);
       if (continuation != "") { raw = continuation + raw; continuation = ""; }
@@ -556,7 +596,7 @@ deRfun main(array[string] args): int {
       }
       if (kind == 1 || length(session.functions) > 0) {
         session.status = code;
-        obr::proc::command(home);
+        if (!pty) { obr::proc::command(home); }
         code = scriptRun(&session, raw);
         obr::line::editClear(state);
         if (session.leaving != 0L) { return shStop(exitTrap(home, bs, state, work, env, envTmp, code)); }

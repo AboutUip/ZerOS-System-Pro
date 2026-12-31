@@ -17,6 +17,27 @@
 
 `arg.obr` 读这张表。每个命令自己有 `main`。
 
+## wget
+
+`wget [选项] URL...` 通过 `/lib/netlib.zdll` 的 v2 接口下载 HTTP 和 HTTPS 文件。它读取 `/etc/network.conf`，默认按 radio → station → DHCP → DNS 初始化。支持 IPv4、HTTP/1.1 和 TLS 1.3。省略协议时使用 HTTP；加 `--https-only` 后默认使用 HTTPS，并拒绝明文地址。
+
+```sh
+wget https://example.org/
+wget -qO- https://example.org/robots.txt
+wget -c -O archive.bin https://example.org/archive.bin
+wget -P downloads -nc https://example.org/a.txt https://example.org/b.txt
+wget --spider -S --timeout=60 https://example.org/
+```
+
+- 默认验证证书链、主机名和有效期。系统 CA 文件是 `/etc/ssl/certs/ca-bundle.pem`，`--ca-certificate=文件` 可指定客机内的 PEM 信任库。证书错误请检查系统时间、域名和 CA。支持 301、302、303、307、308 跳转，最多 20 次；禁止从 HTTPS 跳回 HTTP。跨源跳转时移除 `--header` 添加的请求头。
+- 默认取原 URL 的最后一个路径分量，目录地址用 `index.html`，重名依次加 `.1`、`.2`。`--trust-server-names` 使用跳转后的文件名，`-P` 建立目标目录，`-nc` 跳过已有文件。`-O 文件` 将多个 URL 的正文按顺序合并；`-O -` 直接写标准输出，诊断走标准错误。`--spider` 先发 HEAD，遇到 405 或 501 改发 GET，均不保存文件。
+- 正文按字节流读取，处理 `Content-Length`、分块编码和连接关闭定界。普通文件先写同目录临时文件，完整接收后再改名。`-c` 按已有文件长度发送 Range，检查 206 的 `Content-Range` 和实际长度后提交；需要足够空间在临时文件中拼接本地前缀和下载的后缀。服务器忽略 Range 返回 200 时完整重下。续传前应确认本地文件来自同一版本的远端资源。
+- `-T` 同时设置建立连接及单次读取超时（秒，默认 30），也可以分别用 `--connect-timeout`、`--read-timeout`。`-t` 设置尝试次数（默认 3），`--waitretry` 设置间隔（默认 1 秒）。连接超时、暂时性网络故障、408、429、500、502、503、504 可重试。已输出的管道数据和合并文件中已完成的正文不会重复发送。
+- 在终端下载到文件时，长传输会在同一行更新接收字节数。`-q`、`-nv` 和 `-O -` 关闭进度显示。按 `Ctrl+C` 会中止下载，清理本次临时文件并保留已有目标。管道中已经输出的字节无法撤回。
+- 退出码：`0` 成功，`1` 内存不足，`2` 参数或地址错误，`3` 文件错误，`4` 网络故障或响应截断，`5` TLS 错误，`6` 认证失败，`7` 协议错误，`8` HTTP 错误或重定向超限，`130` 用户中断，`143` 收到终止信号。其余选项见 `wget --help`。
+
+回归测试：从仓库根目录运行 `node Toolchain/wget.test.mjs`。`node Toolchain/wget-guest.test.mjs` 还会用 Chromium、独立 NAS、Rust `zeros-nic` 和本地 HTTP/TLS 测试端验证动态程序。加 `--large` 检查并发命令、长等待、超时与 Ctrl+C，加 `--throughput` 完整回读大文件并记录时间。`--installed` 测试当前已安装的映像。测试无需公网或修改在线网卡。
+
 ## ip / arp / ping
 
 `ip`、`arp` 仍静态链接 `Driver/Nic/net.obr`、`niclib.obr` 和 `obr.sys.print.obr`，不依赖新的 `.zdll`。`ping` 已改为 `#DYN import netlib;`，通过 `/lib/netlib.zdll` 工作，不再 `import net;`、直接操作原始帧/NIC 队列/wireText 或 home 网络偏移；`Toolchain/Build/Plan.mjs` 因此不再给 `ping` 追加 `net.obr`/`niclib.obr`，而 `ip`/`arp` 和 `/app/netecho` 保持原静态依赖。
@@ -156,8 +177,8 @@
 
 当前不实现宏、寄存器、块选择、撤销栈、语法高亮、diff 模式、`?25` 光标隐藏/闪烁和备用屏幕。`-w` 只校验参数，窗口由实际屏幕行数决定。退出码：正常 0；带未写修改退出 1；文件/参数错误 1。
 
-## top
+## ps、top
 
-形式：`top [-d seconds] [--once] [--]`。全屏显示任务表，数据来自服务 33，每 `d` 秒刷新（默认 1 秒）。`q` 或 Ctrl-C 退出，`r` 立即刷新；`--once` 画一帧后退出，供脚本和语料使用。
+`ps` 默认只列当前有效用户且与调用者同终端的进程。`ps -ef` 显示完整命令行，`ps aux` 使用 BSD 用户格式，`ps -eo pid,ppid,stat,comm,args` 自定义输出。`ps L` 列出字段。
 
-列是 PID、PPID、状态（R/S/T/Z）、核心、UID、VSZ（KiB）和命令名。没有累计 CPU 时间，所以没有 `%CPU`。`-d` 接受 1 到 60 秒；`--help` 打印用法并退出 0。
+`top` 默认全屏，每 3 秒刷新，`q` 退出，`c` 切换命令行，`H` 切换线程。脚本用 `top -bn1` 或 `top --once`。两者都读取服务 174 的快照，参数、键位和统计口径见 [进程观察工具](../../../Documents/ProcessTools.md)。

@@ -1,0 +1,637 @@
+/* Full-screen and inline clients share one input editor, UTF-8 decoder and
+   escape filter. Only trusted local chrome may supply styling. */
+import ui;
+import memory;
+import obr.abi.core;
+import obr.proc.proc;
+import obr.proc.signal;
+import obr.text.text;
+import obr.text.width;
+
+const int PiBatch = 512;
+const long PiModeAt = PiBatch * 16L;
+const long PiIoBits = PiModeAt + 64L;
+const int PiEditLimit = 32768;
+const int PiHistoryLimit = 32;
+
+deRfun piUiInit(PiUI* u): void {
+  memory::repeat((long)u, 0L, sizeof(PiUI) / 8L);
+  u.home = obr::proc::home();
+  u.io = obr::proc::alloc(u.home, PiIoBits);
+  u.edit = new array[long](256);
+  u.gapEnd = length(u.edit);
+  u.history = new array[string](PiHistoryLimit);
+  u.draft = "";
+  u.expanded = true;
+  u.animate = true;
+  u.model = ""; u.endpoint = "";
+}
+
+deRfun piFlush(PiUI* u): void {
+  if (u.full) { piGridFlush(u); return; }
+  long end = u.outputSize;
+  u.outputSize = 0;
+  for (long at = 0L; at < end;) {
+    if (obr::proc::writeFrom(u.home, 1L, u.outputOffset, u.io + (PiBatch + at) * 8L, end - at) != 0L) { return; }
+    long sent = obr::proc::slot(u.home, 320L);
+    if (sent < 1L || sent > end - at) { return; }
+    at += sent;
+    u.outputOffset += sent;
+  }
+}
+
+deRfun piByte(PiUI* u, int b): void {
+  if (u.io <= 0L) { return; }
+  memory::storeOctet(b, u.io + (PiBatch + u.outputSize) * 8L);
+  u.outputSize++;
+  if (u.outputSize == PiBatch) { piFlush(u); }
+}
+
+deRfun piScalar(PiUI* u, int c): void {
+  if (c < 128) { piByte(u, c); return; }
+  if (c < 2048) { piByte(u, 192 + c / 64); }
+  else {
+    if (c < 65536) { piByte(u, 224 + c / 4096); }
+    else {
+      piByte(u, 240 + c / 262144);
+      piByte(u, 128 + c / 4096 % 64);
+    }
+    piByte(u, 128 + c / 64 % 64);
+  }
+  piByte(u, 128 + c % 64);
+}
+
+deRfun piLiteral(PiUI* u, string text): void {
+  for (int i = 0; i < length(text); i++) { piScalar(u, (int)text[i]); }
+}
+
+deRfun piSgr(PiUI* u, string sequence): void {
+  piByte(u, 27);
+  piLiteral(u, sequence);
+}
+
+deRfun piAccent(PiUI* u, string color, string label): void {
+  piSgr(u, color);
+  piLiteral(u, label);
+  piSgr(u, "[0m");
+}
+
+/* UTF-8 状态只含未完成的标量。坏续字节回退给调用方再处理一次。 */
+deRfun piUtf(long* state, int b): int {
+  long p = *state;
+  if (p != 0L) {
+    int remaining = (int)(p % 4L);
+    int length = (int)(p / 4L % 4L);
+    if (b < 128 || b > 191) { *state = 0L; return -2; }
+    int c = (int)(p / 16L) * 64 + b - 128;
+    if (remaining > 1) { *state = c * 16L + length * 4L + remaining - 1L; return -1; }
+    *state = 0L;
+    int minimum = length == 1 ? 128 : (length == 2 ? 2048 : 65536);
+    return c < minimum || c > 1114111 || (c >= 55296 && c <= 57343) ? 65533 : c;
+  }
+  if (b < 128) { return b; }
+  if (b < 194 || b > 244) { return 65533; }
+  int n = b < 224 ? 1 : (b < 240 ? 2 : 3);
+  int lead = b - (n == 1 ? 192 : (n == 2 ? 224 : 240));
+  *state = lead * 16L + n * 5L;
+  return -1;
+}
+
+deRfun piPrintable(int c): boolean {
+  return c >= 32 && !(c >= 127 && c <= 159)
+    && !(c >= 8234 && c <= 8238) && !(c >= 8294 && c <= 8297)
+    && c != 1564 && c != 8206 && c != 8207;
+}
+
+/* 过滤 C0/C1、双向控制符及整个 ANSI 控制序列。保留正文的 LF；
+   CSI/OSC/DCS 等控制串可跨多次输出，只有可信的 UI 标签能生成 SGR。 */
+deRfun piSafe(PiUI* u, int c, boolean multiline): void {
+  if (c == 10) {
+    if (u.full) { piGridPut(u, multiline ? 10 : 32); }
+    else { piByte(u, multiline ? 10 : 32); }
+    u.outputOpen = !multiline;
+    return;
+  }
+  int esc = u.outputEscape;
+  if (esc == 3 || esc == 4 || esc == 5 || esc == 6) {
+    boolean osc = esc == 3 || esc == 4;
+    if (c == 156 || ((esc == 4 || esc == 6) && c == 92) || (osc && c == 7)) {
+      u.outputEscape = 0;
+    } else { u.outputEscape = (osc ? 3 : 5) + (c == 27 ? 1 : 0); }
+    return;
+  }
+  if (c == 27) { u.outputEscape = 1; return; }
+  if (c == 155 || (esc == 1 && c == 91)) { u.outputEscape = 2; return; }
+  if (c == 157 || (esc == 1 && c == 93)) { u.outputEscape = 3; return; }
+  if (c == 144 || c == 152 || c == 158 || c == 159
+      || (esc == 1 && (c == 80 || c == 88 || c == 94 || c == 95))) {
+    u.outputEscape = 5;
+    return;
+  }
+  if (esc == 2 || esc == 7 || esc == 1) {
+    if (c == 24 || c == 26) { u.outputEscape = 0; }
+    else if (esc == 2 && c >= 64 && c <= 126) { u.outputEscape = 0; return; }
+    else if (esc != 2 && c >= 48 && c <= 126) { u.outputEscape = 0; return; }
+    else if (esc == 1 && c >= 32 && c <= 47) { u.outputEscape = 7; return; }
+    else if ((esc == 2 && c >= 32 && c <= 63) || (esc == 7 && c >= 32 && c <= 47)) { return; }
+    else if (c >= 32) { u.outputEscape = 0; }
+    if (!piPrintable(c)) { return; }
+  }
+  if (c == 9) { c = 32; }
+  if (piPrintable(c)) {
+    if (u.full) { piGridPut(u, c); } else { piScalar(u, c); }
+    u.outputOpen = true;
+  }
+}
+
+deRfun piFinishUtf(PiUI* u): void {
+  if (u.outputUtf != 0L) { u.outputUtf = 0L; piSafe(u, 65533, true); }
+}
+
+deRfun piUiAppend(PiUI* u, string text): void {
+  if (length(text) == 0) { return; }
+  piFinishUtf(u);
+  for (int i = 0; i < length(text); i++) { piSafe(u, (int)text[i], true); }
+}
+deRfun piUiFlush(PiUI* u): void { piFlush(u); }
+deRfun piUiPrint(PiUI* u, string text): void {
+  piUiAppend(u, text);
+  piFlush(u);
+}
+
+deRfun piUiClearHistory(PiUI* u): void {
+  for (int i = 0; i < u.historyCount; i++) { u.history[i] = ""; }
+  u.historyCount = 0; u.historyNext = 0; u.historyAge = 0; u.draft = "";
+}
+
+deRfun piUiPrintBytes(PiUI* u, long address, long count): void {
+  long state = u.outputUtf;
+  for (long i = 0L; i < count; i++) {
+    int byte = (int)(memory::loadOctet(address + i * 8L) & 255L);
+    int c = piUtf(&state, byte);
+    if (c == -2) { piSafe(u, 65533, true); c = piUtf(&state, byte); }
+    if (c >= 0) { piSafe(u, c, true); }
+  }
+  u.outputUtf = state;
+  piFlush(u);
+}
+
+/* 新的可信消息统一从行首开始，丢弃上一条未结束的控制串。 */
+deRfun piBoundary(PiUI* u): void {
+  piFinishUtf(u);
+  u.outputEscape = 0;
+  if (u.outputOpen) {
+    if (u.full) { piGridEnd(u); } else { piByte(u, 10); }
+    u.outputOpen = false;
+  }
+}
+
+deRfun piField(PiUI* u, string text): void {
+  for (int i = 0; i < length(text); i++) { piSafe(u, (int)text[i], false); }
+  u.outputEscape = 0;
+}
+
+deRfun piUiBanner(PiUI* u, string model, string endpoint): void {
+  piBoundary(u);
+  u.model = model; u.endpoint = endpoint;
+  if (u.full) { u.redraw = true; return; }
+  piAccent(u, "[36m", "◆ Pi");
+  piLiteral(u, "  ·  ZerOS AI\n");
+  piAccent(u, "[36m", u.zh ? "  模型" : "  model");
+  piLiteral(u, "  ");
+  piField(u, model);
+  piByte(u, 10);
+  piAccent(u, "[36m", u.zh ? "  地址" : "  via");
+  piLiteral(u, "    ");
+  piField(u, endpoint);
+  piLiteral(u, "\n\n");
+  u.outputOpen = false;
+  piFlush(u);
+}
+
+deRfun piUiNote(PiUI* u, string kind, string text): void {
+  piBoundary(u);
+  if (u.full) {
+    int role = 3;
+    if (kind == "error") { role = 4; }
+    else if (kind == "tool") { role = 5; }
+    else if (kind == "usage") { role = 6; }
+    else if (kind == "stdout") { role = 7; }
+    else if (kind == "stderr") { role = 8; }
+    else if (kind == "result") { role = 9; }
+    else if (kind == "answer") { role = 2; }
+    else if (kind == "warning") { role = 10; }
+    else if (kind == "help") { role = 11; }
+    piGridBegin(u, role);
+    piUiAppend(u, text);
+    piBoundary(u);
+    return;
+  }
+  string badge = "[info]";
+  string color = "[36m";
+  if (obr::text::same(kind, "error") == 1L) { badge = "[error]"; color = "[31m"; }
+  else if (obr::text::same(kind, "tool") == 1L) { badge = "[tool]"; color = "[33m"; }
+  else if (kind == "warning") { badge = "[warning]"; color = "[33m"; }
+  else if (obr::text::same(kind, "answer") == 1L) { badge = "[answer]"; color = "[32m"; }
+  else if (obr::text::same(kind, "usage") == 1L) { badge = "[usage]"; color = "[34m"; }
+  if (u.zh) {
+    badge = kind == "error" ? "[错误]" : (kind == "tool" ? "[终端]" : (kind == "usage" ? "[统计]" : (kind == "answer" ? "[回答]" : "[提示]")));
+    if (kind == "warning") { badge = "[注意]"; }
+  }
+  piAccent(u, color, badge);
+  piByte(u, 32);
+  u.outputOpen = true;
+  for (int i = 0; i < length(text); i++) { piSafe(u, (int)text[i], true); }
+  piBoundary(u);
+  piFlush(u);
+}
+
+deRfun piUiAnswer(PiUI* u): void {
+  piBoundary(u);
+  if (u.full) { piGridBegin(u, 2); }
+  else { piUiAppend(u, "AI > "); }
+}
+
+deRfun piUiAction(PiUI* u, string text, boolean ask): void {
+  if (u.full) {
+    // Reflow changes line numbers. Anchor the review to a scalar offset.
+    u.reviewing = ask; u.revealAt = u.written; u.scroll = 0;
+    if (ask) { u.redraw = true; }
+    piUiNote(u, "tool", text);
+  } else if (u.expanded || ask) { piUiNote(u, "tool", text); }
+}
+
+deRfun piUiResult(PiUI* u, string output, string errors, string summary): void {
+  u.reviewing = false;
+  if (u.full || u.expanded) {
+    if (output != "") { piUiNote(u, u.full ? "stdout" : "info", output); }
+    if (errors != "") { piUiNote(u, u.full ? "stderr" : "error", errors); }
+  }
+  piUiNote(u, u.full ? "result" : "usage", summary);
+}
+
+deRfun piEditAt(PiUI* u, int i): int {
+  return (int)u.edit[i < u.cursor ? i : i + u.gapEnd - u.cursor];
+}
+
+/* 光标在缺口中间。批量粘贴不必随每个字符重搬光标右方的内容。 */
+deRfun piMove(PiUI* u, int target): void {
+  int delta = target - u.cursor;
+  if (delta == 0) { return; }
+  long base = (long)&u.edit[0];
+  if (delta < 0) { memory::move(base + (u.gapEnd + delta) * 64L, base + target * 64L, -delta * 8L); }
+  else { memory::move(base + u.cursor * 64L, base + u.gapEnd * 64L, delta * 8L); }
+  u.cursor = target;
+  u.gapEnd += delta;
+}
+
+deRfun piInsert(PiUI* u, int c): void {
+  if (u.cursor == u.gapEnd) {
+    int cap = length(u.edit);
+    if (cap == PiEditLimit) { u.overflow = true; return; }
+    array[long] bigger = new array[long](cap * 2);
+    long src = (long)&u.edit[0];
+    long dest = (long)&bigger[0];
+    memory::move(dest, src, u.cursor * 8L);
+    memory::move(dest + (u.gapEnd + cap) * 64L, src + u.gapEnd * 64L, (cap - u.gapEnd) * 8L);
+    memory::repeat(src, 0L, cap * 8L);
+    u.edit = bigger;
+    u.gapEnd += cap;
+  }
+  u.edit[u.cursor] = c;
+  u.cursor++;
+  u.size++;
+}
+
+deRfun piSnapshot(PiUI* u): string {
+  int cursor = u.cursor;
+  piMove(u, u.size);
+  string value = obr::text::from(u.edit, u.size);
+  piMove(u, cursor);
+  return value;
+}
+
+deRfun piHistory(PiUI* u, int direction): void {
+  int next = u.historyAge + direction;
+  if (next < 0 || next > u.historyCount) { return; }
+  if (u.historyAge == 0) {
+    u.draft = piSnapshot(u);
+    u.draftCursor = u.cursor;
+  }
+  u.historyAge = next;
+  string text = u.draft;
+  if (next > 0) { text = u.history[(u.historyNext + PiHistoryLimit - next) % PiHistoryLimit]; }
+  u.size = length(text);
+  u.cursor = u.size;
+  u.gapEnd = length(u.edit);
+  for (int i = 0; i < u.size; i++) { u.edit[i] = (long)text[i]; }
+  if (next == 0) { piMove(u, u.draftCursor); }
+  u.viewStart = 0;
+}
+
+deRfun piInputScalar(PiUI* u, int c): long {
+  if (c == 3) { return -1L; }
+  if (u.skipLF) {
+    u.skipLF = false;
+    if (c == 10) { return 2L; }
+  }
+  if (c == 13) { c = 10; u.skipLF = true; }
+  if (u.pasted) {
+    if (u.dropPaste && c == 4) { return 0L; }
+    if (!u.dropPaste && (piPrintable(c) || c == 9 || c == 10)) { piInsert(u, c); }
+    return 2L;
+  }
+  switch (c) {
+    case 10: return 1L;
+    case 4: return 0L;
+    case 1: piMove(u, 0); break;
+    case 5: piMove(u, u.size); break;
+    case 2: if (u.cursor > 0) { piMove(u, u.cursor - 1); } break;
+    case 6: if (u.cursor < u.size) { piMove(u, u.cursor + 1); } break;
+    case 8: case 127:
+      if (u.cursor > 0) { u.cursor--; u.size--; u.edit[u.cursor] = 0L; }
+      break;
+    case 11: u.gapEnd = length(u.edit); u.size = u.cursor; break;
+    case 21: u.size -= u.cursor; u.cursor = 0; break;
+    default: if (piPrintable(c) || c == 9) { piInsert(u, c); }
+  }
+  return 2L;
+}
+
+deRfun piKey(PiUI* u, int b, boolean secret): long {
+  if (b == 3) { return -1L; }
+  if (u.full && !u.pasted && !secret && u.inputUtf == 0L && b == 15) { piUiDetails(u, !u.expanded); return 2L; }
+  if (u.inputEscape == 1) {
+    u.inputEscape = 0;
+    if (b == 91 || b == 79) {
+      u.inputEscape = b == 91 ? 2 : 3;
+      u.parameter = 0;
+      u.extraParameter = false;
+      return 2L;
+    }
+    // 单独的 Esc 不阻塞，也不吞掉下一个普通字符。
+  } else if (u.inputEscape >= 2 && b >= 32 && b <= 126) {
+    if (b < 64) {
+      if (b >= 48 && b <= 57 && !u.extraParameter && u.parameter < 1000) {
+        u.parameter = u.parameter * 10 + b - 48;
+      } else { u.extraParameter = true; }
+      return 2L;
+    }
+    int n = u.parameter;
+    u.inputEscape = 0;
+    if (u.full && n == 8 && b == 116) { piGridResize(u); return 2L; }
+    if (b == 126 && n == 200) { u.pasted = true; return 2L; }
+    if (b == 126 && n == 201) { u.pasted = false; u.dropPaste = false; return 2L; }
+    if (u.pasted) { return 2L; }
+    if (u.full && (b == 83 || b == 84) && n > 0 && n <= 99) {
+      u.scroll += b == 83 ? n : -n;
+      if (u.scroll < 0) { u.scroll = 0; }
+      u.redraw = true;
+      return 2L;
+    }
+    if (u.full && b == 126 && (n == 5 || n == 6)) { piGridPage(u, n == 5 ? 1 : -1); return 2L; }
+    if (b == 65 || b == 66) {
+      if (!secret) { piHistory(u, b == 65 ? 1 : -1); }
+    } else if (b == 68 && u.cursor > 0) { piMove(u, u.cursor - 1); }
+    else if (b == 67 && u.cursor < u.size) { piMove(u, u.cursor + 1); }
+    else if (b == 72 || (b == 126 && (n == 1 || n == 7))) { piMove(u, 0); }
+    else if (b == 70 || (b == 126 && (n == 4 || n == 8))) { piMove(u, u.size); }
+    else if (b == 126 && n == 3 && u.cursor < u.size) {
+      u.edit[u.gapEnd] = 0L;
+      u.gapEnd++;
+      u.size--;
+    }
+    return 2L;
+  }
+  u.inputEscape = 0;
+  long utf = u.inputUtf;
+  int c = piUtf(&utf, b);
+  if (c == -2) { piInputScalar(u, 65533); c = piUtf(&utf, b); }
+  u.inputUtf = utf;
+  if (c == 27) { u.inputEscape = 1; return 2L; }
+  return c >= 0 ? piInputScalar(u, c) : 2L;
+}
+
+deRfun piWidth(int c): int {
+  if (c < 128 || c == 183 || c == 9670 || c == 9679 || c == 8230 || c == 8629 || c == 8677) { return 1; }
+  if ((c >= 12289 && c <= 12305) || (c >= 65281 && c <= 65374)) { return 2; }
+  return (int)obr::width::scalar(c);
+}
+deRfun piPreview(int c): int { return c == 10 ? 8629 : (c == 9 ? 8677 : c); }
+
+deRfun piPrompt(PiUI* u, string prompt, int limit): int {
+  piSgr(u, "[36m");
+  int columns = 0;
+  for (int i = 0; i < length(prompt); i++) {
+    int c = (int)prompt[i];
+    if (!piPrintable(c)) { continue; }
+    int width = piWidth(c);
+    if (columns + width > limit) { break; }
+    piScalar(u, c);
+    columns += width;
+  }
+  piSgr(u, "[0m");
+  return columns;
+}
+
+deRfun piPaint(PiUI* u, string prompt, boolean secret): void {
+  if (u.full) { piGridEdit(u, prompt, secret); return; }
+  if (u.shown > 0) { piByte(u, 13); }
+  int columns = piPrompt(u, prompt, u.columns - 8);
+  int caret = columns;
+  if (!secret) {
+    int room = u.columns - columns - 3;
+    int start = u.viewStart < u.cursor ? u.viewStart : u.cursor;
+    int used = 0;
+    int from = u.cursor;
+    while (from > start) {
+      int width = piWidth(piPreview(piEditAt(u, from - 1)));
+      if (used + width > room) { break; }
+      used += width;
+      from--;
+    }
+    u.viewStart = from;
+    if (from > 0) { piScalar(u, 8249); columns++; }
+    caret = columns + used;
+    int end = from;
+    used = 0;
+    while (end < u.size) {
+      int c = piPreview(piEditAt(u, end));
+      int width = piWidth(c);
+      if (used + width > room) { break; }
+      piScalar(u, c);
+      used += width;
+      end++;
+    }
+    columns += used;
+    if (end < u.size) { piScalar(u, 8250); columns++; }
+  }
+  for (int i = columns; i < u.shown; i++) { piByte(u, 32); }
+  int end = columns > u.shown ? columns : u.shown;
+  for (int i = caret; i < end; i++) { piByte(u, 8); }
+  u.shown = columns;
+  piFlush(u);
+}
+
+deRfun piComplete(PiUI* u, string prompt, boolean secret, long status): void {
+  if (u.full) { piGridSubmit(u, secret, status); return; }
+  if (!secret) {
+    if (u.shown > 0) {
+      piByte(u, 13);
+      for (int i = 0; i < u.shown; i++) { piByte(u, 32); }
+      piByte(u, 13);
+    }
+    piPrompt(u, prompt, u.columns - 8);
+  }
+  if (status == 1L && !secret) {
+    for (int i = 0; i < u.size; i++) { piScalar(u, piEditAt(u, i)); }
+  } else if (status == -1L) { piLiteral(u, "^C"); }
+  piByte(u, 10);
+  piFlush(u);
+}
+
+deRfun piTakeByte(PiUI* u): int {
+  long at = u.io + u.inputAt * 8L;
+  int b = (int)(memory::loadOctet(at) & 255L);
+  memory::storeOctet(0L, at);
+  u.inputAt++;
+  return b;
+}
+
+deRfun piReadKeys(PiUI* u, string prompt, boolean secret): long {
+  if ((long)(obr::signal::pending() & 32772L) != 0L) { return -1L; }
+  while (true) {
+    if (u.inputAt == u.inputEnd) {
+      long status = obr::proc::readInto(u.home, 0L, u.inputOffset, u.io, PiBatch);
+      if (status == -4L) { return -1L; }
+      if (status != 0L) { return 0L; }
+      long count = obr::proc::slot(u.home, 320L);
+      if (count < 1L || count > (long)PiBatch) { return 0L; }
+      u.inputAt = 0;
+      u.inputEnd = (int)count;
+      u.inputOffset += count;
+    }
+    if ((long)(obr::signal::pending() & 32772L) != 0L) { return -1L; }
+    boolean hadEdit = u.size > 0 || u.pasted;
+    while (u.inputAt < u.inputEnd) {
+      long status = piKey(u, piTakeByte(u), secret);
+      if (status != 2L) {
+        if (status == 1L && u.overflow) {
+          piComplete(u, prompt, secret, 0L);
+          piUiNote(u, "error", u.zh ? "输入超过 32768 个字符，请缩短后重试。" : "Input exceeded 32768 characters. Nothing submitted; enter a shorter message.");
+          u.size = 0; u.cursor = 0; u.gapEnd = length(u.edit);
+          u.shown = 0; u.viewStart = 0; u.overflow = false;
+          piPaint(u, prompt, secret);
+          break;
+        }
+        return status;
+      }
+    }
+    if (u.full && !u.pasted && (u.dirty || u.redraw)) { piPaint(u, prompt, secret); }
+    else if (!secret && !u.pasted && (hadEdit || u.size > 0)) { piPaint(u, prompt, false); }
+  }
+}
+
+deRfun piMode(PiUI* u, long mode): long {
+  // IOCTL 返回旧模式。模式字也使用实例内存，不覆盖 netlib 的固定字节区。
+  long at = u.io + PiModeAt;
+  memory::store64(mode, at);
+  return obr::abi::syscallRaw(111L, 0L, 0x5402L, at / 8L, 0L, 0L, 0L);
+}
+
+deRfun piUiFreshInput(PiUI* u): boolean {
+  u.inputAt = 0; u.inputEnd = 0; u.inputUtf = 0L; u.inputEscape = 0;
+  u.skipLF = false; u.pasted = false; u.dropPaste = false;
+  if (u.io <= 0L) { return false; }
+  for (int i = 0; i < 64; i++) {
+    long got = obr::proc::tryRead(u.home, 0L, u.io, PiBatch);
+    memory::repeat(u.io, 0L, PiBatch);
+    if (got <= 0L) { return got == -11L || got == 0L; }
+  }
+  return false;
+}
+
+deRfun piUiRead(PiUI* u, string prompt, boolean secret, string* result): long {
+  *result = "";
+  long mode = piUiBegin(u, prompt, secret);
+  if (mode < 0L && secret) { return 0L; }
+  return piUiFinish(u, prompt, secret, mode, result);
+}
+
+deRfun piUiBegin(PiUI* u, string prompt, boolean secret): long {
+  if (u.io <= 0L) { return -1L; }
+  long mode = piMode(u, 4L);
+  // 无法关闭内核回显时，不消费密钥。
+  if (mode < 0L && secret) { piUiNote(u, "error", u.zh ? "隐藏输入需要终端。" : "Hidden input requires a terminal."); return mode; }
+  // A fresh-input barrier before approval may have discarded the resize CSI.
+  if (u.full && secret) { piGridResize(u); }
+  if (u.full && !secret) { obr::proc::gridScroll(u.home, 10L, 3L); }
+  if (!u.full) { u.columns = 80; }
+  if (!u.full && obr::proc::gridInfo(u.home) == 0L) {
+    long cols = obr::proc::slot(u.home, 128L);
+    if (cols >= 12L && cols <= 512L) { u.columns = (int)cols; }
+  }
+  piBoundary(u);
+  u.shown = 0;
+  u.viewStart = 0;
+  u.historyAge = 0;
+  u.draft = "";
+  piPaint(u, prompt, secret);
+  return mode;
+}
+
+deRfun piUiFinish(PiUI* u, string prompt, boolean secret, long mode, string* result): long {
+  *result = "";
+  if (u.io <= 0L || (mode < 0L && secret)) { return 0L; }
+  long status = piReadKeys(u, prompt, secret);
+  if (u.full && !secret) { obr::proc::gridScroll(u.home, 10L, 1L); }
+  if (status == 1L) {
+    *result = piSnapshot(u);
+    int last = (u.historyNext + PiHistoryLimit - 1) % PiHistoryLimit;
+    if (!secret && u.size > 0 && (u.historyCount == 0 || obr::text::same(u.history[last], *result) == 0L)) {
+      // Bound retained prompt text independently of the number of entries.
+      int keep = 0;
+      int chars = u.size;
+      while (keep < u.historyCount && keep + 1 < PiHistoryLimit) {
+        int idx = (last + PiHistoryLimit - keep) % PiHistoryLimit;
+        if (chars + length(u.history[idx]) > PiEditLimit) { break; }
+        chars += length(u.history[idx]); keep++;
+      }
+      if (keep < u.historyCount && keep + 1 < PiHistoryLimit) {
+        array[string] recent = new array[string](PiHistoryLimit);
+        for (int i = 0; i < keep; i++) { recent[i] = u.history[(u.historyNext + PiHistoryLimit - keep + i) % PiHistoryLimit]; }
+        for (int i = 0; i < PiHistoryLimit; i++) { u.history[i] = i < keep ? recent[i] : ""; }
+        u.historyCount = keep; u.historyNext = keep;
+      }
+      u.history[u.historyNext] = *result;
+      u.historyNext = (u.historyNext + 1) % PiHistoryLimit;
+      if (u.historyCount < PiHistoryLimit) { u.historyCount++; }
+    }
+  } else {
+    if (status == -1L && u.pasted) {
+      // 尚在路上的粘贴正文不能误成为下一轮的一条命令。
+      u.dropPaste = true;
+      while (u.pasted && u.inputAt < u.inputEnd) { piKey(u, piTakeByte(u), secret); }
+    } else { u.pasted = false; u.dropPaste = false; }
+    memory::repeat(u.io, 0L, PiBatch);
+    u.inputAt = u.inputEnd;
+    u.skipLF = false;
+  }
+  piComplete(u, prompt, secret, status);
+  if (mode >= 0L) { piMode(u, mode); }
+  if (secret) { memory::repeat((long)&u.edit[0], 0L, length(u.edit) * 8L); }
+  u.size = 0; u.cursor = 0; u.gapEnd = length(u.edit);
+  if (!u.dropPaste) { u.inputUtf = 0L; u.inputEscape = 0; }
+  u.overflow = false;
+  return status;
+}
+
+deRfun piUiClose(PiUI* u): void {
+  if (u.io <= 0L) { return; }
+  piFinishUtf(u);
+  piFlush(u);
+  piGridRelease(u);
+  memory::repeat(u.io, 0L, PiIoBits / 8L);
+  obr::proc::free(u.home, u.io, PiIoBits);
+  memory::repeat((long)u, 0L, sizeof(PiUI) / 8L);
+}

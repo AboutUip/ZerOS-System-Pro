@@ -2,7 +2,7 @@
  * E2-command-inventory archive.
  *
  * Builds the union of the real guest build target list (Toolchain/Build/Plan.mjs),
- * the complete Resource/Bin source tree (207 .obr + 8 .mr = 215 source files,
+ * the complete Resource/Bin source tree (208 .obr + 8 .mr = 216 source files,
  * 2 non-source files) and the 176 historical help samples snapshot. For every
  * build artifact it records caller, link mode, options, output, status,
  * boundaries, business positive and business negative entries, plus the L02
@@ -15,6 +15,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { guestTargets } from "./Build/Plan.mjs";
 
@@ -226,7 +227,7 @@ function buildInventory(root) {
     };
   });
 
-  /* L02 block sweep over all 215 Bin sources. */
+  /* L02 block sweep over all Bin sources. */
   const direct4096Hits = [];
   const ioOctetsSources = [];
   const semantic4096Sites = [];
@@ -250,10 +251,10 @@ function buildInventory(root) {
 
   const inventory = {
     schema: "zeros.migration.command-inventory/1",
-    description: "E2 command/bin inventory: union of real guestTargets build list (227 artifacts), Resource/Bin source tree (215 sources + 2 non-source files) and 176 historical help samples; every artifact lists caller, link mode, options, output, status, boundaries, business positive and negative cases.",
+    description: `E2 command/bin inventory: union of real guestTargets build list (${artifacts.length} artifacts), Resource/Bin source tree (${sourceSourceFiles.length} sources + ${sourceFiles.length - sourceSourceFiles.length} non-source files) and 176 historical help samples; every artifact lists caller, link mode, options, output, status, boundaries, business positive and negative cases.`,
     policy: {
-      sourceUnion: "实际构建清单（Toolchain/Build/Plan.mjs guestTargets）与 Resource/Bin 源树取并集；源文件数 215 不等于命令数 199。",
-      oldHelpSamples: "Documents/Migration/HistoricalHelpSamples.json 固定旧 176 项帮助样本；新增 23 条命令单列。",
+      sourceUnion: `实际构建清单（Toolchain/Build/Plan.mjs guestTargets）与 Resource/Bin 源树取并集；源文件数 ${sourceSourceFiles.length}，命令数 ${commandNames.length}。`,
+      oldHelpSamples: `Documents/Migration/HistoricalHelpSamples.json 固定旧 176 项帮助样本；新增 ${newSinceHistorical.length} 条命令单列。`,
       blockSize: "L02：41 个命令文件集合统一 obr::proc::ioOctets()=262144，直接 I/O 4096L 命中必须为 0；语义 4096 事实（uudecode/uuencode/lex/tee）单列，dd 的记录块长保留为命令选项边界。",
       positiveNegative: "命令业务正例来自 ztrace-corpus.json；负例为选项契约探针（未知选项必须非零且无副作用）；非命令制品业务正/负例引用现有构建、装载与 CTest 门禁。",
     },
@@ -320,16 +321,16 @@ function validateCommandInventory(inventory, root) {
   const errors = [];
   if (inventory.schema !== "zeros.migration.command-inventory/1") errors.push("schema mismatch");
   const s = inventory.summary;
-  if (s.sourceFilesTotal !== 217) errors.push("source files total must be 217");
-  if (s.sourceFiles !== 215 || s.sourceFilesObr !== 207 || s.sourceFilesMr !== 8) errors.push("source tree must be 215 (207 obr + 8 mr)");
+  if (s.sourceFilesTotal !== 218) errors.push("source files total must be 218");
+  if (s.sourceFiles !== 216 || s.sourceFilesObr !== 208 || s.sourceFilesMr !== 8) errors.push("source tree must be 216 (208 obr + 8 mr)");
   if (s.nonSourceFiles !== 2) errors.push("non-source files must be 2");
-  if (s.buildTargets !== 227) errors.push("build targets must be 227");
-  if (s.commandsBuilt !== 199) errors.push("commands must be 199");
-  if (s.commandsWithCorpus !== 199) errors.push("every command must have ztrace corpus");
-  if (s.historicalHelpSamples !== 176 || s.historicalHelpMatched !== 176 || s.historicalHelpRemoved.length !== 0 || s.newSinceHistorical.length !== 23) errors.push("historical 176 help sample coverage mismatch");
+  if (s.buildTargets !== 229) errors.push("build targets must be 229");
+  if (s.commandsBuilt !== 200) errors.push("commands must be 200");
+  if (s.commandsWithCorpus !== s.commandsBuilt) errors.push("every command must have ztrace corpus");
+  if (s.historicalHelpSamples !== 176 || s.historicalHelpMatched !== 176 || s.historicalHelpRemoved.length !== 0 || s.newSinceHistorical.length !== s.commandsBuilt - s.historicalHelpMatched) errors.push("historical 176 help sample coverage mismatch");
   if (s.sourceOnlyFiles !== inventory.buildUnion.sourceOnlyFiles.length) errors.push("sourceOnlyFiles count mismatch");
-  if (s.binSourceFilesInBuild + s.binSourceFilesNotInBuild !== 215) errors.push("bin source union accounting mismatch");
-  if (s.blockSize.scannedSources !== 215 || s.blockSize.directIo4096Hits !== 0) errors.push("block size sweep must cover 215 sources with 0 direct 4096 hits");
+  if (s.binSourceFilesInBuild + s.binSourceFilesNotInBuild !== s.sourceFiles) errors.push("bin source union accounting mismatch");
+  if (s.blockSize.scannedSources !== s.sourceFiles || s.blockSize.directIo4096Hits !== 0) errors.push("block size sweep must cover all sources with 0 direct 4096 hits");
 
   const sourceNames = new Set(inventory.sourceTree.map((file) => file.path));
   if (sourceNames.size !== inventory.sourceTree.length) errors.push("duplicate source tree path");
@@ -364,10 +365,10 @@ function validateCommandInventory(inventory, root) {
   const actualCommands = fs.readdirSync(path.join(root, "ZerOS-PRO/Resource/Bin"), { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".obr") && readText(root, `ZerOS-PRO/Resource/Bin/${entry.name}`).includes("deRfun main"))
     .map((entry) => entry.name.slice(0, -4)).sort();
-  if (actualCommands.length !== 199 || actualCommands.some((name) => !commandNames.has(name))) errors.push("command set does not match Resource/Bin top-level main commands");
+  if (actualCommands.length !== s.commandsBuilt || actualCommands.some((name) => !commandNames.has(name))) errors.push("command set does not match Resource/Bin top-level main commands");
   if (inventory.historicalHelpSamples.count !== 176 || inventory.historicalHelpSamples.matchedCurrent.length !== 176) errors.push("historical help sample section mismatch");
   if (inventory.buildUnion.sourceOnlyFiles.some((rel) => !actualSourceSet.has(rel))) errors.push("sourceOnlyFiles contains non-source path");
-  if (inventory.blockSizeAudit.directIo4096Hits.length !== 0 || inventory.blockSizeAudit.scannedSources !== 215) errors.push("blockSizeAudit invalid");
+  if (inventory.blockSizeAudit.directIo4096Hits.length !== 0 || inventory.blockSizeAudit.scannedSources !== s.sourceFiles) errors.push("blockSizeAudit invalid");
   if (errors.length > 0) throw new Error(`command inventory invalid: ${errors.slice(0, 20).join("; ")}`);
 }
 
@@ -378,7 +379,7 @@ function renderMarkdown(inventory) {
   lines.push("");
   lines.push("> 机器源：[CommandInventory.json](./CommandInventory.json)（schema `zeros.migration.command-inventory/1`）。");
   lines.push("");
-  lines.push("本归档取实际构建清单（`Toolchain/Build/Plan.mjs` 的 `guestTargets`）与 `ZerOS-PRO/Resource/Bin` 源树的并集，并纳入旧 176 项帮助样本快照 `HistoricalHelpSamples.json`。源文件数不是命令数：215 份 Bin 源（207 `.obr` + 8 `.mr`，另有 2 份非源文件）对应 199 条命令与 227 个构建 target。");
+  lines.push(`本归档取实际构建清单（\`Toolchain/Build/Plan.mjs\` 的 \`guestTargets\`）与 \`ZerOS-PRO/Resource/Bin\` 源树的并集，并纳入旧 176 项帮助样本快照 \`HistoricalHelpSamples.json\`。${s.sourceFiles} 份 Bin 源（${s.sourceFilesObr} \`.obr\` + ${s.sourceFilesMr} \`.mr\`，另有 ${s.nonSourceFiles} 份非源文件）对应 ${s.commandsBuilt} 条命令与 ${s.buildTargets} 个构建 target。`);
   lines.push("");
   lines.push("## 摘要");
   lines.push("");
@@ -419,7 +420,7 @@ function renderMarkdown(inventory) {
   lines.push("");
   lines.push("## 历史帮助样本与 L02 块长");
   lines.push("");
-  lines.push(`- 旧 176 项帮助样本全部仍为当前命令；新增 23 条：${s.newSinceHistorical.map((name) => `\`${name}\``).join(", ")}。`);
+  lines.push(`- 旧 176 项帮助样本全部仍为当前命令；新增 ${s.newSinceHistorical.length} 条：${s.newSinceHistorical.map((name) => `\`${name}\``).join(", ")}。`);
   lines.push(`- L02 扫描全部 ${String(s.blockSize.scannedSources)} 份 Bin 源：使用 \`obr::proc::ioOctets()\` 的源 ${String(s.blockSize.ioOctetsSources)} 个，直接 I/O 固定 \`4096L\` 命中 ${String(s.blockSize.directIo4096Hits)}；语义 4096 出现 ${String(s.blockSize.semantic4096Sites)} 个文件（uudecode/uuencode/lex/tee 事实），dd 记录块长保留为命令选项边界。`);
   lines.push(`- 源树并集：仅存在于源树未直接进入 target sources 的 Bin 文件 ${String(s.sourceOnlyFiles)} 个（.mr 头等）；仅存在于构建目标、不在 Bin 源树的源文件 ${String(s.buildOnlySourceFiles)} 个（kernel/app/system/lib/driver）。`);
   lines.push("");

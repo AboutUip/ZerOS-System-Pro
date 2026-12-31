@@ -1,0 +1,184 @@
+/* 大文件自动检查点。记录从上次落盘版本到当前版本的文本补丁，不保存命令，
+   恢复时不执行脚本。每次仍走私有目录、检查身份、关闭、同卷 rename 的提交路径。
+   普通 .vim-swap 和显式 :preserve 仍是完整 UTF-8 文件。 */
+import editor;
+import memory;
+
+deRfun formatBits(Document* d): int {
+  // 未改格式时以磁盘为准，当前可能还没读到末行。
+  if (d.saved >= 0) { return 0; }
+  return 16 + (d.crlf ? 1 : 0) + (d.eol ? 2 : 0) + (d.bom ? 4 : 0) + (d.convertFormat ? 8 : 0);
+}
+deRfun decimalLong(long value): string {
+  string s = "";
+  while (value >= 10L) { s = (char)(48L + value % 10L) + s; value /= 10L; }
+  return (char)(48L + value) + s;
+}
+deRfun deltaHeader(Document* d): string {
+  return "ZerOS Vim delta 1 " + decimalLong(d.device) + " " + decimalLong(d.inode) + " "
+    + decimalLong(d.size) + " " + decimalLong(d.stamp);
+}
+/* 正数重放，负数撤销。允许保存后继续修改、跨保存点撤销和在旧版本上分支。 */
+deRfun versionPath(Document* d, int from, int to): list[int] {
+  list[int] steps = new list[int]();
+  list[int] forward = new list[int]();
+  while (from != to) {
+    if (from > to) { steps.push(-from); from = d.changes[from - 1].parent; }
+    else { forward.push(to); to = d.changes[to - 1].parent; }
+  }
+  while (length(forward) > 0) { steps.push(forward.pop()); }
+  return steps;
+}
+/* 两端都可能很长。按标量二分匹配公共区段，不逐字符扫描未改动的后缀。 */
+deRfun commonRun(string a, string b, int limit, boolean back): int {
+  long left = memory::load64((long)&a) + 64L;
+  long right = memory::load64((long)&b) + 64L;
+  int n = 0;
+  while (n < limit) {
+    int m = low(65536, limit - n);
+    while (m > 0) {
+      long x = back ? length(a) - n - m : n;
+      long y = back ? length(b) - n - m : n;
+      if (memory::compare(left + x * 32L, right + y * 32L, (long)m * 4L) == 0L) { break; }
+      if (m == 1) { return n; }
+      limit = n + m - 1;
+      m /= 2;
+    }
+    n += m;
+  }
+  return n;
+}
+/* 行号、原长度+1、保留前缀、保留后缀、插入长度+1。0 表示不存在。
+   每段末尾加 '.'，保证正文末尾的 CR 不会被读作 CRLF。 */
+deRfun deltaRecord(list[string] output, int row, string before, string after): void {
+  string absent = undefined;
+  int prefix = 0; int suffix = 0;
+  int old = before == absent ? 0 : length(before) + 1;
+  int size = after == absent ? 0 : length(after) + 1;
+  if (old > 1 && size > 1) {
+    int common = low(old, size) - 1;
+    prefix = commonRun(before, after, common, false);
+    suffix = commonRun(before, after, common - prefix, true);
+  }
+  int n = size - prefix - suffix;
+  output.push(number(row) + " " + number(old) + " " + number(prefix) + " " + number(suffix) + " " + number(n));
+  if (n > 0) {
+    string text = part(after, prefix, length(after) - suffix);
+    // 无 LF 的常见情况无需逐标量扫长行。高位字节命中只触发一次精确检查。
+    if (memory::scan(memory::load64((long)&text) + 64L, (long)length(text) * 4L, 0L, 0L) != 0L && has(text, 10)) {
+      for (string piece in splitText(text, 10)) { output.push(piece + "."); }
+    } else { output.push(text + "."); }
+  }
+}
+deRfun writeDelta(long home, long fd, Document* d, out long bytes): boolean {
+  bytes = 0L;
+  Document body;
+  body.lines = new list[string](); body.pieces = new list[Piece](); body.eol = true;
+  body.lines.push(deltaHeader(d));
+  body.lines.push(number(formatBits(d)));
+  list[int] steps = versionPath(d, d.diskHead, d.head);
+  string absent = undefined;
+  for (int i = 0; i < length(steps); i++) {
+    int step = steps[i];
+    Change c = d.changes[(step > 0 ? step : -step) - 1];
+    string before = step > 0 ? c.before : c.after;
+    string after = step > 0 ? c.after : c.before;
+    // 连续输入同一行时仅记录最终差异。
+    while (after != absent && i + 1 < length(steps)) {
+      int next = steps[i + 1];
+      Change following = d.changes[(next > 0 ? next : -next) - 1];
+      if (following.row != c.row || (next > 0 ? following.before : following.after) == absent) { break; }
+      after = next > 0 ? following.after : following.before;
+      i++;
+    }
+    if (before != after) { deltaRecord(body.lines, c.row, before, after); }
+  }
+  body.lines.push(d.emptyFile ? "end empty" : "end");
+  long written = 0L;
+  boolean ok = writeBody(home, fd, &body, 0, length(body.lines) - 1, false, written);
+  bytes = written;
+  return ok;
+}
+deRfun deltaNumber(string s): int {
+  if (length(s) == 0 || length(s) > 10) { return -1; }
+  long n = 0L;
+  for (char c in s) {
+    if (!digit(c)) { return -1; }
+    n = n * 10L + (long)c - 48L;
+    if (n > 2147483646L) { return -1; }
+  }
+  return (int)n;
+}
+/* 先在临时文档中核验所有记录。缺尾、越界或解码错误不能向当前缓冲区
+   发布半份修改，只有成功后才将同一组变更交给正常的撤销记录入口。 */
+deRfun parseDelta(Document* patch, Document* base, list[Change] changes, ref int flags): boolean {
+  flags = 0;
+  int n = lineCount(patch);
+  if (patch.readFailed || n < 3 || !patch.eol || rowAt(patch, 0) != deltaHeader(base)) { return false; }
+  flags = deltaNumber(rowAt(patch, 1));
+  if (flags != 0 && (flags < 16 || flags > 31)) { return false; }
+  for (int i = 2; i < n - 1; i++) {
+    list[string] fields = splitText(rowAt(patch, i), 32);
+    if (length(fields) != 5) { return false; }
+    int row = deltaNumber(fields[0]); int old = deltaNumber(fields[1]);
+    int prefix = deltaNumber(fields[2]); int suffix = deltaNumber(fields[3]); int size = deltaNumber(fields[4]);
+    if (row < 0 || old < 0 || prefix < 0 || suffix < 0 || size < 0 || (old == 0 && size == 0)) { return false; }
+    if ((long)prefix + suffix > (long)high(0, old - 1) || (long)prefix + suffix + size > 2147483647L) { return false; }
+    int count = indexedRows(base, row);
+    if (row > count || (old > 0 && row == count) || (size == 0 && indexedRows(base, 1) == 1)) { return false; }
+    Change change;
+    change.row = row;
+    if (old > 0) {
+      change.before = rowAt(base, row);
+      if (base.readFailed || length(change.before) != old - 1) { return false; }
+    }
+    if (size > 0) {
+      string text = "";
+      while (true) {
+        i++;
+        if (i >= n - 1) { return false; }
+        string s = rowAt(patch, i);
+        if (code(s, length(s) - 1) != 46) { return false; }
+        text = text + part(s, 0, length(s) - 1);
+        if (length(text) >= size - 1) { break; }
+        text = text + "\n";
+      }
+      if (length(text) != size - 1) { return false; }
+      change.after = old == 0 ? text : part(change.before, 0, prefix) + text + tail(change.before, old - 1 - suffix);
+    }
+    changes.push(change);
+    editRows(base, row, old > 0, size > 0, change.after);
+    if (base.readFailed || patch.readFailed) { return false; }
+  }
+  string end = rowAt(patch, n - 1);
+  base.emptyFile = end == "end empty";
+  return !patch.readFailed && (end == "end" || (base.emptyFile && indexedRows(base, 1) == 1 && rowAt(base, 0) == ""));
+}
+deRfun loadDelta(Vim* v, string path): void {
+  Document* d = v.doc;
+  Document* patch = readDoc(v, path, false);
+  if (patch == null) { return; }
+  defer releaseSource(patch);
+  Document* base = readDoc(v, d.path, false);
+  if (base == null) { return; }
+  defer releaseSource(base);
+  if (deltaHeader(base) != deltaHeader(d) || rowAt(patch, 0) != deltaHeader(d)) {
+    problem(v, "E325: Recovery base changed; delta not applied"); return;
+  }
+  list[Change] changes = new list[Change]();
+  int flags = 0;
+  if (!parseDelta(patch, base, changes, flags) || d.readFailed) { problem(v, "E513: Invalid recovery delta"); return; }
+  if (flags != 0) { lineCount(d); if (d.readFailed) { problem(v, "E513: Cannot read original"); return; } }
+  for (int step in versionPath(d, d.head, d.diskHead)) {
+    Change c = d.changes[(step > 0 ? step : -step) - 1];
+    recordChange(v, c.row, step > 0 ? c.before : c.after, step > 0 ? c.after : c.before, step > 0 ? c.emptyAfter : c.emptyBefore);
+  }
+  for (Change c in changes) { recordChange(v, c.row, c.before, c.after, false); }
+  if ((int)d.emptyFile != (int)base.emptyFile) { recordChange(v, 0, rowAt(d, 0), rowAt(d, 0), base.emptyFile); }
+  if (flags != 0) {
+    d.saved = -1; d.crlf = (flags & 1) != 0; d.eol = (flags & 2) != 0;
+    d.bom = (flags & 4) != 0; d.convertFormat = (flags & 8) != 0;
+  }
+  locate(v, 0, 0);
+  tell(v, "Recovered in memory; use :w to save");
+}

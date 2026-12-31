@@ -149,12 +149,12 @@ deRfun dispatchExternal(long home, long bs, long work, long out, long envTmp, lo
   long spawnCore = (memory::load64(work + 50048L));
   EditSurface* ui = surface(work);
   long spawned = -25L;
-  if (ui.interactive == 1L) {
+  if (ui.interactive != 0L) {
     memory::store64(ui.group, home + 128L);
     memory::store64(ui.background, home + 256L);
     spawned = obr::os::svc(173L);
   }
-  if (spawned == -25L) { spawned = obr::proc::spawn(home, spawnCore); }
+  if (spawned == -25L && ui.interactive != 2L) { spawned = obr::proc::spawn(home, spawnCore); }
   if (spawned != 0L) {
     string why = ": cannot execute\n";
     if (spawned == -8L) {
@@ -1015,7 +1015,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
     }
     index = index + 1L;
   }
-  if (pids > 0L && ui.interactive == 1L) { winForeground(home, 0L); }
+  if (pids > 0L && ui.interactive != 0L) { winForeground(home, 0L); }
   return lastStatus;
 }
 

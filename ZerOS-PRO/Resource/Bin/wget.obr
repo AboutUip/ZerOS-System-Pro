@@ -1,0 +1,828 @@
+/* HTTP(S) 下载器。网络初始化、DNS、TCP、TLS 和 HTTP 消息定界由 netlib v2 处理。
+   每个响应独占一个句柄；文件先写到同目录的临时文件，完整接收后才替换目标。 */
+#VERSION 2
+#DYN
+import netlib;
+import memory;
+import obr.proc.proc;
+import obr.proc.id;
+import obr.proc.exit;
+import obr.proc.signal;
+import obr.term.termio;
+import obr.fs.name;
+import obr.sys.os;
+import obr.text.text;
+import obr.text.num;
+
+const long WgBuffer = 32768L;
+const long WgUrlMax = 8192L;
+const string WgAgent = "Wget/2.0 (ZerOS; netlib/2)";
+const string WgUsage = "Usage: wget [OPTIONS]... URL...\n";
+const string WgVersion = "wget (ZerOS) 2.0, netlib/2, HTTP/1.1, HTTPS (TLS 1.3, verified)\n";
+
+struct WgOptions {
+  long home;
+  long buf;
+  long connectMs;
+  long readMs;
+  long maxRedirect;
+  long tries;
+  long waitMs;
+  boolean quiet;
+  boolean brief;
+  boolean report;
+  boolean spider;
+  boolean resume;
+  boolean exclusive;
+  boolean serverNames;
+  boolean secureOnly;
+  boolean ready;
+  boolean agentHeader;
+  boolean progress;
+  boolean showing;
+  boolean handling;
+  string agent;
+  string ca;
+  string output;
+  string directory;
+  list[string] urls;
+  list[string] headerNames;
+  list[string] headerValues;
+}
+
+struct WgUrl {
+  string origin;
+  string path;
+  string url;
+  boolean tls;
+}
+
+struct WgSink {
+  string file;
+  string temp;
+  long fd;
+  long offset;
+  long written;
+  boolean stdout;
+  boolean keepPrefix;
+  boolean replace;
+  boolean skip;
+}
+
+deRfun wgWrite(long home, long fd, long addr, long n): boolean {
+  long i = 0L;
+  while (i < n) {
+    if (obr::proc::writeFrom(home, fd, 0L, addr + i * 8L, n - i) != 0L) { return false; }
+    long sent = obr::proc::slot(home, 320L);
+    if (sent < 1L || sent > n - i) { return false; }
+    i = i + sent;
+  }
+  return true;
+}
+
+deRfun wgPrint(long home, long fd, string text): void {
+  long addr = obr::proc::bytes(home);
+  long n = obr::text::encode(addr, WgBuffer, text);
+  if (n > 0L) { wgWrite(home, fd, addr, n); }
+}
+
+deRfun wgLog(WgOptions* o, string text): void {
+  if (o.showing) { wgPrint(o.home, 2L, "\n"); o.showing = false; }
+  if (!o.quiet) { wgPrint(o.home, 2L, text + "\n"); }
+}
+
+deRfun wgNow(long home): long {
+  if (obr::proc::clock(home) != 0L) { return 0L; }
+  return obr::proc::slot(home, 128L);
+}
+
+/* 临时文件存在时由下载器自行收尾。先处理信号再打开文件，避免
+   Ctrl+C 落在创建与登记之间；中断的请求不能再重试或改名。 */
+deRfun wgSignals(WgOptions* o): void {
+  if (o.handling) { return; }
+  try {
+    obr::signal::hand(2L);
+    o.handling = true;
+    obr::signal::hand(15L);
+    netlib::setOption(netlib::HttpOptInterruptMask, 32772L);
+  } catch (fail unavailable) { return; }
+}
+
+deRfun wgInterrupted(WgOptions* o): int {
+  if (!o.handling) { return 0; }
+  long pending = obr::signal::pending();
+  if ((pending / 4L) % 2L == 1L) { return 130; }
+  if ((pending / 32768L) % 2L == 1L) { return 143; }
+  return 0;
+}
+
+deRfun wgHelp(long home): void {
+  wgPrint(home, 1L, WgUsage +
+    "Download HTTP and HTTPS URLs. HTTPS verifies the certificate chain and hostname.\n" +
+    "  -O, --output-document=FILE   write to FILE, or - for stdout\n" +
+    "  -P, --directory-prefix=DIR   save named downloads under DIR\n" +
+    "  -c, --continue               resume a partial file using HTTP Range\n" +
+    " -nc, --no-clobber             skip existing files\n" +
+    "  -q, --quiet                  suppress diagnostics\n" +
+    " -nv, --no-verbose             print a short summary\n" +
+    "  -S, --server-response        show response headers on stderr\n" +
+    "  -T, --timeout=SECONDS        connect and read timeouts (default: 30)\n" +
+    "      --connect-timeout=SEC    DNS, TCP, TLS and response header budget\n" +
+    "      --read-timeout=SEC       timeout per body read\n" +
+    "  -t, --tries=N                attempts per URL (default: 3)\n" +
+    "      --waitretry=SEC          delay between attempts (default: 1)\n" +
+    "      --max-redirect=N         maximum redirects (default: 20)\n" +
+    "      --spider                 check availability without saving a file\n" +
+    "      --trust-server-names     derive file name from final redirect URL\n" +
+    "  -4, --inet4-only             use IPv4 (default)\n" +
+    "      --ca-certificate=FILE    use a guest PEM CA bundle\n" +
+    "      --https-only             require HTTPS\n" +
+    "  -U, --user-agent=TEXT        set the User-Agent header\n" +
+    "      --header='NAME: VALUE'   add an origin-specific request header\n" +
+    "  -h, --help                   display help\n  -V, --version                display version\n");
+}
+
+deRfun wgFind(string s, int pos, char ch): int {
+  while (pos < length(s) && s[pos] != ch) { pos = pos + 1; }
+  return pos;
+}
+
+deRfun wgLastSlash(string s): int {
+  int pos = length(s);
+  while (pos > 0 && s[pos - 1] != '/') { pos = pos - 1; }
+  return pos;
+}
+
+deRfun wgAsciiLower(string s): string {
+  int n = length(s);
+  array[long] chars = new array[long](n);
+  int i = 0;
+  while (i < n) {
+    long ch = (long)s[i];
+    if (ch >= 65L && ch <= 90L) { ch = ch + 32L; }
+    chars[i] = ch;
+    i = i + 1;
+  }
+  return obr::text::from(chars, (long)n);
+}
+
+deRfun wgDecimal(string s): long {
+  if (length(s) == 0) { return -1L; }
+  long value = 0L;
+  int i = 0;
+  while (i < length(s)) {
+    long d = (long)s[i] - 48L;
+    if (d < 0L || d > 9L || value > (9223372036854775807L - d) / 10L) { return -1L; }
+    value = value * 10L + d;
+    i = i + 1;
+  }
+  return value;
+}
+
+deRfun wgMillis(string text): long {
+  int dot = wgFind(text, 0, '.');
+  long whole = dot == 0 ? 0L : wgDecimal(text.sub(0, dot));
+  if (whole < 0L || whole > 86400L) { return -1L; }
+  long value = whole * 1000L;
+  if (dot == length(text)) { return value; }
+  int n = length(text) - dot - 1;
+  if (n < 1 || n > 3) { return -1L; }
+  long part = wgDecimal(text.sub(dot + 1, n));
+  if (part < 0L) { return -1L; }
+  while (n < 3) { part = part * 10L; n = n + 1; }
+  return value + part;
+}
+
+deRfun wgVisible(string text): boolean {
+  int i = 0;
+  while (i < length(text)) {
+    long ch = (long)text[i];
+    if (ch < 32L || ch > 126L) { return false; }
+    i = i + 1;
+  }
+  return true;
+}
+
+deRfun wgCustomHeader(WgOptions* o, string line): boolean {
+  int colon = wgFind(line, 0, ':');
+  if (colon == 0 || colon == length(line) || !wgVisible(line)) { return false; }
+  string name = line.sub(0, colon);
+  string key = wgAsciiLower(name);
+  if (key == "host" || key == "content-length" || key == "transfer-encoding" || key == "connection" || key == "range" || key == "proxy-authorization" || key == "accept-encoding") { return false; }
+  int i = 0;
+  while (i < colon) {
+    long ch = (long)key[i];
+    if (!(ch >= 97L && ch <= 122L) && !(ch >= 48L && ch <= 57L) && ch != 45L && ch != 95L) { return false; }
+    i = i + 1;
+  }
+  i = colon + 1;
+  while (i < length(line) && line[i] == ' ') { i = i + 1; }
+  string value = line.sub(i, length(line) - i);
+  if (key == "user-agent") { o.agent = value; o.agentHeader = true; return true; }
+  o.headerNames.push(name);
+  o.headerValues.push(value);
+  return true;
+}
+
+deRfun wgOption(WgOptions* o, string key, string value): boolean {
+  if (length(value) == 0) { return false; }
+  if (key == "-O" || key == "--output-document") { o.output = value; }
+  else if (key == "-P" || key == "--directory-prefix") { o.directory = value; }
+  else if (key == "-U" || key == "--user-agent") { if (!wgVisible(value)) { return false; } o.agent = value; o.agentHeader = false; }
+  else if (key == "--header") { return wgCustomHeader(o, value); }
+  else if (key == "--ca-certificate") { o.ca = value; }
+  else if (key == "-t" || key == "--tries") {
+    o.tries = wgDecimal(value); return o.tries >= 1L && o.tries <= 100L;
+  } else if (key == "--max-redirect") {
+    o.maxRedirect = wgDecimal(value); return o.maxRedirect >= 0L && o.maxRedirect <= 100L;
+  } else if (key == "--waitretry") {
+    o.waitMs = wgMillis(value); return o.waitMs >= 0L;
+  } else if (key == "-T" || key == "--timeout" || key == "--connect-timeout" || key == "--read-timeout") {
+    long timeout = wgMillis(value);
+    if (timeout <= 0L) { return false; }
+    if (key != "--read-timeout") { o.connectMs = timeout; }
+    if (key != "--connect-timeout") { o.readMs = timeout; }
+  } else { return false; }
+  return true;
+}
+
+deRfun wgParse(WgOptions* o, array[string] argv): int {
+  o.connectMs = 30000L; o.readMs = 30000L; o.maxRedirect = 20L; o.tries = 3L; o.waitMs = 1000L;
+  o.agent = WgAgent; o.ca = ""; o.output = ""; o.directory = "";
+  o.urls = new list[string](); o.headerNames = new list[string](); o.headerValues = new list[string]();
+  boolean ended = false;
+  int i = 1;
+  while (i < length(argv)) {
+    string item = argv[i]; i = i + 1;
+    int n = length(item);
+    if (ended || n < 2 || item[0] != '-') { o.urls.push(item); continue; }
+    if (item == "--") { ended = true; continue; }
+    if (item == "-h" || item == "--help") { wgHelp(o.home); return 0; }
+    if (item == "-V" || item == "--version") { wgPrint(o.home, 1L, WgVersion); return 0; }
+    if (item == "--quiet") { o.quiet = true; continue; }
+    if (item == "--verbose") { o.quiet = false; o.brief = false; continue; }
+    if (item == "-nv" || item == "--no-verbose") { o.brief = true; continue; }
+    if (item == "-nc" || item == "--no-clobber") { o.exclusive = true; continue; }
+    if (item == "--continue") { o.resume = true; continue; }
+    if (item == "--server-response") { o.report = true; continue; }
+    if (item == "--spider") { o.spider = true; continue; }
+    if (item == "--trust-server-names") { o.serverNames = true; continue; }
+    if (item == "--https-only") { o.secureOnly = true; continue; }
+    if (item == "--inet4-only" || item == "-4") { continue; }
+    int j = 1;
+    while (j < n) {
+      string flag = "";
+      if (item[1] == '-') {
+        int eq = wgFind(item, 2, '=');
+        flag = item.sub(0, eq);
+        j = eq;
+        if (eq < n) { j = j + 1; if (j == n) { return 2; } }
+      } else {
+        flag = "-" + item.sub(j, 1); j = j + 1;
+        if (flag == "-q") { o.quiet = true; continue; }
+        if (flag == "-v") { o.quiet = false; o.brief = false; continue; }
+        if (flag == "-S") { o.report = true; continue; }
+        if (flag == "-c") { o.resume = true; continue; }
+        if (flag == "-4") { continue; }
+      }
+      string value = "";
+      if (j < n) { value = item.sub(j, n - j); }
+      else if (i < length(argv)) { value = argv[i]; i = i + 1; }
+      if (!wgOption(o, flag, value)) { return 2; }
+      break;
+    }
+  }
+  if (length(o.urls) == 0 || (o.exclusive && o.resume)) { return 2; }
+  if (o.resume && (o.spider || o.output == "-" || o.output == "/dev/null" || (o.output != "" && length(o.urls) != 1))) { return 2; }
+  return -1;
+}
+
+/* 保留已编码的路径和查询串；把空格、非 ASCII 标量按 UTF-8 字节转义。 */
+deRfun wgEncode(WgOptions* o, string raw): string {
+  long n = obr::text::encode(o.buf, WgUrlMax, raw);
+  if (n < 0L) { return ""; }
+  string hex = "0123456789ABCDEF";
+  long i = 0L;
+  long out = 0L;
+  long dest = o.buf + WgUrlMax * 8L;
+  while (i < n) {
+    long c = memory::loadOctet(o.buf + i * 8L) & 255L;
+    if (c < 32L || c == 127L || c == 92L) { return ""; }
+    if (c == 32L || c >= 128L || c == 34L || c == 60L || c == 62L) {
+      memory::storeOctet(37L, dest + out * 8L);
+      memory::storeOctet((long)hex[(int)(c / 16L)], dest + (out + 1L) * 8L);
+      memory::storeOctet((long)hex[(int)(c % 16L)], dest + (out + 2L) * 8L);
+      out = out + 3L;
+    } else { memory::storeOctet(c, dest + out * 8L); out = out + 1L; }
+    if (out > WgUrlMax) { return ""; }
+    i = i + 1L;
+  }
+  if (n == out) { return raw; }
+  long ok = 0L;
+  return obr::text::decode(dest, out, &ok);
+}
+
+/* 仅折叠真正的 . 和 .. 分量；双斜线和查询内容有服务器语义。 */
+deRfun wgNormalize(string path): string {
+  int n = length(path);
+  if (wgFind(path, 0, '.') == n) { return path; }
+  array[long] result = new array[long](n);
+  int used = 0;
+  int pos = 1;
+  while (pos <= n) {
+    int end = wgFind(path, pos, '/');
+    boolean dot = end - pos == 1 && path[pos] == '.';
+    boolean parent = end - pos == 2 && path[pos] == '.' && path[pos + 1] == '.';
+    if (parent && used > 0) {
+      while (used > 0 && result[used - 1] != 47L) { used--; }
+      if (used > 0) { used--; }
+    }
+    if (!dot && !parent) {
+      result[used++] = 47L;
+      while (pos < end) { result[used++] = (long)path[pos++]; }
+    } else if (end == n) { result[used++] = 47L; }
+    pos = end + 1;
+  }
+  return obr::text::from(result, (long)used);
+}
+
+deRfun wgUrl(WgOptions* o, string raw, WgUrl* base, WgUrl* dest): boolean {
+  if (length(raw) < 1 || (long)length(raw) > WgUrlMax) { return false; }
+  int hash = wgFind(raw, 0, '#');
+  string url = raw.sub(0, hash);
+  int n = length(url);
+  if (n == 0) { return false; }
+  int colon = wgFind(url, 0, ':');
+  boolean absolute = colon < n && colon < wgFind(url, 0, '/') && colon < wgFind(url, 0, '?');
+  if (base != null && !absolute) {
+    if (n >= 2 && url.sub(0, 2) == "//") { url = (base.tls ? "https:" : "http:") + url; }
+    else if (url[0] == '/') { url = base.origin + url; }
+    else if (url[0] == '?') { url = base.origin + base.path + url; }
+    else { url = base.origin + base.path.sub(0, wgLastSlash(base.path)) + url; }
+  } else if (base == null && (!absolute || (colon + 1 < n && (long)url[colon + 1] >= 48L && (long)url[colon + 1] <= 57L))) {
+    url = (o.secureOnly ? "https://" : "http://") + url;
+  }
+  n = length(url);
+  colon = wgFind(url, 0, ':');
+  if (colon + 3 >= n || url.sub(colon, 3) != "://") { return false; }
+  string scheme = wgAsciiLower(url.sub(0, colon));
+  if (scheme != "https" && scheme != "http") { return false; }
+  dest.tls = scheme == "https";
+  if (!dest.tls && (o.secureOnly || (base != null && base.tls))) { return false; }
+  int start = colon + 3;
+  int end = start;
+  while (end < n && url[end] != '/' && url[end] != '?') { end = end + 1; }
+  string authority = url.sub(start, end - start);
+  int portAt = wgFind(authority, 0, ':');
+  if (portAt < 1 || portAt > 253 || authority[0] == '.') { return false; }
+  string host = wgAsciiLower(authority.sub(0, portAt));
+  int i = 0;
+  while (i < portAt) {
+    long c = (long)host[i];
+    if (!(c >= 97L && c <= 122L) && !(c >= 48L && c <= 57L) && c != 45L && c != 46L && c != 95L) { return false; }
+    i = i + 1;
+  }
+  dest.origin = scheme + "://" + host;
+  if (portAt < length(authority)) {
+    long port = wgDecimal(authority.sub(portAt + 1, length(authority) - portAt - 1));
+    if (port <= 0L || port > 65535L) { return false; }
+    if (port != (dest.tls ? 443L : 80L)) { dest.origin = dest.origin + ":" + obr::num::text(port); }
+  }
+  string target = url.sub(end, n - end);
+  if (length(target) == 0 || target[0] == '?') { target = "/" + target; }
+  target = wgEncode(o, target);
+  if (length(target) == 0) { return false; }
+  int query = wgFind(target, 0, '?');
+  dest.path = wgNormalize(target.sub(0, query));
+  dest.url = dest.origin + dest.path + target.sub(query, length(target) - query);
+  return (long)length(dest.url) <= WgUrlMax;
+}
+
+deRfun wgPath(long home, string path): boolean {
+  long n = obr::text::span(path);
+  return n > 0L && n < 8192L && obr::text::put(obr::proc::path(home), path) == 0L;
+}
+
+/* 返回普通文件长度，-1 表示不存在，-2 表示目录或不可访问。 */
+deRfun wgSize(long home, string path): long {
+  if (!wgPath(home, path)) { return -2L; }
+  long status = obr::proc::stat(home);
+  if (status == 2L) { return -1L; }
+  if (status != 0L || obr::proc::slot(home, 128L) != 1L) { return -2L; }
+  return obr::proc::slot(home, 192L);
+}
+
+deRfun wgDirectories(long home, string path): boolean {
+  int i = 1;
+  while (i < length(path)) {
+    if (path[i] == '/') {
+      string part = path.sub(0, i);
+      if (!wgPath(home, part)) { return false; }
+      long st = obr::proc::stat(home);
+      if (st == 2L) {
+        if (!wgPath(home, part) || obr::proc::mkdir(home) != 0L) { return false; }
+      } else if (st != 0L || obr::proc::slot(home, 128L) != 2L) { return false; }
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+deRfun wgLeaf(string path): string {
+  int begin = wgLastSlash(path);
+  string leaf = path.sub(begin, length(path) - begin);
+  if (leaf == "" || leaf == "." || leaf == ".." || leaf == "-") { return "index.html"; }
+  /* 百分号序列作为文件名原文保存，避免解码出目录分隔符或控制字符。 */
+  return leaf;
+}
+
+deRfun wgDestination(WgOptions* o, WgUrl* url, WgSink* sink): boolean {
+  sink.file = o.output; sink.temp = ""; sink.fd = -1L;
+  sink.offset = 0L; sink.written = 0L; sink.skip = false; sink.keepPrefix = false; sink.replace = false;
+  sink.stdout = o.output == "-";
+  if (o.spider || sink.stdout || o.output == "/dev/null") { return true; }
+  if (o.output == "") {
+    sink.file = wgLeaf(url.path);
+    if (o.directory != "") { sink.file = o.directory + "/" + sink.file; }
+  }
+  if (sink.file == "" || sink.file[length(sink.file) - 1] == '/') { return false; }
+  long size = wgSize(o.home, sink.file);
+  if (size == -2L) { return false; }
+  if (size < 0L) { return true; }
+  if (o.exclusive) { sink.skip = true; return true; }
+  if (o.resume) { sink.offset = size; sink.replace = true; return true; }
+  if (o.output != "") { sink.replace = true; return true; }
+  string base = sink.file;
+  long suffix = 0L;
+  while (size >= 0L) {
+    suffix = suffix + 1L;
+    sink.file = base + "." + obr::num::text(suffix);
+    size = wgSize(o.home, sink.file);
+  }
+  return size == -1L;
+}
+
+/* 续传只从网络读取缺失的后缀。前缀也在临时文件中拼接，响应中断、
+   分块错误或磁盘写满时，原来的部分文件仍可用于下一次续传。 */
+deRfun wgCopyPrefix(WgOptions* o, WgSink* sink): boolean {
+  if (wgSize(o.home, sink.file) != sink.offset || !wgPath(o.home, sink.file) || obr::proc::open(o.home, 0L) != 0L) { return false; }
+  long fd = obr::proc::slot(o.home, 192L);
+  long copied = 0L;
+  while (copied < sink.offset) {
+    if (wgInterrupted(o) != 0) { break; }
+    long take = sink.offset - copied;
+    if (take > WgBuffer) { take = WgBuffer; }
+    if (obr::proc::readInto(o.home, fd, copied, o.buf, take) != 0L) { break; }
+    long n = obr::proc::slot(o.home, 320L);
+    if (n < 1L || n > take || !wgWrite(o.home, sink.fd, o.buf, n)) { break; }
+    copied = copied + n;
+  }
+  return obr::proc::close(o.home, fd) == 0L && copied == sink.offset;
+}
+
+deRfun wgOpenOutput(WgOptions* o, WgSink* sink): boolean {
+  if (sink.fd >= 0L) { return true; }
+  if (sink.stdout) { sink.fd = 1L; return true; }
+  string path = sink.file;
+  if (path != "/dev/null") {
+    if (o.output == "" && o.directory != "" && !wgDirectories(o.home, path)) { return false; }
+    string prefix = path.sub(0, wgLastSlash(path)) + ".wget-" + obr::num::text(obr::id::pid()) + "-";
+    long serial = 0L;
+    while (true) {
+      path = prefix + obr::num::text(serial) + ".part";
+      long existing = wgSize(o.home, path);
+      if (existing == -2L) { return false; }
+      if (existing == -1L && path != sink.file) { break; }
+      serial = serial + 1L;
+    }
+  }
+  if (!wgPath(o.home, path) || obr::proc::open(o.home, 1L) != 0L) { return false; }
+  sink.fd = obr::proc::slot(o.home, 192L);
+  if (path != sink.file) { sink.temp = path; }
+  return sink.fd >= 0L && (!sink.keepPrefix || wgCopyPrefix(o, sink));
+}
+
+deRfun wgFinishOutput(WgOptions* o, WgSink* sink, int code): int {
+  if (sink.fd >= 0L && !sink.stdout && obr::proc::close(o.home, sink.fd) != 0L) { code = 3; }
+  sink.fd = -1L;
+  int interrupted = wgInterrupted(o);
+  if (interrupted != 0) { code = interrupted; }
+  if (sink.temp == "") { return code; }
+  if (code == 0 && !sink.replace && wgSize(o.home, sink.file) != -1L) { code = 3; }
+  if (code == 0 && sink.keepPrefix && wgSize(o.home, sink.file) != sink.offset) { code = 3; }
+  if (code == 0) {
+    try { obr::name::move(sink.temp, sink.file)?; }
+    catch (fail denied) { code = 3; }
+  }
+  if (code != 0 && (!wgPath(o.home, sink.temp) || obr::proc::unlink(o.home) != 0L)) { code = 3; }
+  sink.temp = "";
+  return code;
+}
+
+deRfun wgStart(WgOptions* o): int {
+  if (o.ready) { return 0; }
+  long budget = o.connectMs;
+  if (budget > 8000L) { budget = 8000L; }
+  if (netlib::start(budget) != 0L) {
+    NetState state;
+    netlib::snapshot(&state);
+    string stage = "network interface";
+    if (state.stage == 1L) { stage = "/etc/network.conf"; }
+    if (state.stage == 3L) { stage = "DHCP"; }
+    wgLog(o, "wget: cannot initialize " + stage + " (" + obr::num::text(state.status) + ")");
+    return 4;
+  }
+  if (netlib::setOption(netlib::HttpOptVerifyTls, 1L) != 0L || netlib::setTextOption(netlib::HttpOptCaBundle, o.ca) != 0L) {
+    wgLog(o, "wget: cannot configure TLS verification or CA bundle"); return 5;
+  }
+  netlib::setOption(netlib::HttpOptReceiveBatch, 1L);
+  o.ready = true;
+  return 0;
+}
+
+deRfun wgHeaders(WgOptions* o, boolean custom, long offset): boolean {
+  if (netlib::clearHeaders() != 0L) { return false; }
+  string agent = !custom && o.agentHeader ? WgAgent : o.agent;
+  if (agent != "" && netlib::header("User-Agent", agent) != 0L) { return false; }
+  if (netlib::header("Accept-Encoding", "identity") != 0L) { return false; }
+  boolean accept = false;
+  int i = 0;
+  while (custom && i < length(o.headerNames)) {
+    string name = o.headerNames[i];
+    if (wgAsciiLower(name) == "accept") { accept = true; }
+    if (netlib::header(name, o.headerValues[i]) != 0L) { return false; }
+    i = i + 1;
+  }
+  if (!accept && netlib::header("Accept", "*/*") != 0L) { return false; }
+  if (offset > 0L && netlib::header("Range", "bytes=" + obr::num::text(offset) + "-") != 0L) { return false; }
+  return true;
+}
+
+struct WgResponse {
+  string location;
+  string range;
+  long size;
+  boolean chunked;
+}
+
+deRfun wgResponse(WgOptions* o, long handle, long status, WgResponse* r): boolean {
+  r.location = ""; r.range = ""; r.size = -1L; r.chunked = false;
+  long count = netlib::httpHeaderCount(handle);
+  if (count < 0L) { return false; }
+  if (o.report) { wgLog(o, "  HTTP " + obr::num::text(status)); }
+  long i = 0L;
+  while (i < count) {
+    long n = netlib::httpHeaderName(handle, i, o.buf, 1024L);
+    if (n < 1L) { return false; }
+    long ok = 0L;
+    string name = obr::text::decode(o.buf, n, &ok);
+    if (ok == 0L) { return false; }
+    string key = wgAsciiLower(name);
+    boolean relevant = key == "location" || key == "content-range" || key == "transfer-encoding" || key == "content-length";
+    if (relevant || (o.report && !o.quiet)) {
+      n = netlib::httpHeaderValue(handle, i, o.buf, WgBuffer);
+      string value = "";
+      if (n >= 0L) { value = obr::text::decode(o.buf, n, &ok); }
+      if (n < 0L || ok == 0L) {
+        if (relevant) { return false; }
+        value = "[unprintable]";
+      }
+      if (key == "content-length") {
+        long size = wgDecimal(value);
+        if (size < 0L || (r.size >= 0L && r.size != size)) { return false; }
+        r.size = size;
+      } else if (key == "transfer-encoding") {
+        if (r.chunked || wgAsciiLower(value) != "chunked") { return false; }
+        r.chunked = true;
+      } else if (key == "location") {
+        if (r.location != "") { return false; }
+        r.location = value;
+      } else if (key == "content-range") {
+        if (r.range != "") { return false; }
+        r.range = value;
+      }
+      if (o.report && !o.quiet) {
+        if (key == "set-cookie" || key == "authorization" || key == "proxy-authorization" || key == "cookie") { value = "[redacted]"; }
+        wgLog(o, "  " + name + ": " + value);
+      }
+    }
+    i = i + 1L;
+  }
+  return !(r.chunked && r.size >= 0L);
+}
+
+/* Range 只请求从现有长度到文件末尾的单段。206 必须匹配起点、终点和正文长度。 */
+deRfun wgRange(WgResponse* r, long offset): boolean {
+  string value = r.range;
+  if (offset <= 0L || length(value) < 11 || wgAsciiLower(value.sub(0, 6)) != "bytes ") { return false; }
+  int dash = wgFind(value, 6, '-');
+  int slash = wgFind(value, 6, '/');
+  if (dash <= 6 || slash <= dash + 1 || slash >= length(value) - 1) { return false; }
+  long begin = wgDecimal(value.sub(6, dash - 6));
+  long end = wgDecimal(value.sub(dash + 1, slash - dash - 1));
+  long total = wgDecimal(value.sub(slash + 1, length(value) - slash - 1));
+  if (begin != offset || end < begin || total <= end || total - 1L != end) { return false; }
+  if (r.size >= 0L && r.size != total - offset) { return false; }
+  r.size = total - offset;
+  return true;
+}
+
+deRfun wgNetworkError(WgOptions* o, long status, boolean tls): int {
+  if (status == netlib::ErrVerify) { wgLog(o, "wget: TLS certificate verification failed (check hostname, CA bundle and clock)"); return 5; }
+  if (status == netlib::ErrCrypto || status == netlib::ErrAlert) { wgLog(o, "wget: TLS handshake or record error"); return 5; }
+  if (status == netlib::ErrUnresolved) { wgLog(o, "wget: cannot resolve host"); return 4; }
+  if (status == netlib::ErrTimeout) { wgLog(o, "wget: operation timed out"); return 4; }
+  if (status == netlib::ErrArg) { wgLog(o, "wget: invalid URL or request"); return 2; }
+  if (status == netlib::ErrFormat || status == netlib::ErrTooLarge) {
+    wgLog(o, tls ? "wget: invalid TLS or HTTP response" : "wget: invalid HTTP response"); return 7;
+  }
+  wgLog(o, "wget: network error (" + obr::num::text(status) + ")"); return 4;
+}
+
+deRfun wgBody(WgOptions* o, WgSink* out, WgResponse* r, long handle, boolean tls): int {
+  wgSignals(o);
+  if (!wgOpenOutput(o, out)) { return 3; }
+  if (!o.brief && !o.quiet) { wgLog(o, "Saving to: " + out.file); }
+  long received = 0L;
+  long buffered = 0L;
+  long nextProgress = o.progress ? wgNow(o.home) + 1000L : 0L;
+  long remaining = o.readMs;
+  long reads = 0L;
+  while (true) {
+    /* httpRead 超时保留已经收到的 TCP 帧和半条 TLS 记录。分段等待
+       让旧内核也能及时交付信号；只在读到正文后重置用户设置的超时。 */
+    long wait = remaining > 250L ? 250L : remaining;
+    long n = netlib::httpRead(handle, o.buf + buffered * 8L, WgBuffer - buffered, wait);
+    reads++;
+    if (n <= 0L || reads >= 4L || tls || n >= 8192L || buffered + n == WgBuffer) {
+      reads = 0L;
+      int interrupted = wgInterrupted(o);
+      if (interrupted != 0) { return interrupted; }
+      if (o.progress && n != 0L) {
+        long now = wgNow(o.home);
+        if (now >= nextProgress) {
+          string line = "\r  " + obr::num::text(received);
+          if (r.size > 0L) { line = line + " / " + obr::num::text(r.size); }
+          wgPrint(o.home, 2L, line + " bytes    ");
+          o.showing = true;
+          nextProgress = now + 1000L;
+        }
+      }
+    }
+    if (n == netlib::ErrTimeout && remaining > wait) { remaining -= wait; continue; }
+    if (n < 0L) {
+      if (n == netlib::ErrFormat && r.size > received) { wgLog(o, "wget: incomplete response body"); return 4; }
+      return wgNetworkError(o, n, tls);
+    }
+    if (n > WgBuffer - buffered || (r.size >= 0L && n > r.size - received)) { return 7; }
+    remaining = o.readMs;
+    buffered = buffered + n;
+    received = received + n;
+    /* 合并小的 TCP 交付，避免逐包写 NAS；管道仍立即交付。 */
+    if (buffered > 0L && (out.stdout || buffered == WgBuffer || n == 0L)) {
+      if (!wgWrite(o.home, out.fd, o.buf, buffered)) { return 3; }
+      out.written = out.written + buffered;
+      buffered = 0L;
+    }
+    if (n == 0L) { break; }
+  }
+  if (r.size >= 0L && received != r.size) { wgLog(o, "wget: incomplete response body"); return 4; }
+  return 0;
+}
+
+deRfun wgRedirect(long status): boolean {
+  return status == 301L || status == 302L || status == 303L || status == 307L || status == 308L;
+}
+
+deRfun wgRetry(WgOptions* o): void {
+  wgLog(o, "wget: transient failure, retrying");
+  long left = o.waitMs;
+  while (left > 0L && wgInterrupted(o) == 0) { long step = left > 200L ? 200L : left; obr::os::dwell(step); left = left - step; }
+}
+
+deRfun wgFetch(WgOptions* o, WgUrl* initial, WgSink* out): int {
+  WgUrl url = *initial;
+  long redirects = 0L;
+  long attempt = 0L;
+  boolean custom = true;
+  boolean head = o.spider;
+  while (true) {
+    int interrupted = wgInterrupted(o);
+    if (interrupted != 0) { return interrupted; }
+    if (!wgHeaders(o, custom, out.offset)) { wgLog(o, "wget: invalid or oversized request header"); return 2; }
+    if (!o.quiet && !o.brief) { wgLog(o, "Connecting to " + url.origin + "..."); }
+    HttpResult res;
+    long h = netlib::httpOpenEx(head ? "HEAD" : "GET", url.url, "", "", 0L, 0L, o.connectMs, &res);
+    long status = res.status;
+    attempt = attempt + 1L;
+    boolean transient = h == netlib::ErrTimeout || h == netlib::ErrIo || status == 408L || status == 429L || status == 500L || status == 502L || status == 503L || status == 504L;
+    if (transient && attempt < o.tries) {
+      if (h > 0L) { netlib::httpClose(h); }
+      wgRetry(o);
+      continue;
+    }
+    if (h <= 0L) { return wgNetworkError(o, h, url.tls); }
+    WgResponse r;
+    if (!wgResponse(o, h, status, &r)) { netlib::httpClose(h); wgLog(o, "wget: invalid HTTP headers"); return 7; }
+    if (wgRedirect(status)) {
+      netlib::httpClose(h);
+      if (redirects >= o.maxRedirect) { wgLog(o, "wget: too many redirects"); return 8; }
+      WgUrl next;
+      if (!wgUrl(o, r.location, &url, &next)) { wgLog(o, "wget: invalid redirect or HTTPS downgrade refused"); return 7; }
+      if (next.origin != url.origin) { custom = false; }
+      if (next.url == url.url) { wgLog(o, "wget: redirect loop"); return 8; }
+      if (o.serverNames && o.output == "" && !wgDestination(o, &next, out)) { return 3; }
+      url = next;
+      redirects = redirects + 1L;
+      attempt = 0L;
+      continue;
+    }
+    if (head && (status == 405L || status == 501L)) { netlib::httpClose(h); head = false; attempt = 0L; continue; }
+    if (status == 416L && out.offset > 0L && r.range == "bytes */" + obr::num::text(out.offset)) {
+      netlib::httpClose(h); wgLog(o, "File is already fully retrieved."); out.skip = true; return 0;
+    }
+    if (status < 200L || status >= 300L) {
+      netlib::httpClose(h);
+      wgLog(o, "wget: HTTP error " + obr::num::text(status));
+      return (status == 401L || status == 407L) ? 6 : 8;
+    }
+    if (o.spider) { netlib::httpClose(h); wgLog(o, "HTTP " + obr::num::text(status) + ": remote file exists."); return 0; }
+    if (out.skip) { netlib::httpClose(h); wgLog(o, "File already exists: " + out.file); return 0; }
+    if (status == 206L) {
+      if (!wgRange(&r, out.offset)) { netlib::httpClose(h); wgLog(o, "wget: invalid Content-Range"); return 7; }
+      out.keepPrefix = true;
+    } else if (out.offset > 0L && status != 200L) {
+      netlib::httpClose(h); wgLog(o, "wget: server did not return a complete file"); return 7;
+    }
+    if (status == 204L || status == 205L) { r.size = 0L; }
+    long before = out.written;
+    int result = wgBody(o, out, &r, h, url.tls);
+    if (result == 130 || result == 143) { netlib::httpAbort(h); return result; }
+    netlib::httpClose(h);
+    /* 只能重放可完整回滚的输出，防止管道或先前的 URL 收到重复内容。 */
+    if (result == 4 && attempt < o.tries && !out.stdout && before == 0L) {
+      if (wgFinishOutput(o, out, result) == 3) { return 3; }
+      out.written = 0L; out.keepPrefix = false;
+      wgRetry(o);
+      continue;
+    }
+    return result;
+  }
+  return 4;
+}
+
+deRfun wgRun(WgOptions* o): int {
+  boolean combined = o.output != "" && length(o.urls) > 1;
+  if (!o.quiet && !o.brief && !o.spider && o.output != "-") {
+    try { o.progress = obr::termio::isTerminal(2L)?; } catch (fail unavailable) { o.progress = false; }
+  }
+  list[WgUrl] urls = new list[WgUrl]();
+  WgSink sink;
+  int result = 0;
+  int i = 0;
+  while (i < length(o.urls)) {
+    WgUrl url;
+    if (!wgUrl(o, o.urls[i], null, &url)) { wgLog(o, "wget: invalid or unsupported URL"); return 2; }
+    urls.push(url);
+    i = i + 1;
+  }
+  i = 0;
+  while (i < length(urls)) {
+    WgUrl url = urls[i];
+    if (i == 0 || !combined) {
+      if (!wgDestination(o, &url, &sink)) { wgLog(o, "wget: cannot access output path"); return 3; }
+    }
+    i = i + 1;
+    if (sink.skip && (!o.serverNames || o.output != "")) { wgLog(o, "File already exists: " + sink.file); continue; }
+    int code = wgStart(o);
+    if (code == 0) { code = wgFetch(o, &url, &sink); }
+    if (combined && code != 0) { result = code; break; }
+    if (!combined) { code = wgFinishOutput(o, &sink, code); }
+    if (code == 130 || code == 143) { return code; }
+    if (code == 3) { wgLog(o, "wget: cannot write " + sink.file); }
+    if (code != 0 && (result == 0 || code < result)) { result = code; }
+    if (!combined && code == 0 && !sink.skip && !o.spider && !o.quiet) {
+      wgLog(o, sink.file + " saved [" + obr::num::text(sink.written) + " bytes]");
+    }
+  }
+  if (combined) {
+    result = wgFinishOutput(o, &sink, result);
+    if (result == 3) { wgLog(o, "wget: cannot write " + sink.file); }
+  }
+  return result;
+}
+
+deRfun main(array[string] args): int {
+  WgOptions opts;
+  opts.home = obr::proc::home();
+  int code = wgParse(&opts, args);
+  if (code == 2) { wgPrint(opts.home, 2L, "wget: invalid arguments\n" + WgUsage + "Try 'wget --help' for more options.\n"); }
+  if (code < 0) {
+    opts.buf = obr::proc::alloc(opts.home, WgBuffer * 8L);
+    if (opts.buf == 0L) { wgLog(&opts, "wget: out of memory"); code = 1; }
+    else { code = wgRun(&opts); obr::proc::free(opts.home, opts.buf, WgBuffer * 8L); }
+  }
+  if (code == 130 || code == 143) { wgLog(&opts, "wget: interrupted"); }
+  obr::exit::once((long)code);
+  return code;
+}

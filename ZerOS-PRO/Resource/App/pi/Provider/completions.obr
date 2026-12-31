@@ -1,0 +1,123 @@
+/* Chat Completions wire format. A delta may contain text, zero or more tool
+   fragments, or just usage. Never parse/execute arguments before completion. */
+import pi;
+import ui;
+import obr.text.json;
+
+deRfun piBeginReply(PiReply* r): void {
+  r.parts = new list[string]();
+  r.thoughts = new list[string]();
+  r.ids = new array[string](PiMaxCalls);
+  r.names = new array[string](PiMaxCalls);
+  r.arguments = new array[string](PiMaxCalls);
+  r.deltas = new list[string]();
+  r.indices = new list[int]();
+  for (int i = 0; i < PiMaxCalls; i++) { r.ids[i] = ""; r.names[i] = ""; r.arguments[i] = ""; }
+  r.calls = 0;
+  r.fragments = 0;
+  r.chars = 0L;
+  r.finish = "";
+  r.done = false;
+  r.visible = false;
+}
+
+deRfun piCallFragment(PiReply* r, long item, long position, boolean stream): boolean {
+  long slot = position;
+  if (stream) {
+    long ix = obr::json::find(item, "index");
+    if (obr::json::kind(ix) != obr::json::Kind::Number) { return false; }
+    slot = obr::json::number(ix);
+    if (length(obr::json::text(ix)) != 1) { return false; }
+  }
+  if (slot < 0L || slot >= (long)PiMaxCalls) { return false; }
+  int n = (int)slot;
+  long call = obr::json::find(item, "function");
+  string kind = piField(item, "type");
+  if (kind != "" && kind != "function") { return false; }
+  string id = piField(item, "id");
+  string name = piField(call, "name");
+  string fragment = piField(call, "arguments");
+  r.chars += (long)length(fragment);
+  r.fragments++;
+  if (r.fragments > 4096) { return false; }
+  if (r.chars > PiEventBytes || (call >= 0L && obr::json::kind(call) != obr::json::Kind::Object)) { return false; }
+  if (id != "") {
+    if (r.ids[n] != "" && r.ids[n] != id) { return false; }
+    r.ids[n] = id;
+  }
+  if (name != "" && name != r.names[n]) { r.names[n] = r.names[n] + name; }
+  if (length(r.ids[n]) > 256 || length(r.names[n]) > 128 || length(fragment) > 16384) { return false; }
+  if (fragment != "") { r.deltas.push(fragment); r.indices.push(n); }
+  if (r.calls <= n) { r.calls = n + 1; }
+  return true;
+}
+
+deRfun piFinishArguments(PiReply* r): boolean {
+  if (length(r.deltas) == 0) { return true; }
+  for (int i = 0; i < r.calls; i++) {
+    list[string] pieces = new list[string]();
+    if (r.arguments[i] != "") { pieces.push(r.arguments[i]); }
+    for (int j = 0; j < length(r.deltas); j++) {
+      if (r.indices[j] == i) { pieces.push(r.deltas[j]); }
+    }
+    r.arguments[i] = piJoin(pieces);
+    if (length(r.arguments[i]) > 16384) { return false; }
+  }
+  r.deltas = new list[string](); r.indices = new list[int]();
+  return true;
+}
+
+deRfun piReceive(Pi* p, PiReply* r, string payload, boolean streaming): boolean {
+  if (payload == "" && streaming) { return true; }
+  if (r.done) { return piFail(p, "Unexpected data after end of stream"); }
+  if (payload == "[DONE]" && streaming) { r.done = true; return true; }
+  if (obr::json::parseLimited(payload, 1024L) != 1L) { return piFail(p, "Invalid JSON response or too many fields"); }
+  long root = obr::json::root();
+  long error = obr::json::find(root, "error");
+  if (error >= 0L && obr::json::kind(error) != obr::json::Kind::Null) { return piFail(p, "Provider returned an error while generating"); }
+  long usage = obr::json::find(root, "usage");
+  if (usage >= 0L) { p.tokens = obr::json::number(obr::json::find(usage, "total_tokens")); }
+  long choices = obr::json::find(root, "choices");
+  if (obr::json::kind(choices) != obr::json::Kind::Array) { return piFail(p, "Expected Chat Completions choices"); }
+  if (obr::json::count(choices) == 0L && streaming) { return true; }
+  if (obr::json::count(choices) != 1L || r.finish != "") { return piFail(p, "Unexpected completion or duplicate finish"); }
+  long choice = obr::json::child(choices, 0L);
+  long msg = obr::json::find(choice, streaming ? "delta" : "message");
+  string finish = piField(choice, "finish_reason");
+  if (obr::json::kind(msg) != obr::json::Kind::Object && finish == "") { return piFail(p, "Missing assistant message"); }
+  string content = piField(msg, "content");
+  if (content == "") { content = piField(msg, "refusal"); }
+  string thought = piField(msg, "reasoning_content");
+  r.chars += (long)length(content) + (long)length(thought);
+  if (r.chars > PiEventBytes) { return piFail(p, "Completion exceeds the session budget"); }
+  if (thought != "") {
+    if (!r.visible && r.calls == 0) { piUiBusy(&p.screen, 1); }
+    r.thoughts.push(thought);
+  }
+  if (content != "") {
+    if (!r.visible) {
+      p.first = piNow(p);
+      piUiBusy(&p.screen, streaming && finish == "" ? 5 : 0);
+      piUiAnswer(&p.screen);
+      r.visible = true;
+    }
+    r.parts.push(content);
+    piUiAppend(&p.screen, content);
+  }
+  long calls = obr::json::find(msg, "tool_calls");
+  if (calls >= 0L && obr::json::kind(calls) != obr::json::Kind::Null) {
+    if (obr::json::kind(calls) != obr::json::Kind::Array || obr::json::count(calls) > (long)PiMaxCalls) { return piFail(p, "Invalid tool list"); }
+    boolean firstCall = r.calls == 0;
+    for (long i = 0L; i < obr::json::count(calls); i++) {
+      if (!p.cfg.tools || !piCallFragment(r, obr::json::child(calls, i), i, streaming)) { return piFail(p, "Invalid or disabled tool request"); }
+    }
+    // Show a real incoming tool delta promptly. Keep partial commands out of
+    // the approval prompt until every fragment has arrived and been checked.
+    if (firstCall && streaming && !r.visible && r.calls > 0 && finish == "") {
+      if (p.screen.full) { piUiBusy(&p.screen, 4); }
+      else { piUiNote(&p.screen, "info", p.cfg.zh ? "正在接收工具参数…" : "Receiving tool request..."); }
+    }
+  }
+  if (finish != "") { r.finish = finish; }
+  return true;
+}

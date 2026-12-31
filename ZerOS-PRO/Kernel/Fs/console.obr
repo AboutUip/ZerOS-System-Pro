@@ -5,6 +5,7 @@
    活动格子放在监督核窗口里，不在映像里放一张全 0 的大表。
    视图停在历史里时，新字节只记进格子，不把画面拉回底部。 */
 import console;
+import clk;
 import inputwire;
 import inputhub;
 import termface;
@@ -77,7 +78,19 @@ class ConsoleSlot {
   long cursorColor;
   long cursorShape;
   boolean hideCaret;
+  long blinkPeriod;
+  long blinkAt;
+  boolean blinkPaused;
   long alternatePid;
+  long screenInput;
+  long activityBase;
+  long activityRow;
+  long activityCol;
+  long activityWidth;
+  long activityCount;
+  long activityFrame;
+  long activityPeriod;
+  long activityNext;
   long primaryBase;
   long primaryX;
   long primaryY;
@@ -85,6 +98,7 @@ class ConsoleSlot {
   long primaryMode;
   long primaryInk;
   boolean primaryHidden;
+  boolean primaryBlinkPaused;
   /* 写可以切在 UTF-8 标量中间。只在收到最后一个续字节时推进光标。 */
   long utfValue;
   long utfMin;
@@ -257,6 +271,7 @@ deRfun consoleVisible(long index): long {
   if (index >= 0L) {
     if (index == focus.visible) { return focus.visible; }
     if (index >= ConsoleInitialSlots && index >= consoleCapacity() && consoleReserve(index + 1L) <= index) { return focus.visible; }
+    if (focus.ring != null && focus.ring[focus.visible] != null) { consoleActivityFree(focus.ring[focus.visible]); }
     focus.visible = index;
   }
   return focus.visible;
@@ -303,6 +318,7 @@ deRfun consoleView(): ConsoleSlot {
 deRfun consoleReset(): void {
   array[ConsoleSlot] ring = consoleSlot();
   long slot = consoleRoute(-1L);
+  consoleActivityFree(ring[slot]);
   if (ring[slot].data == null) {
     ring[slot].data = new array[long](ConsoleInitialOut);
     ring[slot].outCap = ConsoleInitialOut;
@@ -351,6 +367,9 @@ deRfun consoleReset(): void {
   ring[slot].cursorColor = TermCursor;
   ring[slot].cursorShape = 0L;
   ring[slot].hideCaret = false;
+  ring[slot].blinkPeriod = 500000000L;
+  ring[slot].blinkAt = 0L;
+  ring[slot].blinkPaused = false;
   ring[slot].utfLeft = 0L;
   ring[slot].fgPgid = 1L;
   ring[slot].viewRow = 0L;
@@ -622,6 +641,11 @@ deRfun consoleControl(ConsoleSlot v, long end, long a, long b, boolean priv): vo
   if (rows < 1L || cols < 1L) { return; }
   if (priv) {
     if (end != 104L && end != 108L) { return; }
+    if (a == 12L) {
+      v.blinkPaused = end == 108L;
+      consoleCursor(v, true);
+      if (consoleOnScreen()) { obr::ui::present(); }
+    }
     if (a == 25L) { consoleGridPosition(y, x, end == 104L); }
     if (a == 1049L && procCurrentPid() > 0L && procPgid(procCurrentPid()) == v.fgPgid) {
       consoleAlternate(procCurrentPid(), end == 104L);
@@ -784,6 +808,8 @@ deRfun consoleInputCore(long value): long {
   long canonical = termios % 2L;
   long echo = (termios / 2L) % 2L;
   long isig = (termios / 4L) % 2L;
+  /* raw 模式仍把原字节交给客户端，先撤掉正在显示的活动提示。 */
+  if (view.activityBase != 0L && (byte == 3L || byte == 26L || byte == 28L)) { consoleActivityStop(); }
   if (isig == 1L && (byte == 3L || byte == 26L || byte == 28L)) {
     long sig = 2L;
     if (byte == 26L) { sig = 20L; }
@@ -968,6 +994,7 @@ deRfun consoleSetFg(long pgid): long {
     return -22L;
   }
   ConsoleSlot v = consoleView();
+  if (v.fgPgid != pgid) { consoleActivityStop(); }
   v.fgPgid = pgid;
   if (v.viewReady != 0L) { memory::store64(pgid, v.regionBase + 704L); }
   return 0L;
@@ -975,6 +1002,13 @@ deRfun consoleSetFg(long pgid): long {
 
 deRfun consoleGetFg(): long {
   return consoleView().fgPgid;
+}
+
+/* 查询另一控制台的前台组，保持当前控制台路由和焦点不变。 */
+deRfun consoleFgAt(long slot): long {
+  array[ConsoleSlot] slots = consoleSlots(0L);
+  if (slot < 0L || slot >= (long)length(slots) || slots[slot] == null) { return -1L; }
+  return slots[slot].fgPgid;
 }
 
 /* 记下这块终端的壳。换前台组号时不改它。0 表示壳还没起来。 */
@@ -993,6 +1027,7 @@ deRfun consoleOwner(): long {
 }
 
 deRfun consoleDetach(): void {
+  consoleActivityStop();
   ConsoleSlot view = consoleView();
   view.fgPgid = 0L;
   view.owner = 0L;
@@ -1235,6 +1270,7 @@ deRfun consoleGrowScroll(ConsoleSlot view): long {
 }
 
 deRfun consoleAdaptRowsWithin(ConsoleSlot view, long oldRows, long newRows): void {
+  if (oldRows != newRows) { consoleActivityFree(view); }
   if (oldRows < 1L) { oldRows = 1L; }
   if (newRows < 1L) { newRows = 1L; }
   view.visibleRows = newRows;
@@ -1287,6 +1323,7 @@ deRfun consoleAdapt(long oldRows, long newRows): void {
 /* 列宽/行数变化：列宽不变且环容量够时只挪可见行；否则按新行宽保留物理行并重建回滚。 */
 deRfun consoleAdaptSize(long oldCols, long oldRows, long newCols, long newRows): void {
   ConsoleSlot view = consoleView();
+  if (oldCols != newCols || oldRows != newRows) { consoleActivityFree(view); }
   if (newCols < 2L) { newCols = 2L; }
   if (newRows < 1L) { newRows = 1L; }
   long newRowBits = consoleRowBits(newCols);
@@ -1440,6 +1477,7 @@ deRfun consoleClearGrid(ConsoleSlot view): void {
   view.viewCol = 0L;
   view.dirtyEnd = 0L;
   view.caret = 0L;
+  view.blinkAt = 0L;
   view.viewDirty = 1L;
   long lenAt = view.regionBase + MachineConsoleHeaderBits;
   long rows = termRows();
@@ -1552,6 +1590,7 @@ deRfun consoleRepaint(): void {
   long slot = consoleRoute(-1L);
   ConsoleSlot view = consoleSlot()[slot];
   view.caret = 0L;
+  view.blinkAt = 0L;
   termSurface(slot);
   long rows = termRows();
   long height = termRowHeight();
@@ -1586,6 +1625,7 @@ deRfun consoleRepaint(): void {
       row = row + 1L;
     }
   }
+  if (view.activityBase != 0L) { consoleActivityPaint(view, true); }
   view.viewDirty = 1L;
 }
 
@@ -1594,6 +1634,7 @@ deRfun consoleScrollUp(ConsoleSlot view): void {
 }
 
 deRfun consoleScrollUpRows(ConsoleSlot view, long rows): void {
+  if (view.activityBase != 0L) { consoleActivityStop(); }
   long scrollBase = conScrollHome();
   long appendBase = scrollBase;
   if (scrollBase != 0L) {
@@ -1650,29 +1691,134 @@ deRfun consoleAdvance(ConsoleSlot view, boolean wrapped): void {
   memory::store64(0L, consoleLenAt(view.viewRow));
 }
 
-/* 光标不进字符网格或回滚。实心块只能盖在空格上；插入点在字中时只占最下面两行像素。 */
-deRfun consoleCursor(ConsoleSlot view, boolean show): void {
-  if (!consoleOnScreen() || conScrollBack() != 0L) { return; }
-  if (show && view.hideCaret) { return; }
+/* caret 仅记录已经画出的形状。闪烁的暗相位与应用主动隐藏光标是两种状态。 */
+deRfun consolePaintCaret(ConsoleSlot view, boolean show): void {
+  if ((show && view.caret != 0L) || (!show && view.caret == 0L)) { return; }
   long col = view.viewCol;
   long row = view.viewRow;
-  if (col >= termCols()) { return; }
-  if (!show && view.caret == 0L) { return; }
-  boolean inside = false;
+  if (col < 0L || row < 0L || col >= view.gridCols || row >= view.visibleRows || view.regionBase == 0L) { return; }
+  long at = consoleLenAt(row);
+  long cells = col < memory::load64(at) ? at + 64L : 0L;
+  long attrs = cells == 0L ? 0L : cells + view.gridCols * 32L;
+  boolean inside = show ? (cells != 0L && memory::load32(cells + col * 32L) != 32L) : view.caret == 2L;
+  termCaret(col, row, inside, show, cells, attrs);
+  view.caret = show ? (inside ? 2L : 1L) : 0L;
+}
+
+/* 0 暂停（包括全屏客户分批写行的间隙），-1 表示刚完成一次交互，下一次
+   时钟采样起算亮相位。输入热路径不额外访问时钟，不为闪烁向应用投递按键。 */
+deRfun consoleCursor(ConsoleSlot view, boolean show): void {
+  view.blinkAt = 0L;
+  if (!consoleOnScreen() || conScrollBack() != 0L || (show && view.hideCaret)) { return; }
+  consolePaintCaret(view, show);
+  if (show && view.blinkPeriod > 0L && !view.blinkPaused) { view.blinkAt = -1L; }
+}
+
+/* 每帧以行环的标量区、属性区布局保存。只向显示面叠画，格子读回和回滚
+   始终保留客户内容。停止时从当前行恢复，期间写入的新内容也不会丢。 */
+deRfun consoleActivityFree(ConsoleSlot v): void {
+  if (v.activityBase == 0L) { return; }
+  consoleArenaFree(v.activityBase, v.activityWidth * v.activityCount * 96L);
+  v.activityBase = 0L;
+}
+
+deRfun consoleActivityPaint(ConsoleSlot v, boolean show): void {
+  if (!consoleOnScreen() || conScrollBack() != 0L) { return; }
+  long y = v.activityRow;
+  long x = v.activityCol;
+  long end = x + v.activityWidth;
+  long step = termCellWidth();
+  long h = termRowHeight();
+  obr::ui::rect(TermEdge + x * step, TermTop + y * h, v.activityWidth * step, h, v.paper, 255L);
   if (show) {
-    if (col < consoleRowLen(row)) {
-      long scalar = memory::load32(consoleCells(row) + col * 32L);
-      inside = scalar != 32L;
-    }
-    view.caret = inside ? 2L : 1L;
+    long base = v.activityBase + v.activityFrame * v.activityWidth * 96L;
+    /* consolePaintRange 以绝对列索引两个数组。 */
+    consolePaintRange(y, base - x * 32L, base + v.activityWidth * 32L - x * 64L, x, end);
   } else {
-    inside = view.caret == 2L;
-    view.caret = 0L;
+    long len = consoleRowLen(y);
+    consolePaintRange(y, consoleCells(y), consoleAttrs(y), x, len < end ? len : end);
   }
-  termCaret(col, row, inside, show);
-  if (!show && col < consoleRowLen(row) && memory::load64(consoleAttrs(row) + col * 64L) > 63L) {
-    consolePaintRange(row, consoleCells(row), consoleAttrs(row), col, col + 1L);
+  if (v.caret != 0L && v.viewRow == y && v.viewCol >= x && v.viewCol < end) {
+    v.caret = 0L;
+    consolePaintCaret(v, true);
   }
+}
+
+deRfun consoleActivityStop(): void {
+  ConsoleSlot v = consoleView();
+  if (v.activityBase == 0L) { return; }
+  consoleActivityPaint(v, false);
+  consoleActivityFree(v);
+  if (consoleOnScreen()) { obr::ui::present(); }
+}
+
+deRfun consoleActivityStart(long row, long col, long frames, long count, long width, long periodMs): long {
+  long base = consoleArenaAlloc(count * width * 96L);
+  if (base == 0L) { return -12L; }
+  for (long i = 0L; i < count; i++) {
+    long dest = base + i * width * 96L;
+    for (long j = 0L; j < width; j++) {
+      long src = frames + (i * width + j) * 128L;
+      long ch = memory::load64(src);
+      if (ch < 0L || ch > 1114111L || (ch >= 55296L && ch <= 57343L)) { ch = 65533L; }
+      memory::store32(ch, dest + j * 32L);
+      memory::store64(memory::load64(src + 64L) | TermDirect, dest + width * 32L + j * 64L);
+    }
+  }
+  long now = 0L;
+  if (clkMonotonic(&now) != 0L) { consoleArenaFree(base, count * width * 96L); return -5L; }
+  ConsoleSlot v = consoleView();
+  if (v.activityBase != 0L) { consoleActivityPaint(v, false); consoleActivityFree(v); }
+  v.activityBase = base;
+  v.activityRow = row;
+  v.activityCol = col;
+  v.activityCount = count;
+  v.activityWidth = width;
+  v.activityFrame = 0L;
+  v.activityPeriod = periodMs * 1000000L;
+  v.activityNext = now + v.activityPeriod;
+  consoleActivityPaint(v, true);
+  obr::ui::present();
+  return 0L;
+}
+
+deRfun consoleBlink(long now): void {
+  if (!consoleOnScreen()) { return; }
+  ConsoleSlot view = consoleView();
+  if (view.activityBase != 0L && now >= view.activityNext) {
+    if (view.alternatePid <= 0L || procCtty(view.alternatePid) != 11L || procPgid(view.alternatePid) != view.fgPgid) {
+      consoleActivityStop();
+    } else {
+      /* 跳过错过的帧，不补画，不增加唤醒。 */
+      long steps = (now - view.activityNext) / view.activityPeriod + 1L;
+      view.activityNext = view.activityNext + steps * view.activityPeriod;
+      long frame = (view.activityFrame + steps) % view.activityCount;
+      if (frame != view.activityFrame) {
+        view.activityFrame = frame;
+        consoleActivityPaint(view, true);
+        obr::ui::present();
+      }
+    }
+  }
+  if (view.blinkAt == 0L || now < view.blinkAt || view.viewShown == 0L || view.owner <= 0L) { return; }
+  if (view.hideCaret || view.blinkPaused || view.count != 0L || view.viewDirty != 0L || conScrollBack() != 0L) { return; }
+  /* 直接绘制图形的前台作业未申请终端备用屏，不能在它的画面上叠加光标。 */
+  if (view.fgPgid != view.owner && view.alternatePid == 0L) { return; }
+  boolean flip = view.blinkAt > 0L;
+  view.blinkAt = now + view.blinkPeriod;
+  if (flip) {
+    consolePaintCaret(view, view.caret == 0L);
+    obr::ui::present();
+  }
+}
+
+deRfun consoleSetBlink(long milliseconds): long {
+  if (milliseconds != 0L && (milliseconds < 100L || milliseconds > 5000L)) { return -22L; }
+  ConsoleSlot v = consoleView();
+  v.blinkPeriod = milliseconds * 1000000L;
+  consoleCursor(v, true);
+  if (consoleOnScreen()) { obr::ui::present(); }
+  return 0L;
 }
 
 /* 格子写只提交受影响区。客户端设置光标时呈现一帧，避免一行一次交换。 */
@@ -1697,11 +1843,16 @@ deRfun consoleGridPaint(long y, long start, long end): void {
   ConsoleSlot v = consoleView();
   if (consoleRowLen(y) < end) { memory::store64(end, consoleLenAt(y)); }
   if (!consoleOnScreen() || conScrollBack() != 0L) { return; }
-  consoleCursor(v, false);
+  /* 本段若覆盖旧光标，下面整段的铺底已经包含擦除，不能用新内容恢复旧格。 */
+  if (v.viewRow == y && v.viewCol >= start && v.viewCol < end) { v.caret = 0L; v.blinkAt = 0L; }
+  else { consoleCursor(v, false); }
   long step = termCellWidth();
   long h = termRowHeight();
   obr::ui::rect(TermEdge + start * step, TermTop + y * h, (end - start) * step, h, v.paper, 255L);
   consolePaintRange(y, consoleCells(y), consoleAttrs(y), start, end);
+  if (v.activityBase != 0L && y == v.activityRow && start < v.activityCol + v.activityWidth && end > v.activityCol) {
+    consoleActivityPaint(v, true);
+  }
 }
 
 deRfun consoleGridPosition(long y, long x, boolean show): void {
@@ -1721,6 +1872,7 @@ deRfun consoleGridPosition(long y, long x, boolean show): void {
 
 deRfun consoleGridScroll(long op, long count): void {
   ConsoleSlot v = consoleView();
+  consoleActivityFree(v);
   consoleCursor(v, false);
   if (op == 2L) { consoleClearGrid(v); }
   else {
@@ -1755,7 +1907,9 @@ deRfun consoleAlternate(long pid, boolean entering): long {
     v.primaryInk = v.fg;
     v.primaryDepth = v.wrapDepth;
     v.primaryHidden = v.hideCaret;
+    v.primaryBlinkPaused = v.blinkPaused;
     v.alternatePid = pid;
+    v.screenInput = 0L; v.composeCount = 0L;
     v.termios = 0L;
     v.fg = 0L;
     v.hideCaret = false;
@@ -1768,6 +1922,7 @@ deRfun consoleAlternate(long pid, boolean entering): long {
     conScrollRows(v.visibleRows);
   } else {
     if (v.alternatePid == 0L) { return 0L; }
+    consoleActivityFree(v);
     long base = v.primaryBase;
     consoleArenaFree(v.regionBase, v.regionBits);
     v.regionBase = base;
@@ -1783,8 +1938,10 @@ deRfun consoleAlternate(long pid, boolean entering): long {
     v.fg = v.primaryInk;
     v.wrapDepth = v.primaryDepth;
     v.hideCaret = v.primaryHidden;
+    v.blinkPaused = v.primaryBlinkPaused;
     v.primaryBase = 0L;
     v.alternatePid = 0L;
+    v.screenInput = 0L; v.composeCount = 0L;
     consoleEnsure();
   }
   consoleTablePut(consoleRoute(-1L), v.regionBase);
@@ -1946,6 +2103,12 @@ deRfun consoleScrollView(long previous, long next): void {
   if (!consoleOnScreen() || previous == next) {
     return;
   }
+  /* 不把显示面上的动画随像素横带搬入历史。 */
+  if (consoleView().activityBase != 0L) {
+    consoleActivityFree(consoleView());
+    consoleRepaint();
+    return;
+  }
   long rows = termRows();
   long height = termRowHeight();
   if (rows < 1L || height < 1L) {
@@ -1992,6 +2155,33 @@ deRfun consoleScrollView(long previous, long next): void {
   }
 }
 
+/* Alternate-screen input is opt-in. Bit 0 requests CSI count S/T for wheel
+   input. Bit 1 enables the console's replaceable IME preview for text fields. */
+deRfun consoleScreenInput(long pid, long flags): long {
+  ConsoleSlot v = consoleView();
+  if (pid <= 0L || v.alternatePid != pid || procPgid(pid) != v.fgPgid) { return -5L; }
+  if (flags < 0L || flags > 3L) { return -22L; }
+  if (flags < 2L) { v.composeCount = 0L; }
+  v.screenInput = flags;
+  return 0L;
+}
+
+deRfun consolePreviewEnabled(): boolean {
+  ConsoleSlot v = consoleView();
+  return v.alternatePid == 0L || (v.screenInput >= 2L && procPgid(v.alternatePid) == v.fgPgid);
+}
+
+deRfun consoleWheelNotify(ConsoleSlot v, long lines): boolean {
+  if (v.screenInput % 2L == 0L || v.alternatePid <= 0L || procPgid(v.alternatePid) != v.fgPgid) { return false; }
+  if (v.inCount > 256L) { return true; }
+  long n = lines < 0L ? -lines : lines;
+  if (n > 99L) { n = 99L; }
+  consoleInput(27L); consoleInput(91L);
+  if (n >= 10L) { consoleInput(48L + n / 10L); }
+  consoleInput(48L + n % 10L); consoleInput(lines < 0L ? 83L : 84L);
+  return true;
+}
+
 /* hub 端点激活时消费标准 ZPP2 帧（固定 96 B）。 */
 deRfun consoleTakePointerHub(): long {
   long guard = 0L;
@@ -2017,6 +2207,7 @@ deRfun consoleTakePointerHub(): long {
       long lines = pixels / height;
       if (lines < 1L) { lines = 1L; }
       if (sign < 0L) { lines = 0L - lines; }
+      if (consoleWheelNotify(view, lines)) { inputHubFrameDrop(2L); guard++; continue; }
       if (hid == 0L && before == 0L) {
         consoleCursor(view, false);
         hid = 1L;
@@ -2088,6 +2279,7 @@ deRfun consoleTakePointer(): long {
       if (sign < 0L) {
         lines = 0L - lines;
       }
+      if (consoleWheelNotify(view, lines)) { guard++; continue; }
       if (hid == 0L && before == 0L) {
         consoleCursor(view, false);
         hid = 1L;
@@ -2241,6 +2433,7 @@ deRfun consoleNoteSize(): long {
   long h = obr::ui::height();
   if (w < 1L || h < 1L) { return 0L; }
   if (w == seenW && h == seenH) { return 0L; }
+  if (seenW > 0L && view.activityBase != 0L) { consoleActivityFree(view); }
   seenW = w;
   seenH = h;
   long oldCols = view.gridCols;

@@ -773,52 +773,42 @@ deRfun swqEventMapGrow(array[long] map, long need): array[long] {
   return next;
 }
 
+/* Retain the grown map in its owning static slot. Registration and wakeup
+   run in different calls; the latter only looks up an existing queue. */
 deRfun swqEventTimerMapFor(long need): array[long] {
   static array[long] map = new array[long](SwqEventInitialMap);
-  if (need <= 0L) {
-    return map;
-  }
-  return swqEventMapGrow(map, need);
+  if (need > (long)length(map)) { map = swqEventMapGrow(map, need); }
+  return map;
 }
 
 deRfun swqEventConsoleMapFor(long need): array[long] {
   static array[long] map = new array[long](SwqEventInitialMap);
-  if (need <= 0L) {
-    return map;
-  }
-  return swqEventMapGrow(map, need);
+  if (need > (long)length(map)) { map = swqEventMapGrow(map, need); }
+  return map;
 }
 
 deRfun swqEventPtyInMapFor(long need): array[long] {
   static array[long] map = new array[long](SwqEventInitialMap);
-  if (need <= 0L) {
-    return map;
-  }
-  return swqEventMapGrow(map, need);
+  if (need > (long)length(map)) { map = swqEventMapGrow(map, need); }
+  return map;
 }
 
 deRfun swqEventPtyOutMapFor(long need): array[long] {
   static array[long] map = new array[long](SwqEventInitialMap);
-  if (need <= 0L) {
-    return map;
-  }
-  return swqEventMapGrow(map, need);
+  if (need > (long)length(map)) { map = swqEventMapGrow(map, need); }
+  return map;
 }
 
 deRfun swqEventPipeMapFor(long need): array[long] {
   static array[long] map = new array[long](SwqEventInitialMap);
-  if (need <= 0L) {
-    return map;
-  }
-  return swqEventMapGrow(map, need);
+  if (need > (long)length(map)) { map = swqEventMapGrow(map, need); }
+  return map;
 }
 
 deRfun swqEventProcWaitMapFor(long need): array[long] {
   static array[long] map = new array[long](SwqEventInitialMap);
-  if (need <= 0L) {
-    return map;
-  }
-  return swqEventMapGrow(map, need);
+  if (need > (long)length(map)) { map = swqEventMapGrow(map, need); }
+  return map;
 }
 
 deRfun swqEventQueueFor(long which, long id): long {
@@ -841,6 +831,7 @@ deRfun swqEventQueueFor(long which, long id): long {
   } else {
     return 0L;
   }
+  if (id >= (long)length(map)) { return 0L; }
   if (map[id] == 0L) {
     long allocated = swqEventNextQueue(0L, 0L);
     map[id] = allocated;

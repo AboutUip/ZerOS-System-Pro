@@ -35,6 +35,7 @@ struct EditSurface {
   long paper;
   long cursor;
   long shape;
+  long blinkMs;
   long interactive;
   long script;
   long buffered;

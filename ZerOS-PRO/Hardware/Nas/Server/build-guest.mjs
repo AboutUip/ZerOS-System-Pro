@@ -3,7 +3,7 @@
  * 在仓库根目录执行：node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs
  *
  * 入口是 -slot 2 的原生映像。会装到核心 4 至 7 的程序是 -pie -slot 0。
- * Resource/Bin 里带 main 的每个 .obr 编成 /bin/同名文件，并链上 arg.obr 与 lib/obr/proc/proc.obr。
+ * Resource/Bin 里带 main 的每个 .obr 编成 /bin/同名文件，依赖与编译参数统一取自 guestTargets。
  * obr.sys.print、obr.sys.oct、obr.fs.path、obr.text.line 分别编成 /lib 下的同名 .zdll，不链进这些程序。
  * Driver/Nic/niclib 编成 /lib/nic.zdll；Driver/Nic/netlib 编成 /lib/netlib.zdll；Driver/Time/time 编成 /lib/time.zdll；
  * Driver/Nic/niccore 链接进内核。离线时区数据库由 provision.mjs 安装。
@@ -152,7 +152,7 @@ const debugFiles = [
   path.resolve(root, "kernel/start.debug"),
   path.resolve(root, "os/sh.debug"),
 ];
-if (!debugMaps && !process.env.ZEROS_ZBIN_GUEST_PLAN) {
+if (!debugMaps && !options.dryRun && !process.env.ZEROS_ZBIN_GUEST_PLAN) {
   for (const file of debugFiles) {
     fs.rmSync(file, { force: true });
   }
@@ -162,23 +162,11 @@ if (!debugMaps && !process.env.ZEROS_ZBIN_GUEST_PLAN) {
    --incremental 是迭代快路径：ZBIN 按目标内容缓存，旧链路用对象缓存 + 链接缓存。 */
 const modernRequested = options.incremental || options.full || options.force || options.dryRun
   || options.verify || options.verbose || options.jobs !== 1 || options.cacheDirSet || options.linkCache || options.clearLinkCache;
-const modern = !options.serial && (!options.legacy || modernRequested);
+const modern = options.dryRun || (!options.serial && (!options.legacy || modernRequested));
 if (modern) {
   const code = await runModernBuild(options);
   process.exit(code);
 }
-
-const kernelIncludes = [
-  "Init",
-  "Proc",
-  "Mm",
-  "Sched",
-  "Fs",
-  "Exec",
-  "Font",
-  "Text",
-  "Test",
-].map((name) => path.resolve(product, "Kernel", name));
 
 function run(args) {
   const result = spawnSync(compiler, args, { encoding: "utf8" });
@@ -700,9 +688,8 @@ async function runModernBuild(options) {
     process.stdout.write(`mode=${mode} jobs=${options.jobs} targets=${targets.length}\n`);
     for (const target of targets) {
       const output = target.temporary ? target.outputName : relative(target.output);
-      /* The shipped kernel is always ZBIN/ZCP3 even when guest userland is
-         built in legacy mode; --serial keeps the historical all-legacy path. */
-      const kernelZbin = target.id === "kernel" && !options.serial;
+      /* The shipped kernel is always ZBIN/ZCP3, including serial builds. */
+      const kernelZbin = target.id === "kernel";
       const kind = kernelZbin
         ? (options.zbin && zbinIncremental ? "zbin-cache" : "zbin")
         : options.zbin
@@ -893,126 +880,30 @@ if (!fs.existsSync(compiler)) {
 }
 
 const kernel = path.resolve(product, "Kernel");
-compile(
-  [
-    path.resolve(kernel, "Init/start.obr"),
-    path.resolve(kernel, "Proc/task.obr"),
-    path.resolve(kernel, "Proc/pool.obr"),
-    path.resolve(kernel, "Proc/sig.obr"),
-    path.resolve(kernel, "Mm/mm.obr"),
-    path.resolve(kernel, "Mm/window.obr"),
-    path.resolve(kernel, "Sched/sched.obr"),
-    path.resolve(kernel, "Fs/vfs.obr"),
-    path.resolve(kernel, "Fs/pipe.obr"),
-    path.resolve(kernel, "Fs/dev.obr"),
-    path.resolve(kernel, "Fs/console.obr"),
-    path.resolve(kernel, "Fs/congrid.obr"),
-    path.resolve(kernel, "Fs/conline.obr"),
-    path.resolve(kernel, "Fs/frame.obr"),
-    path.resolve(kernel, "Fs/comm.obr"),
-    path.resolve(kernel, "Exec/exec.obr"),
-    path.resolve(kernel, "Exec/flat.obr"),
-    path.resolve(kernel, "Exec/drv.obr"),
-    path.resolve(kernel, "Exec/boot.obr"),
-    path.resolve(kernel, "Exec/spawn.obr"),
-    path.resolve(kernel, "Exec/imagecheck.obr"),
-    path.resolve(product, "System/Loader/loader.obr"),
-    path.resolve(kernel, "Font/font.obr"),
-    path.resolve(kernel, "Text/utf8.obr"),
-    path.resolve(kernel, "Test/suite.obr"),
-    path.resolve(lib, "obr", "sys", "nas.obr"),
-    path.resolve(nicDriver, "niccore.obr"),
-  ],
-  path.resolve(root, "kernel/start"),
-  [...(debugMaps ? ["-debug"] : []), "-slot", "2", ...kernelIncludes.flatMap((dir) => ["-I", dir]), "-I", path.resolve(product, "System/Loader"), "-I", memory, "-I", board, "-I", nicDriver],
-);
+const serialTargets = guestTargets(repo, { debugMaps });
+const serialKernel = serialTargets.find(target => target.id === 'kernel');
+// Use the same kernel ABI and device drivers in both modes.
+assertOutputPathAllowed(serialKernel.output, 'serial kernel build output');
+fs.mkdirSync(path.dirname(serialKernel.output), {recursive:true});
+run([...serialKernel.sources, ...kernelZbinArgs, ...serialKernel.flags, '-o', serialKernel.output]);
 
 const userIncludes = ["-pie", "-slot", "0", "-I", memory, "-I", board, "-I", nicDriver, "-I", curlDriver, "-I", timeDriver];
 const proc = path.resolve(lib, "obr", "proc", "proc.obr");
 const text = path.resolve(lib, "obr", "text", "text.obr");
-const base = path.resolve(lib, "obr", "text", "base.obr");
 
 compile(
   [path.resolve(product, "System/Init/init.obr"), proc, text],
   path.resolve(root, "kernel/init"),
   userIncludes,
 );
-function walkFiles(dir, out) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.resolve(dir, entry.name);
-    if (entry.isDirectory()) {
-      walkFiles(full, out);
-    } else if (entry.isFile()) {
-      out.push(full);
-    }
-  }
-}
-
-function includeArgs(dir) {
-  const dirs = [];
-  function visit(current) {
-    dirs.push(current);
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        visit(path.resolve(current, entry.name));
-      }
-    }
-  }
-  visit(dir);
-  return dirs.flatMap((item) => ["-I", item]);
-}
-
-const appRoot = path.resolve(product, "Resource/App");
-const guestLibs = [
-  path.resolve(lib, "obr", "text", "line.obr"),
-  path.resolve(lib, "obr", "fs", "path.obr"),
-  path.resolve(lib, "obr", "sys", "oct.obr"),
-];
-for (const entry of fs.readdirSync(appRoot, { withFileTypes: true })) {
-  if (!entry.isDirectory()) {
-    continue;
-  }
-  const dir = path.resolve(appRoot, entry.name);
-  const files = [];
-  walkFiles(dir, files);
-  const obrs = files.filter((full) => full.endsWith(".obr"));
-  const checks = obrs.filter((full) => path.basename(full).endsWith("-check.obr"));
-  const bodies = obrs.filter((full) => !path.basename(full).endsWith("-check.obr"));
-  let mainFile = null;
-  const extras = [];
-  for (const full of bodies) {
-    const source = fs.readFileSync(full, "utf8");
-    if (source.includes("deRfun main")) {
-      if (mainFile !== null) {
-        throw new Error(`${entry.name} 里有两份 main`);
-      }
-      mainFile = full;
-    } else {
-      extras.push(full);
-    }
-  }
-  /* App 也可以静态链初版网络栈；只有源码真的 import 才追加，老 App 零变化。 */
-  const appText = bodies.map((full) => fs.readFileSync(full, "utf8")).join("\n");
-  const appExtras = [];
-  if (appText.includes("import net")) {
-    appExtras.push(path.resolve(nicDriver, "net.obr"), path.resolve(nicDriver, "niclib.obr"));
-  }
-  if (appText.includes("import obr.sys.print")) {
-    appExtras.push(path.resolve(lib, "obr", "sys", "print.obr"));
-  }
-  if (mainFile !== null) {
-    const guest = entry.name === "sh" ? path.resolve(root, "os/sh") : path.resolve(root, "app", entry.name);
-    const debug = debugMaps && entry.name === "sh" ? ["-debug"] : [];
-    compile([mainFile, ...extras, ...appExtras, proc], guest, [...debug, ...userIncludes, ...includeArgs(dir)]);
-  }
-  for (const full of checks) {
+// Share application dependencies, entry points and include order with parallel builds.
+for (const target of serialTargets) {
+  if (target.id === 'os/sh' || target.id.startsWith('app/')) {
+    compile(target.sources, target.output, target.flags);
+  } else if (target.temporary) {
     const checkDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-app-"));
     try {
-      compile(
-        [full, ...extras, ...appExtras, ...guestLibs],
-        path.resolve(checkDir, path.basename(full).slice(0, -4)),
-        [...includeArgs(dir), "-I", memory],
-      );
+      compile(target.sources, path.resolve(checkDir, target.outputName), target.flags);
     } finally {
       fs.rmSync(checkDir, { recursive: true, force: true });
     }
@@ -1124,78 +1015,16 @@ compile([path.resolve(inputDriver, "mouse.obr")], path.resolve(zoDir, "mouse.zo"
 compile([path.resolve(gpuDriver, "gpu.obr")], path.resolve(zoDir, "gpu.zo"), [...userIncludes, "-flat"]);
 fs.chmodSync(path.resolve(zoDir, "gpu.zo"), 0o755);
 fs.chmodSync(path.resolve(zoDir, "mouse.zo"), 0o755);
-const serialDrivers = guestTargets(repo, { debugMaps }).filter((target) => target.driverMeta !== undefined);
+const serialDrivers = serialTargets.filter((target) => target.driverMeta !== undefined);
 for (const target of serialDrivers) {
   if (target.output && fs.existsSync(target.output)) writeDriverMetaSidecar(target, target.output);
 }
 writeDriversIndexes(serialDrivers);
 
-const bin = path.resolve(product, "Resource/Bin");
-const arg = path.resolve(bin, "arg.obr");
-const names = fs.readdirSync(bin).filter((name) => name.endsWith(".obr") && name !== "arg.obr");
-for (const name of names) {
-  const source = fs.readFileSync(path.resolve(bin, name), "utf8");
-  if (!source.includes("deRfun main")) {
-    continue;
-  }
-  const guest = name.slice(0, -4);
-  const extra = [];
-  if (source.includes("import obr.text.text")) {
-    extra.push(text);
-  }
-  if (source.includes("import obr.text.base")) {
-    extra.push(base);
-  }
-  /* M-I：obr.text.fmt 是无状态源码库；obr.sys.io 走 .zdll，不需要把源码并进程序。 */
-  if (source.includes("import obr.text.fmt")) {
-    extra.push(path.resolve(lib, "obr", "text", "fmt.obr"), text);
-  }
-  /* 初版用户态网络命令：静态链 net + niclib；输出走 print 源库。 */
-  if (source.includes("import net")) {
-    extra.push(path.resolve(nicDriver, "net.obr"), path.resolve(nicDriver, "niclib.obr"));
-  }
-  if (source.includes("import obr.sys.print")) {
-    extra.push(path.resolve(lib, "obr", "sys", "print.obr"));
-  }
-  if (source.includes("import obr.sys.oct")) {
-    extra.push(path.resolve(lib, "obr", "sys", "oct.obr"));
-  }
-  if (source.includes("import obr.proc.exit")) {
-    extra.push(path.resolve(lib, "obr", "proc", "exit.obr"));
-  }
-  if (source.includes("import time")) {
-    extra.push(path.resolve(timeDriver, "time.obr"));
-  }
-  /* Bin/lib 下的公共源：按 import 追加，老命令不 import 就不进编译单元。
-     同一公共源可能被多条 import 规则命中（如 binutil+nqslib），去重防重复定义。 */
-  const binlib = path.resolve(bin, "lib", "binutil.obr");
-  if (source.includes("import binutil") || source.includes("import terminfo") || source.includes("import sccslib") || source.includes("import nqslib")) {
-    extra.push(binlib);
-  }
-  if (source.includes("import terminfo")) {
-    extra.push(path.resolve(bin, "lib", "terminfo.obr"));
-  }
-  if (source.includes("import nqslib")) {
-    extra.push(path.resolve(bin, "lib", "nqslib.obr"));
-  }
-  if (source.includes("import editlib")) {
-    extra.push(path.resolve(bin, "lib", "editlib.obr"));
-  }
-  if (source.includes("import screen")) {
-    extra.push(path.resolve(bin, "lib", "screen.obr"));
-  }
-  if (source.includes("import sccslib")) {
-    extra.push(path.resolve(bin, "lib", "sccslib.obr"));
-  }
-  if (source.includes("import userlib")) {
-    extra.push(path.resolve(bin, "lib", "userlib.obr"));
-  }
-  compile(
-    /* 同一公共源可能被多条 import 规则命中（obr.text.fmt 会带 obr.text.text），按路径去重防重复定义。 */
-    [path.resolve(bin, name), arg, proc, ...new Set(extra)],
-    path.resolve(root, "bin", guest),
-    [...userIncludes, "-I", bin, "-I", path.resolve(bin, "lib")],
-  );
+/* arg.obr 有独立的 main。复用并行构建的清单，也让 import netlib 的命令
+   保持动态链接，只有 import net; 才加入旧网络栈。 */
+for (const target of serialTargets) {
+  if (target.id.startsWith("bin/")) compile(target.sources, target.output, target.flags);
 }
 
 const provision = spawnSync(process.execPath, [path.resolve(here, "provision.mjs")], { encoding: "utf8" });

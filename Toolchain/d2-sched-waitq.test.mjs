@@ -11,6 +11,7 @@
  *   bounded pick checks).
  */
 import assert from "node:assert/strict";
+import console from "node:console";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,6 +63,10 @@ assert.ok(swaitq.includes("deRfun swqSelfTest(): long"));
 assert.ok(bodyOf(swaitq, "swqSelfTest").includes("swqWake(4L, 0L) != 0L"), "self-test covers wake(0) negative");
 assert.ok(bodyOf(swaitq, "swqSelfTest").includes("swqTimerAll(50L) != 2L"), "self-test covers cross-queue timerAll");
 assert.ok(bodyOf(swaitq, "swqSelfTest").includes("swqWoken(4L, 210L) != 1L"), "self-test covers FIFO order");
+for (const kind of ["Timer", "Console", "PtyIn", "PtyOut", "Pipe", "ProcWait"]) {
+  const grow = bodyOf(swaitq, `swqEvent${kind}MapFor`);
+  assert.match(grow, /map = swqEventMapGrow\(map, need\);/u, `${kind} retains the expanded event registry for wakeup`);
+}
 
 /* Sleeper table: per-tid index, duplicate re-arm, cancel, idle-tick fast path. */
 for (const needle of ["deRfun schedSleepMeta(): array[long]", "deRfun schedSleepIndexFor(long need): array[long]", "deRfun schedSleepCancel(long tid): long", "deRfun schedSleepTimerScans(): long", "deRfun waitqTimerAll(long now): long"]) {

@@ -166,6 +166,7 @@ export namespace ZerOS {
 
       interface Writer {
         bytes: Uint8Array;
+        view: DataView;
         used: number;
       }
 
@@ -179,8 +180,9 @@ export namespace ZerOS {
           const next = new Uint8Array(size);
           next.set(writer.bytes);
           writer.bytes = next;
+          writer.view = new DataView(next.buffer);
         }
-        return new DataView(writer.bytes.buffer);
+        return writer.view;
       }
 
       function writeCode(writer: Writer, code: number): void {
@@ -680,8 +682,9 @@ export namespace ZerOS {
 
       /** 把展开后的指令序列写成小端文件。空序列也有 12 字节文件头。 */
       export function encodeProgramBinary(steps: readonly CpuInstruction[]): Uint8Array {
-        const writer: Writer = { bytes: new Uint8Array(256), used: 12 };
-        const header = new DataView(writer.bytes.buffer);
+        const bytes = new Uint8Array(Math.max(256, steps.length * 8));
+        const header = new DataView(bytes.buffer);
+        const writer: Writer = { bytes, view: header, used: 12 };
         header.setUint8(0, ProgramBinaryMagic0);
         header.setUint8(1, ProgramBinaryMagic1);
         header.setUint8(2, ProgramBinaryMagic2);

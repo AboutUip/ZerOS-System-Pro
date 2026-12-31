@@ -77,7 +77,7 @@ deRfun transform(string s, int a, int b, int op, int replacement): string {
   return part(s, 0, a) + obr::text::from(buf, b - a) + tail(s, b);
 }
 deRfun operate(Vim* v, Region r, int op): void {
-  if (r.kind == 0 || r.y < 0 || r.endY > last(v) || r.y > r.endY) { return; }
+  if (r.kind == 0 || r.y < 0 || r.y > r.endY || r.endY >= indexedRows(v.doc, r.endY)) { return; }
   if (v.mode >= Visual && v.mode <= Block) {
     v.oldVisual = v.mode;
     v.doc.marks[60] = r.y + 1;
@@ -156,7 +156,7 @@ deRfun pasteText(Vim* v, string text, int kind, boolean after, int count): void 
   if (kind == Block) {
     int at = y;
     for (string piece in splitText(text, 10)) {
-      if (at > last(v)) { addLine(v, at, ""); }
+      if (at >= indexedRows(v.doc, at)) { addLine(v, at, ""); }
       string row = rowAt(v.doc, at);
       putLine(v, at, part(row, 0, x) + copies(" ", x - length(row)) + copies(piece, count) + tail(row, x));
       at++;
@@ -177,7 +177,7 @@ deRfun pasteText(Vim* v, string text, int kind, boolean after, int count): void 
   }
 }
 deRfun joinLines(Vim* v, int a, int b, boolean space): void {
-  b = low(last(v), b);
+  b = low(indexedRows(v.doc, high(0, b)) - 1, b);
   if (b <= a) { return; }
   string s = rowAt(v.doc, a);
   int pos = 0;

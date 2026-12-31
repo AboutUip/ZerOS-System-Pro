@@ -14,6 +14,7 @@
  * 运行时 TypeScript 模块用 esbuild 现场打包；本测试不访问宿主网络。
  */
 import assert from "node:assert/strict";
+import { guestRandom } from "./fixtures/netlib-random.mjs";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1314,6 +1315,7 @@ function handleGuestFrame(net, guest, frame) {
 }
 function handleSvc(net, guest, service) {
   const memory = guest.memory;
+  if (service === 16n) return guestRandom(memory, homeBit, readI64);
   if (service === 5n) {
     const len = Number(readI64(memory, homeBit + 16384n));
     const pathText = Buffer.from(readBytes(memory, homeBit + 16448n, len)).toString("utf8");
@@ -1732,6 +1734,47 @@ async function main() {
     console.log("netlib: DNS fallback after configured DNS silence ok");
   }
   {
+    /* A DNS server outside the guest's /24 must be reached through the gateway:
+       ARP asks for the gateway, while the IPv4/UDP destination stays 8.8.8.8. */
+    const { guest, net, run } = runScenario("resolve-offlink-dns", {
+      op: 10,
+      slots: { 1: 2000, 2: 9, 3: 1000 },
+      text1: "peer.test",
+      config: "wire=virtual\nmac=02:00:00:00:00:01\nip=10.0.0.2\nprefix=24\ngateway=10.0.0.1\ndns=8.8.8.8\n",
+    });
+    await run();
+    expectStatus(guest, 20, 0, "offlink dns init");
+    expectStatus(guest, 60, 0, "offlink dns resolve");
+    assert.equal(Number(slot(guest, 61)), peerIp, "offlink dns address");
+    expect(net.events.some((event) => event.peer === "arp" && event.ip === peerIp), "offlink DNS must ARP gateway");
+    expect(!net.events.some((event) => event.peer === "arp" && event.ip === publicDnsIp), "offlink DNS must not ARP public DNS");
+    const query = net.frames.find((entry) => entry.direction === "guest->peer"
+      && entry.frame.length >= 42 && get16(entry.frame, 12) === 0x0800
+      && entry.frame[23] === 17 && get16(entry.frame, 36) === 53
+      && get32(entry.frame, 30) === publicDnsIp);
+    expect(query !== undefined, "offlink DNS query frame");
+    assert.deepEqual(Array.from(query.frame.subarray(0, 6)), [0x20, 0, 0, 0, 0, 1], "offlink DNS Ethernet dst is gateway MAC");
+    console.log("netlib: off-link DNS routes via gateway MAC ok");
+  }
+  {
+    const { guest, net, run } = runScenario("resolve-silent-budget", {
+      op: 10,
+      slots: { 1: 2000, 2: 9, 3: 60000 },
+      text1: "peer.test",
+      config: "wire=virtual\nmac=02:00:00:00:00:01\nip=10.0.0.2\nprefix=24\ngateway=10.0.0.1\ndns=10.0.0.51\n",
+      peer: { dns: "silent" },
+    });
+    await run();
+    expectStatus(guest, 20, 0, "silent dns init");
+    expectStatus(guest, 60, -4, "silent dns timeout");
+    assert.equal(Number(slot(guest, 61)), 0, "silent dns leaves ip untouched");
+    expect(net.now < 10000, `silent DNS fallback exceeded per-server cap: elapsed=${net.now}`);
+    expect(net.events.some((event) => event.peer === "dns-server"), "silent DNS configured server tried");
+    expect(net.events.some((event) => event.peer === "dns-gateway"), "silent DNS gateway tried");
+    expect(net.events.some((event) => event.peer === "dns-public"), "silent DNS public tried");
+    console.log("netlib: silent DNS attempts bounded ok");
+  }
+  {
     const { guest, run } = runScenario("resolve-unresolved", {
       op: 10,
       slots: { 1: 2000, 2: 9, 3: 600 },
@@ -1883,6 +1926,14 @@ async function main() {
     expect(Number(slot(guest, 23)) === 10, "tcp recv len");
     expect(Number(slot(guest, 24)) === 0, "tcp close");
     assert.equal(Buffer.from(readBytes(guest.memory, recvBit(), 10)).toString("ascii"), "hello-tcp!", "tcp echo payload");
+    const syn = net.frames.find((entry) => entry.direction === "guest->peer"
+      && entry.frame.length >= 54 && get16(entry.frame, 12) === 0x0800
+      && entry.frame[23] === 6 && (entry.frame[47] & 0x12) === 0x02);
+    expect(syn !== undefined, "TCP SYN frame");
+    const localPort = get16(syn.frame, 34);
+    const iss = get32(syn.frame, 38);
+    expect(localPort >= 20000 && localPort < 32000, `TCP ephemeral port range ${localPort}`);
+    expect(localPort !== 49152 && iss !== 4096 + 7000, "TCP client must not reuse fixed port/ISS");
     console.log("netlib: TCP connect/resolve/send/recv/close ok");
   }
 
@@ -1902,6 +1953,31 @@ async function main() {
     expect(Number(slot(guest, 23)) === peerIp && Number(slot(guest, 24)) === 7, "udp source metadata");
     assert.equal(Buffer.from(readBytes(guest.memory, recvBit(), 9)).toString("ascii"), "udp-hello", "udp payload");
     console.log("netlib: UDP send/recv/source metadata ok");
+  }
+  {
+    const externalIp = 10 * 16777216 + 9 * 65536 + 9 * 256 + 9; // 10.9.9.9, off the guest's /24
+    const { guest, net, run } = runScenario("udp-offlink", {
+      op: 14,
+      slots: { 1: 2000, 2: 8, 3: 1000 },
+      text1: "10.9.9.9",
+      config: "wire=virtual\nmac=02:00:00:00:00:01\nip=10.0.0.2\nprefix=24\ngateway=10.0.0.1\n",
+    });
+    await run();
+    expectStatus(guest, 20, 0, "offlink udp init");
+    expect(Number(slot(guest, 21)) === 0, "offlink udp send");
+    expect(Number(slot(guest, 22)) === 9, "offlink udp recv len");
+    expect(Number(slot(guest, 23)) === externalIp && Number(slot(guest, 24)) === 7,
+      `offlink udp source metadata src=${slot(guest, 23)} port=${slot(guest, 24)} got=${slot(guest, 22)}`);
+    expect(net.events.some((event) => event.peer === "arp" && event.ip === peerIp), "offlink UDP must ARP gateway");
+    expect(!net.events.some((event) => event.peer === "arp" && event.ip === externalIp), "offlink UDP must not ARP external IP");
+    const frame = net.frames.find((entry) => entry.direction === "guest->peer"
+      && entry.frame.length >= 42 && get16(entry.frame, 12) === 0x0800
+      && entry.frame[23] === 17 && get16(entry.frame, 36) === 7
+      && get32(entry.frame, 30) === externalIp);
+    expect(frame !== undefined, "offlink UDP frame");
+    assert.deepEqual(Array.from(frame.frame.subarray(0, 6)), [0x20, 0, 0, 0, 0, 1], "offlink UDP Ethernet dst is gateway MAC");
+    assert.equal(get32(frame.frame, 30), externalIp, "offlink UDP IPv4 destination unchanged");
+    console.log("netlib: off-link UDP routes via gateway MAC ok");
   }
   {
     const { guest, run } = runScenario("udp-timeout", {

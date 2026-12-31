@@ -127,7 +127,7 @@ try {
   assert.equal(image.imports.length, 0, "netlib.zdll must bundle all sources with zero dynamic imports");
 
   const exports = image.symbols.map((symbol) => symbol.name);
-  assert.equal(exports.length, 52, `netlib export count changed: ${exports.length}`);
+  assert.equal(exports.length, 54, `netlib export count changed: ${exports.length}`);
   assert.ok(exports.every((name) => name.startsWith("netlib_")), "netlib.zdll exports must all be netlib_*");
   for (const required of [
     "netlib_reset", "netlib_start", "netlib_startFile", "netlib_useRadio", "netlib_snapshot",
@@ -139,7 +139,7 @@ try {
     "netlib_httpOpenEx", "netlib_httpOpenUpload", "netlib_httpWrite",
     "netlib_httpFinish", "netlib_httpStatus", "netlib_httpHeaderCount",
     "netlib_httpHeaderName", "netlib_httpHeaderValue", "netlib_httpHeaderGet",
-    "netlib_httpAbort",
+    "netlib_httpAbort", "netlib_httpPreconnect", "netlib_httpReused",
   ]) {
     assert.ok(exports.includes(required), `missing netlib export ${required}`);
   }

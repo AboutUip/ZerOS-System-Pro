@@ -42,11 +42,26 @@ deRfun syntaxToken(string s, int start, int end): int {
   const string keywords = " deRfun import class struct namespace enum return void if else while for in var int string long boolean char new true false null const static break continue switch case try catch throw fn function let def from public private export async await ";
   int n = end - start;
   if (n > 10) { return 0; }
-  for (int i = 0; i + n + 1 < length(keywords); i++) {
-    if ((int)keywords[i] != 32 || (int)keywords[i + n + 1] != 32 || keywords[i + 1] != s[start]) { continue; }
-    int j = 1;
-    while (j < n && keywords[i + j + 1] == s[start + j]) { j++; }
-    if (j == n) { return 5; }
+  int letter = (int)s[start] - 97;
+  if (n > 1 && letter >= 0 && letter < 26) {
+    // 关键字按长度和首字母分组，避免每个标识符都遍历整张表或分配子串。
+    static array[int] heads = new array[int](11 * 26);
+    static array[int] next = new array[int](length(keywords));
+    static boolean ready = false;
+    if (!ready) {
+      int at = 1;
+      for (int j = 1; j < length(keywords); j++) {
+        if ((int)keywords[j] != 32) { continue; }
+        int bucket = (j - at) * 26 + (int)keywords[at] - 97;
+        next[at] = heads[bucket]; heads[bucket] = at; at = j + 1;
+      }
+      ready = true;
+    }
+    for (int i = heads[n * 26 + letter]; i > 0; i = next[i]) {
+      int j = 1;
+      while (j < n && keywords[i + j] == s[start + j]) { j++; }
+      if (j == n) { return 5; }
+    }
   }
   return code(s, end) == 40 ? 7 : 0;
 }
@@ -58,11 +73,16 @@ deRfun selected(Region r, int y, int x): boolean {
 }
 /* 软折行在双宽字形前让出末格。制表位仍以正文逻辑列为准，不随折行重新计数。 */
 deRfun wrappedOffset(Vim* v, View* w, int y, int width, boolean cursor): int {
-  string s = rowAt(w.doc, y);
+  if (cursor && w.x == 0 && length(v.pendingText) == 0) { return 0; }
+  string s = screenRow(w.doc, y, cursor ? w.x + 1 : width * w.height);
   int limit = cursor ? low(w.x, length(s)) : length(s);
   int col = 0;
   int offset = 0;
-  for (int i = 0; i <= limit; i++) {
+  int begin = 0;
+  if (cursor && limit >= 256 && s == w.doc.measured) {
+    begin = skipColumns(w.doc, s, limit, width, 2147483647, col, offset);
+  }
+  for (int i = begin; i <= limit; i++) {
     if (w.doc == v.doc && y == v.win.y && i == v.win.x && (!cursor || w == v.win)) {
       for (long value in v.pendingText) {
         int n = cellWidth((int)value, col, w.doc.tabstop);
@@ -77,25 +97,85 @@ deRfun wrappedOffset(Vim* v, View* w, int y, int width, boolean cursor): int {
     if (i == limit) { break; }
     offset += n;
     col += n;
+    if (!cursor && offset >= width * w.height) { break; }
   }
   return offset;
 }
-deRfun renderLine(Vim* v, View* w, int row, int y, int start, int stop, int base): int {
-  string s = rowAt(w.doc, y);
+deRfun imageFlags(Vim* v, View* w, int base, boolean highlight, boolean end): int {
+  return base * 128 + (w.wrap ? 1 : 0) + (w.listchars ? 2 : 0) + (v.opt.syntax ? 4 : 0)
+    + (highlight ? 8 : 0) + (v.opt.ignorecase ? 16 : 0) + (v.opt.smartcase ? 32 : 0) + (end ? 64 : 0);
+}
+deRfun renderLine(Vim* v, View* w, int row, int y, int start, int stop, int base, boolean cache): int {
   int col = 0;
   int offset = -w.left;
   int room = stop - start;
   int maxRows = w.wrap ? w.row + w.height - 1 - row : 1;
-  int endToken = 0;
+  // 搜索可依赖真行尾。普通绘制只需可见格和最长关键字的前瞻。
+  boolean highlight = v.opt.highlight && length(v.pattern) > 0;
+  string s = screenRow(w.doc, y, highlight ? 0 : w.left + room * maxRows + 12);
+  boolean typing = w.doc == v.doc && y == v.win.y && length(v.pendingText) > 0;
+  RowImage* image;
+  boolean simple = cache && w.wrap && room == v.cols && w.left == 0 && length(s) > room * maxRows;
+  if (cache) {
+    int flags = imageFlags(v, w, base, highlight, y == w.y && w.x == length(s));
+    int slot = y % v.rows;
+    image = v.images[slot];
+    if (image.frame == v.frameNumber - 1 && image.room == room && image.left == w.left
+        && image.tabstop == w.doc.tabstop && image.flags == flags && image.text == s && (!highlight || image.pattern == v.pattern)
+        && (image.complete || image.rows >= maxRows)) {
+      if (!typing && image.pending == 0) {
+        int n = low(image.rows, maxRows);
+        // 只复制正文：行号、相对行号和活动行标记每帧独立更新。
+        for (int i = 0; i < n; i++) {
+          memory::move(v.screen + ((row + i) * v.cols + start) * 128L,
+            v.shadow + ((image.row + i) * v.cols + start) * 128L, room * 16L);
+        }
+        image.frame = v.frameNumber; image.row = row; image.y = y;
+        if (n < image.rows) { image.complete = false; image.rows = n; }
+        return n;
+      }
+      // 满屏单宽长行：插入队列增长只移动已绘制的后缀。制表位、双宽或
+      // 退格使可见区变长时，仍走完整投影，不能复用缺少末尾内容的旧帧。
+      int pending = length(v.pendingText);
+      if (typing && simple && image.simple && image.rows == maxRows && w.x + pending <= room * maxRows
+          && pending >= image.pending && (image.pending == 0 || image.insertAt == w.x)) {
+        for (long c in v.pendingText) { if (c < 32L || c >= 127L) { simple = false; break; } }
+        if (simple) {
+          long src = v.shadow + image.row * room * 128L;
+          long dest = v.screen + row * room * 128L;
+          memory::move(dest, src, w.x * 16L);
+          memory::move(dest + (w.x + pending) * 128L, src + (w.x + image.pending) * 128L,
+            (room * maxRows - w.x - pending) * 16L);
+          int pos = w.x;
+          for (long c in v.pendingText) { cell(v, row + pos / room, pos % room, (int)c, base); pos++; }
+          image.frame = v.frameNumber; image.row = row; image.y = y; image.pending = pending; image.insertAt = w.x;
+          return maxRows;
+        }
+      }
+    }
+    image.frame = v.frameNumber; image.y = y; image.row = row; image.room = room;
+    image.left = w.left; image.tabstop = w.doc.tabstop; image.flags = flags;
+    image.text = s; image.pattern = v.pattern;
+    image.pending = typing ? length(v.pendingText) : 0;
+  }
+  int quote = 0;
+  boolean escaped = false;
+  boolean inWord = false;
   int style = 0;
   boolean visual = w == v.win && v.mode >= Visual && v.mode <= Block;
   Region r;
   if (visual) { r = selection(v); }
   int match = -1;
   int endMatch = -1;
-  if (v.opt.highlight && length(v.pattern) > 0) { match = matchFrom(v, s, v.pattern, 0); }
-  boolean typing = w.doc == v.doc && y == v.win.y && length(v.pendingText) > 0;
-  for (int i = 0; i <= length(s) && offset < room * maxRows; i++) {
+  if (highlight) { match = matchFrom(v, s, v.pattern, 0); }
+  int begin = 0;
+  if (w.left > 0 && !highlight && s == w.doc.measured && (!v.opt.syntax || w.doc.singleWord)) {
+    offset = 0;
+    begin = skipColumns(w.doc, s, typing ? v.win.x : length(s), w.wrap ? room : 0, w.left, col, offset);
+    offset -= w.left;
+    if (v.opt.syntax && begin > 0) { inWord = true; style = digit(s[0]) ? 6 : 0; }
+  }
+  for (int i = begin; i <= length(s) && offset < room * maxRows; i++) {
     if (typing && i == v.win.x) {
       // 同一文档的每个窗口都看到待提交文字，但只有活动窗口的光标跟随输入。
       for (long value in v.pendingText) {
@@ -114,21 +194,25 @@ deRfun renderLine(Vim* v, View* w, int row, int y, int start, int stop, int base
       }
     }
     int c = code(s, i);
-    if (v.opt.syntax && i >= endToken && c >= 0) {
-      style = 0;
-      endToken = i + 1;
-      if (c == 35 || (c == 47 && code(s, i + 1) == 47)) { style = 1; endToken = length(s); }
-      else if (c == 34 || c == 39 || c == 96) {
-        style = 3;
-        while (endToken < length(s)) {
-          int t = code(s, endToken);
-          endToken++;
-          if (t == c) { break; }
-          if (t == 92) { endToken++; }
-        }
+    if (c == 9 || c >= 128) { simple = false; }
+    // 即使整行已经因编辑而解码，也不越过视口去找长字符串或标识符的末尾。
+    if (v.opt.syntax && c >= 0 && style != 1) {
+      if (quote != 0) {
+        if (escaped) { escaped = false; }
+        else if (c == 92) { escaped = true; }
+        else if (c == quote) { quote = 0; }
       } else if (word(c)) {
-        while (word(code(s, endToken))) { endToken++; }
-        style = digit(c) ? 6 : syntaxToken(s, i, endToken);
+        if (!inWord) {
+          inWord = true;
+          int endToken = i + 1;
+          while (endToken - i <= 10 && word(code(s, endToken))) { endToken++; }
+          style = digit(c) ? 6 : syntaxToken(s, i, endToken);
+        }
+      } else {
+        inWord = false;
+        style = 0;
+        if (c == 35 || (c == 47 && code(s, i + 1) == 47)) { style = 1; }
+        else if (c == 34 || c == 39 || c == 96) { style = 3; quote = c; }
       }
     }
     if (i == match) {
@@ -156,7 +240,32 @@ deRfun renderLine(Vim* v, View* w, int row, int y, int start, int stop, int base
     col += width;
     if (c >= 0 || w.listchars || (w == v.win && y == w.y && w.x == length(s))) { offset += width; }
   }
-  return clamp((offset + room - 1) / room, 1, maxRows);
+  int n = clamp((offset + room - 1) / room, 1, maxRows);
+  if (cache) {
+    image.rows = n; image.complete = offset < room * maxRows;
+    image.simple = simple && !typing;
+  }
+  return n;
+}
+deRfun renderBar(Vim* v, View* w, int cursor): void {
+  int stop = w.col + w.width;
+  int bar = w.row + w.height - 1;
+  int style = w == v.win ? 8 : 1;
+  // 复制已有背景格，避免在每次移动时都逐格调用 cell。
+  cell(v, bar, w.col, 32, style);
+  long base = v.screen + (bar * v.cols + w.col) * 128L;
+  for (int n = 1; n < w.width; n *= 2) { memory::move(base + n * 128L, base, low(n, w.width - n) * 16L); }
+  int at = drawString(v, bar, w.col, stop - 12, label(w.doc), style);
+  const string modified = " [+]";
+  if (dirty(w.doc) || (v.doc == w.doc && length(v.pendingText) > 0)) { at = drawString(v, bar, at, stop, modified, style); }
+  if (w.doc.readonly) { drawString(v, bar, at, stop, " [RO]", style); }
+  if (w.width > 15) {
+    int comma = stop - 6;
+    for (int n = cursor + 1; n >= 10000; n /= 10) { comma--; }
+    drawNumber(v, bar, comma - 1, w.y + 1, style);
+    cell(v, bar, comma, 44, style);
+    drawNumber(v, bar, stop - 2, cursor + 1, style);
+  }
 }
 deRfun renderWindow(Vim* v, View* w): void {
   if (w.height < 2 || w.width < 5) { return; }
@@ -164,28 +273,61 @@ deRfun renderWindow(Vim* v, View* w): void {
   int margin = 0;
   if ((w.number || w.relative) && w.width > 10) {
     margin = 4;
-    int n = lineCount(w.doc);
+    int n = indexedRows(w.doc, high(0, w.y));
+    if (w.doc.indexedBytes < w.doc.originalBytes) { n = high(n, w.y + w.height); }
     while (n >= 1000) { margin++; n = n / 10; }
+    if (margin >= w.width - 1) { margin = 0; }
   }
   int start = w.col + margin;
   int visible = w.height - 1;
   int pad = low(w.scrolloff, (visible - 1) / 2);
-  w.y = clamp(w.y, 0, lineCount(w.doc) - 1);
+  w.y = clamp(w.y, 0, indexedRows(w.doc, high(0, w.y)) - 1);
   w.top = high(0, clamp(w.top, w.y - visible + 1 + pad, w.y - pad));
-  int cursor = column(rowAt(w.doc, w.y), w.x, w.doc.tabstop);
+  int cursor = w.x == 0 ? 0 : rowColumn(w.doc, screenRow(w.doc, w.y, w.x + 1), w.x);
   if (w == v.win) { cursor += v.pendingWidth; }
   int room = stop - start;
+  boolean cache = v.grid && length(v.views) == 1 && !v.opt.diff && (v.mode < Visual || v.mode == Prompt);
   int projected = cursor;
+  if (w.wrap) { projected = wrappedOffset(v, w, w.y, room, true); }
+  else { w.left = high(0, clamp(w.left, cursor - room + 2, cursor)); }
+  // 视口未变时无需逐行解码、测宽或比较。只有已完整绘制的目标格可用，
+  // 进入折叠、选择、插入回显、行号高亮、窗口切换等情况时退回逐行校验。
+  boolean stable = cache && !w.relative && !w.cursorline && length(w.doc.folds) == 0 && length(v.pendingText) == 0;
+  if (stable && v.cachedView == w && v.cachedDoc == w.doc && v.cachedHead == w.doc.head
+      && v.cachedFrame == v.frameNumber - 1 && v.cachedTop == w.top && v.cachedHeight == visible
+      && v.cachedMargin == margin && (margin == 0 || v.cachedIndex == w.y)) {
+    RowImage* old = v.images[w.y % v.rows];
+    RowImage* prior = v.images[v.cachedIndex % v.rows];
+    boolean highlight = v.opt.highlight && length(v.pattern) > 0;
+    int left = w.wrap ? high(0, projected / room - visible + 1) * room : w.left;
+    if (old.frame == v.cachedFrame && old.y == w.y && old.room == room && old.tabstop == w.doc.tabstop
+        && old.left == left && (projected - left) / room < old.rows && (prior.flags & 64) == 0
+        && old.flags == imageFlags(v, w, 0, highlight, w.x == length(old.text)) && (!highlight || old.pattern == v.pattern)) {
+      memory::move(v.screen, v.shadow, (long)visible * v.cols * 16L);
+      v.cursorY = old.row + (projected - left) / room;
+      v.cursorX = start + (projected - left) % room;
+      v.frameNumber--; v.cachedIndex = w.y;
+      renderBar(v, w, cursor);
+      return;
+    }
+  }
   if (w.wrap) {
-    projected = wrappedOffset(v, w, w.y, room, true);
     int space = visible - 1 - projected / room;
     // 从光标向上填充视口；一条超长行本身就超过屏高时，只跳过其不可见前缀。
     for (int prev = w.y - 1; prev >= w.top; prev--) {
-      int size = wrappedOffset(v, w, prev, room, false);
-      space -= high(1, (size + room - 1) / room);
+      int rows = 0;
+      if (cache) {
+        RowImage* old = v.images[prev % v.rows];
+        if (old.frame == v.frameNumber - 1 && old.y == prev && old.room == room && old.tabstop == w.doc.tabstop
+            && old.left == 0 && old.complete && old.pending == 0 && (old.flags & 67) == 1 && old.text == screenRow(w.doc, prev, room * w.height)) {
+          rows = old.rows;
+        }
+      }
+      if (rows == 0) { rows = high(1, (wrappedOffset(v, w, prev, room, false) + room - 1) / room); }
+      space -= rows;
       if (space < 0) { w.top = prev + 1; break; }
     }
-  } else { w.left = high(0, clamp(w.left, cursor - room + 2, cursor)); }
+  }
   int y = w.top;
   boolean aligned = v.opt.diff && (w == v.diffA || w == v.diffB);
   View* peer = w == v.diffA ? v.diffB : v.diffA;
@@ -203,7 +345,7 @@ deRfun renderWindow(Vim* v, View* w): void {
       y = w.alignment[slot]; other = peer.alignment[slot]; slot++;
       if (y < 0) { for (int x = start; x < stop; x++) { cell(v, row, x, 45, 9); } continue; }
     }
-    if (y >= lineCount(w.doc)) { cell(v, row, w.col, 126, 5); continue; }
+    if (y >= indexedRows(w.doc, y)) { cell(v, row, w.col, 126, 5); continue; }
     if (w.wrap) { w.left = y == w.y ? high(0, projected / room - visible + 1) * room : 0; }
     if (w == v.win && y == w.y) {
       v.cursorY = row + (projected - w.left) / room;
@@ -222,23 +364,17 @@ deRfun renderWindow(Vim* v, View* w): void {
       int at = drawString(v, row, start, stop, "+-- ", 7);
       drawString(v, row, at, stop, rowAt(w.doc, y), 7);
       y = end + 1;
-    } else { row += renderLine(v, w, row, y, start, stop, base) - 1; y++; }
+    } else { row += renderLine(v, w, row, y, start, stop, base, cache) - 1; y++; }
   }
-  int bar = w.row + visible;
-  int style = w == v.win ? 8 : 1;
-  for (int x = w.col; x < stop; x++) { cell(v, bar, x, 32, style); }
-  int at = drawString(v, bar, w.col, stop - 12, label(w.doc), style);
-  const string modified = " [+]";
-  if (dirty(w.doc) || (v.doc == w.doc && length(v.pendingText) > 0)) { at = drawString(v, bar, at, stop, modified, style); }
-  if (w.doc.readonly) { drawString(v, bar, at, stop, " [RO]", style); }
-  if (w.width > 15) {
-    drawNumber(v, bar, stop - 7, w.y + 1, style);
-    cell(v, bar, stop - 6, 44, style);
-    drawNumber(v, bar, stop - 2, cursor + 1, style);
+  if (stable) {
+    v.cachedView = w; v.cachedDoc = w.doc; v.cachedHead = w.doc.head;
+    v.cachedFrame = v.frameNumber; v.cachedTop = w.top; v.cachedHeight = visible; v.cachedIndex = w.y; v.cachedMargin = margin;
   }
+  renderBar(v, w, cursor);
 }
 deRfun draw(Vim* v): void {
   if (v.screen == 0L) { return; }
+  v.frameNumber++;
   normalize(v);
   cell(v, 0, 0, 32, 0);
   long total = (long)v.rows * v.cols;
@@ -260,6 +396,7 @@ deRfun draw(Vim* v): void {
   }
   if (v.opt.diff) { updateDiff(v); }
   layoutViews(v, firstRow, bottom);
+  if (v.doc.readFailed && !v.error) { problem(v, "E513: Read failed or invalid UTF-8; cannot write partial data"); }
   if (v.mode == Prompt) {
     cell(v, bottom, 0, v.prompt, 0);
     int caret = column(v.cmd, v.caret, v.opt.tabstop);

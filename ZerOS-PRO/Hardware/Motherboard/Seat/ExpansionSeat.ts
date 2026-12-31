@@ -19,6 +19,8 @@
 /* 1. 导入                                                                     */
 /* -------------------------------------------------------------------------- */
 
+import { ZerOS as CryptoRoot } from "../../Crypto/ActiveProvider/Provider";
+import { ZerOS as CryptoConfigRoot } from "../../Crypto/Config/CryptoConfig";
 import { ZerOS as NasRoot } from "../../Nas/ActiveProvider/Provider";
 import { ZerOS as NasConfigRoot } from "../../Nas/Config/NasConfig";
 import { ZerOS as NicRoot } from "../../Nic/ActiveProvider/Provider";
@@ -55,7 +57,12 @@ export namespace ZerOS {
       export function bootExpansionPorts(): void {
         /* 动态设备总线独立于旧 provider 目录；默认虚拟键盘/指针坐通用 DeviceBus slot。 */
         bootDeviceBus();
-        /* 键盘/指针走 ZKP2/ZPP2 共享输入环，不再绑定旧扩展口 provider；口 0/1 保持空置。 */
+        /* 键盘/指针走共享输入环。0 号口可选，已有设备优先。 */
+        const cryptoPort = CryptoConfigRoot.Hardware.Crypto.CryptoConfig.OfficialPort;
+        const hasCrypto = typeof globalThis.crypto !== "undefined";
+        if (Get(cryptoPort) === null && hasCrypto && typeof globalThis.crypto.subtle !== "undefined") {
+          Bind(cryptoPort, CryptoRoot.Hardware.Crypto.ActiveCryptoProvider);
+        }
         /*
          * 沙盒（口 1，ZSP2）暂时不绑定，口 1 让给网卡（ZNC2）。
          * 恢复沙盒时重新引入 Sandbox/ActiveProvider/Provider 和

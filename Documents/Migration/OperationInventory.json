@@ -13,31 +13,31 @@
   },
   "summary": {
     "oldProtocols": 21,
-    "newOperations": 248,
+    "newOperations": 265,
     "newOperationCategories": {
       "cpu-instruction": 56,
-      "device-operation": 108,
+      "device-operation": 125,
       "draw-compute": 10,
       "status": 18,
       "system-call": 56
     },
     "legacySyscalls": 92,
-    "legacyKernelServices": 63,
+    "legacyKernelServices": 70,
     "legacyServiceCallSites": 17,
     "bootFaultPaths": 12,
-    "activeLibrariesAndDrivers": 569,
+    "activeLibrariesAndDrivers": 577,
     "legacyUserlandCopies": 62,
     "platformDevices": 1,
-    "protocolEndpoints": 20,
-    "commands": 199,
-    "commandOptions": 1528,
+    "protocolEndpoints": 21,
+    "commands": 200,
+    "commandOptions": 1627,
     "dispositions": {
-      "new-operation": 109,
-      "guest-combination": 908,
+      "new-operation": 110,
+      "guest-combination": 924,
       "explicit-cancel": 39
     },
-    "buildTargets": 227,
-    "buildSourceFiles": 387,
+    "buildTargets": 229,
+    "buildSourceFiles": 403,
     "oldProtocolIdHitsInBuildSources": 0,
     "legacyCopiesInBuildSources": 0,
     "missingCapabilities": 0
@@ -1391,6 +1391,193 @@
       "category": "cpu-instruction",
       "contract": "让出当前执行权",
       "schema": "Documents/Protocol/PhysicalHardware/Cpu/ZCP3.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.aesGcmOpen",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 3,
+      "name": "aesGcmOpen",
+      "category": "device-operation",
+      "contract": "key iv aad cipher tag -> plain",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.aesGcmSeal",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 2,
+      "name": "aesGcmSeal",
+      "category": "device-operation",
+      "contract": "key iv aad plain -> cipher tag",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.ecdsaP256Sha256",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 16,
+      "name": "ecdsaP256Sha256",
+      "category": "device-operation",
+      "contract": "spki signature message -> 01",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.ecdsaP256Sha384",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 17,
+      "name": "ecdsaP256Sha384",
+      "category": "device-operation",
+      "contract": "spki signature message -> 01",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.ecdsaP256Sha512",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 18,
+      "name": "ecdsaP256Sha512",
+      "category": "device-operation",
+      "contract": "spki signature message -> 01",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.ecdsaP384Sha256",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 19,
+      "name": "ecdsaP384Sha256",
+      "category": "device-operation",
+      "contract": "spki signature message -> 01",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.ecdsaP384Sha384",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 20,
+      "name": "ecdsaP384Sha384",
+      "category": "device-operation",
+      "contract": "spki signature message -> 01",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.ecdsaP384Sha512",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 21,
+      "name": "ecdsaP384Sha512",
+      "category": "device-operation",
+      "contract": "spki signature message -> 01",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.hmacSha256",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 4,
+      "name": "hmacSha256",
+      "category": "device-operation",
+      "contract": "key data -> mac",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.rsaPkcs1Sha256",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 10,
+      "name": "rsaPkcs1Sha256",
+      "category": "device-operation",
+      "contract": "spki signature message -> 01",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.rsaPkcs1Sha384",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 11,
+      "name": "rsaPkcs1Sha384",
+      "category": "device-operation",
+      "contract": "spki signature message -> 01",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.rsaPkcs1Sha512",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 12,
+      "name": "rsaPkcs1Sha512",
+      "category": "device-operation",
+      "contract": "spki signature message -> 01",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.rsaPssSha256",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 13,
+      "name": "rsaPssSha256",
+      "category": "device-operation",
+      "contract": "spki signature message -> 01",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.rsaPssSha384",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 14,
+      "name": "rsaPssSha384",
+      "category": "device-operation",
+      "contract": "spki signature message -> 01",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.rsaPssSha512",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 15,
+      "name": "rsaPssSha512",
+      "category": "device-operation",
+      "contract": "spki signature message -> 01",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.sha256",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 5,
+      "name": "sha256",
+      "category": "device-operation",
+      "contract": "message -> digest",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+      "disposition": "new-operation"
+    },
+    {
+      "id": "ZCR1.CryptoOperation.x25519",
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "code": 1,
+      "name": "x25519",
+      "category": "device-operation",
+      "contract": "scalar point -> secret",
+      "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
       "disposition": "new-operation"
     },
     {
@@ -5103,7 +5290,7 @@
       "kind": "legacy-kernel-service",
       "service": 41,
       "descriptions": [
-        "网卡客核的五个服务号，逻辑在 `nicGuest`。"
+        "网卡服务，经 `nicGuest` 检查调用者窗口。服务 43 的长等待经 `parkNicReceive` 挂起接收线程，使用单调钟绝对截止时间。"
       ],
       "disposition": "guest-combination",
       "newOperations": [],
@@ -5118,7 +5305,7 @@
       "kind": "legacy-kernel-service",
       "service": 42,
       "descriptions": [
-        "网卡客核的五个服务号，逻辑在 `nicGuest`。"
+        "网卡服务，经 `nicGuest` 检查调用者窗口。服务 43 的长等待经 `parkNicReceive` 挂起接收线程，使用单调钟绝对截止时间。"
       ],
       "disposition": "guest-combination",
       "newOperations": [],
@@ -5133,7 +5320,7 @@
       "kind": "legacy-kernel-service",
       "service": 43,
       "descriptions": [
-        "网卡客核的五个服务号，逻辑在 `nicGuest`。"
+        "网卡服务，经 `nicGuest` 检查调用者窗口。服务 43 的长等待经 `parkNicReceive` 挂起接收线程，使用单调钟绝对截止时间。"
       ],
       "disposition": "guest-combination",
       "newOperations": [],
@@ -5148,7 +5335,7 @@
       "kind": "legacy-kernel-service",
       "service": 44,
       "descriptions": [
-        "网卡客核的五个服务号，逻辑在 `nicGuest`。"
+        "网卡服务，经 `nicGuest` 检查调用者窗口。服务 43 的长等待经 `parkNicReceive` 挂起接收线程，使用单调钟绝对截止时间。"
       ],
       "disposition": "guest-combination",
       "newOperations": [],
@@ -5163,7 +5350,7 @@
       "kind": "legacy-kernel-service",
       "service": 45,
       "descriptions": [
-        "网卡客核的五个服务号，逻辑在 `nicGuest`。"
+        "网卡服务，经 `nicGuest` 检查调用者窗口。服务 43 的长等待经 `parkNicReceive` 挂起接收线程，使用单调钟绝对截止时间。"
       ],
       "disposition": "guest-combination",
       "newOperations": [],
@@ -5262,7 +5449,7 @@
       "kind": "legacy-kernel-service",
       "service": 73,
       "descriptions": [
-        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。"
+        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起、7 终端所有者设置光标亮暗间隔（+192，100 至 5000 毫秒，0 为常亮）；退出时自动恢复终端模式与主屏。"
       ],
       "disposition": "guest-combination",
       "newOperations": [],
@@ -5277,7 +5464,7 @@
       "kind": "legacy-kernel-service",
       "service": 74,
       "descriptions": [
-        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。"
+        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起、7 终端所有者设置光标亮暗间隔（+192，100 至 5000 毫秒，0 为常亮）；退出时自动恢复终端模式与主屏。"
       ],
       "disposition": "guest-combination",
       "newOperations": [],
@@ -5292,7 +5479,7 @@
       "kind": "legacy-kernel-service",
       "service": 75,
       "descriptions": [
-        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。"
+        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起、7 终端所有者设置光标亮暗间隔（+192，100 至 5000 毫秒，0 为常亮）；退出时自动恢复终端模式与主屏。"
       ],
       "disposition": "guest-combination",
       "newOperations": [],
@@ -5307,7 +5494,7 @@
       "kind": "legacy-kernel-service",
       "service": 76,
       "descriptions": [
-        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。"
+        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起、7 终端所有者设置光标亮暗间隔（+192，100 至 5000 毫秒，0 为常亮）；退出时自动恢复终端模式与主屏。"
       ],
       "disposition": "guest-combination",
       "newOperations": [],
@@ -5322,14 +5509,14 @@
       "kind": "legacy-kernel-service",
       "service": 77,
       "descriptions": [
-        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。"
+        "前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起、7 终端所有者设置光标亮暗间隔（+192，100 至 5000 毫秒，0 为常亮）；退出时自动恢复终端模式与主屏。"
       ],
       "disposition": "guest-combination",
       "newOperations": [],
       "composedOf": [
         "ZKABI2.KABIOperation.terminal"
       ],
-      "note": "滚屏、清屏和备用屏",
+      "note": "滚屏、清屏、备用屏、定时格子动画、滚轮和输入法预编辑",
       "source": "ZerOS-PRO/Kernel/Docs/README.md"
     },
     {
@@ -5626,7 +5813,7 @@
       "kind": "legacy-kernel-service",
       "service": 173,
       "descriptions": [
-        "控制终端所属进程建立作业。复用 17 的路径、参数、环境和描述符；+128 组号（0 新建，非零限同会话直接子组），+256 后台标志；+192 返回 pid。首个时间片前完成入组和前台切换。服务 21 等待前台作业停止时向所属壳报告 -4，不收割。"
+        "控制台所属壳或控制 PTY 的前台进程建立作业。复用 17 的路径、参数、环境和描述符；+128 组号（0 新建，非零限同会话直接子组），+256 后台标志；+192 返回 pid。首个时间片前完成入组和对应终端的前台切换。服务 21 等待前台作业停止时向所属壳报告 -4，不收割。"
       ],
       "disposition": "guest-combination",
       "newOperations": [],
@@ -5636,6 +5823,137 @@
         "ZKABI2.KABIOperation.signal"
       ],
       "note": "将新进程加入终端作业后启用调度",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.174",
+      "kind": "legacy-kernel-service",
+      "service": 174,
+      "descriptions": [
+        "进程观察接口 v1：+128 选择系统、进程或线程，+192 槽游标，+320 下一游标；记录从 +131072 开始。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.enumerate",
+        "ZKABI2.KABIOperation.usage",
+        "ZKABI2.KABIOperation.clock"
+      ],
+      "note": "进程和线程快照、启动参数及调度采样",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.175",
+      "kind": "legacy-kernel-service",
+      "service": 175,
+      "descriptions": [
+        "受管派生。+128/+192/+256 分别为 stdin/stdout/stderr。+320 位 0 表示调用者创建的 PTY 从端，位 1 表示保护指定文件。程序路径和参数同 17，+131072 为带长度和尾零的工作目录。保护开启时 +262144 起 32 KiB 存放 64 位数量和 1–8 个按 8 字节对齐的绝对计数路径，子进程继承文件访问限制。返回 pid 或负 errno。详见 [obr.proc.job](../../../Compiler/ObrCompiler/lib/obr/proc/job.md)。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.spawn",
+        "ZKABI2.KABIOperation.terminal",
+        "ZKABI2.KABIOperation.pipe"
+      ],
+      "note": "建立受管子进程、标准流和工作目录，可附加继承式文件访问限制",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.176",
+      "kind": "legacy-kernel-service",
+      "service": 176,
+      "descriptions": [
+        "ZCR1 可选密码设备。+128 为调用者帧位地址，+192/+256 为输入字节数和输出容量。校验完整缓冲区与设备标识后才交给扩展口。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.device",
+        "ZCR1.CryptoOperation.aesGcmOpen",
+        "ZCR1.CryptoOperation.aesGcmSeal",
+        "ZCR1.CryptoOperation.ecdsaP256Sha256",
+        "ZCR1.CryptoOperation.ecdsaP256Sha384",
+        "ZCR1.CryptoOperation.ecdsaP256Sha512",
+        "ZCR1.CryptoOperation.ecdsaP384Sha256",
+        "ZCR1.CryptoOperation.ecdsaP384Sha384",
+        "ZCR1.CryptoOperation.ecdsaP384Sha512",
+        "ZCR1.CryptoOperation.hmacSha256",
+        "ZCR1.CryptoOperation.rsaPkcs1Sha256",
+        "ZCR1.CryptoOperation.rsaPkcs1Sha384",
+        "ZCR1.CryptoOperation.rsaPkcs1Sha512",
+        "ZCR1.CryptoOperation.rsaPssSha256",
+        "ZCR1.CryptoOperation.rsaPssSha384",
+        "ZCR1.CryptoOperation.rsaPssSha512",
+        "ZCR1.CryptoOperation.sha256",
+        "ZCR1.CryptoOperation.x25519"
+      ],
+      "note": "已校验用户缓冲区的可选密码设备请求",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.177",
+      "kind": "legacy-kernel-service",
+      "service": 177,
+      "descriptions": [
+        "尝试读、写。+128 为 fd，+192 为用户字节地址，+256 为字节数。返回实际字节数或负 errno，暂不可用直接返回 -11。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.read",
+        "ZKABI2.KABIOperation.terminal"
+      ],
+      "note": "尝试读管道或终端，暂不可用返回 -11",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.178",
+      "kind": "legacy-kernel-service",
+      "service": 178,
+      "descriptions": [
+        "尝试读、写。+128 为 fd，+192 为用户字节地址，+256 为字节数。返回实际字节数或负 errno，暂不可用直接返回 -11。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.write",
+        "ZKABI2.KABIOperation.terminal"
+      ],
+      "note": "尝试写管道或终端，暂不可用返回 -11",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.179",
+      "kind": "legacy-kernel-service",
+      "service": 179,
+      "descriptions": [
+        "受管进程轮询。+128 为直接子 pid，+256 为 1 时对仍存活的目标发 SIGKILL，为 2 时另交由内核在退出时自动收割。成功收割返回 pid，+192 为退出码；活着返回 0。+320 返回单调毫秒，+384 返回调用者未清除的 pending 位。目标 0 只取时钟、信号。+256 为 3 时单独查询该子进程 cwd，UTF-8 写入 +131072 并返回字节数，不收割。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.wait",
+        "ZKABI2.KABIOperation.signal",
+        "ZKABI2.KABIOperation.clock"
+      ],
+      "note": "轮询和清理受管子进程，读取单调时钟与待处理信号",
+      "source": "ZerOS-PRO/Kernel/Docs/README.md"
+    },
+    {
+      "id": "KernelService.180",
+      "kind": "legacy-kernel-service",
+      "service": 180,
+      "descriptions": [
+        "PIE 进程首次分配前划分内存。+128 保留前缀字节数（至少 2 MiB），+192 临时分配区字节数，均须 64 字节对齐。返回 +128 分配区起点、+192 堆指针单元、+256 静态区位地址、+320 静态区字节数。中间保留普通堆；重复划分返回 -16。"
+      ],
+      "disposition": "guest-combination",
+      "newOperations": [],
+      "composedOf": [
+        "ZKABI2.KABIOperation.map",
+        "ZKABI2.KABIOperation.limits"
+      ],
+      "note": "为固定工作区、可释放堆和临时对象划分互不重叠的进程内存",
       "source": "ZerOS-PRO/Kernel/Docs/README.md"
     }
   ],
@@ -6028,6 +6346,7 @@
         "dynIsPzb1",
         "dynIsZbin",
         "dynKeep",
+        "dynKeepStage",
         "dynKeepZbin",
         "dynLen",
         "dynLibExports",
@@ -6129,13 +6448,14 @@
         "userEnvKeySeen",
         "userInstallStdio",
         "userSpawn",
+        "userSpawnPrepared",
         "userTextOk"
       ],
       "sourceHashes": {
         "ZerOS-PRO/Boot/Load.obr": "97f0e238f20d90b603e2d7ad4c3c3e0f4361c027867ef625ec87f5b0769c8a26",
         "ZerOS-PRO/Kernel/Exec/loader.obr": "ebb9e83912fd74b7ddae60ebe2af906270f1807b70502cec3464403847e39e1c",
-        "ZerOS-PRO/Kernel/Exec/dynbind.obr": "9aa0ef28084dbdbee98bca39c9ead90b349e45f0244faf2588da697d659cacb3",
-        "ZerOS-PRO/Kernel/Exec/spawn.obr": "564ba57c4aef11e214cfd8e4229ee105bfe1ff5b22c2848a3e5c60aee6dde403"
+        "ZerOS-PRO/Kernel/Exec/dynbind.obr": "14c05beacbb6ed9e3c58b58ffbb046672ffe90a78ffd602c509d1247d2749d65",
+        "ZerOS-PRO/Kernel/Exec/spawn.obr": "4a2f21ba4b649571ed421cd8780e63c272095b0de97d6bcb5dd206577e6e4498"
       }
     },
     {
@@ -6199,10 +6519,11 @@
         "readinessWave",
         "readyCell",
         "readyLoad",
-        "readyStore"
+        "readyStore",
+        "syncWallClock"
       ],
       "sourceHashes": {
-        "ZerOS-PRO/Kernel/Init/start.obr": "fde33aab90fdfaa01ac7ceb95dd060fa019a5c2c25b62ff9c8a89afbc2540242",
+        "ZerOS-PRO/Kernel/Init/start.obr": "c8867e5b2c9a4918be7fa27ba79541d679e18dc652bb63b0b651f2366e4f4022",
         "ZerOS-PRO/Kernel/Init/handoff.obr": "34577420c20edf9d10d072b9e0283feecf39a7082ecbc7c038473d6a28060e5e",
         "ZerOS-PRO/Kernel/Init/bootlog.obr": "1967b55fd68dc4ce0aaf6acb6e4052f326d6af4b1a4fb2c4336876603bbe030b",
         "ZerOS-PRO/Kernel/Init/readiness.obr": "520cc5947af953500d109cd23fa451ac25e4b8ef13e7faed1b8c53311417fa96",
@@ -6561,10 +6882,13 @@
         "dispatchBreak",
         "dispatchCoreForget",
         "dispatchCoreStates",
+        "dispatchFileRules",
         "dispatchGuestDone",
         "dispatchJobContinue",
         "dispatchJobStop",
+        "dispatchJobStream",
         "dispatchLoop",
+        "dispatchManagedSpawn",
         "dispatchMetrics",
         "dispatchMigrateActive",
         "dispatchMigrationPending",
@@ -6611,6 +6935,7 @@
         "syscallByte",
         "syscallDispatch",
         "syscallExec",
+        "syscallExecPrepared",
         "syscallFdNasChmod",
         "syscallFdNasChown",
         "syscallFdNasFstat",
@@ -6654,8 +6979,8 @@
       ],
       "sourceHashes": {
         "ZerOS-PRO/Kernel/Sys/syscall.mr": "95da47118bf242ba95a5284bc563792514c05797d61912735064fada3e8a1af9",
-        "ZerOS-PRO/Kernel/Sys/syscall.obr": "f49e276aa6fe649cb30988dfcb610d4478c0a4496f4b27968a5b4d0cb2cffb61",
-        "ZerOS-PRO/Kernel/Sys/dispatch.obr": "b49d46df40298144da095f49a0f74cddffb54b2d41f2429fe55af232cbbe7fe7"
+        "ZerOS-PRO/Kernel/Sys/syscall.obr": "0c336c23efc4ba3582f30698a998282a057dd2aac7f074cd72d35a4b9a57def3",
+        "ZerOS-PRO/Kernel/Sys/dispatch.obr": "6590526192069b9864844238502ab041bdde11902598735f7f071d5cd7330e20"
       }
     },
     {
@@ -6676,6 +7001,7 @@
       "note": "退出/回收/信号/孤儿清理由新进程操作组合",
       "symbols": [
         "guestAlloc",
+        "guestArena",
         "guestClose",
         "guestCwd",
         "guestDup2",
@@ -6692,7 +7018,10 @@
         "guestTable",
         "guestWrite",
         "guestWriteFrom",
+        "procAbandonManaged",
         "procAbortChild",
+        "procAbortInstall",
+        "procAccountTick",
         "procActivateOnCore",
         "procActivateThreadOnCore",
         "procAllEnds",
@@ -6720,6 +7049,7 @@
         "procChildUnlinkAt",
         "procClearCoreKey",
         "procClearSignal",
+        "procCopyFileRules",
         "procCore",
         "procCoreHasRunnable",
         "procCoreHome",
@@ -6749,6 +7079,7 @@
         "procCwd",
         "procDequeueThread",
         "procEgid",
+        "procEntryAt",
         "procEnvKeySeenAt",
         "procEuid",
         "procExecCleanThreads",
@@ -6758,6 +7089,12 @@
         "procExitNotify",
         "procExitReapSlot",
         "procFdTable",
+        "procFileDenied",
+        "procFileNameEqual",
+        "procFileRuleAppend",
+        "procFileRuleBegin",
+        "procFileRuleRestore",
+        "procFileRuleSize",
         "procFork",
         "procForkAbortNew",
         "procForkChildArm",
@@ -6779,8 +7116,15 @@
         "procGuestHeapReset",
         "procGuestHeapSet",
         "procGuestTables",
+        "procHostStats",
         "procIdleCore",
         "procIdleCoreAny",
+        "procImageArguments",
+        "procImagePrepare",
+        "procImageRefs",
+        "procImageRelease",
+        "procImageRetain",
+        "procImageWriteComm",
         "procInGroup",
         "procIndexAdd",
         "procIndexMapGrow",
@@ -6797,17 +7141,21 @@
         "procLimitWrite",
         "procLimitsCopy",
         "procLoaded",
+        "procNextGeneration",
         "procNextProgToken",
+        "procNowMs",
         "procPgid",
         "procPpid",
         "procPrepareInstall",
         "procProgToken",
+        "procPublishPrimary",
         "procQueueThread",
         "procQueuedSet",
         "procQueuedState",
         "procRead",
         "procRegroup",
         "procRelocate",
+        "procResidentKiB",
         "procRootCaps",
         "procRuntimeTid",
         "procSetActive",
@@ -6842,10 +7190,15 @@
         "procSlots",
         "procSlotsFor",
         "procSpawn",
+        "procSpawnImage",
+        "procStartAccounting",
         "procState",
         "procStatus",
+        "procSupervise",
+        "procSupervised",
         "procTakeSignal",
         "procTakeUnhandledSignal",
+        "procTaskRead",
         "procTextOkBits",
         "procThreadCtxCapture",
         "procThreadCtxRestore",
@@ -6861,6 +7214,7 @@
         "procUid",
         "procUmask",
         "procUnbound",
+        "procUsage",
         "procUserAccessOk",
         "procUserCStringOk",
         "procUserClone",
@@ -6868,6 +7222,8 @@
         "procUserThreadCreate",
         "procUserThreadExit",
         "procUserThreadExitCurrent",
+        "procView",
+        "procViewSystem",
         "procWait",
         "procWaitFor",
         "procWaitStatus",
@@ -6876,6 +7232,7 @@
         "procWindowBase",
         "procWindowDetach",
         "procWindowOwned",
+        "procWindowPages",
         "procWindowSpan",
         "sessionAdd",
         "sessionCount",
@@ -6922,8 +7279,8 @@
         "wtmpState"
       ],
       "sourceHashes": {
-        "ZerOS-PRO/Kernel/Proc/proc.obr": "83e39f9177f8bde9f37e09db7275bda9188ef0f317acac251bd83886d19d4e8a",
-        "ZerOS-PRO/Kernel/Exec/guestsvc.obr": "49fc8fe67e85f735b02e5d62d5817b1956581e3d203865d2c4610fe30974a0b0",
+        "ZerOS-PRO/Kernel/Proc/proc.obr": "799156fb33f6330e9f6a12e92cb793dc04da676feb47338cdb94f01d1af1c389",
+        "ZerOS-PRO/Kernel/Exec/guestsvc.obr": "9ccb80bbc28fae5faadfc95bbbcc00888649af1c3c2b5ffcb27bf4a4c19af1be",
         "ZerOS-PRO/Kernel/Sys/session.obr": "49abae6f8a032bd7684fa18800fb0069cbb2792f84c33ebc74afa52c93c0394f"
       }
     },
@@ -7003,7 +7360,7 @@
       "sourceHashes": {
         "ZerOS-PRO/Hardware/Expansion/Host/Zxd2Device.ts": "423de06a79ed8e514a2ea71b9fbfff8805ec50c2f50f8059869c99ef664c374d",
         "ZerOS-PRO/Hardware/Motherboard/Host/FaultDelivery.ts": "52ac5a81e4a4598bccc5d33790e7077b53ad5390ef91604807b3d5ef84c9d87d",
-        "ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts": "d9b556e6463c95f888ede1c96256652eb02a79e3f4302af3783d29049fb5cdb2"
+        "ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts": "5739a0b625234b3eeb85ea5bead9a48d1e73ae73e62b60babddde532c22e2863"
       }
     },
     {
@@ -8745,6 +9102,41 @@
         ]
       },
       {
+        "id": "library.Compiler/ObrCompiler/lib/obr/mem/arena.mr",
+        "kind": "library-module",
+        "source": "Compiler/ObrCompiler/lib/obr/mem/arena.mr",
+        "symbols": [
+          "checkpoint",
+          "compact",
+          "finish",
+          "init",
+          "remaining",
+          "reset"
+        ],
+        "sourceSha256": "3f3928f043714ac90d93827016b5eb1cb7f30028232c40d1e476cc90adf62efa",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.limits",
+          "ZKABI2.KABIOperation.map",
+          "ZKABI2.KABIOperation.unmap"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/mem/arena.obr",
+        "kind": "library-object",
+        "source": "Compiler/ObrCompiler/lib/obr/mem/arena.obr",
+        "symbols": [
+          "arenaClone"
+        ],
+        "sourceSha256": "3ae921b34a8b78cbb7ed33405b08818fc44dc9ab32867bc1a2be9dbe43972b20",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.limits",
+          "ZKABI2.KABIOperation.map",
+          "ZKABI2.KABIOperation.unmap"
+        ]
+      },
+      {
         "id": "library.Compiler/ObrCompiler/lib/obr/mem/heap.mr",
         "kind": "library-module",
         "source": "Compiler/ObrCompiler/lib/obr/mem/heap.mr",
@@ -8755,7 +9147,9 @@
         "sourceSha256": "e97d8686818f5d7a5023e6a58086b650585e12da58a7ca701a5b9a43d4a618b7",
         "disposition": "guest-combination",
         "composedOf": [
-          "ZKABI2.KABIOperation.identity"
+          "ZKABI2.KABIOperation.limits",
+          "ZKABI2.KABIOperation.map",
+          "ZKABI2.KABIOperation.unmap"
         ]
       },
       {
@@ -8766,7 +9160,9 @@
         "sourceSha256": "99d7ad5a1d2ffec8355e0f8a005293b6682afa25e46710169aa62bf9ac4f5421",
         "disposition": "guest-combination",
         "composedOf": [
-          "ZKABI2.KABIOperation.identity"
+          "ZKABI2.KABIOperation.limits",
+          "ZKABI2.KABIOperation.map",
+          "ZKABI2.KABIOperation.unmap"
         ]
       },
       {
@@ -9092,6 +9488,67 @@
         ]
       },
       {
+        "id": "library.Compiler/ObrCompiler/lib/obr/proc/job.mr",
+        "kind": "library-module",
+        "source": "Compiler/ObrCompiler/lib/obr/proc/job.mr",
+        "symbols": [
+          "exchange",
+          "init",
+          "now",
+          "protect",
+          "run",
+          "start",
+          "stop"
+        ],
+        "sourceSha256": "414fd7927ad41e1e7593a74b527f144971cfb0bf210c747d6f8b029e2bd83923",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.identity",
+          "ZKABI2.KABIOperation.spawn",
+          "ZKABI2.KABIOperation.wait",
+          "ZKABI2.KABIOperation.exit",
+          "ZKABI2.KABIOperation.fork",
+          "ZKABI2.KABIOperation.exec"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/proc/job.obr",
+        "kind": "library-object",
+        "source": "Compiler/ObrCompiler/lib/obr/proc/job.obr",
+        "symbols": [
+          "jobArgs",
+          "jobCancelled",
+          "jobCloseMaster",
+          "jobCollect",
+          "jobDecode",
+          "jobDrain",
+          "jobFail",
+          "jobIo",
+          "jobLaunch",
+          "jobPolicy",
+          "jobPoll",
+          "jobPrepare",
+          "jobPts",
+          "jobRefreshCwd",
+          "jobReset",
+          "jobSaveTail",
+          "jobScratch",
+          "jobStarted",
+          "jobTerminate",
+          "jobValid"
+        ],
+        "sourceSha256": "bf9a9e5f7bd709c9c332afe97c0845da561f34ef62333b88045766cc87eb2504",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.identity",
+          "ZKABI2.KABIOperation.spawn",
+          "ZKABI2.KABIOperation.wait",
+          "ZKABI2.KABIOperation.exit",
+          "ZKABI2.KABIOperation.fork",
+          "ZKABI2.KABIOperation.exec"
+        ]
+      },
+      {
         "id": "library.Compiler/ObrCompiler/lib/obr/proc/limit.mr",
         "kind": "library-module",
         "source": "Compiler/ObrCompiler/lib/obr/proc/limit.mr",
@@ -9355,6 +9812,9 @@
           "close",
           "command",
           "conline",
+          "cryptoBuffered",
+          "cryptoOffer",
+          "cryptoRun",
           "devio",
           "dup",
           "dup2",
@@ -9391,6 +9851,7 @@
           "pipe",
           "present",
           "prompt",
+          "randomInto",
           "read",
           "readInto",
           "readdir",
@@ -9411,6 +9872,7 @@
           "switchUser",
           "syslog",
           "task",
+          "tryRead",
           "unlink",
           "unload",
           "utime",
@@ -9420,7 +9882,7 @@
           "write",
           "writeFrom"
         ],
-        "sourceSha256": "6489cc51569cd5c42f9e19d8cbd9d22bb272a9b95add6e6edff20c02519e7818",
+        "sourceSha256": "ec471d2134141a285ebb0aa1a9f4e5f62dcfd251c1e11db68debd5ebcaf6e120",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.identity",
@@ -9441,7 +9903,7 @@
           "procPathPut",
           "procScalarOk"
         ],
-        "sourceSha256": "cb51dd62152bbe67287b6059db69bcb6a5f4a757cbcf299f4ba075e8e668d21f",
+        "sourceSha256": "c0fe69722a499ded9b662b41286a69195e54ccae8ac64a82aa5380c3eb4c31e6",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.identity",
@@ -9969,7 +10431,7 @@
         "kind": "library-module",
         "source": "Compiler/ObrCompiler/lib/obr/protocol/generated.mr",
         "symbols": [],
-        "sourceSha256": "741ba4227935ca0476eca04cddbfc101fb15a5607bf7bccacd8a7273a2f00755",
+        "sourceSha256": "e4a23739dc07f05ad94d0bef01d57ab0822ed860a7e131696623f1117f107b7f",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.identity"
@@ -11799,6 +12261,37 @@
         ]
       },
       {
+        "id": "library.Compiler/ObrCompiler/lib/obr/term/activity.mr",
+        "kind": "library-module",
+        "source": "Compiler/ObrCompiler/lib/obr/term/activity.mr",
+        "symbols": [
+          "start",
+          "stop"
+        ],
+        "sourceSha256": "ddfbe7432059f1fe60d015cce1ce0b4917104dcbc43807ded4dcc4f5ab3d28bf",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.terminal",
+          "ZKABI2.KABIOperation.setterminal",
+          "ZKABI2.KABIOperation.read",
+          "ZKABI2.KABIOperation.write"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/term/activity.obr",
+        "kind": "library-object",
+        "source": "Compiler/ObrCompiler/lib/obr/term/activity.obr",
+        "symbols": [],
+        "sourceSha256": "b1120fd1b60b0f73955af031eca2459d2c30e1f30af6f364e2811be05727787f",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.terminal",
+          "ZKABI2.KABIOperation.setterminal",
+          "ZKABI2.KABIOperation.read",
+          "ZKABI2.KABIOperation.write"
+        ]
+      },
+      {
         "id": "library.Compiler/ObrCompiler/lib/obr/term/console.mr",
         "kind": "library-module",
         "source": "Compiler/ObrCompiler/lib/obr/term/console.mr",
@@ -12407,10 +12900,13 @@
           "number",
           "ok",
           "parse",
+          "parseLimited",
+          "quote",
+          "raw",
           "root",
           "text"
         ],
-        "sourceSha256": "d1fc6ceec2032a0ed0b59e7c9ecea731adba70aaa6bde544cd5e04a6fc8d38ad",
+        "sourceSha256": "b1a0a7489572fb4d62e10d8612381d5f62506fcf51d7551e11977fe625464f50",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.read",
@@ -12426,30 +12922,37 @@
           "add",
           "child",
           "count",
-          "cut",
+          "decode",
+          "digits",
           "find",
+          "jsonCapacity",
+          "jsonDigit",
           "jsonDoc",
-          "jsonNames",
-          "jsonRows",
+          "jsonEscape",
+          "jsonHex",
+          "jsonShortControl",
+          "jsonSlice",
           "jsonSpan",
           "key",
           "kind",
           "link",
           "number",
+          "offset",
           "ok",
-          "parseArray",
+          "parseContainer",
           "parseNumber",
-          "parseObject",
-          "parseString",
           "parseValue",
           "parseWord",
+          "quote",
+          "raw",
           "read",
-          "readString",
+          "reserve",
           "root",
+          "scanString",
           "skip",
           "text"
         ],
-        "sourceSha256": "e003303a3ee75e2363fa774f778eba87489c46a6869d2bb3de1a3dd58425cf9a",
+        "sourceSha256": "29c50a9fced125b7e2bed18b73a8a1679cad9168f794a0c3baf9a4ec850a5f3c",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.read",
@@ -12642,6 +13145,42 @@
         ]
       },
       {
+        "id": "library.Compiler/ObrCompiler/lib/obr/text/sse.mr",
+        "kind": "library-module",
+        "source": "Compiler/ObrCompiler/lib/obr/text/sse.mr",
+        "symbols": [
+          "feed",
+          "finish",
+          "init",
+          "next"
+        ],
+        "sourceSha256": "ce6c627b955589b7be5dc4570e80ef4bbcf2d95e40ab5cb7d47d74696c58dc53",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.read",
+          "ZKABI2.KABIOperation.write"
+        ]
+      },
+      {
+        "id": "library.Compiler/ObrCompiler/lib/obr/text/sse.obr",
+        "kind": "library-object",
+        "source": "Compiler/ObrCompiler/lib/obr/text/sse.obr",
+        "symbols": [
+          "sseAppend",
+          "sseAscii",
+          "sseByte",
+          "sseDispatch",
+          "sseReserve",
+          "sseScalar"
+        ],
+        "sourceSha256": "decc54d66c55a65b4afe7a5ffbe1957943c416cfb68d529bc09b1bd2db171ced",
+        "disposition": "guest-combination",
+        "composedOf": [
+          "ZKABI2.KABIOperation.read",
+          "ZKABI2.KABIOperation.write"
+        ]
+      },
+      {
         "id": "library.Compiler/ObrCompiler/lib/obr/text/swap.mr",
         "kind": "library-module",
         "source": "Compiler/ObrCompiler/lib/obr/text/swap.mr",
@@ -12761,7 +13300,7 @@
           "widthZeroData",
           "widthZeroTable"
         ],
-        "sourceSha256": "d71664faa3677a6e9ed6e5bdcc5e3bec7881f204729ff811f4e3965079f8f070",
+        "sourceSha256": "411a199ca6609aa81da46706f5cc8b20ce7b720309b358e6e9f61f38aa16aeb2",
         "disposition": "guest-combination",
         "composedOf": [
           "ZKABI2.KABIOperation.read",
@@ -14071,9 +14610,10 @@
           "lease",
           "nameServer",
           "read",
+          "receiveBatch",
           "request"
         ],
-        "sourceSha256": "83b90e1d4d09eb5752899a0a0435c52004458c6e2c8aec7f2aa7c0f9321f9a1f",
+        "sourceSha256": "27404d2cd745a9418f19f1fddab4654d49d7dc70e1c12810c46203d090346dd7",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -14088,7 +14628,6 @@
           "dhcpChecksum",
           "dhcpDns",
           "dhcpDnsOptional",
-          "dhcpFold",
           "dhcpGet16",
           "dhcpGet32",
           "dhcpGetMac",
@@ -14105,7 +14644,7 @@
           "dhcpWait",
           "dhcpZero"
         ],
-        "sourceSha256": "83db9d161fbb7c5cd99918a26fd7e3ef3044eb74f3315f487738e85598efe919",
+        "sourceSha256": "7cb55821453588feb1587db3fa25c099ae880a952a9f9feeadbfc685d6a8ba01",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -14148,7 +14687,7 @@
           "scratchAt",
           "tapeAt"
         ],
-        "sourceSha256": "1fd311e41f36be5e5572070ce2906d2a93cc914e8606ac52d9f044701a1eaf67",
+        "sourceSha256": "6fe2918fd5f5f7c767a022933d6badec61f405bfc6aa94177329837816665c1a",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -14166,7 +14705,7 @@
           "resolveEx",
           "resolveServer"
         ],
-        "sourceSha256": "36854858feded7abcd5a582d6ad1831d4275e045754bf4bc03aa941f75e85577",
+        "sourceSha256": "9ea4bf3d0a5da65c32aad1ba4d1d09535fad8ad4cc2a085d3eade2ee8b99fd74",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -14189,7 +14728,7 @@
           "dnsU8",
           "dnsWalk"
         ],
-        "sourceSha256": "93039b5c13f78f55fecf4a0acb03cb03679179b9b7b8572e7242a093f97ebf21",
+        "sourceSha256": "296d97c437e0081cd503fe04059413ec97af31202466f0e9b4d99de813c2a441",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -14697,12 +15236,14 @@
           "ping",
           "prefix",
           "ready",
+          "receiveBatch",
           "udpRecv",
+          "udpReply",
           "udpSend",
           "udpSendTimeout",
           "wireKind"
         ],
-        "sourceSha256": "085436673ced55510dd217c9f29288255aee08a956dc013aef9a4a6a00fa7a8f",
+        "sourceSha256": "6567619ba40028743074dd87b3f7ad556c53982bc52f84c679d082e398cd328d",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -14732,6 +15273,7 @@
           "isBroadcast",
           "isSpace",
           "learnedNeighbor",
+          "netCandidate",
           "netNow",
           "netWaitMs",
           "nicKind",
@@ -14748,6 +15290,7 @@
           "replyIcmp",
           "replyUdp",
           "sameMac",
+          "sameSubnet",
           "segmentChar",
           "segmentOk",
           "sendFrame",
@@ -14771,7 +15314,7 @@
           "udpState",
           "waitFrame"
         ],
-        "sourceSha256": "f595bc94e78419fcb658920716d571ff8da58fdf4d30f9ea146db27f461bb599",
+        "sourceSha256": "8f4fbe3cb1e3d1f00a037fb442eec039a1e614aa19b61fbfedca4c5524e18678",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -14796,8 +15339,10 @@
           "httpOpen",
           "httpOpenEx",
           "httpOpenUpload",
+          "httpPreconnect",
           "httpRead",
           "httpRequest",
+          "httpReused",
           "httpStatus",
           "httpWrite",
           "httpsClose",
@@ -14836,7 +15381,7 @@
           "useUdp",
           "useVirtualNamed"
         ],
-        "sourceSha256": "51b96260d6712cc7025fa3eed22c0439ea14a321b956d65304ae1ff8531f03dd",
+        "sourceSha256": "7b08e6ce073838182fb0df5b387866e619e68bdfe68553fc51b145bb7f9729e5",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -14857,10 +15402,12 @@
           "nlCopy",
           "nlDhcpLease",
           "nlDigit",
+          "nlDiscard",
           "nlFail",
           "nlFindBlank",
           "nlFindCrlf",
           "nlFold",
+          "nlForget",
           "nlFree",
           "nlGet16",
           "nlGet32",
@@ -14888,12 +15435,14 @@
           "nlHxBase64",
           "nlHxBuildRequest",
           "nlHxCloseIndex",
+          "nlHxConnect",
           "nlHxEntryNameEq",
           "nlHxErr",
           "nlHxFill",
           "nlHxHdrAdd",
           "nlHxHdrEnsure",
           "nlHxHdrEntry",
+          "nlHxHdrNext",
           "nlHxHttpsActive",
           "nlHxIsToken",
           "nlHxMethodOk",
@@ -14912,7 +15461,9 @@
           "nlHxSendConn",
           "nlHxStatusLine",
           "nlHxValueHasToken",
+          "nlIdleLimit",
           "nlIsLiteralIp",
+          "nlKeepKey",
           "nlLeft",
           "nlLower",
           "nlMacOk",
@@ -14967,7 +15518,7 @@
           "nlVerifyWire",
           "nlWireFromNicKind"
         ],
-        "sourceSha256": "f9c9a5869addf0cb0de7dfe79f7e4c36aba5aa0cd23fb8aae5dfc4c123ced2f0",
+        "sourceSha256": "54d54571cc3276b3797f9f1fcb36f111a26e06e734992252839139ee7a92f3bd",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -17185,10 +17736,15 @@
         "kind": "driver-module",
         "source": "Driver/Nic/tcp.mr",
         "symbols": [
+          "abort",
           "accept",
           "close",
           "closeTimeout",
           "connect",
+          "idle",
+          "interruptMask",
+          "interrupted",
+          "receiveBatch",
           "recv",
           "reject",
           "send",
@@ -17200,7 +17756,7 @@
           "tcpPaintSegment",
           "tcpStep"
         ],
-        "sourceSha256": "af5a21598e852d0c7c473f98ffdaa9a9759d5465b4465fee7d25ce101fb5bdca",
+        "sourceSha256": "120b817645a3a9227bcca21ff0ff0b4c0cdcad8e25f6dfd2dd7e08ed2993ad7c",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -17233,6 +17789,7 @@
           "tcpEmitFull",
           "tcpEmitFullEx",
           "tcpEnsureConfig",
+          "tcpEphemeralSerial",
           "tcpExamine",
           "tcpFinish",
           "tcpFreeWin",
@@ -17253,6 +17810,7 @@
           "tcpPaintSegment",
           "tcpPseudo",
           "tcpPull",
+          "tcpPullBatch",
           "tcpPut",
           "tcpPut16",
           "tcpPut32",
@@ -17262,6 +17820,7 @@
           "tcpRawWin",
           "tcpReadSegment",
           "tcpReadable",
+          "tcpReceiveFrame",
           "tcpRetransmitData",
           "tcpRetransmitFin",
           "tcpRing",
@@ -17287,7 +17846,7 @@
           "tcpWaitMs",
           "tcpWipeHold"
         ],
-        "sourceSha256": "c3d10a11453878e6e20f3cb5ee0ee7c26d2e47534188faf198a7b7b901b4b00a",
+        "sourceSha256": "b82351c1c8e7d0b15c08685da5587b196c8e42937846139061cc4f61b4d17294",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -17325,16 +17884,18 @@
         "kind": "driver-module",
         "source": "Driver/Nic/tls.mr",
         "symbols": [
+          "abort",
           "check",
           "handshake",
           "handshakeEx",
+          "idle",
           "prepare",
           "recv",
           "send",
           "sendTimeout",
           "shutdown"
         ],
-        "sourceSha256": "aa321be07806e261956ec1ad64d346932b8a967d1f09fb6ba99f3f9b1ad47758",
+        "sourceSha256": "b55ee1cb5e47a7e220008273f019f055fcd98e11ba780bf904bead05f6f78236",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -17349,11 +17910,11 @@
           "tlsAesBlock",
           "tlsAesKey",
           "tlsAesMem",
+          "tlsAllZero",
           "tlsAnchor",
           "tlsAppPlain",
           "tlsAssemble",
           "tlsBag",
-          "tlsBagAes",
           "tlsBagGet",
           "tlsBagSet",
           "tlsBlock",
@@ -17374,7 +17935,6 @@
           "tlsFeCarry",
           "tlsFeCopy",
           "tlsFeCswap",
-          "tlsFeDouble",
           "tlsFeEnsureP",
           "tlsFeFreeze",
           "tlsFeFromBytes",
@@ -17386,7 +17946,6 @@
           "tlsFeSub",
           "tlsFeToBytes",
           "tlsFeZero",
-          "tlsFill",
           "tlsFinishClient",
           "tlsGcm",
           "tlsGcopy",
@@ -17397,6 +17956,7 @@
           "tlsGheld",
           "tlsGmask",
           "tlsGmul",
+          "tlsGpack",
           "tlsGr",
           "tlsGrowBlock",
           "tlsGsave",
@@ -17424,7 +17984,6 @@
           "tlsMetaEnsure",
           "tlsNonce",
           "tlsNow",
-          "tlsOct",
           "tlsOpen",
           "tlsOut16",
           "tlsPow",
@@ -17435,6 +17994,7 @@
           "tlsPut8",
           "tlsReady",
           "tlsRotr",
+          "tlsRoundWords",
           "tlsSbox",
           "tlsSboxInit",
           "tlsScalarBit",
@@ -17458,7 +18018,6 @@
           "tlsShr32",
           "tlsStage",
           "tlsState",
-          "tlsState16",
           "tlsStateByte",
           "tlsStore16",
           "tlsStrip",
@@ -17470,6 +18029,8 @@
           "tlsTeInit",
           "tlsTrEnsure",
           "tlsTrFree",
+          "tlsTrSha",
+          "tlsTrShaClear",
           "tlsTrans",
           "tlsU8",
           "tlsVerifyRelease",
@@ -17478,7 +18039,7 @@
           "tlsXtime",
           "tlsZero"
         ],
-        "sourceSha256": "78f4ea7e01fd1b51b31964baef5b817c013550dad25aa7795bd3a86d4341d892",
+        "sourceSha256": "89ffbaf7b8e6b1fd108a7b6cb07e86defcbd35b4b75376b45475158dfd78d141",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -17583,12 +18144,14 @@
           "x509BytesHexEq",
           "x509CertBuf",
           "x509CertParse",
+          "x509CertSubject",
           "x509CheckValidity",
           "x509CopyPoint",
           "x509D",
           "x509DaysFromCivil",
           "x509DaysInMonth",
           "x509DerContent",
+          "x509DerContentLoose",
           "x509DescBase",
           "x509DnEqual",
           "x509E2Add",
@@ -17642,6 +18205,7 @@
           "x509ParseTime",
           "x509ParseTlsCertificateList",
           "x509PemDecode",
+          "x509PemDecodePrefix",
           "x509PointInfinity",
           "x509Pow2",
           "x509Pow2Get",
@@ -17685,6 +18249,7 @@
           "x509Shl32",
           "x509Shr32",
           "x509Shr64",
+          "x509SkipPemEnd",
           "x509Slot",
           "x509SpkiParse",
           "x509StartsWith",
@@ -17699,7 +18264,7 @@
           "x509VerifyByBundle",
           "x509VerifyCertSig"
         ],
-        "sourceSha256": "434b4712a4099165d0c4e43b9dcfedf8e65161c8ae427c45624e8f111eb5d256",
+        "sourceSha256": "84c1dfd034a73170b96e5d3cf9e588fbba3e82547722937b3163b3a913aa4dab",
         "disposition": "guest-combination",
         "composedOf": [
           "ZNC2.NCOperation.tx",
@@ -19409,6 +19974,32 @@
           "ZCLK2.CLKOperation.drop",
           "ZCLK2.CLKOperation.now",
           "ZCLK2.CLKOperation.usage"
+        ],
+        "disposition": "new-operation"
+      },
+      {
+        "id": "endpoint.ZCR1",
+        "kind": "protocol-endpoint",
+        "protocol": "ZCR1",
+        "schema": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+        "operations": [
+          "ZCR1.CryptoOperation.aesGcmOpen",
+          "ZCR1.CryptoOperation.aesGcmSeal",
+          "ZCR1.CryptoOperation.ecdsaP256Sha256",
+          "ZCR1.CryptoOperation.ecdsaP256Sha384",
+          "ZCR1.CryptoOperation.ecdsaP256Sha512",
+          "ZCR1.CryptoOperation.ecdsaP384Sha256",
+          "ZCR1.CryptoOperation.ecdsaP384Sha384",
+          "ZCR1.CryptoOperation.ecdsaP384Sha512",
+          "ZCR1.CryptoOperation.hmacSha256",
+          "ZCR1.CryptoOperation.rsaPkcs1Sha256",
+          "ZCR1.CryptoOperation.rsaPkcs1Sha384",
+          "ZCR1.CryptoOperation.rsaPkcs1Sha512",
+          "ZCR1.CryptoOperation.rsaPssSha256",
+          "ZCR1.CryptoOperation.rsaPssSha384",
+          "ZCR1.CryptoOperation.rsaPssSha512",
+          "ZCR1.CryptoOperation.sha256",
+          "ZCR1.CryptoOperation.x25519"
         ],
         "disposition": "new-operation"
       }
@@ -25837,10 +26428,118 @@
       "kind": "command",
       "name": "ps",
       "source": "ZerOS-PRO/Resource/Bin/ps.obr",
-      "sourceSha256": "3ff3a61fc33eb35e8acb72cecaf92ada9b640633029c73494ad7c55b51446e36",
+      "sourceSha256": "51d8c00014c9e1a3fbd34db2a8cd6c50a5a99b754e58ad410ab3d0badfbbab3c",
       "options": [
         {
+          "token": "--Group",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--User",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--cols",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--columns",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--command",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--context",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--cumulative",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--deselect",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--everyone",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--forest",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--format",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--group",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--headers",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "--help",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--lines",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--no-headers",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--no-heading",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--pid",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--ppid",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--quick-pid",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--rows",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--sid",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--signames",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--sort",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--tty",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--user",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--version",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--width",
           "disposition": "guest-combination"
         },
         {
@@ -25848,7 +26547,47 @@
           "disposition": "guest-combination"
         },
         {
+          "token": "-C",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-D",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-F",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "-G",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-H",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-L",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-M",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-N",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-O",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-P",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-T",
           "disposition": "guest-combination"
         },
         {
@@ -25856,7 +26595,31 @@
           "disposition": "guest-combination"
         },
         {
+          "token": "-V",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-Z",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "-a",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-aux",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-ax",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-axu",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-c",
           "disposition": "guest-combination"
         },
         {
@@ -25865,10 +26628,6 @@
         },
         {
           "token": "-e",
-          "disposition": "guest-combination"
-        },
-        {
-          "token": "-ef",
           "disposition": "guest-combination"
         },
         {
@@ -25884,7 +26643,15 @@
           "disposition": "guest-combination"
         },
         {
+          "token": "-j",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "-l",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-m",
           "disposition": "guest-combination"
         },
         {
@@ -25900,6 +26667,14 @@
           "disposition": "guest-combination"
         },
         {
+          "token": "-q",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-r",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "-s",
           "disposition": "guest-combination"
         },
@@ -25909,6 +26684,22 @@
         },
         {
           "token": "-u",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-ux",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-w",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-x",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-y",
           "disposition": "guest-combination"
         }
       ],
@@ -28313,10 +29104,46 @@
       "kind": "command",
       "name": "top",
       "source": "ZerOS-PRO/Resource/Bin/top.obr",
-      "sourceSha256": "ea62d765c115f7d67b4936f6b1a01bd71d4cd94b5f7f2e042793057b87b051ba",
+      "sourceSha256": "341e60f035187bf4a04c3aa479d275a48b2fdca2e8993b9012c4274276b4de45",
       "options": [
         {
+          "token": "--accum-time-toggle",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--batch-mode",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--cmdline-toggle",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--delay",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--filter-any-user",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--filter-only-euser",
+          "disposition": "guest-combination"
+        },
+        {
           "token": "--help",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--idle-toggle",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--iterations",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--list-fields",
           "disposition": "guest-combination"
         },
         {
@@ -28324,27 +29151,39 @@
           "disposition": "guest-combination"
         },
         {
-          "token": "-b",
+          "token": "--pid",
           "disposition": "guest-combination"
         },
         {
-          "token": "-d",
+          "token": "--scale-summary-mem",
           "disposition": "guest-combination"
         },
         {
-          "token": "-h",
+          "token": "--scale-task-mem",
           "disposition": "guest-combination"
         },
         {
-          "token": "-n",
+          "token": "--secure-mode",
           "disposition": "guest-combination"
         },
         {
-          "token": "-p",
+          "token": "--single-cpu-toggle",
           "disposition": "guest-combination"
         },
         {
-          "token": "-u",
+          "token": "--sort-override",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--threads-show",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--version",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--width",
           "disposition": "guest-combination"
         }
       ],
@@ -29905,6 +30744,178 @@
       }
     },
     {
+      "id": "command.wget",
+      "kind": "command",
+      "name": "wget",
+      "source": "ZerOS-PRO/Resource/Bin/wget.obr",
+      "sourceSha256": "d2039d290393148033dbd3fac72dd7a4ded48415ea8f6909880e5e4171af9575",
+      "options": [
+        {
+          "token": "--ca-certificate",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--connect-timeout",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--continue",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--directory-prefix",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--header",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--help",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--https-only",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--inet4-only",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--max-redirect",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--no-clobber",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--no-verbose",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--output-document",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--quiet",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--read-timeout",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--server-response",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--spider",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--timeout",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--tries",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--trust-server-names",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--user-agent",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--verbose",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--version",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "--waitretry",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-4",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-O",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-P",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-S",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-T",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-U",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-V",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-c",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-h",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-nc",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-nv",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-q",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-t",
+          "disposition": "guest-combination"
+        },
+        {
+          "token": "-v",
+          "disposition": "guest-combination"
+        }
+      ],
+      "disposition": "guest-combination",
+      "composedOf": [
+        "ZKABI2.KABIOperation.open",
+        "ZKABI2.KABIOperation.read",
+        "ZKABI2.KABIOperation.write",
+        "ZKABI2.KABIOperation.stat",
+        "ZKABI2.KABIOperation.spawn",
+        "ZKABI2.KABIOperation.wait",
+        "ZKABI2.KABIOperation.exit"
+      ],
+      "corpus": {
+        "file": "Compiler/Debugger/Tools/ztrace-corpus.json",
+        "command": "wget --help",
+        "exit": 0
+      }
+    },
+    {
       "id": "command.what",
       "kind": "command",
       "name": "what",
@@ -30601,7 +31612,6 @@
         "ZerOS-PRO/Hardware/Motherboard/Bootstrap/Motherboard.ts",
         "ZerOS-PRO/Hardware/Motherboard/Host/Mailbox.ts",
         "ZerOS-PRO/Hardware/Motherboard/Seat/CpuSeat.ts",
-        "ZerOS-PRO/Hardware/Motherboard/Seat/ExpansionSeat.ts",
         "ZerOS-PRO/Hardware/Nic/Server/src/protocol_constants_generated.rs",
         "ZerOS-PRO/Kernel/Drv/inputhub.obr",
         "ZerOS-PRO/Kernel/Fs/inputwire.mr",
@@ -30650,7 +31660,6 @@
         "ZerOS-PRO/Hardware/Motherboard/Bootstrap/Motherboard.ts",
         "ZerOS-PRO/Hardware/Motherboard/Host/Mailbox.ts",
         "ZerOS-PRO/Hardware/Motherboard/Seat/CpuSeat.ts",
-        "ZerOS-PRO/Hardware/Motherboard/Seat/ExpansionSeat.ts",
         "ZerOS-PRO/Hardware/Nic/Server/src/protocol_constants_generated.rs",
         "ZerOS-PRO/Hardware/Pointer/Enum/Button.ts",
         "ZerOS-PRO/Hardware/Pointer/Enum/EventKind.ts",
@@ -30699,6 +31708,7 @@
       "idSourceReferences": [
         "Compiler/ObrCompiler/lib/obr/protocol/generated.mr",
         "ZerOS-PRO/Hardware/Cpu/Native/Zxd2Gate.ts",
+        "ZerOS-PRO/Hardware/Crypto/Config/CryptoConfig.ts",
         "ZerOS-PRO/Hardware/Expansion/Config/Zxd2Config.ts",
         "ZerOS-PRO/Hardware/Expansion/Config/Zxd2Window.ts",
         "ZerOS-PRO/Hardware/Expansion/Enum/Zxd2Register.ts",
@@ -30811,7 +31821,9 @@
       ],
       "idSourceReferences": [
         "Compiler/ObrCompiler/lib/obr/protocol/generated.mr",
+        "Driver/Nic/dhcp.mr",
         "Driver/Nic/nic.mr",
+        "Driver/Nic/tcp.obr",
         "ZerOS-PRO/Hardware/Motherboard/Seat/ExpansionSeat.ts",
         "ZerOS-PRO/Hardware/Nic/Bootstrap/NicRuntime.ts",
         "ZerOS-PRO/Hardware/Nic/Bootstrap/NicWireSession.ts",
@@ -30839,7 +31851,9 @@
         "ZerOS-PRO/Hardware/Nic/Test/link-post.mjs",
         "ZerOS-PRO/Hardware/Nic/Test/segment-exchange.mjs"
       ],
-      "buildSourceConsumers": []
+      "buildSourceConsumers": [
+        "Driver/Nic/tcp.obr"
+      ]
     },
     {
       "protocol": "ZBAR2",
@@ -31147,10 +32161,31 @@
         "ZerOS-PRO/Hardware/Nic/Server/src/protocol_constants_generated.rs"
       ],
       "buildSourceConsumers": []
+    },
+    {
+      "protocol": "ZCR1",
+      "registeredConsumers": [
+        {
+          "path": "ZerOS-PRO/Hardware/Crypto/Provider/ReferenceCryptoProvider.ts",
+          "symbol": "ReferenceCryptoProvider",
+          "exists": true,
+          "inBuildSourceTargets": false
+        }
+      ],
+      "idSourceReferences": [
+        "Compiler/ObrCompiler/lib/obr/proc/proc.mr",
+        "Compiler/ObrCompiler/lib/obr/protocol/generated.mr",
+        "Driver/Nic/tls.mr",
+        "ZerOS-PRO/Hardware/Crypto/Config/CryptoConfig.ts",
+        "ZerOS-PRO/Hardware/Crypto/Provider/ReferenceCryptoProvider.ts",
+        "ZerOS-PRO/Hardware/Nic/Server/src/protocol_constants_generated.rs",
+        "ZerOS-PRO/Kernel/Drv/cryptodev.mr"
+      ],
+      "buildSourceConsumers": []
     }
   ],
   "buildTargets": {
-    "targets": 227,
+    "targets": 229,
     "sourceFiles": [
       "Compiler/ObrCompiler/lib/obr/fs/path.obr",
       "Compiler/ObrCompiler/lib/obr/proc/exit.obr",
@@ -31191,6 +32226,8 @@
       "ZerOS-PRO/Kernel/Drv/clk.obr",
       "ZerOS-PRO/Kernel/Drv/clkdeadline.obr",
       "ZerOS-PRO/Kernel/Drv/clkirq.obr",
+      "ZerOS-PRO/Kernel/Drv/clkoffset.obr",
+      "ZerOS-PRO/Kernel/Drv/cryptodev.obr",
       "ZerOS-PRO/Kernel/Drv/devicebus.obr",
       "ZerOS-PRO/Kernel/Drv/dmacopy.obr",
       "ZerOS-PRO/Kernel/Drv/dmadir.obr",
@@ -31280,6 +32317,17 @@
       "ZerOS-PRO/Resource/App/matrixrain/matrixrain.obr",
       "ZerOS-PRO/Resource/App/netecho/netecho.obr",
       "ZerOS-PRO/Resource/App/nic/nic.obr",
+      "ZerOS-PRO/Resource/App/pi/Core/agent.obr",
+      "ZerOS-PRO/Resource/App/pi/Core/approval.obr",
+      "ZerOS-PRO/Resource/App/pi/Core/config.obr",
+      "ZerOS-PRO/Resource/App/pi/Core/keystore.obr",
+      "ZerOS-PRO/Resource/App/pi/Core/locale.obr",
+      "ZerOS-PRO/Resource/App/pi/Provider/completions.obr",
+      "ZerOS-PRO/Resource/App/pi/Provider/http.obr",
+      "ZerOS-PRO/Resource/App/pi/Tools/terminal.obr",
+      "ZerOS-PRO/Resource/App/pi/UI/screen.obr",
+      "ZerOS-PRO/Resource/App/pi/UI/ui.obr",
+      "ZerOS-PRO/Resource/App/pi/pi.obr",
       "ZerOS-PRO/Resource/App/sh/Builtin/bcmd.obr",
       "ZerOS-PRO/Resource/App/sh/Builtin/bcore.obr",
       "ZerOS-PRO/Resource/App/sh/Builtin/bflow.obr",
@@ -31322,6 +32370,7 @@
       "ZerOS-PRO/Resource/App/vim/Ex/help.obr",
       "ZerOS-PRO/Resource/App/vim/Ex/options.obr",
       "ZerOS-PRO/Resource/App/vim/Ex/prompt.obr",
+      "ZerOS-PRO/Resource/App/vim/IO/delta.obr",
       "ZerOS-PRO/Resource/App/vim/IO/display.obr",
       "ZerOS-PRO/Resource/App/vim/IO/files.obr",
       "ZerOS-PRO/Resource/App/vim/IO/input.obr",
@@ -31527,6 +32576,7 @@
       "ZerOS-PRO/Resource/Bin/val.obr",
       "ZerOS-PRO/Resource/Bin/vi.obr",
       "ZerOS-PRO/Resource/Bin/wc.obr",
+      "ZerOS-PRO/Resource/Bin/wget.obr",
       "ZerOS-PRO/Resource/Bin/what.obr",
       "ZerOS-PRO/Resource/Bin/which.obr",
       "ZerOS-PRO/Resource/Bin/who.obr",
@@ -31536,6 +32586,7 @@
       "ZerOS-PRO/Resource/Bin/yacc.obr",
       "ZerOS-PRO/Resource/Bin/yes.obr",
       "ZerOS-PRO/Resource/Bin/zcat.obr",
+      "ZerOS-PRO/Resource/Procps/procview.obr",
       "ZerOS-PRO/System/Display/display.obr",
       "ZerOS-PRO/System/Init/init.obr",
       "ZerOS-PRO/System/Session/session.obr"

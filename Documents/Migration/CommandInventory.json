@@ -1,23 +1,23 @@
 {
   "schema": "zeros.migration.command-inventory/1",
-  "description": "E2 command/bin inventory: union of real guestTargets build list (227 artifacts), Resource/Bin source tree (215 sources + 2 non-source files) and 176 historical help samples; every artifact lists caller, link mode, options, output, status, boundaries, business positive and negative cases.",
+  "description": "E2 command/bin inventory: union of real guestTargets build list (229 artifacts), Resource/Bin source tree (216 sources + 2 non-source files) and 176 historical help samples; every artifact lists caller, link mode, options, output, status, boundaries, business positive and negative cases.",
   "policy": {
-    "sourceUnion": "实际构建清单（Toolchain/Build/Plan.mjs guestTargets）与 Resource/Bin 源树取并集；源文件数 215 不等于命令数 199。",
-    "oldHelpSamples": "Documents/Migration/HistoricalHelpSamples.json 固定旧 176 项帮助样本；新增 23 条命令单列。",
+    "sourceUnion": "实际构建清单（Toolchain/Build/Plan.mjs guestTargets）与 Resource/Bin 源树取并集；源文件数 216，命令数 200。",
+    "oldHelpSamples": "Documents/Migration/HistoricalHelpSamples.json 固定旧 176 项帮助样本；新增 24 条命令单列。",
     "blockSize": "L02：41 个命令文件集合统一 obr::proc::ioOctets()=262144，直接 I/O 4096L 命中必须为 0；语义 4096 事实（uudecode/uuencode/lex/tee）单列，dd 的记录块长保留为命令选项边界。",
     "positiveNegative": "命令业务正例来自 ztrace-corpus.json；负例为选项契约探针（未知选项必须非零且无副作用）；非命令制品业务正/负例引用现有构建、装载与 CTest 门禁。"
   },
   "summary": {
-    "sourceFilesTotal": 217,
-    "sourceFiles": 215,
-    "sourceFilesObr": 207,
+    "sourceFilesTotal": 218,
+    "sourceFiles": 216,
+    "sourceFilesObr": 208,
     "sourceFilesMr": 8,
     "nonSourceFiles": 2,
-    "buildTargets": 227,
-    "commandsBuilt": 199,
+    "buildTargets": 229,
+    "commandsBuilt": 200,
     "targetKinds": {
-      "app": 6,
-      "command": 199,
+      "app": 7,
+      "command": 200,
       "driver": 5,
       "kernel": 1,
       "shared-library": 10,
@@ -51,22 +51,23 @@
       "umount",
       "useradd",
       "userdel",
-      "usermod"
+      "usermod",
+      "wget"
     ],
     "sourceOnlyFiles": 11,
-    "buildOnlySourceFiles": 183,
-    "binSourceFilesInBuild": 204,
+    "buildOnlySourceFiles": 198,
+    "binSourceFilesInBuild": 205,
     "binSourceFilesNotInBuild": 11,
     "blockSize": {
-      "scannedSources": 215,
+      "scannedSources": 216,
       "ioOctetsSources": 54,
       "directIo4096Hits": 0,
-      "semantic4096Sites": 90,
+      "semantic4096Sites": 89,
       "ioOctets": 262144
     },
-    "commandsWithOptions": 196,
-    "commandOptions": 1528,
-    "commandsWithCorpus": 199
+    "commandsWithOptions": 197,
+    "commandOptions": 1627,
+    "commandsWithCorpus": 200
   },
   "sourceTree": [
     {
@@ -74,8 +75,8 @@
       "ext": ".md",
       "source": false,
       "kind": "non-source",
-      "bytes": 16485,
-      "sha256": "fdac0fd90f00bd92e13a3cefe663d52b57611d4b9003005adf508ca40312b97a"
+      "bytes": 19709,
+      "sha256": "284c80ccf39a54116677daf0f27081c48563c225c865649e37fa60bb00dfadf1"
     },
     {
       "path": "ZerOS-PRO/Resource/Bin/admin.obr",
@@ -1162,8 +1163,8 @@
       "ext": ".obr",
       "source": true,
       "kind": "command-source",
-      "bytes": 41513,
-      "sha256": "3ff3a61fc33eb35e8acb72cecaf92ada9b640633029c73494ad7c55b51446e36"
+      "bytes": 23666,
+      "sha256": "51d8c00014c9e1a3fbd34db2a8cd6c50a5a99b754e58ad410ab3d0badfbbab3c"
     },
     {
       "path": "ZerOS-PRO/Resource/Bin/pwd.obr",
@@ -1506,8 +1507,8 @@
       "ext": ".obr",
       "source": true,
       "kind": "command-source",
-      "bytes": 17023,
-      "sha256": "ea62d765c115f7d67b4936f6b1a01bd71d4cd94b5f7f2e042793057b87b051ba"
+      "bytes": 27397,
+      "sha256": "341e60f035187bf4a04c3aa479d275a48b2fdca2e8993b9012c4274276b4de45"
     },
     {
       "path": "ZerOS-PRO/Resource/Bin/touch.obr",
@@ -1732,6 +1733,14 @@
       "kind": "command-source",
       "bytes": 27219,
       "sha256": "41587cb890552dd7f69dea720970f61512efa60fd040f7bdbfd55b51e7454b6e"
+    },
+    {
+      "path": "ZerOS-PRO/Resource/Bin/wget.obr",
+      "ext": ".obr",
+      "source": true,
+      "kind": "command-source",
+      "bytes": 33641,
+      "sha256": "d2039d290393148033dbd3fac72dd7a4ded48415ea8f6909880e5e4171af9575"
     },
     {
       "path": "ZerOS-PRO/Resource/Bin/what.obr",
@@ -2012,12 +2021,13 @@
       "umount",
       "useradd",
       "userdel",
-      "usermod"
+      "usermod",
+      "wget"
     ]
   },
   "buildUnion": {
-    "targetSourceCount": 387,
-    "sourceTreeSourceCount": 215,
+    "targetSourceCount": 403,
+    "sourceTreeSourceCount": 216,
     "sourceOnlyFiles": [
       "ZerOS-PRO/Resource/Bin/arg.mr",
       "ZerOS-PRO/Resource/Bin/lib/argblock.obr",
@@ -2031,7 +2041,7 @@
       "ZerOS-PRO/Resource/Bin/lib/terminfo.obr",
       "ZerOS-PRO/Resource/Bin/lib/userlib.mr"
     ],
-    "buildOnlySourceCount": 183,
+    "buildOnlySourceCount": 198,
     "buildOnlySourceFiles": [
       "Compiler/ObrCompiler/lib/obr/fs/path.obr",
       "Compiler/ObrCompiler/lib/obr/proc/exit.obr",
@@ -2072,6 +2082,8 @@
       "ZerOS-PRO/Kernel/Drv/clk.obr",
       "ZerOS-PRO/Kernel/Drv/clkdeadline.obr",
       "ZerOS-PRO/Kernel/Drv/clkirq.obr",
+      "ZerOS-PRO/Kernel/Drv/clkoffset.obr",
+      "ZerOS-PRO/Kernel/Drv/cryptodev.obr",
       "ZerOS-PRO/Kernel/Drv/devicebus.obr",
       "ZerOS-PRO/Kernel/Drv/dmacopy.obr",
       "ZerOS-PRO/Kernel/Drv/dmadir.obr",
@@ -2161,6 +2173,17 @@
       "ZerOS-PRO/Resource/App/matrixrain/matrixrain.obr",
       "ZerOS-PRO/Resource/App/netecho/netecho.obr",
       "ZerOS-PRO/Resource/App/nic/nic.obr",
+      "ZerOS-PRO/Resource/App/pi/Core/agent.obr",
+      "ZerOS-PRO/Resource/App/pi/Core/approval.obr",
+      "ZerOS-PRO/Resource/App/pi/Core/config.obr",
+      "ZerOS-PRO/Resource/App/pi/Core/keystore.obr",
+      "ZerOS-PRO/Resource/App/pi/Core/locale.obr",
+      "ZerOS-PRO/Resource/App/pi/Provider/completions.obr",
+      "ZerOS-PRO/Resource/App/pi/Provider/http.obr",
+      "ZerOS-PRO/Resource/App/pi/Tools/terminal.obr",
+      "ZerOS-PRO/Resource/App/pi/UI/screen.obr",
+      "ZerOS-PRO/Resource/App/pi/UI/ui.obr",
+      "ZerOS-PRO/Resource/App/pi/pi.obr",
       "ZerOS-PRO/Resource/App/sh/Builtin/bcmd.obr",
       "ZerOS-PRO/Resource/App/sh/Builtin/bcore.obr",
       "ZerOS-PRO/Resource/App/sh/Builtin/bflow.obr",
@@ -2203,6 +2226,7 @@
       "ZerOS-PRO/Resource/App/vim/Ex/help.obr",
       "ZerOS-PRO/Resource/App/vim/Ex/options.obr",
       "ZerOS-PRO/Resource/App/vim/Ex/prompt.obr",
+      "ZerOS-PRO/Resource/App/vim/IO/delta.obr",
       "ZerOS-PRO/Resource/App/vim/IO/display.obr",
       "ZerOS-PRO/Resource/App/vim/IO/files.obr",
       "ZerOS-PRO/Resource/App/vim/IO/input.obr",
@@ -2213,6 +2237,7 @@
       "ZerOS-PRO/Resource/App/vim/Search/regex.obr",
       "ZerOS-PRO/Resource/App/vim/Search/tags.obr",
       "ZerOS-PRO/Resource/App/vim/vim.obr",
+      "ZerOS-PRO/Resource/Procps/procview.obr",
       "ZerOS-PRO/System/Display/display.obr",
       "ZerOS-PRO/System/Init/init.obr",
       "ZerOS-PRO/System/Session/session.obr"
@@ -2221,7 +2246,7 @@
   "blockSizeAudit": {
     "ioOctets": 262144,
     "contract": "Toolchain/command-stream-block.test.mjs",
-    "scannedSources": 215,
+    "scannedSources": 216,
     "ioOctetsSources": [
       "ZerOS-PRO/Resource/Bin/batch.obr",
       "ZerOS-PRO/Resource/Bin/cksum.obr",
@@ -2509,10 +2534,6 @@
         "count": 1
       },
       {
-        "path": "ZerOS-PRO/Resource/Bin/ps.obr",
-        "count": 1
-      },
-      {
         "path": "ZerOS-PRO/Resource/Bin/qmsg.obr",
         "count": 1
       },
@@ -2689,6 +2710,8 @@
         "ZerOS-PRO/Kernel/Sched/cpu.obr",
         "ZerOS-PRO/Kernel/Drv/rng.obr",
         "ZerOS-PRO/Kernel/Drv/clk.obr",
+        "ZerOS-PRO/Kernel/Drv/clkoffset.obr",
+        "ZerOS-PRO/Kernel/Drv/cryptodev.obr",
         "ZerOS-PRO/Kernel/Drv/clkdeadline.obr",
         "ZerOS-PRO/Kernel/Drv/clkirq.obr",
         "ZerOS-PRO/Kernel/Drv/irqdispatch.obr",
@@ -2758,12 +2781,12 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 1384341,
+        "sourceBytes": 1435948,
         "usesIoOctets": false,
         "directIo4096": false,
-        "semantic4096Literals": 58,
+        "semantic4096Literals": 60,
         "optionCount": 0,
-        "sourceCount": 92
+        "sourceCount": 94
       },
       "positive": {
         "kind": "build-gate",
@@ -2812,7 +2835,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 25347,
+        "sourceBytes": 28454,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 7,
@@ -2866,7 +2889,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 25321,
+        "sourceBytes": 28428,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 7,
@@ -2919,7 +2942,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 21042,
+        "sourceBytes": 24149,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 5,
@@ -2973,7 +2996,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 32144,
+        "sourceBytes": 35251,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 6,
@@ -3027,7 +3050,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 36559,
+        "sourceBytes": 39666,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 5,
@@ -3081,7 +3104,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 36795,
+        "sourceBytes": 39902,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 5,
@@ -3137,10 +3160,10 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 81896,
+        "sourceBytes": 87560,
         "usesIoOctets": true,
         "directIo4096": true,
-        "semantic4096Literals": 7,
+        "semantic4096Literals": 8,
         "optionCount": 0,
         "sourceCount": 5
       },
@@ -3191,12 +3214,95 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 31549,
+        "sourceBytes": 34656,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 5,
         "optionCount": 0,
         "sourceCount": 3
+      },
+      "positive": {
+        "kind": "build-gate",
+        "expect": "target builds and loads; source/header/format contract verified",
+        "commands": [
+          "node Toolchain/gate.mjs --only 1,2,3,5",
+          "node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --incremental --verify",
+          "node dev/Debug/headless-boot/probe.mjs --timeout=120"
+        ]
+      },
+      "negative": {
+        "kind": "build/load-reject-gate",
+        "expect": "invalid/truncated/unauthorized fixtures rejected before replacing live image/space",
+        "references": [
+          "Compiler/ObrCompiler CTest (9/9)",
+          "Toolchain/l60-boot-install.test.mjs",
+          "Toolchain/dynamic-module-load.test.mjs",
+          "Toolchain/image-install-limit.test.mjs",
+          "Toolchain/release-install.test.mjs"
+        ]
+      }
+    },
+    {
+      "id": "app/pi",
+      "kind": "app",
+      "name": "app/pi",
+      "caller": "os/sh or app launcher -> /app/pi",
+      "linkMode": "relocatable program/driver: -pie -slot 0",
+      "linkFlags": [
+        "-pie",
+        "-slot",
+        "0"
+      ],
+      "includeCount": 11,
+      "sources": [
+        "ZerOS-PRO/Resource/App/pi/pi.obr",
+        "ZerOS-PRO/Resource/App/pi/Core/agent.obr",
+        "ZerOS-PRO/Resource/App/pi/Core/approval.obr",
+        "ZerOS-PRO/Resource/App/pi/Core/config.obr",
+        "ZerOS-PRO/Resource/App/pi/Core/keystore.obr",
+        "ZerOS-PRO/Resource/App/pi/Core/locale.obr",
+        "ZerOS-PRO/Resource/App/pi/Provider/completions.obr",
+        "ZerOS-PRO/Resource/App/pi/Provider/http.obr",
+        "ZerOS-PRO/Resource/App/pi/Tools/terminal.obr",
+        "ZerOS-PRO/Resource/App/pi/UI/screen.obr",
+        "ZerOS-PRO/Resource/App/pi/UI/ui.obr",
+        "Compiler/ObrCompiler/lib/obr/proc/proc.obr"
+      ],
+      "mainSource": "ZerOS-PRO/Resource/App/pi/pi.obr",
+      "options": [
+        "--base-url",
+        "--collapse-tools",
+        "--config",
+        "--endpoint",
+        "--expand-tools",
+        "--fullscreen",
+        "--help",
+        "--inline",
+        "--lang",
+        "--model",
+        "--no-animation",
+        "--no-auth",
+        "--no-stream",
+        "--no-tools",
+        "--permission",
+        "--stats",
+        "--timeout",
+        "--version",
+        "-h"
+      ],
+      "output": "ZerOS-PRO/Hardware/Nas/Root/app/pi",
+      "temporary": false,
+      "status": {
+        "contract": "build/load must succeed; failures leave previous image/space intact",
+        "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
+      },
+      "boundaries": {
+        "sourceBytes": 150347,
+        "usesIoOctets": true,
+        "directIo4096": false,
+        "semantic4096Literals": 10,
+        "optionCount": 19,
+        "sourceCount": 12
       },
       "positive": {
         "kind": "build-gate",
@@ -3273,10 +3379,10 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 330203,
+        "sourceBytes": 337200,
         "usesIoOctets": true,
-        "directIo4096": false,
-        "semantic4096Literals": 13,
+        "directIo4096": true,
+        "semantic4096Literals": 14,
         "optionCount": 5,
         "sourceCount": 25
       },
@@ -3347,7 +3453,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 335504,
+        "sourceBytes": 337559,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 10,
@@ -3421,7 +3527,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 340569,
+        "sourceBytes": 342624,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 10,
@@ -3479,6 +3585,7 @@
         "ZerOS-PRO/Resource/App/vim/Ex/help.obr",
         "ZerOS-PRO/Resource/App/vim/Ex/options.obr",
         "ZerOS-PRO/Resource/App/vim/Ex/prompt.obr",
+        "ZerOS-PRO/Resource/App/vim/IO/delta.obr",
         "ZerOS-PRO/Resource/App/vim/IO/display.obr",
         "ZerOS-PRO/Resource/App/vim/IO/files.obr",
         "ZerOS-PRO/Resource/App/vim/IO/input.obr",
@@ -3515,12 +3622,12 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 213528,
+        "sourceBytes": 246341,
         "usesIoOctets": true,
         "directIo4096": false,
-        "semantic4096Literals": 5,
+        "semantic4096Literals": 7,
         "optionCount": 15,
-        "sourceCount": 27
+        "sourceCount": 28
       },
       "positive": {
         "kind": "build-gate",
@@ -3568,7 +3675,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 29364,
+        "sourceBytes": 32471,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 5,
@@ -3832,7 +3939,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 49482,
+        "sourceBytes": 52589,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 7,
@@ -3947,7 +4054,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 580554,
+        "sourceBytes": 620547,
         "usesIoOctets": true,
         "directIo4096": true,
         "semantic4096Literals": 24,
@@ -4002,7 +4109,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 226442,
+        "sourceBytes": 229549,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 13,
@@ -4055,7 +4162,7 @@
         "buildGate": "Toolchain/gate.mjs --only 1,2,3,5; build-guest --incremental --verify"
       },
       "boundaries": {
-        "sourceBytes": 44128,
+        "sourceBytes": 47235,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 5,
@@ -4395,7 +4502,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 49726,
+        "sourceBytes": 52833,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -4459,7 +4566,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 41634,
+        "sourceBytes": 44741,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -4531,7 +4638,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 57422,
+        "sourceBytes": 60529,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 6,
@@ -4596,7 +4703,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 39293,
+        "sourceBytes": 42400,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -4662,7 +4769,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 95465,
+        "sourceBytes": 101129,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -4723,7 +4830,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 42296,
+        "sourceBytes": 45403,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -4793,7 +4900,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 48523,
+        "sourceBytes": 51630,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -4856,7 +4963,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 40750,
+        "sourceBytes": 43857,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -4919,7 +5026,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 47551,
+        "sourceBytes": 50658,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -4986,7 +5093,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 53665,
+        "sourceBytes": 56772,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -5054,7 +5161,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 46487,
+        "sourceBytes": 49594,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -5117,7 +5224,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 49924,
+        "sourceBytes": 53031,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -5188,7 +5295,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 32913,
+        "sourceBytes": 36020,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -5255,7 +5362,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 46633,
+        "sourceBytes": 49740,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -5311,7 +5418,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 36778,
+        "sourceBytes": 39885,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -5378,7 +5485,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 49094,
+        "sourceBytes": 52201,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -5457,7 +5564,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 50636,
+        "sourceBytes": 53743,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -5529,7 +5636,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 53013,
+        "sourceBytes": 56120,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -5608,7 +5715,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 52304,
+        "sourceBytes": 55411,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -5671,7 +5778,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 47130,
+        "sourceBytes": 50237,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -5738,7 +5845,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 56790,
+        "sourceBytes": 59897,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -5805,7 +5912,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 51062,
+        "sourceBytes": 54169,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -5871,7 +5978,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 54382,
+        "sourceBytes": 57489,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -5960,7 +6067,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 83362,
+        "sourceBytes": 86469,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -6020,7 +6127,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 31357,
+        "sourceBytes": 34464,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -6083,7 +6190,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 54441,
+        "sourceBytes": 57548,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -6149,7 +6256,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 57441,
+        "sourceBytes": 60548,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 5,
@@ -6213,7 +6320,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 44714,
+        "sourceBytes": 47821,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -6268,7 +6375,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 20580,
+        "sourceBytes": 23687,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -6331,7 +6438,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 59295,
+        "sourceBytes": 62402,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -6399,7 +6506,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 48994,
+        "sourceBytes": 52101,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -6462,7 +6569,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 52835,
+        "sourceBytes": 55942,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -6526,7 +6633,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 62503,
+        "sourceBytes": 65610,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -6594,7 +6701,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 82080,
+        "sourceBytes": 85187,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -6660,7 +6767,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 41118,
+        "sourceBytes": 44225,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -6732,7 +6839,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 97520,
+        "sourceBytes": 100627,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -6795,7 +6902,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 48278,
+        "sourceBytes": 51385,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -6862,7 +6969,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 56402,
+        "sourceBytes": 59509,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -6920,7 +7027,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 57339,
+        "sourceBytes": 60446,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -6982,7 +7089,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 43978,
+        "sourceBytes": 47085,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -7044,7 +7151,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 44248,
+        "sourceBytes": 47355,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -7113,7 +7220,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 55110,
+        "sourceBytes": 58217,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 3,
@@ -7176,7 +7283,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 42999,
+        "sourceBytes": 46106,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -7239,7 +7346,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 67520,
+        "sourceBytes": 70627,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 7,
@@ -7304,7 +7411,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 52575,
+        "sourceBytes": 55682,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -7377,7 +7484,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 83332,
+        "sourceBytes": 86439,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 4,
@@ -7443,7 +7550,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 50083,
+        "sourceBytes": 53190,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -7504,7 +7611,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 46100,
+        "sourceBytes": 49207,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -7563,7 +7670,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 26209,
+        "sourceBytes": 29316,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -7624,7 +7731,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 32255,
+        "sourceBytes": 35362,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -7695,7 +7802,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 47717,
+        "sourceBytes": 50824,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -7786,7 +7893,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 85040,
+        "sourceBytes": 88147,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -7847,7 +7954,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 36482,
+        "sourceBytes": 39589,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -7915,7 +8022,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 55739,
+        "sourceBytes": 58846,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -7984,7 +8091,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 37958,
+        "sourceBytes": 41065,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -8047,7 +8154,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 43872,
+        "sourceBytes": 46979,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -8107,7 +8214,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 39108,
+        "sourceBytes": 42215,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -8169,7 +8276,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 52855,
+        "sourceBytes": 55962,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 4,
@@ -8241,7 +8348,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 80756,
+        "sourceBytes": 83863,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -8304,7 +8411,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 38582,
+        "sourceBytes": 41689,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -8368,7 +8475,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 45099,
+        "sourceBytes": 48206,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -8446,7 +8553,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 122881,
+        "sourceBytes": 125988,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 3,
@@ -8507,7 +8614,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 52869,
+        "sourceBytes": 55976,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -8562,7 +8669,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 52343,
+        "sourceBytes": 55450,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -8619,7 +8726,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 53225,
+        "sourceBytes": 56332,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -8675,7 +8782,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 42067,
+        "sourceBytes": 45174,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -8740,7 +8847,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 64610,
+        "sourceBytes": 67717,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 3,
@@ -8801,7 +8908,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 38499,
+        "sourceBytes": 41606,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -8859,7 +8966,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 37647,
+        "sourceBytes": 40754,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -8922,7 +9029,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 52596,
+        "sourceBytes": 55703,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -8990,7 +9097,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 45683,
+        "sourceBytes": 48790,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -9066,7 +9173,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 40671,
+        "sourceBytes": 43778,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -9137,7 +9244,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 58767,
+        "sourceBytes": 61874,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -9203,7 +9310,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 87694,
+        "sourceBytes": 93358,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -9267,7 +9374,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 39806,
+        "sourceBytes": 42913,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -9331,7 +9438,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 39376,
+        "sourceBytes": 42483,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -9401,7 +9508,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 64202,
+        "sourceBytes": 67309,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 4,
@@ -9467,7 +9574,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 50395,
+        "sourceBytes": 53502,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -9533,7 +9640,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 73418,
+        "sourceBytes": 76525,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -9594,7 +9701,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 37242,
+        "sourceBytes": 40349,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -9657,7 +9764,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 37668,
+        "sourceBytes": 40775,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -9721,7 +9828,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 40303,
+        "sourceBytes": 43410,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -9787,7 +9894,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 41363,
+        "sourceBytes": 44470,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -9853,7 +9960,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 39699,
+        "sourceBytes": 42806,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -9914,7 +10021,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 54829,
+        "sourceBytes": 57936,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -9975,7 +10082,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 38433,
+        "sourceBytes": 41540,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -10048,7 +10155,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 49542,
+        "sourceBytes": 52649,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -10156,7 +10263,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 162390,
+        "sourceBytes": 165497,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 12,
@@ -10218,7 +10325,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 43571,
+        "sourceBytes": 46678,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -10274,7 +10381,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 37083,
+        "sourceBytes": 40190,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -10330,7 +10437,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 36437,
+        "sourceBytes": 39544,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -10389,7 +10496,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 60487,
+        "sourceBytes": 63594,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -10462,7 +10569,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 52295,
+        "sourceBytes": 55402,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -10538,7 +10645,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 94326,
+        "sourceBytes": 97433,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -10605,7 +10712,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 51828,
+        "sourceBytes": 54935,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -10666,7 +10773,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 38784,
+        "sourceBytes": 41891,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -10728,7 +10835,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 37851,
+        "sourceBytes": 40958,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -10790,7 +10897,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 40268,
+        "sourceBytes": 43375,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -10859,7 +10966,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 50846,
+        "sourceBytes": 53953,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 4,
@@ -10929,7 +11036,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 53420,
+        "sourceBytes": 56527,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -10990,7 +11097,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 37429,
+        "sourceBytes": 40536,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -11061,7 +11168,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 78726,
+        "sourceBytes": 81833,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -11132,7 +11239,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 51841,
+        "sourceBytes": 54948,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -11195,7 +11302,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 46246,
+        "sourceBytes": 49353,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -11259,7 +11366,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 47084,
+        "sourceBytes": 50191,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -11342,7 +11449,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 56626,
+        "sourceBytes": 59733,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -11418,7 +11525,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 62517,
+        "sourceBytes": 65624,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -11480,7 +11587,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 48207,
+        "sourceBytes": 51314,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -11554,7 +11661,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 71253,
+        "sourceBytes": 74360,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -11617,7 +11724,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 56305,
+        "sourceBytes": 59412,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -11676,7 +11783,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 60493,
+        "sourceBytes": 63600,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -11752,7 +11859,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 55531,
+        "sourceBytes": 58638,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -11816,7 +11923,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 46460,
+        "sourceBytes": 49567,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 3,
@@ -11891,7 +11998,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 67305,
+        "sourceBytes": 70412,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 8,
@@ -11952,7 +12059,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 71159,
+        "sourceBytes": 74266,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -12032,7 +12139,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 72990,
+        "sourceBytes": 76097,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -12094,7 +12201,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 70626,
+        "sourceBytes": 73733,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -12160,7 +12267,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 77748,
+        "sourceBytes": 80855,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -12198,34 +12305,85 @@
         "-slot",
         "0"
       ],
-      "includeCount": 9,
+      "includeCount": 10,
       "sources": [
         "ZerOS-PRO/Resource/Bin/ps.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
         "Compiler/ObrCompiler/lib/obr/text/text.obr",
         "Compiler/ObrCompiler/lib/obr/sys/print.obr",
-        "Compiler/ObrCompiler/lib/obr/sys/oct.obr"
+        "Compiler/ObrCompiler/lib/obr/proc/exit.obr",
+        "ZerOS-PRO/Resource/Procps/procview.obr"
       ],
       "mainSource": "ZerOS-PRO/Resource/Bin/ps.obr",
       "options": [
+        "--Group",
+        "--User",
+        "--cols",
+        "--columns",
+        "--command",
+        "--context",
+        "--cumulative",
+        "--deselect",
+        "--everyone",
+        "--forest",
+        "--format",
+        "--group",
+        "--headers",
         "--help",
+        "--lines",
+        "--no-headers",
+        "--no-heading",
+        "--pid",
+        "--ppid",
+        "--quick-pid",
+        "--rows",
+        "--sid",
+        "--signames",
+        "--sort",
+        "--tty",
+        "--user",
+        "--version",
+        "--width",
         "-A",
+        "-C",
+        "-D",
+        "-F",
         "-G",
+        "-H",
+        "-L",
+        "-M",
+        "-N",
+        "-O",
+        "-P",
+        "-T",
         "-U",
+        "-V",
+        "-Z",
         "-a",
+        "-aux",
+        "-ax",
+        "-axu",
+        "-c",
         "-d",
         "-e",
-        "-ef",
         "-f",
         "-g",
         "-h",
+        "-j",
         "-l",
+        "-m",
         "-n",
         "-o",
         "-p",
+        "-q",
+        "-r",
         "-s",
         "-t",
-        "-u"
+        "-u",
+        "-ux",
+        "-w",
+        "-x",
+        "-y"
       ],
       "output": "ZerOS-PRO/Hardware/Nas/Root/bin/ps",
       "temporary": false,
@@ -12237,12 +12395,12 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 81533,
+        "sourceBytes": 86780,
         "usesIoOctets": true,
         "directIo4096": false,
-        "semantic4096Literals": 1,
-        "optionCount": 18,
-        "sourceCount": 5
+        "semantic4096Literals": 0,
+        "optionCount": 68,
+        "sourceCount": 6
       },
       "positive": {
         "kind": "ztrace-corpus",
@@ -12260,7 +12418,7 @@
         "kind": "option-contract-negative",
         "probe": "ps --definitely-invalid-option",
         "expect": "nonzero usage/error before side effects (Documents/Protocol/Software/CommandInterface.md §1/§3)",
-        "declaredOptionCount": 18,
+        "declaredOptionCount": 68,
         "historicalHelpAvailable": true
       }
     },
@@ -12300,7 +12458,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 40625,
+        "sourceBytes": 43732,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -12379,7 +12537,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 38463,
+        "sourceBytes": 41570,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -12442,7 +12600,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 36819,
+        "sourceBytes": 39926,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -12503,7 +12661,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 36376,
+        "sourceBytes": 39483,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -12563,7 +12721,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 35686,
+        "sourceBytes": 38793,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -12626,7 +12784,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 40934,
+        "sourceBytes": 44041,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -12687,7 +12845,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 40170,
+        "sourceBytes": 43277,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -12749,7 +12907,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 41005,
+        "sourceBytes": 44112,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -12822,7 +12980,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 42536,
+        "sourceBytes": 45643,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -12884,7 +13042,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 40391,
+        "sourceBytes": 43498,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -12951,7 +13109,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 42679,
+        "sourceBytes": 45786,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -13035,7 +13193,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 45896,
+        "sourceBytes": 49003,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -13113,7 +13271,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 44341,
+        "sourceBytes": 47448,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -13178,7 +13336,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 39324,
+        "sourceBytes": 42431,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -13252,7 +13410,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 45472,
+        "sourceBytes": 48579,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -13316,7 +13474,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 70107,
+        "sourceBytes": 73214,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -13381,7 +13539,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 40223,
+        "sourceBytes": 43330,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -13444,7 +13602,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 69918,
+        "sourceBytes": 73025,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -13509,7 +13667,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 55872,
+        "sourceBytes": 58979,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -13576,7 +13734,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 67228,
+        "sourceBytes": 70335,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -13641,7 +13799,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 45333,
+        "sourceBytes": 48440,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -13702,7 +13860,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 42356,
+        "sourceBytes": 45463,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -13760,7 +13918,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 55381,
+        "sourceBytes": 58488,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -13819,7 +13977,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 25296,
+        "sourceBytes": 28403,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -13906,7 +14064,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 96267,
+        "sourceBytes": 99374,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 5,
@@ -13979,7 +14137,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 55156,
+        "sourceBytes": 58263,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -14043,7 +14201,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 28523,
+        "sourceBytes": 31630,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -14110,7 +14268,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 53064,
+        "sourceBytes": 56171,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -14179,7 +14337,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 41128,
+        "sourceBytes": 44235,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -14249,7 +14407,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 43681,
+        "sourceBytes": 46788,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -14311,7 +14469,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 54822,
+        "sourceBytes": 57929,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -14366,7 +14524,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 57556,
+        "sourceBytes": 60663,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -14427,7 +14585,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 36724,
+        "sourceBytes": 39831,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -14489,7 +14647,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 36130,
+        "sourceBytes": 39237,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -14555,7 +14713,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 43265,
+        "sourceBytes": 46372,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -14625,7 +14783,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 84029,
+        "sourceBytes": 87136,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -14685,7 +14843,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 32239,
+        "sourceBytes": 35346,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -14748,7 +14906,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 40374,
+        "sourceBytes": 43481,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -14837,7 +14995,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 46075,
+        "sourceBytes": 49182,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -14902,7 +15060,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 47918,
+        "sourceBytes": 51025,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -14964,7 +15122,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 40730,
+        "sourceBytes": 43837,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -15030,7 +15188,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 42387,
+        "sourceBytes": 45494,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -15068,25 +15226,38 @@
         "-slot",
         "0"
       ],
-      "includeCount": 9,
+      "includeCount": 10,
       "sources": [
         "ZerOS-PRO/Resource/Bin/top.obr",
         "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
         "Compiler/ObrCompiler/lib/obr/text/text.obr",
         "Compiler/ObrCompiler/lib/obr/sys/print.obr",
-        "Compiler/ObrCompiler/lib/obr/sys/oct.obr",
-        "Compiler/ObrCompiler/lib/obr/proc/exit.obr"
+        "Compiler/ObrCompiler/lib/obr/proc/exit.obr",
+        "ZerOS-PRO/Resource/Bin/lib/screen.obr",
+        "ZerOS-PRO/Resource/Procps/procview.obr"
       ],
       "mainSource": "ZerOS-PRO/Resource/Bin/top.obr",
       "options": [
+        "--accum-time-toggle",
+        "--batch-mode",
+        "--cmdline-toggle",
+        "--delay",
+        "--filter-any-user",
+        "--filter-only-euser",
         "--help",
+        "--idle-toggle",
+        "--iterations",
+        "--list-fields",
         "--once",
-        "-b",
-        "-d",
-        "-h",
-        "-n",
-        "-p",
-        "-u"
+        "--pid",
+        "--scale-summary-mem",
+        "--scale-task-mem",
+        "--secure-mode",
+        "--single-cpu-toggle",
+        "--sort-override",
+        "--threads-show",
+        "--version",
+        "--width"
       ],
       "output": "ZerOS-PRO/Hardware/Nas/Root/bin/top",
       "temporary": false,
@@ -15098,12 +15269,12 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 57537,
+        "sourceBytes": 95674,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
-        "optionCount": 8,
-        "sourceCount": 6
+        "optionCount": 20,
+        "sourceCount": 7
       },
       "positive": {
         "kind": "ztrace-corpus",
@@ -15121,7 +15292,7 @@
         "kind": "option-contract-negative",
         "probe": "top --definitely-invalid-option",
         "expect": "nonzero usage/error before side effects (Documents/Protocol/Software/CommandInterface.md §1/§3)",
-        "declaredOptionCount": 8,
+        "declaredOptionCount": 20,
         "historicalHelpAvailable": true
       }
     },
@@ -15172,7 +15343,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 46131,
+        "sourceBytes": 49238,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -15237,7 +15408,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 52494,
+        "sourceBytes": 55601,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -15308,7 +15479,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 60379,
+        "sourceBytes": 63486,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -15368,7 +15539,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 31025,
+        "sourceBytes": 34132,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -15438,7 +15609,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 51472,
+        "sourceBytes": 54579,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -15497,7 +15668,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 25942,
+        "sourceBytes": 29049,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -15568,7 +15739,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 46680,
+        "sourceBytes": 49787,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -15629,7 +15800,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 50120,
+        "sourceBytes": 53227,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -15692,7 +15863,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 33112,
+        "sourceBytes": 36219,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -15757,7 +15928,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 42365,
+        "sourceBytes": 45472,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -15818,7 +15989,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 36322,
+        "sourceBytes": 39429,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -15885,7 +16056,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 34382,
+        "sourceBytes": 37489,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -15953,7 +16124,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 54224,
+        "sourceBytes": 57331,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 3,
@@ -16020,7 +16191,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 54408,
+        "sourceBytes": 57515,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -16083,7 +16254,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 36160,
+        "sourceBytes": 39267,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -16151,7 +16322,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 56942,
+        "sourceBytes": 60049,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -16210,7 +16381,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 22824,
+        "sourceBytes": 25931,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -16277,7 +16448,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 56993,
+        "sourceBytes": 60100,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -16333,7 +16504,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 52494,
+        "sourceBytes": 55601,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -16397,7 +16568,7 @@
         "historicalHelpStatus": null
       },
       "boundaries": {
-        "sourceBytes": 58009,
+        "sourceBytes": 61116,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -16467,7 +16638,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 56799,
+        "sourceBytes": 59906,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -16532,7 +16703,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 58074,
+        "sourceBytes": 61181,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -16596,7 +16767,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 53453,
+        "sourceBytes": 56560,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -16671,7 +16842,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 59131,
+        "sourceBytes": 62238,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -16746,7 +16917,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 68223,
+        "sourceBytes": 71330,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -16813,7 +16984,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 70281,
+        "sourceBytes": 73388,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -16883,7 +17054,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 128837,
+        "sourceBytes": 131944,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 3,
@@ -16951,7 +17122,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 61609,
+        "sourceBytes": 64716,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 2,
@@ -16976,6 +17147,96 @@
         "expect": "nonzero usage/error before side effects (Documents/Protocol/Software/CommandInterface.md §1/§3)",
         "declaredOptionCount": 9,
         "historicalHelpAvailable": true
+      }
+    },
+    {
+      "id": "bin/wget",
+      "kind": "command",
+      "name": "wget",
+      "caller": "os/sh -> exec /bin/wget",
+      "linkMode": "relocatable program/driver: -pie -slot 0",
+      "linkFlags": [
+        "-pie",
+        "-slot",
+        "0"
+      ],
+      "includeCount": 9,
+      "sources": [
+        "ZerOS-PRO/Resource/Bin/wget.obr",
+        "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
+        "Compiler/ObrCompiler/lib/obr/text/text.obr",
+        "Compiler/ObrCompiler/lib/obr/proc/exit.obr"
+      ],
+      "mainSource": "ZerOS-PRO/Resource/Bin/wget.obr",
+      "options": [
+        "--ca-certificate",
+        "--connect-timeout",
+        "--continue",
+        "--directory-prefix",
+        "--header",
+        "--help",
+        "--https-only",
+        "--inet4-only",
+        "--max-redirect",
+        "--no-clobber",
+        "--no-verbose",
+        "--output-document",
+        "--quiet",
+        "--read-timeout",
+        "--server-response",
+        "--spider",
+        "--timeout",
+        "--tries",
+        "--trust-server-names",
+        "--user-agent",
+        "--verbose",
+        "--version",
+        "--waitretry",
+        "-4",
+        "-O",
+        "-P",
+        "-S",
+        "-T",
+        "-U",
+        "-V",
+        "-c",
+        "-h",
+        "-nc",
+        "-nv",
+        "-q",
+        "-t",
+        "-v"
+      ],
+      "output": "ZerOS-PRO/Hardware/Nas/Root/bin/wget",
+      "temporary": false,
+      "status": {
+        "contract": "Documents/Protocol/Software/CommandInterface.md §3 (0 success, 1 general failure, 2 usage, 130 interrupt)",
+        "corpusFile": "Compiler/Debugger/Tools/ztrace-corpus.json",
+        "corpusCommand": "wget --help",
+        "expectedExit": 0,
+        "historicalHelpStatus": null
+      },
+      "boundaries": {
+        "sourceBytes": 62088,
+        "usesIoOctets": false,
+        "directIo4096": false,
+        "semantic4096Literals": 0,
+        "optionCount": 37,
+        "sourceCount": 4
+      },
+      "positive": {
+        "kind": "ztrace-corpus",
+        "file": "Compiler/Debugger/Tools/ztrace-corpus.json",
+        "command": "wget --help",
+        "expectedExit": 0,
+        "historicalHelp": null
+      },
+      "negative": {
+        "kind": "option-contract-negative",
+        "probe": "wget --definitely-invalid-option",
+        "expect": "nonzero usage/error before side effects (Documents/Protocol/Software/CommandInterface.md §1/§3)",
+        "declaredOptionCount": 37,
+        "historicalHelpAvailable": false
       }
     },
     {
@@ -17014,7 +17275,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 47341,
+        "sourceBytes": 50448,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -17078,7 +17339,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 48489,
+        "sourceBytes": 51596,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -17145,7 +17406,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 40893,
+        "sourceBytes": 44000,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -17205,7 +17466,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 32986,
+        "sourceBytes": 36093,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -17266,7 +17527,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 39808,
+        "sourceBytes": 42915,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -17336,7 +17597,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 72506,
+        "sourceBytes": 75613,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -17406,7 +17667,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 87167,
+        "sourceBytes": 90274,
         "usesIoOctets": true,
         "directIo4096": false,
         "semantic4096Literals": 0,
@@ -17467,7 +17728,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 37178,
+        "sourceBytes": 40285,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 1,
@@ -17532,7 +17793,7 @@
         "historicalHelpStatus": 0
       },
       "boundaries": {
-        "sourceBytes": 51237,
+        "sourceBytes": 54344,
         "usesIoOctets": false,
         "directIo4096": false,
         "semantic4096Literals": 5,

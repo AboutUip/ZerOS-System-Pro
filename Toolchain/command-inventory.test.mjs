@@ -1,16 +1,17 @@
 /**
  * E2-command-inventory gate.
  *
- * Verifies the union of real guest build targets (227), the full Resource/Bin
- * source tree (215 sources + 2 non-source files), 199 top-level commands,
- * 1528 option literals, 176 historical help samples, per-artifact metadata
+ * Verifies the union of real guest build targets, the full Resource/Bin
+ * source tree, top-level commands, option literals, 176 historical help samples, per-artifact metadata
  * (caller/link/options/output/status/boundaries/positive/negative), the L02
  * direct-4096L sweep, stale detection and negative validator mutations.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import console from "node:console";
 import fs from "node:fs";
 import path from "node:path";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { buildInventory, renderMarkdown, validateCommandInventory } from "./command-inventory.mjs";
 
@@ -31,30 +32,32 @@ assert.equal(check.status, 0, check.stderr || check.stdout);
 assert.match(check.stdout, /\[command-inventory\] archive ok/);
 
 const s = inventory.summary;
-assert.equal(s.sourceFilesTotal, 217);
-assert.equal(s.sourceFiles, 215);
-assert.equal(s.sourceFilesObr, 207);
+assert.equal(s.sourceFilesTotal, 218);
+assert.equal(s.sourceFiles, 216);
+assert.equal(s.sourceFilesObr, 208);
 assert.equal(s.sourceFilesMr, 8);
 assert.equal(s.nonSourceFiles, 2);
-assert.equal(s.buildTargets, 227);
-assert.equal(s.commandsBuilt, 199);
-assert.equal(s.commandsWithCorpus, 199);
-assert.equal(s.commandsWithOptions, 196);
-assert.equal(s.commandOptions, 1528);
+assert.equal(s.buildTargets, 229);
+assert.equal(s.commandsBuilt, 200);
+assert.equal(s.commandsWithCorpus, 200);
+assert.equal(s.commandsWithOptions, 197);
+assert.equal(s.commandOptions, 1627);
 assert.equal(s.historicalHelpSamples, 176);
 assert.equal(s.historicalHelpMatched, 176);
 assert.deepEqual(s.historicalHelpRemoved, []);
-assert.equal(s.newSinceHistorical.length, 23);
-assert.equal(s.blockSize.scannedSources, 215);
+assert.equal(s.newSinceHistorical.length, 24);
+assert.equal(s.blockSize.scannedSources, 216);
 assert.equal(s.blockSize.directIo4096Hits, 0);
 assert.equal(s.blockSize.ioOctets, 262144);
 assert.equal(s.sourceOnlyFiles, 11);
-assert.equal(s.binSourceFilesInBuild, 204);
+assert.equal(s.binSourceFilesInBuild, 205);
 assert.equal(s.binSourceFilesNotInBuild, 11);
-assert.equal(s.buildOnlySourceFiles, 183);
+assert.equal(s.buildOnlySourceFiles, 198);
+assert.ok(inventory.artifacts.some(item => item.id === 'app/pi' && item.kind === 'app'));
+assert.ok(!inventory.artifacts.some(item => item.id === 'bin/pi'));
 assert.deepEqual(s.targetKinds, {
-  app: 6,
-  command: 199,
+  app: 7,
+  command: 200,
   driver: 5,
   kernel: 1,
   "shared-library": 10,
@@ -63,7 +66,7 @@ assert.deepEqual(s.targetKinds, {
   "temporary-check-fixture": 2,
 });
 
-/* Historical help samples: 176 old samples are a subset of current 199 commands. */
+/* Historical help samples: 176 old samples are a subset of the current commands. */
 const helpSnapshot = JSON.parse(read("Documents/Migration/HistoricalHelpSamples.json"));
 assert.equal(helpSnapshot.schema, "zeros.migration.help-samples/1");
 assert.equal(helpSnapshot.commandCount, 176);
@@ -76,11 +79,11 @@ for (const item of helpSnapshot.commands) {
   assert.match(item.sha256, /^[0-9a-f]{64}$/);
   assert.equal(item.status, 0);
 }
-assert.deepEqual(s.newSinceHistorical.slice().sort(), ["crash", "curl", "display", "fdisk", "free", "groupadd", "groupdel", "groupmod", "hostsh", "lsblk", "lscpu", "lsof", "mount", "passwd", "service", "stat", "su", "syslog", "trapuser", "umount", "useradd", "userdel", "usermod"]);
+assert.deepEqual(s.newSinceHistorical.slice().sort(), ["crash", "curl", "display", "fdisk", "free", "groupadd", "groupdel", "groupmod", "hostsh", "lsblk", "lscpu", "lsof", "mount", "passwd", "service", "stat", "su", "syslog", "trapuser", "umount", "useradd", "userdel", "usermod", "wget"]);
 
 /* Source tree / build union completeness. */
-assert.equal(inventory.sourceTree.length, 217);
-assert.equal(inventory.sourceTree.filter((file) => file.source).length, 215);
+assert.equal(inventory.sourceTree.length, s.sourceFilesTotal);
+assert.equal(inventory.sourceTree.filter((file) => file.source).length, s.sourceFiles);
 const nonSourceFiles = inventory.sourceTree.filter((file) => !file.source);
 assert.equal(nonSourceFiles.length, 2);
 assert.ok(nonSourceFiles.every((file) => file.kind === "non-source"));
@@ -94,8 +97,8 @@ assert.equal(inventory.buildUnion.sourceOnlyFiles.filter((rel) => rel.endsWith("
 assert.ok(inventory.buildUnion.buildOnlySourceCount > 0);
 
 /* Per-artifact required fields and positive/negative contracts. */
-assert.equal(inventory.artifacts.length, 227);
-assert.equal(new Set(inventory.artifacts.map((item) => item.id)).size, 227);
+assert.equal(inventory.artifacts.length, s.buildTargets);
+assert.equal(new Set(inventory.artifacts.map((item) => item.id)).size, s.buildTargets);
 for (const artifact of inventory.artifacts) {
   assert.equal(typeof artifact.caller, "string");
   assert.ok(artifact.caller.length > 0, `${artifact.id} caller`);
@@ -121,7 +124,7 @@ for (const artifact of inventory.artifacts) {
 
 /* L02 block sweep. */
 const block = inventory.blockSizeAudit;
-assert.equal(block.scannedSources, 215);
+assert.equal(block.scannedSources, s.sourceFiles);
 assert.equal(block.directIo4096Hits.length, 0);
 assert.equal(block.ioOctets, 262144);
 assert.ok(block.ioOctetsSources.length >= 41);
@@ -136,7 +139,7 @@ assert.match(l02.stdout, /command-stream-block: 41 commands use ioOctets 262144/
 /* Validator negative mutations. */
 const invalidCases = [
   ["missing artifact", (copy) => { copy.artifacts.pop(); }],
-  ["duplicate artifact id", (copy) => { copy.artifacts.push(structuredClone(copy.artifacts[0])); }],
+  ["duplicate artifact id", (copy) => { copy.artifacts.push(globalThis.structuredClone(copy.artifacts[0])); }],
   ["missing caller", (copy) => { copy.artifacts[0].caller = ""; }],
   ["missing options array", (copy) => { delete copy.artifacts[0].options; }],
   ["missing command corpus positive", (copy) => { delete copy.artifacts.find((item) => item.kind === "command").positive; }],
@@ -147,7 +150,7 @@ const invalidCases = [
   ["block sweep count tampered", (copy) => { copy.summary.blockSize.scannedSources = 201; }],
 ];
 for (const [label, mutate] of invalidCases) {
-  const copy = structuredClone(inventory);
+  const copy = globalThis.structuredClone(inventory);
   mutate(copy);
   assert.throws(() => validateCommandInventory(copy, repo), Error, `validator must reject: ${label}`);
 }
@@ -163,4 +166,4 @@ try {
   fs.writeFileSync(path.join(repo, mdRel), originalMarkdown, "utf8");
 }
 
-console.log(`command-inventory: 217 Bin files = 215 sources (207 obr + 8 mr) + 2 non-source; 227 build targets; 199 commands / ${s.commandOptions} options / 199 corpus; 176 historical help samples matched (23 new); L02 215-source sweep direct4096=0; 10 negative mutations rejected`);
+console.log(`command-inventory: ${s.sourceFiles} sources; ${s.buildTargets} build targets; ${s.commandsBuilt} commands / ${s.commandOptions} options / ${s.commandsWithCorpus} corpus; 176 historical help samples matched (${s.newSinceHistorical.length} new); L02 direct4096=0; 10 negative mutations rejected`);

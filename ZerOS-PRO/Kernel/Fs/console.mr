@@ -30,6 +30,7 @@ deRfun consoleTermios(long mode, long value): long;
 /* P3 作业控制：控制终端的当前前台进程组。 */
 deRfun consoleSetFg(long pgid): long;
 deRfun consoleGetFg(): long;
+deRfun consoleFgAt(long slot): long;
 deRfun consoleSetOwner(long pid): long;
 deRfun consoleOwner(): long;
 /* Clear foreground/owner when a terminal slot has no live session process. */
@@ -45,6 +46,12 @@ deRfun consolePaper(): long;
 deRfun consoleInk(): long;
 deRfun consoleCaretColor(): long;
 deRfun consoleCaretShape(): long;
+deRfun consoleBlink(long now): void;
+deRfun consoleActivityStart(long row, long col, long frames, long count, long width, long periodMs): long;
+deRfun consoleActivityStop(): void;
+deRfun consoleScreenInput(long pid, long flags): long;
+deRfun consolePreviewEnabled(): boolean;
+deRfun consoleSetBlink(long milliseconds): long;
 deRfun consoleAlternate(long pid, boolean entering): long;
 deRfun consoleGridX(): long;
 deRfun consoleGridY(): long;

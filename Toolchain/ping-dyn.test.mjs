@@ -5,7 +5,7 @@
  * - ping.obr 使用 #DYN import netlib，不 import net、不碰 net::/nic:: 原始接口；
  * - 按 Plan 源/flags 真编译 ping（legacy），ZPB1 v3 kind=1 的依赖闭包只有 netlib，
  *   导入的符号全是 netlib.zdll 导出的 netlib_*；
- * - /lib/netlib.zdll 仍为 ZPB1 v3 kind=2，52 个 netlib_* 导出、0 动态导入，.obrmeta 正确。
+ * - /lib/netlib.zdll 仍为 ZPB1 v3 kind=2，54 个 netlib_* 导出、0 动态导入，.obrmeta 正确。
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -128,7 +128,7 @@ try {
   assert.equal(libraryImage.kind, 2, "netlib.zdll must be shared library kind=2");
   assert.equal(libraryImage.imports.length, 0, "netlib.zdll must have zero dynamic imports");
   const exports = libraryImage.exports.map((entry) => entry.name);
-  assert.equal(exports.length, 52, `netlib export count ${exports.length}`);
+  assert.equal(exports.length, 54, `netlib export count ${exports.length}`);
   assert.ok(exports.every((name) => name.startsWith("netlib_")));
   assert.equal(
     fs.readFileSync(`${library}.obrmeta`, "utf8"),
@@ -161,7 +161,7 @@ try {
   for (const forbidden of ["netlib_tcpConnect", "netlib_httpsRequest", "net_load", "nic_probe", "tcp_connect"]) {
     assert.ok(!importedNames.has(forbidden), `ping must not import ${forbidden}`);
   }
-  console.log(`ping-dyn ok: bin/ping Plan closure=[netlib] (${pingImage.imports.length} imports, ${importedNames.size} unique symbols); netlib 52 exports/0 imports; ip/arp/netecho keep static net`);
+  console.log(`ping-dyn ok: bin/ping Plan closure=[netlib] (${pingImage.imports.length} imports, ${importedNames.size} unique symbols); netlib 54 exports/0 imports; ip/arp/netecho keep static net`);
 } finally {
   fs.rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
 }

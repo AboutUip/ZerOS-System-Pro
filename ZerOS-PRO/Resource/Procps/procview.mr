@@ -1,0 +1,58 @@
+/* 服务 174 v1。整数为 64 位，时间毫秒，内存 KiB。文本使用带长度的 UTF-8。
+   0 pid 1 ppid 2 state 3 cpu 4 uid 5 gid 6 euid 7 egid 8 tty 9 vsz 10 tty号
+   11 comm长度 12 pgid 13 sid 14 tpgid 15 nlwp 16 tid 17 born 18 cpu 19 child
+   20 weight 21 args长度 22 path长度 23 wait 24..27 信号 28 实例序号 29 exit
+   30、31 供本次观察计算 %CPU 和树缩进。32 rss 33 policy 34 进程实例 35 flags。 */
+struct View {
+  long home;
+  long system;
+  long order;
+  long slots;
+  long capacity;
+  long rows;
+  long captured;
+  long self;
+  long users;
+  long groups;
+  long utcOffset;
+  long line;
+  long room;
+  long used;
+  long width;
+  long error;
+  string dateFormat;
+  boolean signames;
+}
+deRfun pvInit(View* v): boolean;
+deRfun pvTake(View* v, long mode, View* previous, boolean cumulative): boolean;
+deRfun pvRow(View* v, long index): long;
+deRfun pvSet(View* v, long index, long row): void;
+deRfun pvWord(long row, long index): long;
+deRfun pvSys(View* v, long index): long;
+deRfun pvEnv(string name): string;
+deRfun pvDecimal(string text): long;
+deRfun pvError(long home, string message): void;
+deRfun pvLookup(long db, string name): long;
+deRfun pvBytes(long addr, long count): string;
+deRfun pvText(View* v, string text): void;
+deRfun pvByte(View* v, long ch): void;
+deRfun pvSpaces(View* v, long count): void;
+deRfun pvNum(View* v, long value, long digits): void;
+deRfun pvFixed(View* v, long value, long precision): void;
+deRfun pvAlign(View* v, long start, long width, boolean right, boolean last): void;
+deRfun pvFit(View* v, long start, long width): long;
+deRfun pvFinishLine(View* v): void;
+deRfun pvState(long row): long;
+deRfun pvClock(View* v, long seconds): void;
+deRfun pvNice(long row): long;
+deRfun pvName(View* v, long db, long id): void;
+deRfun pvPrintCommand(View* v, long row, boolean withArgs): void;
+deRfun pvCompareText(long a, long b, long first): long;
+deRfun pvField(View* v, long row, string key, boolean cumulative): void;
+deRfun pvCompare(View* v, long a, long b, string key, boolean cumulative): long;
+deRfun pvSort(View* v, list[string] keys, boolean cumulative): void;
+deRfun pvTree(View* v, long indent): void;
+deRfun pvTtyMatches(long row, string term): boolean;
+deRfun pvCommand(long row): string;
+deRfun pvClip(View* v): void;
+deRfun pvTotal(long row, boolean cumulative): long;

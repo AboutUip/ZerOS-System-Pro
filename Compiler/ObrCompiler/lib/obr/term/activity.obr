@@ -1,0 +1,22 @@
+#VERSION 2
+import obr.term.activity;
+import obr.proc.proc;
+import obr.sys.os;
+import memory;
+
+deRfun obr::activity::start(long row, long col, long frames, long count, long width, long periodMs): long {
+  long home = obr::proc::home();
+  memory::store64(8L, home + 128L);
+  memory::store64(row, home + 192L);
+  memory::store64(col, home + 256L);
+  memory::store64(frames, home + 320L);
+  memory::store64(count, home + 384L);
+  memory::store64(width, home + 448L);
+  memory::store64(periodMs, home + 512L);
+  return obr::os::svc(77L);
+}
+
+deRfun obr::activity::stop(): long {
+  memory::store64(9L, obr::proc::home() + 128L);
+  return obr::os::svc(77L);
+}

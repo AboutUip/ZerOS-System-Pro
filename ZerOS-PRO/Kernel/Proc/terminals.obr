@@ -221,11 +221,13 @@ deRfun terminalSpawn(long slot, long parent, string path, string argLines, long 
   long args = base + MachineWindowArgBlockBits;
   status = procArgsBuild(args, path, argLines);
   if (status != 0L) {
+    procUnbound(TerminalCpu);
     fdTableFree(table);
     return status;
   }
-  long pid = procSpawn(parent, TerminalCpu, table);
+  long pid = procSpawn(parent, TerminalCpu, table, path);
   if (pid < 1L) {
+    procUnbound(TerminalCpu);
     fdTableFree(table);
     return pid;
   }

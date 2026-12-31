@@ -1,0 +1,145 @@
+#DYN
+import obr.text.json;
+import obr.text.sse;
+import obr.text.text;
+import memory;
+import obr.proc.exit;
+
+deRfun jsonFixture(): int {
+  if (obr::json::parse(" { \"unknown\": [null, true, false], \"n\": -0.012E+5, \"s\\u006c\\u0061sh\": \"\\/\\\"\\\\\\b\\f\\t\\r\\n\\u0000\\u4e2d\\uD83D\\uDE80\" } ") != 1L) { return 1; }
+  long root = obr::json::root();
+  if (obr::json::kind(root) != obr::json::Kind::Object || obr::json::count(root) != 3L) { return 2; }
+  long other = obr::json::find(root, "unknown");
+  if (obr::json::raw(other) != "[null, true, false]" || obr::json::count(other) != 3L
+      || obr::json::kind(obr::json::child(other, 2L)) != obr::json::Kind::False) { return 3; }
+  long num = obr::json::find(root, "n");
+  if (obr::json::text(num) != "-0.012E+5" || obr::json::number(num) != 0L) { return 4; }
+  long item = obr::json::find(root, "slash");
+  if (item != obr::json::child(root, 2L) || obr::json::key(item) != "slash"
+      || obr::json::find(root, "slasx") != -1L || obr::json::find(root, "slas") != -1L) { return 5; }
+  string value = obr::json::text(item);
+  if (length(value) != 11 || value[0] != '/' || value[1] != '"' || value[2] != '\\'
+      || (long)value[3] != 8L || (long)value[4] != 12L || value[5] != '\t'
+      || value[6] != '\r' || value[7] != '\n' || (long)value[8] != 0L || value[9] != '中' || value[10] != '🚀') { return 6; }
+  string quoted = obr::json::quote(value);
+  if (obr::json::parse(quoted) != 1L || obr::json::text(obr::json::root()) != value
+      || obr::json::raw(obr::json::root()) != quoted || obr::json::quote("") != "\"\"") { return 7; }
+  if (obr::json::parse("[9223372036854775807, -9223372036854775808, 9223372036854775808, -9223372036854775809, 3.4e-16, 042]") != 0L) { return 8; }
+  if (obr::json::parse("[9223372036854775807,-9223372036854775808,9223372036854775808,-9223372036854775809,3.4e-16,123456789012345678901234567890,0,0e+1]") != 1L) { return 9; }
+  root = obr::json::root();
+  if (obr::json::number(obr::json::child(root, 0L)) != 9223372036854775807L
+      || obr::json::number(obr::json::child(root, 1L)) != -9223372036854775807L - 1L
+      || obr::json::number(obr::json::child(root, 2L)) != 0L
+      || obr::json::number(obr::json::child(root, 3L)) != 0L
+      || obr::json::text(obr::json::child(root, 4L)) != "3.4e-16"
+      || obr::json::text(obr::json::child(root, 5L)) != "123456789012345678901234567890") { return 10; }
+  if (obr::json::parse("01") != 0L || obr::json::parse("+1") != 0L || obr::json::parse("1.") != 0L
+      || obr::json::parse("1e+") != 0L || obr::json::parse("--1") != 0L || obr::json::parse(".1") != 0L
+      || obr::json::parse("[1,]") != 0L || obr::json::parse("{\"x\":1,}") != 0L
+      || obr::json::parse("false true") != 0L || obr::json::parse("\"\\x00\"") != 0L
+      || obr::json::parse("\"\\u007\"") != 0L || obr::json::parse("\"\\u00xz\"") != 0L
+      || obr::json::parse("\"\\uD800\"") != 0L || obr::json::parse("\"\\uD800\\u0041\"") != 0L
+      || obr::json::parse("\"\\uDC00\"") != 0L || obr::json::parse("\"a\nb\"") != 0L
+      || obr::json::parse("\"a\tb\"") != 0L || obr::json::parse("\"unterminated") != 0L
+      || obr::json::ok() != 0L || obr::json::root() != -1L || obr::json::kind(0L) != -1L
+      || obr::json::raw(0L) != "") { return 11; }
+  if (obr::json::parse("{\"\":0,\"abc\":1,\"\\u0061bc\":2}") != 1L) { return 12; }
+  root = obr::json::root();
+  if (obr::json::find(root, "") != obr::json::child(root, 0L)
+      || obr::json::find(root, "abc") != obr::json::child(root, 1L)
+      || obr::json::find(root, "ab") != -1L || obr::json::find(root, "abd") != -1L) { return 13; }
+  string open = "[";
+  string close = "]";
+  int depth = 1;
+  while (depth < 64) {
+    open = open + open;
+    close = close + close;
+    depth = depth * 2;
+  }
+  if (obr::json::parse(open + "0" + close) != 1L || obr::json::parse(open + "[0]" + close) != 0L) { return 14; }
+  return 0;
+}
+
+deRfun matchData(SseReader* r, string expected): boolean {
+  string value = "";
+  return obr::sse::next(r, &value) && value == expected;
+}
+
+deRfun sseFixture(long buffer): int {
+  if (obr::json::parseLimited("[1,2]", 2L) != 0L || obr::json::ok() != 0L || obr::json::root() != -1L) { return 101; }
+  if (obr::json::parseLimited("[1,2]", 3L) != 1L || obr::json::count(obr::json::root()) != 2L) { return 102; }
+  SseReader a;
+  SseReader b;
+  obr::sse::init(&a, 256L);
+  obr::sse::init(&b, 32L);
+  string stream = "﻿: comment\r\nevent: ignore\rdata: 中🚀\r\ndata:  second\n\rdata\r\rdata: tail";
+  long size = obr::text::encode(buffer, 256L, stream);
+  if (size <= 0L) { return 20; }
+  long other = buffer + 2048L;
+  long bSize = obr::text::encode(other, 32L, "data:B\n\n");
+  long index = 0L;
+  long events = 0L;
+  while (index < size) {
+    long added = obr::sse::feed(&a, buffer + index * 8L, 1L);
+    if (added < 0L) { return 21; }
+    if (index == 5L && obr::sse::feed(&b, other, bSize) != 1L) { return 22; }
+    events = events + added;
+    index = index + 1L;
+  }
+  if (events != 2L || !matchData(&a, "中🚀\n second") || !matchData(&a, "") || !matchData(&b, "B")) { return 23; }
+  string value = "";
+  if (obr::sse::finish(&a) != 0L || obr::sse::finish(&a) != 0L || obr::sse::next(&a, &value)
+      || obr::sse::feed(&a, buffer, 0L) >= 0L) { return 24; }
+  obr::sse::init(&a, 256L);
+  size = obr::text::encode(buffer, 256L, "data: X\n\ndata:abc\n\n");
+  memory::storeOctet(226L, buffer + 48L);
+  if (obr::sse::feed(&a, buffer, size) != 2L || !matchData(&a, "�") || !matchData(&a, "abc")) { return 25; }
+  obr::sse::init(&a, 8L);
+  size = obr::text::encode(buffer, 256L, "data:x\n\ndata:1234\n\n");
+  if (obr::sse::feed(&a, buffer, size) >= 0L || !matchData(&a, "x") || obr::sse::next(&a, &value)
+      || obr::sse::finish(&a) >= 0L) { return 26; }
+  obr::sse::init(&a, 64L);
+  size = obr::text::encode(buffer, 256L, "data:a\r\r");
+  if (obr::sse::feed(&a, buffer, size) != 1L || obr::sse::finish(&a) != 0L || !matchData(&a, "a")) { return 27; }
+  obr::sse::init(&a, 64L);
+  size = obr::text::encode(buffer, 256L, "data:X\n\n");
+  int i = 0;
+  while (i < 20) {
+    if (obr::sse::feed(&a, buffer, size) != 1L) { return 28; }
+    i = i + 1;
+  }
+  i = 0;
+  while (i < 20) {
+    if (!matchData(&a, "X")) { return 29; }
+    i = i + 1;
+  }
+  obr::sse::init(&a, 16384L);
+  long prefix = obr::text::encode(buffer, 32L, "data: \"");
+  long body = 8192L;
+  if (memory::repeat(buffer + prefix * 8L, 120L, body) != body) { return 30; }
+  long suffix = obr::text::encode(buffer + (prefix + body) * 8L, 8L, "\"\n\n");
+  if (obr::sse::feed(&a, buffer, 1024L) != 0L
+      || obr::sse::feed(&a, buffer + 8192L, prefix + body + suffix - 1024L) != 1L
+      || !obr::sse::next(&a, &value) || obr::json::parse(value) != 1L
+      || (long)length(obr::json::text(obr::json::root())) != body) { return 31; }
+  obr::sse::init(&a, 128L);
+  size = obr::text::encode(buffer, 128L, "data: {\"choices\":[{\"delta\":{\"content\":\"中🚀\"}}]}\n\n");
+  i = 0;
+  while (i < 128) {
+    if (obr::sse::feed(&a, buffer, size) != 1L || !obr::sse::next(&a, &value)
+        || obr::json::parse(value) != 1L || obr::json::count(obr::json::find(obr::json::root(), "choices")) != 1L) { return 32; }
+    i = i + 1;
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  int result = jsonFixture();
+  if (result == 0) {
+    array[long] storage = new array[long](2048);
+    long* first = &storage[0];
+    result = sseFixture((long)first);
+  }
+  obr::exit::once((long)result);
+  return result;
+}

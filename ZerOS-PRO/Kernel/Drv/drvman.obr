@@ -772,7 +772,7 @@ deRfun drvSpawnExec(string path, long ppid, long pin, long bindSlot, long bindGe
     loaderWindowFree(origin, span);
     return built;
   }
-  long child = procSpawn(ppid, core, table);
+  long child = procSpawn(ppid, core, table, path);
   if (child < 1L) {
     fdTableFree(table);
     procUnbound(core);

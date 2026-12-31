@@ -6,8 +6,9 @@ deRfun line(Vim* v): string { return rowAt(v.doc, v.win.y); }
 deRfun last(Vim* v): int { return lineCount(v.doc) - 1; }
 deRfun dirty(Document* d): boolean { return d.head != d.saved; }
 deRfun normalize(Vim* v): void {
-  v.win.y = clamp(v.win.y, 0, last(v));
-  int limit = length(line(v));
+  v.win.y = clamp(v.win.y, 0, indexedRows(v.doc, high(0, v.win.y)) - 1);
+  if (v.win.x <= 0) { v.win.x = 0; return; }
+  int limit = length(screenRow(v.doc, v.win.y, v.win.x + 1));
   if (v.mode != Insert && v.mode != Replace) { limit--; }
   v.win.x = clamp(v.win.x, 0, limit);
 }
@@ -15,7 +16,7 @@ deRfun locate(Vim* v, int y, int x): void {
   v.win.y = y;
   v.win.x = x;
   normalize(v);
-  v.win.goal = column(line(v), v.win.x, v.doc.tabstop);
+  v.win.goal = v.win.x == 0 ? 0 : rowColumn(v.doc, screenRow(v.doc, v.win.y, v.win.x + 1), v.win.x);
 }
 deRfun beginEdit(Vim* v): void {
   v.group += 1;
@@ -26,11 +27,11 @@ deRfun beginEdit(Vim* v): void {
 deRfun shiftPositions(Vim* v, int row, int delta): void {
   for (int i = 0; i < length(v.doc.marks); i++) {
     int y = v.doc.marks[i] - 1;
-    if (y >= row) { v.doc.marks[i] = clamp(y + delta, row, last(v)) + 1; }
+    if (y >= row) { v.doc.marks[i] = clamp(y + delta, row, indexedRows(v.doc, high(0, y + delta)) - 1) + 1; }
   }
   for (View* w in v.views) {
     if (w.doc == v.doc && w != v.win && w.y >= row) {
-      w.y = clamp(w.y + delta, 0, last(v));
+      w.y = clamp(w.y + delta, 0, indexedRows(v.doc, high(0, w.y + delta)) - 1);
       w.x = clamp(w.x, 0, length(rowAt(w.doc, w.y)) - 1);
     }
   }
@@ -41,6 +42,26 @@ deRfun applyLine(Vim* v, int row, string before, string after): void {
   // 空串与空引用在布尔上下文中都为假。只用类型明确的空引用表示增删行，
   // 否则首次在空行中输入会额外插入一行，清空已有行又会误删该行。
   string absent = undefined;
+  Document* d = v.doc;
+  if (before != absent && after != absent && before == d.measured && length(after) >= 8192) {
+    int common = low(length(before), length(after));
+    int start = commonRun(before, after, common, false);
+    int suffix = commonRun(before, after, common - start, true);
+    if (length(after) - suffix - start < 256) {
+      list[int] positions = new list[int]();
+      for (int pos in d.wideAt) { if (pos < start) { positions.push(pos); } }
+      boolean simple = d.singleWord;
+      boolean tab = false;
+      for (int i = start; i < length(after) - suffix; i++) {
+        int c = after[i];
+        if (c >= 128) { positions.push(i); }
+        if (c == 9) { tab = true; }
+        if (!word(c)) { simple = false; }
+      }
+      for (int pos in d.wideAt) { if (pos >= length(before) - suffix) { positions.push(pos - length(before) + length(after)); } }
+      if (!tab && length(positions) <= 512) { d.measured = after; d.wideAt = positions; d.singleWord = simple; }
+    }
+  }
   editRows(v.doc, row, before != absent, after != absent, after);
   if (before == absent) { shiftPositions(v, row, 1); }
   else if (after == absent) { shiftPositions(v, row, -1); }
@@ -74,8 +95,8 @@ deRfun change(Vim* v, int row, string before, string after): void {
 deRfun putLine(Vim* v, int row, string s): void { change(v, row, rowAt(v.doc, row), s); }
 deRfun addLine(Vim* v, int row, string s): void { change(v, row, undefined, s); }
 deRfun cutLines(Vim* v, int a, int b): void {
-  for (int i = low(b, last(v)); i >= a; i--) {
-    if (last(v) == 0) { recordChange(v, 0, rowAt(v.doc, 0), "", true); break; }
+  for (int i = low(b, indexedRows(v.doc, high(0, b)) - 1); i >= a; i--) {
+    if (i == 0 && indexedRows(v.doc, 1) == 1) { recordChange(v, 0, rowAt(v.doc, 0), "", true); break; }
     change(v, i, rowAt(v.doc, i), undefined);
   }
   locate(v, a, 0);

@@ -1,0 +1,90 @@
+#VERSION 2
+#DYN
+import ui;
+import memory;
+import obr.proc.proc;
+import obr.proc.signal;
+import obr.text.text;
+
+deRfun probePiUi(long home): int {
+  try { obr::signal::hand(2L); obr::signal::hand(15L); }
+  catch (fail problem) { return 3; }
+  PiUI ui;
+  piUiInit(&ui);
+  piUiBanner(&ui, "测试模型", "https://example.invalid/api");
+  piUiNote(&ui, "info", "probe");
+  piUiNote(&ui, "error", "test error");
+  piUiNote(&ui, "tool", "test tool");
+  piUiNote(&ui, "usage", "test usage");
+  piUiPrint(&ui, "stream:before" + (char)27 + "[2");
+  piUiPrint(&ui, "J!" + (char)27 + "]0;hidden");
+  piUiPrint(&ui, " title" + (char)27 + "\\after\r" + (char)12 + (char)8 + (char)7);
+  long raw = obr::proc::alloc(home, 64L);
+  memory::storeOctet(228L, raw);
+  piUiPrintBytes(&ui, raw, 1L);
+  memory::storeOctet(184L, raw);
+  memory::storeOctet(173L, raw + 8L);
+  piUiPrintBytes(&ui, raw, 2L);
+  piUiPrint(&ui, "文\nstream:end");
+  piUiPrint(&ui, (char)155 + "31m!" + (char)8238 + "\ninvalid:");
+  memory::storeOctet(226L, raw);
+  piUiPrintBytes(&ui, raw, 1L);
+  memory::storeOctet(33L, raw);
+  piUiPrintBytes(&ui, raw, 1L);
+  obr::proc::free(home, raw, 64L);
+  piUiNote(&ui, "answer", "ready\n");
+  long sharedBytes = obr::proc::bytes(home);
+  memory::store64(8675309L, sharedBytes);
+  string line = "";
+  if (piUiRead(&ui, "API key: ", true, &line) != 1L) { return 4; }
+  if (obr::text::same(line, "test-key") != 1L) { return 5; }
+  if (memory::load64(sharedBytes) != 8675309L) { return 8; }
+  piUiNote(&ui, "info", "secret accepted");
+  while (true) {
+    long status = piUiRead(&ui, "pi > ", false, &line);
+    if (status == 0L) { piUiNote(&ui, "info", "eof"); break; }
+    if (status == -1L) {
+      if ((long)(obr::signal::pending() & 4L) == 0L) { return 6; }
+      try { obr::signal::clear(2L); obr::signal::clear(15L); }
+      catch (fail problem) { return 7; }
+      piUiNote(&ui, "info", "interrupted");
+    } else { piUiNote(&ui, "answer", "{" + line + "}"); }
+  }
+  piUiClose(&ui);
+  if (memory::load64(sharedBytes) != 8675309L) { return 9; }
+  return 0;
+}
+
+/* Exercise the review pane without running any process or contacting a model.
+   The active request must survive reflow while earlier details stay folded. */
+deRfun probeReview(): int {
+  PiUI ui;
+  piUiInit(&ui);
+  ui.policy = 1; ui.expanded = false;
+  piUiBanner(&ui, "review", "https://example.invalid/api");
+  if (!piUiScreen(&ui, true)) { return 10; }
+  piUiAction(&ui, "previous-command", false);
+  piUiResult(&ui, "previous-result", "", "run  exit 0");
+  string text = "12345678";
+  for (int i = 0; i < 8; i++) { text = text + text; }
+  piUiAction(&ui, "BEGIN-CHECK " + text + " END-CHECK", true);
+  string line = "";
+  if (piUiRead(&ui, "Review? [y/N] ", true, &line) != 1L || line != "n" || !piGridReviewed(&ui)) { return 11; }
+  piUiNote(&ui, "info", "Declined");
+  piUiAction(&ui, "echo demo", false);
+  piUiResult(&ui, "demo-output\n", "demo-stderr", "run  exit 3");
+  piUiAnswer(&ui);
+  piUiPrint(&ui, "safe-");
+  piUiPrint(&ui, "中文" + (char)27 + "[2");
+  piUiPrint(&ui, "J-response\n");
+  if (piUiRead(&ui, "pi > ", false, &line) != 0L) { return 12; }
+  piUiClose(&ui);
+  return 0;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int status = length(args) == 2 && args[1] == "--review" ? probeReview() : probePiUi(home);
+  obr::proc::exit(home, (long)status);
+  return status;
+}

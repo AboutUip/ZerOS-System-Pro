@@ -75,7 +75,8 @@ deRfun search(Vim* v, string pattern, int dir, int count): boolean {
   int x = v.win.x;
   for (int k = 0; k < count; k++) {
     int found = -1;
-    for (int n = 0; n <= last(v) + 1; n++) {
+    int origin = y;
+    for (int n = 0; ; n++) {
       string s = rowAt(v.doc, y);
       if (dir > 0) { found = matchFrom(v, s, pattern, n == 0 ? x + 1 : 0); }
       else {
@@ -85,9 +86,9 @@ deRfun search(Vim* v, string pattern, int dir, int count): boolean {
           i--;
         }
       }
-      if (found >= 0) { break; }
+      if (found >= 0 || (n > 0 && y == origin) || v.doc.readFailed) { break; }
       y += dir;
-      if (y < 0 || y > last(v)) {
+      if (y < 0 || y >= indexedRows(v.doc, y)) {
         if (!v.opt.wrapscan) { break; }
         y = y < 0 ? last(v) : 0;
       }

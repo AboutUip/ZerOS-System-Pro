@@ -96,7 +96,27 @@ deRfun setting(EditSurface* s, long work, string name, long fallback): long {
   }
   return result;
 }
+/* 每个亮/暗相位的毫秒数。常亮可用 off 或 0；非法值回退到默认半秒。 */
+deRfun cursorBlink(EditSurface* s, long work): long {
+  long ptr = 0L; long n = 0L;
+  if (envByName(s.env, work, "TERM_CURSOR_BLINK", &ptr, &n) == 0L || n < 1L || n > 5L) { return 500L; }
+  long ok = 0L;
+  string value = obr::text::decode(ptr, n, &ok);
+  if (value == "off" || value == "false" || value == "no" || value == "0") { return 0L; }
+  long ms = 0L;
+  for (char c in value) {
+    if ((int)c < 48 || (int)c > 57) { return 500L; }
+    ms = ms * 10L + (long)c - 48L;
+  }
+  return ms >= 100L && ms <= 5000L ? ms : 500L;
+}
 deRfun applyTheme(long home, long work, EditSurface* s): void {
+  long ms = cursorBlink(s, work);
+  if (ms != s.blinkMs) {
+    memory::store64(7L, home + 128L);
+    memory::store64(ms, home + 192L);
+    if (obr::os::svc(77L) == 0L) { s.blinkMs = ms; }
+  }
   long ptr = 0L; long n = 0L; long ok = 0L;
   boolean zeros = envByName(s.env, work, "SH_THEME", &ptr, &n) == 1L && obr::text::decode(ptr, n, &ok) == "zeros";
   long foreground = setting(s, work, "TERM_FOREGROUND", zeros ? 0xdce6f2L : 0xe5e5e5L);
@@ -119,7 +139,7 @@ deRfun applyTheme(long home, long work, EditSurface* s): void {
 }
 deRfun buildPrompt(long home, long work, boolean continuation): void {
   EditSurface* s = surface(work);
-  if (!continuation) { applyTheme(home, work, s); }
+  if (!continuation && s.interactive != 2L) { applyTheme(home, work, s); }
   s.length = 0L;
   s.lastStart = 0L;
   s.columns = 0L;

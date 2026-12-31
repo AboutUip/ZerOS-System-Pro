@@ -776,6 +776,8 @@ deRfun syscallUserPtrOk(long address, long bytes): long {
 
 /* 把 open/openat 的节点打开集中到一处：/dev/tty 先解析 ctty，再递归打开目标。 */
 deRfun syscallOpenNode(long fdTable, long node, long flags, long pid): long {
+  /* A managed command must not replace its streams with the UI console. */
+  if (node == 11L && procSupervised(pid)) { return -13L; }
   if (flags < 0L || flags > 3L) {
     return -22L;
   }
@@ -1106,7 +1108,19 @@ deRfun syscallExec(long pid, long callerCore, long pathByte, long argMode, long 
       return -7L;
     }
   }
+  long image = procImagePrepare(SyscallNasPathBits, "");
+  if (image < 0L) { return image; }
   long newProgramToken = syscallProgramToken(SyscallNasPathBits + 64L, normalized);
+  long result = syscallExecPrepared(pid, callerCore, pathBits, pathLen, argMode, node, image, newProgramToken);
+  procImageRelease(image);
+  return result;
+}
+
+deRfun syscallExecPrepared(long pid, long callerCore, long pathBits, long pathLen, long argMode,
+                          long node, long image, long newProgramToken): long {
+  long home = procWindowBase(pid);
+  long oldSpan = procWindowSpan(pid);
+  long oldArgsBase = home + MachineWindowArgBlockBits;
   long imageSize = 0L;
   long imageBase = 0L;
   long status = loaderReadPath(SyscallNasPathBits, &imageSize, &imageBase);
@@ -1160,6 +1174,9 @@ deRfun syscallExec(long pid, long callerCore, long pathByte, long argMode, long 
   obr::os::install(callerCore, imageBase, imageSize);
   procBound(callerCore, newBase, newSpan);
   status = isZbin == 1L ? 0L : dynbindAfterAt(callerCore, imageSize, imageBase);
+  if (status == 0L) {
+    status = procExecSwitch(pid, callerCore, callerCore, newBase, newSpan, image, newProgramToken);
+  }
   if (status != 0L) {
     procBound(callerCore, home, oldSpan);
     procClearCoreKey(callerCore);
@@ -1168,16 +1185,6 @@ deRfun syscallExec(long pid, long callerCore, long pathByte, long argMode, long 
     procCtxSlotRelease(slot);
     loaderWindowFree(newBase, newSpan);
     return status > 0L ? 0L - status : status;
-  }
-  long fdStatus = fdCloseExec(procFdTable(pid));
-  if (fdStatus != 0L) {
-    procBound(callerCore, home, oldSpan);
-    procClearCoreKey(callerCore);
-    procBound(callerCore, home, oldSpan);
-    obr::os::restore(callerCore, slot);
-    procCtxSlotRelease(slot);
-    loaderWindowFree(newBase, newSpan);
-    return fdStatus;
   }
   procGuestHeapReset(pid);
   if (node >= 0L) {
@@ -1194,13 +1201,6 @@ deRfun syscallExec(long pid, long callerCore, long pathByte, long argMode, long 
   }
   procSetCaps(pid, granted, granted);
   procCtxSlotRelease(slot);
-  procWindowDetach(pid);
-  procExecCleanThreads(pid);
-  procSetProgramToken(pid, newProgramToken, callerCore);
-  long switched = procExecSwitch(pid, callerCore, callerCore, newBase, newSpan);
-  if (switched != 0L) {
-    return switched;
-  }
   obr::os::schedule(callerCore);
   return SyscallExecStarted;
 }
@@ -1892,6 +1892,9 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
       }
       if (a1 == 0x5410L) {
         if (syscallUserPtrOk(a2, 8L) == 0L) { return -14L; }
+        if (procSupervised(procCurrentPid())) {
+          return syscallTcsetpgrp(procCurrentPid(), fdTable, a0, memory::load64(a2 * 8L));
+        }
         return pttySetFg(slavePty, memory::load64(a2 * 8L));
       }
       if (a1 == 0x5413L) {

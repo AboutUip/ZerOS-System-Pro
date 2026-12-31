@@ -1,0 +1,661 @@
+/* ps、top 共用的快照、排序和输出。长期刷新的路径复用窗口堆，按需扩大。 */
+#VERSION 2
+import procview;
+import memory;
+import obr.proc.proc;
+import obr.sys.os;
+import obr.sys.print;
+import obr.text.text;
+import obr.text.width;
+import obr.env.env;
+import obr.fs.file;
+import obr.time.calendar;
+import obr.time.zone;
+
+deRfun pvWord(long row, long index): long { return memory::load64(row + index * 64L); }
+deRfun pvSys(View* v, long index): long { return pvWord(v.system, index); }
+deRfun pvRow(View* v, long index): long { return pvWord(v.order, index); }
+deRfun pvSet(View* v, long index, long row): void { memory::store64(row, v.order + index * 64L); }
+deRfun pvOct(long at): long { return memory::loadOctet(at) & 255L; }
+deRfun pvBytes(long addr, long count): string {
+  long ok = 0L;
+  string text = obr::text::decode(addr, count, &ok);
+  if (ok != 1L) { return "?"; }
+  return text;
+}
+deRfun pvCommand(long row): string { return pvBytes(row + 2304L, pvWord(row, 11L)); }
+deRfun pvEnv(string name): string {
+  try { return obr::env::get(name)?; } catch (fail ignored) { return ""; }
+}
+deRfun pvDecimal(string text): long {
+  long n = 0L;
+  if (length(text) == 0) { return -1L; }
+  int i = 0;
+  while (i < length(text)) {
+    long d = (long)text[i] - 48L;
+    if (d < 0L || d > 9L || n > (9223372036854775807L - d) / 10L) { return -1L; }
+    n = n * 10L + d;
+    i = i + 1;
+  }
+  return n;
+}
+deRfun pvError(long home, string message): void {
+  long n = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), message + "\n");
+  if (n > 0L) { obr::proc::write(home, 2L, 0L, n); }
+}
+
+/* 名册只读一次。ZerOS passwd 为 name:uid:gid:home:shell，group 为 name:x:gid:...。 */
+deRfun pvNames(long home, string path, int field): long {
+  string text = "";
+  try { text = obr::file::read(path)?; } catch (fail missing) { return 0L; }
+  long head = 0L;
+  int i = 0;
+  while (i < length(text)) {
+    int start = i;
+    while (i < length(text) && text[i] != '\n') { i = i + 1; }
+    int end = i;
+    i = i + 1;
+    if (start == end || text[start] == '#') { continue; }
+    int pos = start;
+    int col = 0;
+    int cut = start;
+    int first = start;
+    while (pos < end && col < field) {
+      if (text[pos] == ':') {
+        if (col == 0) { cut = pos; }
+        col = col + 1;
+        first = pos + 1;
+      }
+      pos = pos + 1;
+    }
+    while (pos < end && text[pos] != ':') { pos = pos + 1; }
+    if (col != field || cut <= start) { continue; }
+    long id = pvDecimal(text.sub(first, pos - first));
+    if (id < 0L) { continue; }
+    string name = text.sub(start, cut - start);
+    long len = obr::text::span(name);
+    if (len <= 0L) { continue; }
+    long node = obr::proc::alloc(home, 192L + len * 8L);
+    if (node == 0L) { break; }
+    memory::store64(head, node);
+    memory::store64(id, node + 64L);
+    memory::store64(len, node + 128L);
+    obr::text::encode(node + 192L, len, name);
+    head = node;
+  }
+  return head;
+}
+deRfun pvLookup(long db, string name): long {
+  long id = pvDecimal(name);
+  if (id >= 0L) { return id; }
+  while (db != 0L) {
+    if (pvBytes(db + 192L, pvWord(db, 2L)) == name) { return pvWord(db, 1L); }
+    db = pvWord(db, 0L);
+  }
+  return -1L;
+}
+
+deRfun pvInit(View* v): boolean {
+  v.home = obr::proc::home();
+  v.system = obr::proc::alloc(v.home, 8192L);
+  v.slots = 0L;
+  v.order = 0L;
+  v.capacity = 0L;
+  v.rows = 0L;
+  v.captured = 0L;
+  v.self = 0L;
+  v.line = 0L;
+  v.used = 0L;
+  v.room = 0L;
+  v.width = 0L;
+  v.error = 0L;
+  v.dateFormat = "";
+  v.signames = false;
+  v.users = pvNames(v.home, "/etc/passwd", 1);
+  v.groups = pvNames(v.home, "/etc/group", 2);
+  string tz = pvEnv("TZ");
+  v.utcOffset = 0L;
+  if (length(tz) > 0 && tz[0] == ':') { tz = tz.sub(1, length(tz) - 1); }
+  if (tz == "CST-8") { v.utcOffset = 28800L; }
+  else if (tz != "" && tz != "UTC" && tz != "UTC0" && obr::proc::clock(v.home) == 0L) {
+    long epoch = obr::proc::slot(v.home, 128L) / 1000L;
+    try {
+      obr::zone::ZoneTime local = obr::zone::lookup(tz, epoch)?;
+      v.utcOffset = local.offset;
+    } catch (fail missing) {
+      if (tz == "Asia/Shanghai") { v.utcOffset = 28800L; }
+    }
+  }
+  return v.system != 0L;
+}
+
+/* slots 保存拥有的行缓冲，order 仅保存可重排的行地址。每行前一字为容量。 */
+deRfun pvReserve(View* v, long index, long bytes): long {
+  if (index >= v.capacity) {
+    long cap = v.capacity == 0L ? 8L : v.capacity * 2L;
+    long table = obr::proc::alloc(v.home, cap * 128L);
+    if (table == 0L) { return 0L; }
+    memory::repeat(table, 0L, cap * 8L);
+    if (v.capacity > 0L) {
+      memory::move(table, v.slots, v.capacity * 8L);
+      memory::move(table + cap * 64L, v.order, v.capacity * 8L);
+      obr::proc::free(v.home, v.slots, v.capacity * 128L);
+    }
+    v.slots = table;
+    v.order = table + cap * 64L;
+    v.capacity = cap;
+  }
+  long slot = v.slots + index * 64L;
+  long block = memory::load64(slot);
+  if (block == 0L || memory::load64(block) < bytes) {
+    long room = 512L;
+    while (room < bytes) { room = room * 2L; }
+    long fresh = obr::proc::alloc(v.home, room * 8L + 64L);
+    if (fresh == 0L) { return 0L; }
+    if (block != 0L) { obr::proc::free(v.home, block, memory::load64(block) * 8L + 64L); }
+    block = fresh;
+    memory::store64(room, block);
+    memory::store64(block, slot);
+  }
+  return block + 64L;
+}
+
+deRfun pvTotal(long row, boolean cumulative): long {
+  long run = pvWord(row, 18L);
+  if (cumulative) { run = run + pvWord(row, 19L); }
+  return run;
+}
+
+deRfun pvRequest(long home, long mode, long cursor): long {
+  memory::store64(mode, home + 128L);
+  memory::store64(cursor, home + 192L);
+  return obr::os::svc(174L);
+}
+
+deRfun pvTake(View* v, long mode, View* previous, boolean cumulative): boolean {
+  long src = obr::proc::bytes(v.home);
+  if (pvRequest(v.home, 0L, 0L) != 0L || pvWord(src, 0L) != 36L * 256L + 1L) { return false; }
+  long cpu = pvWord(src, 7L);
+  if (cpu <= 0L || cpu > 56L) { return false; }
+  memory::move(v.system, src, (15L + cpu * 2L) * 8L);
+  v.rows = 0L;
+  v.self = 0L;
+  long cursor = 0L;
+  while (true) {
+    long status = pvRequest(v.home, mode, cursor);
+    if (status == 2L) { v.captured = v.rows; return true; }
+    if (status != 0L) { return false; }
+    long next = obr::proc::slot(v.home, 320L);
+    if (next <= cursor) { return false; }
+    cursor = next;
+    long bytes = 288L + pvWord(src, 11L) + pvWord(src, 21L) + pvWord(src, 22L);
+    if (bytes < 288L || bytes > 17408L) { return false; }
+    long row = pvReserve(v, v.rows, bytes);
+    if (row == 0L || memory::move(row, src, bytes) != bytes) { return false; }
+    pvSet(v, v.rows, row);
+    if (pvWord(row, 0L) == pvSys(v, 12L)) { v.self = row; }
+    long run = pvTotal(row, cumulative);
+    long elapsed = pvSys(v, 1L) - pvWord(row, 17L);
+    if (previous != null && previous.captured > 0L) {
+      long i = 0L;
+      while (i < previous.captured) {
+        long old = memory::load64(previous.slots + i * 64L) + 64L;
+        if (pvWord(old, 28L) == pvWord(row, 28L)) {
+          run = run - pvTotal(old, cumulative);
+          elapsed = pvSys(v, 1L) - pvSys(previous, 1L);
+          break;
+        }
+        i = i + 1L;
+      }
+    }
+    long pcpu = 0L;
+    if (elapsed > 0L && run > 0L) { pcpu = run * 1000L / elapsed; }
+    if (!cumulative && pcpu > 1000L) { pcpu = 1000L; }
+    memory::store64(pcpu, row + 30L * 64L);
+    v.rows = v.rows + 1L;
+  }
+  return false;
+}
+
+deRfun pvRoom(View* v, long extra): boolean {
+  if (v.error != 0L || extra < 0L) { return false; }
+  if (v.used + extra <= v.room) { return true; }
+  long room = v.room > 0L ? v.room : 256L;
+  while (room < v.used + extra) { room = room * 2L; }
+  long next = obr::proc::alloc(v.home, room * 8L);
+  if (next == 0L) { v.error = 1L; return false; }
+  if (v.line != 0L) {
+    if (v.used > 0L) { memory::move(next, v.line, v.used); }
+    obr::proc::free(v.home, v.line, v.room * 8L);
+  }
+  v.line = next;
+  v.room = room;
+  return true;
+}
+deRfun pvByte(View* v, long ch): void {
+  if (pvRoom(v, 1L)) {
+    memory::storeOctet(ch, v.line + v.used * 8L);
+    v.used = v.used + 1L;
+  }
+}
+deRfun pvText(View* v, string text): void {
+  long n = (long)length(text) * 4L;
+  if (n == 0L || !pvRoom(v, n)) { return; }
+  long wrote = obr::text::encode(v.line + v.used * 8L, n, text);
+  if (wrote > 0L) { v.used = v.used + wrote; }
+}
+deRfun pvRaw(View* v, long at, long count): void {
+  if (!pvRoom(v, count)) { return; }
+  long i = 0L;
+  while (i < count) {
+    long c = pvOct(at + i * 8L);
+    if (c < 32L || c == 127L) { c = 63L; }
+    memory::storeOctet(c, v.line + (v.used + i) * 8L);
+    i = i + 1L;
+  }
+  v.used = v.used + count;
+}
+deRfun pvSpaces(View* v, long n): void {
+  if (n > 0L && pvRoom(v, n)) {
+    memory::repeat(v.line + v.used * 8L, 32L, n);
+    v.used = v.used + n;
+  }
+}
+deRfun pvNum(View* v, long value, long digits): void {
+  if (value < 0L) { pvByte(v, 45L); value = -value; }
+  long div = 1L;
+  long n = 1L;
+  while (value / div >= 10L) { div = div * 10L; n = n + 1L; }
+  while (n < digits) { pvByte(v, 48L); n = n + 1L; }
+  while (div > 0L) { pvByte(v, 48L + value / div % 10L); div = div / 10L; }
+}
+deRfun pvFixed(View* v, long value, long precision): void {
+  long divisor = precision == 1L ? 10L : 100L;
+  pvNum(v, value / divisor, 1L);
+  pvByte(v, 46L);
+  pvNum(v, value % divisor, precision);
+}
+/* 在标量边界按终端显示宽度截断。负宽度只计列数，不改写内容。 */
+deRfun pvFit(View* v, long start, long width): long {
+  long pos = start;
+  long cells = 0L;
+  while (pos < v.used) {
+    long next = pos + 1L;
+    long size = 1L;
+    if (pvOct(v.line + pos * 8L) >= 128L) {
+      long scalar = 0L;
+      next = obr::text::next(v.line, v.used, pos, &scalar);
+      if (next <= pos) { next = pos + 1L; } else { size = obr::width::scalar(scalar); }
+    }
+    if (width >= 0L && cells + size > width) { v.used = pos; break; }
+    cells = cells + size;
+    pos = next;
+  }
+  return cells;
+}
+deRfun pvAlign(View* v, long start, long width, boolean right, boolean last): void {
+  if (!right && last) { return; }
+  long cells = v.used - start;
+  if (!right) { cells = pvFit(v, start, width); }
+  long pad = width - cells;
+  if (pad <= 0L || (!right && last) || !pvRoom(v, pad)) { return; }
+  if (!right) { pvSpaces(v, pad); return; }
+  long at = v.line + start * 8L;
+  if (v.used > start) { memory::move(at + pad * 8L, at, v.used - start); }
+  memory::repeat(at, 32L, pad);
+  v.used = v.used + pad;
+}
+deRfun pvClip(View* v): void {
+  if (v.width > 0L && v.used > v.width) {
+    pvFit(v, 0L, v.width);
+  }
+  while (v.used > 0L && pvOct(v.line + (v.used - 1L) * 8L) == 32L) { v.used = v.used - 1L; }
+}
+deRfun pvFinishLine(View* v): void {
+  pvClip(v);
+  pvByte(v, 10L);
+  if (v.error == 0L && obr::print::out(v.home, v.line, v.used) != 0L) { v.error = 1L; }
+  v.used = 0L;
+}
+
+deRfun pvState(long row): long {
+  long s = pvWord(row, 2L);
+  if (s == 1L || s == 2L) { return 82L; }
+  if (s == 3L) { return 83L; }
+  if (s == 4L) { return 84L; }
+  if (s == 5L) { return 90L; }
+  return 63L;
+}
+deRfun pvName(View* v, long db, long id): void {
+  while (db > 0L) {
+    if (pvWord(db, 1L) == id) { pvRaw(v, db + 192L, pvWord(db, 2L)); return; }
+    db = pvWord(db, 0L);
+  }
+  pvNum(v, id, 1L);
+}
+deRfun pvTtyMatches(long row, string term): boolean {
+  long tty = pvWord(row, 8L);
+  long number = pvWord(row, 10L);
+  if (length(term) >= 5 && term.sub(0, 5) == "/dev/") { term = term.sub(5, length(term) - 5); }
+  if (tty < 0L) { return term == "?" || term == "-"; }
+  if (tty == 11L) {
+    if (term == "console" || term == "con" || term == "tty") { return true; }
+    if (length(term) > 3 && term.sub(0, 3) == "tty") { term = term.sub(3, length(term) - 3); }
+  } else if (length(term) > 4 && term.sub(0, 4) == "pts/") { term = term.sub(4, length(term) - 4); }
+  return number >= 0L && pvDecimal(term) == number;
+}
+
+/* WFQ 权重按约 1.25 倍一级映射到 nice，默认权重 1024 对应 0。 */
+deRfun pvNice(long row): long {
+  long weight = pvWord(row, 20L);
+  long n = 0L;
+  if (weight <= 0L) { return 0L; }
+  while (weight > 1145L && n > -20L) { weight = (weight * 4L + 2L) / 5L; n = n - 1L; }
+  while (weight < 916L && n < 19L) { weight = (weight * 5L + 2L) / 4L; n = n + 1L; }
+  return n;
+}
+deRfun pvClock(View* v, long seconds): void {
+  pvNum(v, seconds / 3600L % 24L, 2L);
+  pvByte(v, 58L);
+  pvNum(v, seconds / 60L % 60L, 2L);
+  pvByte(v, 58L);
+  pvNum(v, seconds % 60L, 2L);
+}
+deRfun pvDuration(View* v, long ms, string key): void {
+  long secs = ms / 1000L;
+  if (key == "etimes" || key == "times") { pvNum(v, secs, 1L); return; }
+  if (key == "bsdtime" || key == "time+") {
+    pvNum(v, secs / 60L, 1L);
+    pvByte(v, 58L);
+    pvNum(v, secs % 60L, 2L);
+    if (key == "time+") { pvByte(v, 46L); pvNum(v, ms % 1000L / 10L, 2L); }
+    return;
+  }
+  if (secs >= 86400L) { pvNum(v, secs / 86400L, 1L); pvByte(v, 45L); }
+  if (key == "etime" && secs < 3600L) {
+    pvNum(v, secs / 60L, 2L); pvByte(v, 58L); pvNum(v, secs % 60L, 2L);
+  } else { pvClock(v, secs); }
+}
+deRfun pvDate(View* v, long born, string key): void {
+  long now = pvSys(v, 2L) / 1000L + v.utcOffset;
+  long start = now - (pvSys(v, 1L) - born) / 1000L;
+  obr::calendar::DateTime date = obr::calendar::fromEpochSeconds(start);
+  string months = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  if (key == "lstart" && length(v.dateFormat) > 0) {
+    string fmt = v.dateFormat;
+    string days = "SunMonTueWedThuFriSat";
+    int i = 0;
+    while (i < length(fmt)) {
+      char c = fmt[i]; i = i + 1;
+      if (c != '%' || i == length(fmt)) { pvText(v, fmt.sub(i - 1, 1)); continue; }
+      c = fmt[i]; i = i + 1;
+      if (c == 'Y') { pvNum(v, date.year, 4L); }
+      else if (c == 'y') { pvNum(v, date.year % 100L, 2L); }
+      else if (c == 'm') { pvNum(v, date.month, 2L); }
+      else if (c == 'd') { pvNum(v, date.day, 2L); }
+      else if (c == 'e') { if (date.day < 10L) { pvByte(v, 32L); } pvNum(v, date.day, 1L); }
+      else if (c == 'H') { pvNum(v, date.hour, 2L); }
+      else if (c == 'M') { pvNum(v, date.minute, 2L); }
+      else if (c == 'S') { pvNum(v, date.second, 2L); }
+      else if (c == 's') { pvNum(v, start - v.utcOffset, 1L); }
+      else if (c == 'a') { pvText(v, days.sub((int)date.weekday * 3, 3)); }
+      else if (c == 'b') { pvText(v, months.sub((int)(date.month - 1L) * 3, 3)); }
+      else if (c == 'T') { pvClock(v, start); }
+      else if (c == 'R') { pvNum(v, date.hour, 2L); pvByte(v, 58L); pvNum(v, date.minute, 2L); }
+      else if (c == 'F') {
+        pvNum(v, date.year, 4L); pvByte(v, 45L); pvNum(v, date.month, 2L); pvByte(v, 45L); pvNum(v, date.day, 2L);
+      } else if (c == '%') { pvByte(v, 37L); }
+      else { pvText(v, fmt.sub(i - 2, 2)); }
+    }
+  } else if (key == "lstart") {
+    string days = "SunMonTueWedThuFriSat";
+    pvText(v, days.sub((int)date.weekday * 3, 3)); pvByte(v, 32L);
+    pvText(v, months.sub((int)(date.month - 1L) * 3, 3)); pvByte(v, 32L);
+    if (date.day < 10L) { pvByte(v, 32L); }
+    pvNum(v, date.day, 1L); pvByte(v, 32L); pvClock(v, start); pvByte(v, 32L); pvNum(v, date.year, 4L);
+  } else if (key == "start" && now - start < 86400L) {
+    pvClock(v, start);
+  } else if (now / 86400L == start / 86400L) {
+    pvNum(v, date.hour, 2L); pvByte(v, 58L); pvNum(v, date.minute, 2L);
+  } else {
+    obr::calendar::DateTime today = obr::calendar::fromEpochSeconds(now);
+    if (date.year != today.year) { pvNum(v, date.year, 4L); }
+    else { pvText(v, months.sub((int)(date.month - 1L) * 3, 3)); pvNum(v, date.day, 2L); }
+  }
+}
+deRfun pvHex(View* v, long value): void {
+  if (v.signames) {
+    string names = "HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM STKFLT CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO PWR SYS";
+    int i = 0;
+    long signal = 1L;
+    boolean first = true;
+    while (signal < 64L) {
+      int at = i;
+      while (i < length(names) && names[i] != ' ') { i = i + 1; }
+      if ((long)(value & (1L << signal)) != 0L) {
+        if (!first) { pvByte(v, 44L); }
+        first = false;
+        if (at < i) { pvText(v, names.sub(at, i - at)); } else { pvNum(v, signal, 1L); }
+      }
+      if (i < length(names)) { i = i + 1; }
+      signal = signal + 1L;
+    }
+    if (first) { pvByte(v, 45L); }
+    return;
+  }
+  string hex = "0123456789abcdef";
+  long shift = 60L;
+  while (shift >= 0L) {
+    long digit = (value >> shift) & 15L;
+    pvByte(v, (long)hex[(int)digit]);
+    shift = shift - 4L;
+  }
+}
+deRfun pvId(string key): long {
+  if (key == "pid" || key == "tgid") { return 0L; }
+  if (key == "ppid") { return 1L; }
+  if (key == "psr" || key == "cpuid" || key == "lastcpu") { return 3L; }
+  if (key == "ruid" || key == "ruser") { return 4L; }
+  if (key == "rgid" || key == "rgroup") { return 5L; }
+  if (key == "uid" || key == "euid" || key == "user" || key == "uname" || key == "euser") { return 6L; }
+  if (key == "gid" || key == "egid" || key == "group" || key == "egroup") { return 7L; }
+  if (key == "tty" || key == "tt" || key == "tname") { return 8L; }
+  if (key == "vsz" || key == "vsize" || key == "size" || key == "sz") { return 9L; }
+  if (key == "pgid" || key == "pgrp") { return 12L; }
+  if (key == "sid" || key == "sess" || key == "session") { return 13L; }
+  if (key == "tpgid") { return 14L; }
+  if (key == "nlwp" || key == "thcount") { return 15L; }
+  if (key == "tid" || key == "lwp" || key == "spid") { return 16L; }
+  if (key == "start" || key == "stime" || key == "lstart" || key == "start_time" || key == "bsdstart") { return 17L; }
+  if (key == "time" || key == "cputime" || key == "times" || key == "cputimes" || key == "bsdtime" || key == "time+") { return 18L; }
+  if (key == "wchan" || key == "nwchan") { return 23L; }
+  if (key == "pending" || key == "sig" || key == "sig_pend") { return 24L; }
+  if (key == "blocked" || key == "sigmask" || key == "sig_block") { return 25L; }
+  if (key == "ignored" || key == "sigignore" || key == "sig_ignore") { return 26L; }
+  if (key == "caught" || key == "sigcatch" || key == "sig_catch") { return 27L; }
+  if (key == "pcpu" || key == "%cpu" || key == "c" || key == "cp") { return 30L; }
+  if (key == "rss" || key == "rsz" || key == "rssize" || key == "pmem" || key == "%mem") { return 32L; }
+  if (key == "class" || key == "cls" || key == "policy" || key == "sched") { return 33L; }
+  if (key == "flag" || key == "flags" || key == "f") { return 35L; }
+  return -1L;
+}
+deRfun pvIsArgs(string key): boolean { return key == "args" || key == "cmd" || key == "command"; }
+deRfun pvIsComm(string key): boolean { return key == "comm" || key == "ucmd" || key == "ucomm" || key == "fname"; }
+const string PvBranch = " \\_ ";
+const string PvDefunct = " <defunct>";
+deRfun pvPrintCommand(View* v, long row, boolean withArgs): void {
+    long n = pvWord(row, 11L);
+    long args = pvWord(row, 21L);
+    long at = row + 2304L;
+    boolean zombie = pvWord(row, 2L) == 5L;
+    long depth = pvWord(row, 31L);
+    if (depth > 0L) { pvSpaces(v, (depth - 1L) * 4L); pvText(v, PvBranch); }
+    if (depth < 0L) { pvSpaces(v, -depth * 2L); }
+    if (withArgs && args > 0L && !zombie) { pvRaw(v, at + n * 8L, args); return; }
+    if (withArgs) { pvByte(v, 91L); }
+    if (n > 0L) { pvRaw(v, at, n); } else { pvByte(v, 63L); }
+    if (withArgs) { pvByte(v, 93L); }
+    if (zombie) { pvText(v, PvDefunct); }
+}
+deRfun pvField(View* v, long row, string key, boolean cumulative): void {
+  if (pvIsComm(key) || pvIsArgs(key)) { pvPrintCommand(v, row, pvIsArgs(key)); return; }
+  if (key == "exe") {
+    long path = pvWord(row, 22L);
+    if (path <= 0L || pvWord(row, 2L) == 5L) { pvByte(v, 45L); }
+    else { pvRaw(v, row + 2304L + (pvWord(row, 11L) + pvWord(row, 21L)) * 8L, path); }
+    return;
+  }
+  if (key == "state" || key == "s" || key == "stat") {
+    pvByte(v, pvState(row));
+    if (key == "stat") {
+      long nice = pvNice(row);
+      if (nice < 0L) { pvByte(v, 60L); }
+      if (nice > 0L) { pvByte(v, 78L); }
+      if (pvWord(row, 13L) == pvWord(row, 0L)) { pvByte(v, 115L); }
+      if (pvWord(row, 15L) > 1L) { pvByte(v, 108L); }
+      if (pvWord(row, 14L) == pvWord(row, 12L) && pvWord(row, 8L) >= 0L) { pvByte(v, 43L); }
+    }
+    return;
+  }
+  if (key == "etime" || key == "etimes") {
+    long elapsed = pvSys(v, 1L) - pvWord(row, 17L);
+    pvDuration(v, elapsed > 0L ? elapsed : 0L, key); return;
+  }
+  if (key == "nice" || key == "ni" || key == "pri" || key == "priority" || key == "opri") {
+    long n = pvNice(row);
+    if (key == "pri") { n = 19L - n; }
+    if (key == "priority") { n = 20L + n; }
+    if (key == "opri") { n = 80L + n; }
+    pvNum(v, n, 1L); return;
+  }
+  long id = pvId(key);
+  if (id < 0L) { pvByte(v, 45L); return; }
+  long value = pvWord(row, id);
+  if (id == 32L) {
+    if (value < 0L) { pvByte(v, 45L); return; }
+    if (key == "pmem" || key == "%mem") {
+      long total = pvSys(v, 4L);
+      if (total > 0L) { pvFixed(v, value * 1000L / total, 1L); } else { pvByte(v, 45L); }
+      return;
+    }
+  }
+  if (id == 33L && key != "sched") {
+    if (value == 1L) { pvText(v, "FF"); } else if (value == 2L) { pvText(v, "RR"); } else { pvText(v, "TS"); }
+    return;
+  }
+  if (key == "user" || key == "uname" || key == "euser" || key == "ruser") { pvName(v, v.users, value); return; }
+  if (key == "group" || key == "egroup" || key == "rgroup") { pvName(v, v.groups, value); return; }
+  if (id == 8L) {
+    if (value < 0L) { pvByte(v, 63L); return; }
+    if (value == 11L) { pvText(v, "tty"); } else { pvText(v, "pts/"); }
+    pvNum(v, pvWord(row, 10L), 1L); return;
+  }
+  if (id == 17L) { pvDate(v, value, key); return; }
+  if (id == 18L) { pvDuration(v, pvTotal(row, cumulative), key == "cputimes" ? "times" : key); return; }
+  if (id == 23L) {
+    if (key == "nwchan") { pvNum(v, value, 1L); return; }
+    if (value == 1L) { pvText(v, "read"); }
+    else if (value == 2L) { pvText(v, "wait"); }
+    else if (value == 3L) { pvText(v, "nanosleep"); }
+    else if (value == 4L) { pvText(v, "tty_read"); }
+    else if (value == 5L) { pvText(v, "io_wait"); }
+    else if (value == 6L) { pvText(v, "fork"); }
+    else if (value == 7L) { pvText(v, "dwell"); }
+    else { pvByte(v, 45L); }
+    return;
+  }
+  if (id >= 24L && id <= 27L) { pvHex(v, value); return; }
+  if (id == 30L && key != "c" && key != "cp") { pvFixed(v, value, 1L); return; }
+  if (key == "c") { value = value / 10L; if (value > 99L) { value = 99L; } }
+  if (key == "sz") { value = value / 4L; }
+  pvNum(v, value, 1L);
+}
+
+deRfun pvCompareText(long a, long b, long first): long {
+    long offA = 2304L;
+    long offB = 2304L;
+    if (first != 11L) { offA = offA + pvWord(a, 11L) * 8L; offB = offB + pvWord(b, 11L) * 8L; }
+    if (first == 22L) { offA = offA + pvWord(a, 21L) * 8L; offB = offB + pvWord(b, 21L) * 8L; }
+    long i = 0L;
+    while (i < pvWord(a, first) && i < pvWord(b, first)) {
+      long diff = pvOct(a + offA + i * 8L) - pvOct(b + offB + i * 8L);
+      if (diff != 0L) { return diff; }
+      i = i + 1L;
+    }
+    return pvWord(a, first) - pvWord(b, first);
+}
+deRfun pvCompare(View* v, long a, long b, string key, boolean cumulative): long {
+  if (pvIsComm(key)) { return pvCompareText(a, b, 11L); }
+  if (pvIsArgs(key)) { return pvCompareText(a, b, 21L); }
+  if (key == "exe") { return pvCompareText(a, b, 22L); }
+  long id = pvId(key);
+  if (id == 18L) { return pvTotal(a, cumulative) - pvTotal(b, cumulative); }
+  if (id >= 0L) { return pvWord(a, id) - pvWord(b, id); }
+  if (key == "etime" || key == "etimes") { return pvWord(b, 17L) - pvWord(a, 17L); }
+  if (key == "state" || key == "stat" || key == "s") { return pvState(a) - pvState(b); }
+  if (key == "pri") { return pvNice(b) - pvNice(a); }
+  if (key == "ni" || key == "nice" || key == "priority") { return pvNice(a) - pvNice(b); }
+  return 0L;
+}
+deRfun pvSort(View* v, list[string] keys, boolean cumulative): void {
+  if (length(keys) == 0) { return; }
+  long i = 1L;
+  while (i < v.rows) {
+    long row = pvRow(v, i);
+    long pos = i;
+    while (pos > 0L) {
+      long prev = pvRow(v, pos - 1L);
+      int k = 0;
+      long diff = 0L;
+      while (k < length(keys) && diff == 0L) {
+        string key = keys[k];
+        boolean reverse = key[0] == '-';
+        if (reverse || key[0] == '+') { key = key.sub(1, length(key) - 1); }
+        diff = pvCompare(v, prev, row, key, cumulative);
+        if (reverse) { diff = -diff; }
+        k = k + 1;
+      }
+      if (diff <= 0L) { break; }
+      pvSet(v, pos, prev);
+      pos = pos - 1L;
+    }
+    pvSet(v, pos, row);
+    i = i + 1L;
+  }
+}
+
+/* 非递归前序遍历。被过滤的父节点视为树外节点；断链或环也至多访问每行一次。 */
+deRfun pvTree(View* v, long indent): void {
+  long at = 0L;
+  while (at < v.rows) {
+    long choice = -1L;
+    long depth = 0L;
+    long parent = at - 1L;
+    while (parent >= 0L && choice < 0L) {
+      long root = pvRow(v, parent);
+      long j = at;
+      while (j < v.rows) {
+        if (pvWord(pvRow(v, j), 1L) == pvWord(root, 0L)) { choice = j; depth = pvWord(root, 31L) + indent; break; }
+        j = j + 1L;
+      }
+      parent = parent - 1L;
+    }
+    if (choice < 0L) {
+      choice = at;
+      long step = 0L;
+      while (step < v.rows - at) {
+        long ppid = pvWord(pvRow(v, choice), 1L);
+        long j = at;
+        while (j < v.rows && pvWord(pvRow(v, j), 0L) != ppid) { j = j + 1L; }
+        if (j == v.rows) { break; }
+        choice = j;
+        step = step + 1L;
+      }
+    }
+    long row = pvRow(v, choice);
+    while (choice > at) { pvSet(v, choice, pvRow(v, choice - 1L)); choice = choice - 1L; }
+    pvSet(v, at, row);
+    memory::store64(depth, row + 31L * 64L);
+    at = at + 1L;
+  }
+}

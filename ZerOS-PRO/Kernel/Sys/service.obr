@@ -493,14 +493,14 @@ deRfun svcSpawnDaemon(string path, string argLines, long uid, long gid): long {
   procBound(core, procCoreHome(core), procCoreSpan(core));
   long table = fdTableAlloc();
   if (table < 0L) {
-    procUnbound(core);
+    procAbortInstall(core);
     return table;
   }
   long source = fdOpenNode(table, 9L, 2L);
   if (source < 0L || fdDup2(table, source, 0L) < 0L || fdDup2(table, source, 1L) < 0L
       || fdDup2(table, source, 2L) < 0L) {
     fdTableFree(table);
-    procUnbound(core);
+    procAbortInstall(core);
     return -9L;
   }
   fdClose(table, source);
@@ -509,13 +509,13 @@ deRfun svcSpawnDaemon(string path, string argLines, long uid, long gid): long {
   long built = procArgsBuild(args, path, argLines);
   if (built != 0L) {
     fdTableFree(table);
-    procUnbound(core);
+    procAbortInstall(core);
     return built;
   }
-  long child = procSpawn(0L, core, table);
+  long child = procSpawn(0L, core, table, path);
   if (child < 1L) {
     fdTableFree(table);
-    procUnbound(core);
+    procAbortInstall(core);
     return child;
   }
   long tokenLen = obr::text::len(SvcPathBits);

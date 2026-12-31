@@ -4,6 +4,7 @@
  * budgets or role-specific caps.
  */
 import assert from "node:assert/strict";
+import console from "node:console";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,5 +51,9 @@ assert.ok(budgetStart >= 0 && budgetEnd > budgetStart, "runSequence burst budget
 const budgetWindow = sequence.slice(budgetStart, budgetEnd);
 assert.ok(!/1024|2048|4096/.test(budgetWindow), "runSequence burst region has no 1024/2048/4096 room constants");
 assert.ok(!/bootShare|terminalLive/.test(budgetWindow), "burst region has no boot/terminal conditional budget");
+
+// A release initiated by Ctrl+C must also complete if the guest is waiting
+// to submit a syscall behind another core, with no supervisor take in between.
+await import('./gate-preempt.test.mjs');
 
 console.log("c2-scheduler: native/interpreter 1ms slices, 64/128 preempt checks, no 2500/1024/2048/4096 caps");

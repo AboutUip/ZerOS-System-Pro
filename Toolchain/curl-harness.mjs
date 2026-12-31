@@ -14,13 +14,18 @@
  * The harness is self-contained and does not touch host network sockets or
  * ports.
  */
+import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import console from "node:console";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { performance } from "node:perf_hooks";
+import process from "node:process";
+import { setImmediate } from "node:timers";
 import { Duplex } from "node:stream";
 import path from "node:path";
 import tls from "node:tls";
 import zlib from "node:zlib";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL, URLSearchParams } from "node:url";
 import { build } from "esbuild";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -88,7 +93,6 @@ const epochBaseMs = 1798761600000; // 2027-01-01T00:00:00Z fixed wall base; virt
 const wordMask = (1n << 64n) - 1n;
 const signBit = 1n << 63n;
 
-const clientMac = 2199023255553n; // 02:00:00:00:00:01
 const peerMac = 35184372088833n; // 20:00:00:00:00:01
 const clientIp = 167772162; // 10.0.0.2
 const peerIp = 167772161; // 10.0.0.1
@@ -759,7 +763,7 @@ class PeerServer {
   }
   sendFrame(conn, fields) {
     const frame = buildTcpFrame({
-      dstMac: clientMac,
+      dstMac: conn.clientMac,
       srcMac: peerMac,
       srcIp: peerIp,
       dstIp: conn.clientIp ?? clientIp,
@@ -1176,7 +1180,7 @@ class PeerServer {
       }
       if (this.refusePorts.includes(peerPort)) {
         const temp = {
-          key, guestPort, peerPort, clientIp: get32(frame, 26),
+          key, guestPort, peerPort, clientIp: get32(frame, 26), clientMac: getMacBytes(frame, 6),
           guestSeq: (seq + 1) >>> 0, guestFin: false,
         };
         this.net.events.push({ at: this.net.now, peer: "tcp-refused", port: peerPort });
@@ -1191,6 +1195,7 @@ class PeerServer {
         guestPort,
         peerPort,
         clientIp: get32(frame, 26),
+        clientMac: getMacBytes(frame, 6),
         guestSeq: (seq + 1) >>> 0,
         guestFin: false,
         peerFinSent: false,
@@ -1310,6 +1315,11 @@ function handleGuestFrame(net, guest, frame) {
     if (udp.dstPort === 67) {
       const kind = frame[284] ?? 0;
       if (net.peer.dhcpMode === "silent") return;
+      if (kind === 1 && net.peer.dropFirstOffer) {
+        net.peer.dropFirstOffer = false;
+        net.events.push({ at: net.now, peer: 'drop-dhcp-offer' });
+        return;
+      }
       net.events.push({ at: net.now, peer: kind === 1 ? "dhcp-offer" : "dhcp-ack" });
       const reply = buildDhcpReply(kind === 1 ? 2 : 5, frame, {
         offeredIp,
@@ -1319,6 +1329,11 @@ function handleGuestFrame(net, guest, frame) {
       return;
     }
     if (udp.dstPort === 53) {
+      if (net.peer.dropFirstDns) {
+        net.peer.dropFirstDns = false;
+        net.events.push({ at: net.now, peer: 'drop-dns' });
+        return;
+      }
       net.events.push({ at: net.now, peer: "dns" });
       const name = dnsQueryName(udp.payload);
       const noAnswer = net.peer.dnsMode === "silent" || net.peer.dnsNoAnswerNames.includes(name);
@@ -1373,10 +1388,6 @@ function addGuestFile(guest, pathText, content) {
   ensureParentDirs(guest.dirs, abs);
   guest.files.set(abs, bytes);
 }
-function guestFileBytes(guest, pathText) {
-  const bytes = guest.files.get(pathText);
-  return bytes === undefined ? null : bytes;
-}
 
 function readCountedHome(memory, baseBit) {
   const length = Number(readI64(memory, baseBit));
@@ -1426,7 +1437,7 @@ function guestStatInfo(guest, absPath, nowMs) {
 function makeOfd(kind, pathText, flags) {
   return { kind, path: pathText, flags, pos: 0 };
 }
-function createFdTable(guest, stdin) {
+function createFdTable() {
   const fds = new Map();
   fds.set(0, { ofd: makeOfd("stdin", null, 0), closeOnExec: false });
   fds.set(1, { ofd: makeOfd("stdout", null, 1), closeOnExec: false });
@@ -1463,7 +1474,6 @@ function guestOpenFd(guest, absPath, flags) {
   if (flags === 1) guest.files.set(absPath, Buffer.alloc(0));
   let ofd;
   if (!guest.openOfds) guest.openOfds = new Map();
-  const existing = guest.openOfds.get(absPath);
   if (flags === 3 || flags === 1) {
     ofd = makeOfd("file", absPath, flags);
     if (flags === 3) ofd.pos = guest.files.get(absPath)?.length ?? 0;
@@ -1524,6 +1534,9 @@ function writeToOfd(guest, entry, explicitOffset, data) {
   }
   if (ofd.kind === "stdin" || ofd.kind === "dir") return { status: -9 };
   if (ofd.flags === 0) return { status: -9 };
+  // Optional short writes and capacity errors for download recovery tests.
+  if (guest.maxFileWrite !== undefined) data = data.subarray(0, guest.maxFileWrite);
+  if (guest.fileCapacity !== undefined && ofd.pos + data.length > guest.fileCapacity) return { status: -28 };
   const explicit = explicitOffset !== null && explicitOffset !== undefined ? explicitOffset : null;
   let pos = explicit !== null ? Math.max(explicit, ofd.pos) : ofd.pos;
   const current = guest.files.get(ofd.path) ?? Buffer.alloc(0);
@@ -1562,9 +1575,8 @@ function fillSyscallStat(memory, byteAddr, info) {
 }
 
 /* ---------------- guest services ---------------- */
-function handleSyscall(net, guest, nr, a0, a1, a2, a3, a4, a5) {
+function handleSyscall(net, guest, nr, a0, a1, a2, a3) {
   const memory = guest.memory;
-  const home = homeBit;
   const nowMs = Math.floor(net.now);
   if (nr === 0) return 0n;
   if (nr === 1 || nr === 2) {
@@ -1981,9 +1993,7 @@ function handleSvc(net, guest, service) {
     const a1 = readI64(memory, home + 384n);
     const a2 = readI64(memory, home + 128n);
     const a3 = readI64(memory, home + 640n);
-    const a4 = readI64(memory, home + 512n);
-    const a5 = readI64(memory, home + 576n);
-    const result = handleSyscall(net, guest, nr, a0, a1, a2, a3, a4, a5);
+    const result = handleSyscall(net, guest, nr, a0, a1, a2, a3);
     writeI64(memory, home, result);
     writeI64(memory, home + 1152n, result < 0n ? -result : 0n);
     return result;
@@ -2047,6 +2057,27 @@ function handleSvc(net, guest, service) {
     const capacity = Number(readI64(memory, home + 128n));
     const address = readI64(memory, home + 192n);
     if (capacity < 0 || capacity > 262144 || address < 0n) return -7n;
+    if (readI64(memory, home + 512n) === 1n) {
+      let used = 0;
+      let frames = 0;
+      while (guest.rxQueue.length && guest.rxQueue[0].at <= net.now) {
+        const { frame } = guest.rxQueue[0];
+        if (used + 8 + frame.length > capacity) {
+          if (used === 0) { guest.rxQueue.shift(); return -4n; }
+          break;
+        }
+        guest.rxQueue.shift();
+        const at = address + BigInt(used * 8);
+        writeI64(memory, at, BigInt(frame.length));
+        writeBytes(memory, at + 64n, frame);
+        used += 8 + frame.length;
+        frames++;
+      }
+      if (used) {
+        net.events.push({ at: net.now, peer: 'rx-batch', frames, bytes: used });
+        return BigInt(used);
+      }
+    }
     while (guest.rxQueue.length > 0 && guest.rxQueue[0].at <= net.now) {
       const item = guest.rxQueue.shift();
       if (item.frame.length > capacity) return -4n;
@@ -2314,6 +2345,27 @@ function makeNet(rttMs = 0) {
     peer: null,
   };
 }
+// Feed the same deterministic HTTP/TLS peer from a real guest NIC session.
+// In this mode the browser drives the guest clock, not the native test loop.
+export function createWirePeer(options = {}) {
+  const net = makeNet();
+  const guest = { frames: [], rxQueue: [] };
+  net.peer = new PeerServer(net, guest, options);
+  return {
+    requests: net.requests,
+    events: net.events,
+    accept(frame) {
+      net.now = performance.now();
+      handleGuestFrame(net, guest, frame);
+    },
+    drain() {
+      net.now = performance.now();
+      while (fireDueTimer(net)) { /* deliver ready response fragments */ }
+      return guest.rxQueue.splice(0).map(item => item.frame);
+    },
+  };
+}
+
 function makeGuest(name, imageBytes, options = {}) {
   const memory = loadImage(imageBytes);
   const guest = {
@@ -2334,6 +2386,8 @@ function makeGuest(name, imageBytes, options = {}) {
     dirs: new Set(["/", "/tmp", "/etc", "/etc/ssl", "/etc/ssl/certs", "/home", "/home/root", "/dev"]),
     fds: new Map(),
     cwd: options.cwd ?? "/",
+    maxFileWrite: options.maxFileWrite,
+    fileCapacity: options.fileCapacity,
     stdin: Buffer.alloc(0),
     stdout: [],
     stderr: [],
@@ -2348,7 +2402,7 @@ function makeGuest(name, imageBytes, options = {}) {
     argv: [],
     env: [],
   };
-  guest.fds = createFdTable(guest, guest.stdin);
+  guest.fds = createFdTable();
   return guest;
 }
 function setGuestArgs(guest, args, env = {}) {
@@ -2411,6 +2465,14 @@ export async function runGuestScenario(imageOrBytes, options = {}) {
   guest.trace = options.trace === true;
   const net = makeNet(options.rttMs ?? 0);
   net.peer = new PeerServer(net, guest, options.peer ?? {});
+  if (options.signalAtMs !== undefined) {
+    const sig = options.signalNumber ?? 2;
+    net.timers.push({ at: options.signalAtMs, order: net.order++, run() {
+      expect(guest.signalHandlers.get(sig) === 2, 'guest did not request signal handling');
+      guest.pendingSignals |= 1n << BigInt(sig);
+      guest.wakeAt = net.now;
+    } });
+  }
   seedBaseFiles(guest, options);
   for (const dir of options.dirs ?? []) {
     const abs = normalizeGuestPath("/", dir);

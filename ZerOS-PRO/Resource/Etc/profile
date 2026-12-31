@@ -1,3 +1,7 @@
 # ZerOS 登录 shell 启动脚本
 # 该文件在 /etc/environment 和 $HOME/.environment 之后执行。
 # 可以在这里 export 变量或运行命令；注释行不执行。
+case ":$PATH:" in
+  *:/app:*) ;;
+  *) export PATH="$PATH:/app" ;;
+esac

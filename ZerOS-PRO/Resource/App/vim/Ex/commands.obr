@@ -151,9 +151,9 @@ deRfun exCommand(Vim* v, string s): void {
     }
   }
   boolean range = pos > begin;
-  if (a < -1 || b > last(v) || b < a) { problem(v, "E16: Invalid range"); return; }
+  if (a < -1 || b < a || b >= indexedRows(v.doc, high(0, b))) { problem(v, "E16: Invalid range"); return; }
   while (white(code(s, pos))) { pos++; }
-  if (pos == length(s)) { remember(v); locate(v, high(0, b), first(rowAt(v.doc, high(0, b)))); return; }
+  if (pos == length(s)) { remember(v); locate(v, high(0, b), firstColumn(v.doc, high(0, b))); return; }
   int start = pos;
   while (word(code(s, pos)) && !digit(code(s, pos))) { pos++; }
   if (start == pos) { pos++; }
@@ -187,7 +187,7 @@ deRfun exCommand(Vim* v, string s): void {
           if (fresh == null) { return; }
           removeRecovery(v, v.doc);
           v.doc.path = path; v.doc.size = fresh.size; v.doc.stamp = fresh.stamp; v.doc.saved = v.doc.head;
-          v.doc.inode = fresh.inode; v.doc.device = fresh.device;
+          v.doc.inode = fresh.inode; v.doc.device = fresh.device; v.doc.diskHead = v.doc.head;
           releaseSource(fresh);
           checkRecovery(v, v.doc);
         }

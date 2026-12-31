@@ -1,0 +1,247 @@
+/* Non-secret settings are portable. Credentials require private files; a CLI
+   endpoint override must never inherit credentials from the original config. */
+import pi;
+import keystore;
+import obr.env.env;
+import obr.proc.proc;
+import obr.text.text;
+import obr.text.json;
+import obr.text.num;
+import obr.abi.core;
+import memory;
+
+deRfun piLocale(string locale): int {
+  if (locale == "zh" || locale == "zh-CN" || locale == "zh-cn" || locale == "中文") { return 1; }
+  if (locale == "en" || locale == "en-US" || locale == "en-us" || locale == "English") { return 0; }
+  return -1;
+}
+
+deRfun piPermission(string mode): int {
+  if (mode == "ask" || mode == "confirm" || mode == "询问") { return PiAsk; }
+  if (mode == "allow" || mode == "all" || mode == "allow_all" || mode == "全部放行") { return PiAllow; }
+  if (mode == "deny" || mode == "off" || mode == "禁用") { return PiDeny; }
+  return -1;
+}
+
+deRfun piKeyValid(string key): boolean {
+  if (length(key) < 1 || length(key) > 4096) { return false; }
+  for (char c in key) { if ((int)c < 33 || (int)c > 126) { return false; } }
+  return true;
+}
+
+deRfun piField(long node, string key): string {
+  long value = obr::json::find(node, key);
+  if (obr::json::kind(value) != obr::json::Kind::String) { return ""; }
+  return obr::json::text(value);
+}
+
+deRfun piSafeText(string s): boolean {
+  for (char c in s) {
+    if ((int)c < 32 || ((int)c >= 127 && (int)c <= 159)) { return false; }
+  }
+  return true;
+}
+
+deRfun piHeaderName(string name): string {
+  if (length(name) == 0 || length(name) > 96) { return ""; }
+  string lower = "";
+  for (char c in name) {
+    int x = (int)c;
+    if (x >= 65 && x <= 90) { x += 32; }
+    if (!(x >= 97 && x <= 122) && !(x >= 48 && x <= 57) && x != 45 && x != 95) { return ""; }
+    lower = lower + (char)x;
+  }
+  if (lower == "host" || lower == "connection" || lower == "content-length" || lower == "content-type" ||
+      lower == "accept" || lower == "accept-encoding" || lower == "transfer-encoding" || lower == "upgrade" ||
+      lower == "proxy-authorization" || lower == "cookie" || lower == "expect" || lower == "te" || lower == "trailer") { return ""; }
+  return lower;
+}
+
+deRfun piOption(PiConfig* c, string name, string value): boolean {
+  if (!piSafeText(value)) { return false; }
+  if (name == "base_url" || name == "endpoint") {
+    if (length(value) < 8 || length(value) > 4096) { return false; }
+    if (name == "base_url") {
+      for (char mark in value) { if (mark == '?') { return false; } }
+      int end = length(value);
+      while (end > 0 && value[end - 1] == '/') { end--; }
+      if (end < 8) { return false; }
+      if (end != length(value)) { value = value.sub(0, end); }
+      string suffix = "/chat/completions";
+      if (end < length(suffix) || value.sub(end - length(suffix), length(suffix)) != suffix) { value = value + suffix; }
+    }
+    c.endpoint = value;
+    c.extra = "";
+  } else if (name == "model") {
+    if (value == "" || length(value) > 512) { return false; }
+    c.model = value;
+  } else if (name == "auth_header") {
+    if (value != "" && piHeaderName(value) == "") { return false; }
+    c.authHeader = piHeaderName(value) == "authorization" ? "Authorization" : value;
+  } else if (name == "language") {
+    int lang = piLocale(value);
+    if (lang < 0) { return false; }
+    c.zh = lang == 1;
+  } else if (name == "permission") {
+    int policy = piPermission(value);
+    if (policy < 0) { return false; }
+    c.policy = policy;
+  } else if (name == "api_key") {
+    if (!piKeyValid(value)) { return false; }
+    c.apiKey = value;
+  } else if (name == "api_key_file") {
+    if (length(value) < 2 || length(value) > 4096 || (value[0] != '/' && value.sub(0, 2) != "~/")) { return false; }
+    c.keyFile = value;
+  } else if (name == "ca_bundle") { c.ca = value; }
+  else if (name == "proxy") { c.proxy = value; }
+  else if (name == "timeout") {
+    long seconds = 0L;
+    try { seconds = obr::num::parse(value); } catch (fail invalid) { return false; }
+    if (seconds < 1L || seconds > 3600L) { return false; }
+    c.timeout = seconds * 1000L;
+  } else if (value == "on" || value == "off") {
+    if (name == "stream") { c.stream = value == "on"; }
+    else if (name == "tools") { c.tools = value == "on"; }
+    else if (name == "stats") { c.stats = value == "on"; }
+    else if (name == "fullscreen") { c.full = value == "on"; }
+    else if (name == "expand_tools") { c.expanded = value == "on"; }
+    else if (name == "animation") { c.animate = value == "on"; }
+    else if (name == "remember_key") { c.remember = value == "on"; }
+    else { return false; }
+  } else { return false; }
+  return true;
+}
+
+deRfun piValidate(PiConfig* c): boolean {
+  string url = c.endpoint;
+  if (length(url) < 8 || c.model == "") { return false; }
+  boolean secure = url.sub(0, 8) == "https://";
+  if (!secure && (url.sub(0, 7) != "http://" || c.authHeader != "")) { return false; }
+  int start = secure ? 8 : 7;
+  if (length(url) <= start || url[start] == '/' || url[start] == '?') { return false; }
+  for (char c1 in url) {
+    if ((int)c1 < 33 || (int)c1 > 126 || c1 == '@' || c1 == '#' || c1 == '\\') { return false; }
+  }
+  if (!c.omitHeaders) {
+    for (string name in c.names) { if (piHeaderName(name) == piHeaderName(c.authHeader)) { return false; } }
+  }
+  return true;
+}
+
+deRfun piConfigObject(PiConfig* c, string source): boolean {
+  if (obr::json::parseLimited(source, 256L) != 1L) { return false; }
+  long root = obr::json::root();
+  if (obr::json::kind(root) != obr::json::Kind::Object || obr::json::count(root) > 24L) { return false; }
+  list[string] extra = new list[string]();
+  map[string,int] options = new map[string,int]();
+  map[string,int] seen = new map[string,int]();
+  for (long i = 0L; i < obr::json::count(root); i++) {
+    long item = obr::json::child(root, i);
+    string k = obr::json::key(item);
+    if (k == "lang") { k = "language"; }
+    if (k == "permission_mode") { k = "permission"; }
+    if (k == "api-key") { k = "api_key"; }
+    long kind = obr::json::kind(item);
+    if (seen.has(k)) { return false; }
+    seen[k] = 1;
+    if (k == "headers" || k == "extra_body") {
+      if (kind != obr::json::Kind::Object || obr::json::count(item) > 32L) { return false; }
+      for (long j = 0L; j < obr::json::count(item); j++) {
+        long sub = obr::json::child(item, j);
+        string name = obr::json::key(sub);
+        if (k == "headers") {
+          string folded = piHeaderName(name);
+          if (folded == "" || folded == "authorization" || folded == "api-key" || folded == "x-api-key" ||
+              obr::json::kind(sub) != obr::json::Kind::String || !piSafeText(obr::json::text(sub))) { return false; }
+          for (string old in c.names) { if (piHeaderName(old) == folded) { return false; } }
+          c.names.push(name);
+          c.values.push(obr::json::text(sub));
+        } else {
+          if (name == "model" || name == "messages" || name == "stream" || name == "tools" || name == "tool_choice" || name == "n" || name == "api_key") { return false; }
+          if (options.has(name)) { return false; }
+          options[name] = 1;
+          extra.push("," + obr::json::quote(name) + ":" + obr::json::raw(sub));
+        }
+      }
+    } else if (k == "stream" || k == "tools" || k == "stats" || k == "fullscreen" || k == "expand_tools" || k == "animation" || k == "remember_key") {
+      if (kind != obr::json::Kind::True && kind != obr::json::Kind::False) { return false; }
+      if (!piOption(c, k, kind == obr::json::Kind::True ? "on" : "off")) { return false; }
+    } else {
+      if (kind != (k == "timeout" ? obr::json::Kind::Number : obr::json::Kind::String)) { return false; }
+      if (!piOption(c, k, obr::json::text(item))) { return false; }
+    }
+  }
+  if (seen.has("base_url") && seen.has("endpoint")) { return false; }
+  if (seen.has("api_key") && seen.has("api_key_file")) { return false; }
+  if (c.remember && (c.apiKey != "" || c.keyFile != "")) { return false; }
+  if (c.authHeader == "" && (c.apiKey != "" || c.keyFile != "" || c.remember)) { return false; }
+  if (!c.tools) { c.policy = PiDeny; }
+  c.tools = c.policy != PiDeny;
+  c.configAllowed = c.policy == PiAllow;
+  if (seen.has("extra_body")) { c.extra = piJoin(extra); }
+  return true;
+}
+
+deRfun piSetup(Pi* p, string path, boolean required): boolean {
+  p.cfg.names = new list[string]();
+  p.cfg.values = new list[string]();
+  p.cfg.zh = true;
+  p.cfg.full = true;
+  p.cfg.animate = true;
+  p.cfg.policy = PiAsk;
+  p.cfg.apiKey = "";
+  p.cfg.path = "";
+  p.cfg.keyFile = "";
+  p.cfg.endpoint = "https://api.deepseek.com/chat/completions";
+  p.cfg.model = "deepseek-flash";
+  p.cfg.extra = ",\"thinking\":{\"type\":\"disabled\"}";
+  p.cfg.authHeader = "Authorization";
+  p.cfg.ca = "";
+  p.cfg.proxy = "";
+  p.cfg.timeout = 120000L;
+  p.cfg.tools = true;
+  p.cfg.stream = true;
+  if (!required) {
+    string dir = "";
+    try { dir = obr::env::get("HOME"); } catch (fail missing) { return true; }
+    if (dir == "" || dir[0] != '/') { return true; }
+    path = dir + "/.pi/config.json";
+  }
+  if (path != "" && path[0] != '/') {
+    string cwd = "";
+    if (obr::abi::cwd(&cwd) != 0L) { return false; }
+    path = cwd + (cwd == "/" ? "" : "/") + path;
+  }
+  if (path == "" || obr::text::span(path) > 4096L || obr::text::put(obr::proc::path(p.home), path) != 0L) { return false; }
+  long status = obr::proc::stat(p.home);
+  if (status == 2L && !required) { return true; }
+  if (status != 0L) { return false; }
+  p.cfg.path = path;
+  long kind = obr::proc::slot(p.home, 128L);
+  long size = obr::proc::slot(p.home, 192L);
+  if ((kind != 1L && kind != 5L) || size < 2L || size > 8192L) { return false; }
+  if (obr::proc::open(p.home, 0L) != 0L) { return false; }
+  long fd = obr::proc::slot(p.home, 192L);
+  long got = 0L;
+  long buf = obr::proc::bytes(p.home);
+  while (got < size) {
+    if (obr::proc::readInto(p.home, fd, got, buf + got * 8L, size - got) != 0L) { break; }
+    long step = obr::proc::slot(p.home, 320L);
+    if (step < 1L || step > size - got) { break; }
+    got += step;
+  }
+  if (obr::proc::close(p.home, fd) != 0L || got != size) { return false; }
+  long ok = 0L;
+  string source = obr::text::decode(buf, got, &ok);
+  memory::repeat(buf, 0L, got);
+  if (ok != 1L || !piConfigObject(&p.cfg, source)) { return false; }
+  if (p.cfg.apiKey != "" || p.cfg.keyFile != "" || p.cfg.configAllowed || p.cfg.ca != "" || p.cfg.remember) {
+    p.cfg.privateConfig = piKeyPrivate(path);
+    if (!p.cfg.privateConfig && (p.cfg.apiKey != "" || p.cfg.keyFile != "" || p.cfg.remember)) {
+      p.keyLoadError = true; return false;
+    }
+    if (!p.cfg.privateConfig && p.cfg.ca != "") { p.skipKeyLoad = true; }
+    if (!p.cfg.privateConfig && p.cfg.configAllowed) { p.cfg.policy = PiAsk; p.unsafeAllow = true; }
+  }
+  return true;
+}

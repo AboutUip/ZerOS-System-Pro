@@ -135,18 +135,42 @@ deRfun termRun(long cell, long count, long col, long row, long style): void {
   }
 }
 
-/* 空格上显示实心块；编辑串中用下划线，保证插入点下的字形完整可见。 */
-deRfun termCaret(long col, long row, boolean inside, boolean visible): void {
-  long height = termRowHeight();
-  long top = TermTop + row * height;
-  long ink = visible ? consoleCaretColor() : consolePaper();
+/* 显示和擦除必须覆盖完全相同的像素。先恢复格子的实际背景，再把字形裁剪
+   到原光标矩形，避免在未擦除的抗锯齿边缘重复混色。行尾空白没有属性。 */
+deRfun termCaret(long col, long row, boolean inside, boolean visible, long cells, long attrs): void {
+  long step = termCellWidth();
+  long line = termRowHeight();
+  long x = TermEdge + col * step;
+  long y = TermTop + row * line;
+  long width = step;
+  long height = 2L;
   long shape = consoleCaretShape();
   if (inside || shape == 1L) {
-    obr::ui::rect(TermEdge + col * termCellWidth(), top + height - 2L, termCellWidth(), 2L, ink, 255L);
-  } else if (shape == 2L) {
-    obr::ui::rect(TermEdge + col * termCellWidth(), top + 2L, 2L, height - 5L, ink, 255L);
+    y += line - height;
   } else {
-    obr::ui::rect(TermEdge + col * termCellWidth(), top + 2L, termCellWidth() - 1L, height - 5L, ink, 255L);
+    y += 2L;
+    width = shape == 2L ? 2L : step - 1L;
+    height = line - 5L;
+  }
+  long style = attrs == 0L ? 0L : memory::load64(attrs + col * 64L);
+  long paper = termBackground(style);
+  if (visible) {
+    long ink = consoleCaretColor();
+    if (ink == paper) { ink = paper ^ 0xffffffL; }
+    obr::ui::rect(x, y, width, height, ink, 255L);
+    return;
+  }
+  obr::ui::rect(x, y, width, height, paper, 255L);
+  if (inside && cells != 0L) {
+    /* 宽字符的续格没有独立字形。从首格开始画，剪裁仍限定在原来的列。 */
+    long first = col;
+    if (first > 0L && memory::load32(cells + first * 32L) == 0L) { first--; }
+    long scalar = memory::load32(cells + first * 32L);
+    if (scalar != 0L && scalar != 32L) {
+      obr::ui::clip(x, y, width, height);
+      termRun(cells + first * 32L, 1L, first, row, memory::load64(attrs + first * 64L));
+      obr::ui::unclip();
+    }
   }
 }
 

@@ -1,0 +1,41 @@
+#VERSION 2
+import swaitq;
+import obr.proc.exit;
+
+/* Run the actual kernel registry in a disposable test process. Growing one
+   family must preserve its old bindings and keep the others independent. */
+deRfun checkEventMaps(): long {
+  swqReset();
+  long count = SwqEventProcWait - SwqEventTimer + 1L;
+  array[long] queues = new array[long](count * 4L);
+  array[long] ids = new array[long](4);
+  ids[0] = 0L; ids[1] = SwqEventInitialMap - 1L;
+  ids[2] = SwqEventInitialMap; ids[3] = SwqEventInitialMap * 4L + 1L;
+  for (long n = 0L; n < 4L; n++) {
+    for (long k = 0L; k < count; k++) {
+      long which = SwqEventTimer + k;
+      long slot = n * count + k;
+      if (swqEventQueue(which, ids[n]) != 0L) { return 1L; }
+      long q = swqEventQueueFor(which, ids[n]);
+      if (q < SwqEventInitialQueue || swqEventQueue(which, ids[n]) != q) { return 2L; }
+      for (long i = 0L; i < slot; i++) { if (queues[i] == q) { return 3L; } }
+      queues[slot] = q;
+      if (swqWait(q, slot + 1L, swqSeq(q)) != 0L) { return 4L; }
+    }
+  }
+  for (long at = 0L; at < count * 4L; at++) {
+    long which = SwqEventTimer + at % count;
+    long id = ids[at / count];
+    long q = queues[at];
+    if (swqEventQueue(which, id) != q || swqEventQueueFor(which, id) != q) { return 5L; }
+    if (swqEventWake(which, id, 1L) != 1L || swqReadyNext() != q) { return 6L; }
+    if (swqWoken(q, at + 1L) != 1L || swqWaiting(q) != 0L) { return 7L; }
+  }
+  return swqReadyPending() == 0L ? 0L : 8L;
+}
+
+deRfun main(): int {
+  long status = checkEventMaps();
+  obr::exit::once(status);
+  return (int)status;
+}

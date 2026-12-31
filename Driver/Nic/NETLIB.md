@@ -1,6 +1,6 @@
 # netlib 高层网络库
 
-`Driver/Nic/netlib.mr` 是调用者唯一需要 `import` 的头；实现编成客路径 `/lib/netlib.zdll`（源码 `netlib.obr` 加内部打包的 NIC、Ethernet/ARP/IPv4/ICMP/UDP、DHCP、DNS、TCP、TLS、HTTP/HTTPS 与 `proc.obr`，共 39 个 `netlib_*` 导出、零动态导入）。调用者不接触原始以太网帧、NIC 邮箱/队列/批次、`wireText`、`home` 固定偏移或内部位偏移。
+`Driver/Nic/netlib.mr` 是调用者唯一需要 `import` 的头；实现编成客路径 `/lib/netlib.zdll`（源码 `netlib.obr` 加内部打包的 NIC、Ethernet/ARP/IPv4/ICMP/UDP、DHCP、DNS、TCP、TLS、HTTP/HTTPS 与 `proc.obr`，共 54 个 `netlib_*` 导出、零动态导入）。调用者不接触原始以太网帧、NIC 邮箱/队列/批次、`wireText`、`home` 固定偏移或内部位偏移。
 
 `/lib/nic.zdll` 仍由 `niclib.obr` 单独构建，保留为底层兼容库；`netlib` 不依赖也不暴露 `nic::*`、`net::*`、`tcp::*` 等底层符号。
 
@@ -104,7 +104,7 @@ long ip = 0L;
 netlib::resolve("peer.test", 2000L, &ip);
 ```
 
-`host` 可以是点分 IPv4（直接成功）；域名解析先问配置/DHCP 首选 DNS，失败按网关、`8.8.8.8` 顺序回退并共用同一个超时预算。`parseIp` 严格解析点分十进制 IPv4。
+`host` 可以是点分 IPv4（直接成功）；域名解析先问配置/DHCP 首选 DNS，失败按网关、`8.8.8.8` 顺序回退并共用同一个超时预算；每台服务器每次最多等待 `2000 ms`，静默 DNS 不会吞掉 curl 默认的长时间预算。启用批量收包后，若本阶段预算至少 800 ms 且 350 ms 内未获有效应答，可以在剩余阶段预算内向同一服务器重试一次；不会因合法无 A 应答而重试。`parseIp` 严格解析点分十进制 IPv4。
 
 ## ping（逐包结果，面向 Phase 3 `ping` 命令）
 
@@ -166,14 +166,14 @@ long got = netlib::pingPoll(h, 200L, &r); /* 1=有事件，0=等待窗口内无�
 
 ## TCP
 
-- `tcpConnect(host, port, timeoutMs)` / `tcpConnectIp(ip, port, timeoutMs)`：解析（域名时）+ ARP + 三次握手，成功返回句柄；超时 `ErrTimeout`。
+- `tcpConnect(host, port, timeoutMs)` / `tcpConnectIp(ip, port, timeoutMs)`：解析（域名时）+ ARP + 三次握手，成功返回句柄；超时 `ErrTimeout`。主动连接的源端口在 `20000..31999` 内随进程时间和连接序号变化，初始序号也逐连接变化，避免 radio 共享宿主 IP/MAC 时重复 4 元组撞上服务端 `TIME_WAIT`；跨网段 UDP 同样经网关 ARP/下一跳，而不是直接 ARP 外部目的地址。
 - `tcpSend(handle, data, length, timeoutMs)`：发送 0..1 MiB，等待 ACK；`timeoutMs=0` 用底层默认。
 - `tcpRecv(handle, buffer, capacity, timeoutMs)`：单次最多 8192 字节；超过 capacity 的字节留在库内下次先交回；对端 FIN 且无数据返回 0；超时 `ErrTimeout`；RST/发送失败 `ErrIo`。
 - `tcpClose(handle)` / `tcpCloseTimeout(handle, timeoutMs)`：主动关闭并释放句柄。
 
 ## UDP
 
-- `udpSend(host, srcPort, dstPort, payload, length, timeoutMs)`：解析 + ARP + 发送单数据报，成功返回 0。支持 0..65507 字节；载荷可跨 IPv4 分片，库内处理。
+- `udpSend(host, srcPort, dstPort, payload, length, timeoutMs)`：解析 + 按本机前缀选下一跳（跨网段经网关 MAC，IPv4 目的保持目标地址）+ 发送单数据报，成功返回 0。支持 0..65507 字节；载荷可跨 IPv4 分片，库内处理。
 - `udpRecv(localPort, buffer, capacity, timeoutMs, &srcIp, &srcPort)`：收目的端口匹配的数据报，返回载荷长度并填源地址/端口；容量不足返回 `ErrTooLarge`；超时返回 `ErrTimeout`。
 
 ## HTTP / HTTPS
@@ -182,7 +182,7 @@ long got = netlib::pingPoll(h, 200L, &r); /* 1=有事件，0=等待窗口内无�
 
 ```obr
 netlib::clearHeaders();
-netlib::header("X-Test", "netlib"); /* 名称 token，值可见 ASCII，总上限 2048 字节 */
+netlib::header("X-Test", "netlib"); /* 名称 token，值可见 ASCII，总上限 65536 字节 */
 ```
 
 一次性请求（适合短正文/JSON）：
@@ -209,7 +209,44 @@ while (h > 0L && (n = netlib::httpRead(h, buf, 4096L, 5000L)) > 0L) {
 if (h > 0L) netlib::httpClose(h);
 ```
 
-`httpRead` 与 `httpsRead` 等价并接受两类句柄；`httpClose`/`httpsClose` 通用。`httpsOpen` 同一时刻只允许一个活动 HTTPS 流式句柄（其它返回 `ErrBusy`）。HTTPS 使用 TLS 1.3（AES-128-GCM + X25519），在库内完成握手和证书链不校验证书签名（与 `https.obr` 现有契约一致）；证书验证策略由更高层决定。
+`httpRead` 与 `httpsRead` 等价并接受两类句柄；`httpClose`/`httpsClose` 通用。`httpsOpen` 同一时刻只允许一个活动 HTTPS 流式句柄（其它返回 `ErrBusy`）。旧 ABI 的 `httpsOpen` 保留原校验策略。新程序请使用 v2 的 `httpOpenEx`，默认校验证书链、签名、有效期和主机名，默认 CA 文件为 `/etc/ssl/certs/ca-bundle.pem`。
+
+顺序客户端可在 `start()` 前调用 `netlib::setOption(netlib::HttpOptReceiveBatch, 1L)`，使 radio 站点查询、DHCP、ARP、DNS、主动 TCP 建连、等待 ACK、TLS 握手和 HTTP 头及正文都按 ZNC2 批量收包。初始化之后设置只影响后续阶段。默认关闭；普通 UDP 收包保持逐帧交付。批量模式适合独占接收队列的顺序请求，不支持同时分发给多个活动套接字。每次只取已经到达的帧，不等待凑批。先按长度、协议或目的端口筛选，再完整验证候选帧。共用 `home` 后 896 KiB 处的接收区，避开 PIE 工作区和 1 MiB 起的 TCP 环形缓冲；最多 65557 字节，包含每帧前的 8 字节长度字段。
+
+交互式下载器可在自行处理信号后设置 `HttpOptInterruptMask`，例如 `32772` 表示 SIGINT 和 SIGTERM。默认值为 0。取消检查只读 pending 位，中断返回 `ErrInterrupted`（-15）。调用方应使用 `httpAbort` 放弃该流，释放缓冲和连接，无需等待对端关闭。常规完成仍用 `httpClose`。
+
+### v2 顺序复用 HTTP/1.1 连接
+
+长时间运行的 legacy PIE 程序可以在第一次分配以前用 `obr::arena::init(&region, netlib::WorkspaceBytes, bytes)` 分隔固定网络工作区、普通堆和临时字符串。调用方负责保留活动对象；参见 `Compiler/ObrCompiler/lib/obr/mem/arena.mr`。宿主运行时还会给每个 ZDLL 的静态单元单独重定位。
+
+启用复用后可以先调用 `httpPreconnect(url, keyName, keyValue, timeoutMs)`，返回 0 表示已经完成直连及所需的 TLS 验证，尚未发送 HTTP 请求和密钥；请求头继续留在队列中。预连接最多空闲 15 秒，首次请求和后续请求均按下述规则检查。`httpReused(handle)` 返回 1 表示命中，0 表示新建，负数表示无效句柄。
+
+`HttpOptKeepAlive` 默认为 `0`。在同一进程中完成一次网络初始化，设置选项后逐轮调用 `httpOpenEx`。每轮仍需提供鉴权和业务请求头。下例假定 `buf` 有 4096 字节，`body`、`buf` 均为客机位地址：
+
+```obr
+netlib::setOption(netlib::HttpOptKeepAlive, 1L);
+/* 每轮 */
+netlib::clearHeaders();
+netlib::header("Content-Type", "application/json");
+HttpResult result;
+long h = netlib::httpOpenEx("POST", url, "Authorization", token, body, bytes, 8000L, &result);
+if (h > 0L) {
+  long n = netlib::httpRead(h, buf, 4096L, 8000L);
+  while (n > 0L) {
+    /* 在此消费 buf 中的 n 个字节。取消时 httpAbort(h) 并退出本轮。 */
+    n = netlib::httpRead(h, buf, 4096L, 8000L);
+  }
+  if (n == 0L) netlib::httpClose(h);
+  else netlib::httpAbort(h);
+}
+/* 所有轮次结束后调用 netlib::setOption(netlib::HttpOptKeepAlive, 0L); */
+```
+
+- 仅直连的 `httpOpenEx` 参与复用。进程最多保留一条空闲连接，占一个 TCP 槽。代理、上传接口、旧接口、CONNECT、调用方覆盖 Host/Connection/Upgrade/长度或传输编码时走单次连接。协议、主机、端口、鉴权及排队头须完全匹配；主机和请求头合计超出 2 KiB 键空间（含分隔与预留）时也走单次连接。路径、请求体可变。
+- 用正容量读取直到返回 `0`，再 `httpClose`。SSE 的 `[DONE]` 只表示应用事件结束，还要消费 HTTP 末块及 trailer。只回收边界明确且无多余数据的 HTTP/1.1 响应。对端 `Connection: close`、需靠断连定界、提前关闭、格式错误或取消均不回收。`httpAbort` 即使在 EOF 后也会丢弃连接。
+- 打开时解析、连接、握手、发送和读取响应头共用超时预算。`httpRead` 每次有自己的预算，`ErrTimeout` 后可继续读取，放弃时调用 `httpAbort`。禁用、网络重置、切换验证策略、CA 路径或代理设置会释放空闲连接并阻止旧请求回池。选项沿用原有的进程级生命周期，`reset()` 后仍保留选项。同路径替换 CA 文件后应主动禁用再启用。
+- 取用时检查空闲期限（默认上限 30 秒，服务端 `Keep-Alive: timeout=N` 可缩短，预留 250 毫秒），非阻塞检查已到达的 FIN/RST 或额外数据。没有后台定时器；过期连接在下次取用、禁用或重置时释放。发送前发现过期可新建连接。发送后若对端恰好关闭或超时，直接报告错误，**不会自动重发 POST**。调用方应按业务语义判断请求是否已生效。
+- 命中时跳过 DNS、ARP、TCP 和 TLS 握手，沿用原会话及记录序号。请求头和正文合计不超过 16 KiB 的普通请求合并发送；chunked 小块通过偏移消费，补充数据时才移动尾部。专项测试打印虚拟网络时钟下的首段正文耗时，未计入宿主 CPU 时间、真实公网或模型推理延迟。
 
 ## 构建与测试
 
@@ -218,8 +255,10 @@ if (h > 0L) netlib::httpClose(h);
 相关测试（均不访问宿主真实网络）：
 
 ```text
-node Toolchain/netlib-dyn.test.mjs    # Plan 目标、ZPB1 kind=2、39 个 netlib_* 导出、0 导入、.obrmeta、#DYN 闭包只有 netlib
+node Toolchain/netlib-dyn.test.mjs    # Plan 目标、ZPB1 kind=2、54 个 netlib_* 导出、0 导入、.obrmeta、#DYN 闭包只有 netlib
 node Toolchain/netlib-e2e.test.mjs    # 原生 CPU + 虚拟以太网：配置/radio-DHCP-DNS/resolve/ping/TCP/UDP/HTTP/HTTPS/错误/性能
+node Toolchain/netlib-http2.test.mjs  # v2 HTTP/HTTPS、代理、上传、响应头和分块
+node Toolchain/netlib-keepalive.test.mjs # 原生多轮 POST、TLS/CA、分块 SSE、超时、取消和重连
 node Toolchain/netlib-rust.test.mjs   # 真实 Rust zeros-nic --wire virtual + ZNC2 WebSocket：DHCP/DNS/ping/TCP/UDP/HTTP/HTTPS
 node Toolchain/nic-znc2-e2e.test.mjs  # ZNC2 端点/队列/批次回归
 ```

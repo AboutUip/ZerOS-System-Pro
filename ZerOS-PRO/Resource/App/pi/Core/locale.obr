@@ -1,0 +1,60 @@
+/* Messages crossing the transport/tool boundary contain no provider body,
+   credentials, shell arguments or command output. Translate only local UI. */
+import pi;
+import ui;
+
+deRfun piPermissions(Pi* p): string {
+  if (p.cfg.policy == PiDeny) { return p.cfg.zh ? "关闭" : "off"; }
+  if (p.cfg.policy == PiAllow) { return p.cfg.zh ? "全部放行" : "allow"; }
+  return p.cfg.zh ? "逐次询问" : "ask";
+}
+
+deRfun piLocal(Pi* p, string s): string {
+  if (!p.cfg.zh) { return s; }
+  switch (s) {
+    case "Cancelled": return "已取消";
+    case "DHCP timeout": return "获取 DHCP 地址超时";
+    case "Network initialization timeout": return "网络初始化超时";
+    case "TLS certificate rejected. Check the hostname, CA bundle and clock.": return "TLS 证书验证失败，请检查域名、CA 证书和系统时间。";
+    case "Network timeout. Request not retried.": return "网络超时，请求未自动重发。";
+    case "DNS resolution failed": return "DNS 域名解析失败";
+    case "Invalid endpoint, header or network setting": return "接口地址、请求头或网络设置无效";
+    case "Cannot configure verified transport": return "无法配置安全连接";
+    case "Invalid request headers": return "请求头无效";
+    case "Request exceeds memory or context budget": return "请求超出内存或上下文限制";
+    case "Insufficient response memory": return "接收回复的内存不足";
+    case "Unsupported content encoding": return "暂不支持此响应编码";
+    case "Response too large": return "回复过长";
+    case "Invalid or oversized stream event": return "流式事件格式错误或内容过长";
+    case "Invalid end of stream": return "事件流异常结束";
+    case "Invalid UTF-8 response": return "回复中包含无效的 UTF-8 字符";
+    case "Model output limit reached": return "模型输出已达到上限";
+    case "Response filtered by provider": return "回复被供应商过滤";
+    case "Incomplete tool request; nothing executed": return "工具请求不完整，未执行任何命令";
+    case "Empty or interrupted response": return "回复为空或传输中断";
+    case "Unexpected data after end of stream": return "流结束后仍收到数据";
+    case "Invalid JSON response or too many fields": return "回复的 JSON 无效或字段过多";
+    case "Provider returned an error while generating": return "供应商在生成时返回错误";
+    case "Expected Chat Completions choices": return "回复缺少 Chat Completions 的 choices 字段";
+    case "Unexpected completion or duplicate finish": return "回复包含多条候选或重复结束标记";
+    case "Missing assistant message": return "回复缺少助手消息";
+    case "Completion exceeds the session budget": return "回复超出会话容量";
+    case "Invalid tool list": return "工具列表无效";
+    case "Invalid or disabled tool request": return "工具调用无效或已禁用";
+    case "Cannot verify fresh terminal input": return "无法确认终端输入来源，本次命令已取消";
+    case "Terminal request declined": return "已拒绝终端调用";
+    case "Unknown tool or missing call ID": return "未知工具或缺少调用编号";
+    case "Duplicate tool call ID": return "工具调用编号重复";
+    case "Invalid terminal arguments": return "终端参数无效";
+    case "Tool turn exceeded context limit": return "工具调用超出上下文限制";
+    case "Cannot retain session safely": return "内存不足，无法继续保留会话";
+    case "Prompt exceeds 32 KiB": return "消息超过 32 KiB";
+    case "Terminal call limit reached": return "已达到本轮终端调用次数上限";
+    case "Oversized tool request": return "工具请求过长";
+    case "Too many rounds": return "本轮工具调用次数过多";
+    case "Terminal access unavailable": return "无法隔离密钥文件，终端工具已暂停";
+  }
+  return s;
+}
+
+deRfun piUiError(Pi* p, string error): void { piUiNote(&p.screen, "error", piLocal(p, error)); }

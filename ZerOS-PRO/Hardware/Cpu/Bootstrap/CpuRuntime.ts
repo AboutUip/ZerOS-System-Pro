@@ -64,7 +64,7 @@ import { ZerOS as CoreMachineRoot } from "../../Machine/MachineLayout.cores.gene
 import { ZerOS as NativeStateRoot } from "../Structure/NativeState";
 import { ZerOS as CompatRoot } from "../Structure/CompatFrame";
 import { ZerOS as CompatOwnersRoot } from "../Structure/CompatOwners";
-import type { ZerOS as BinaryRoot } from "../Structure/ProgramBinary";
+import { ZerOS as BinaryRoot } from "../Structure/ProgramBinary";
 import { ZerOS as ScanvRoot } from "../Structure/Scanv";
 import { ZerOS as CompareRoot } from "../../Memory/Compare";
 import { ZerOS as ChecksumRoot } from "../../Memory/Checksum";
@@ -294,6 +294,23 @@ export namespace ZerOS {
         }
       }
 
+      // Large relocated programs contain hundreds of thousands of small objects.
+      // Send the final instructions in the existing lossless ZPB1 wire format.
+      function sendProgram(
+        port: MessagePort, message: Record<string, unknown>, steps: readonly CpuInstruction[] | null,
+        key: string | null,
+      ): void {
+        if (key !== null) message["programKey"] = key;
+        if (steps !== null && key !== null && steps.length >= 8192) {
+          const binary = BinaryRoot.Hardware.Cpu.encodeProgramBinary(steps);
+          message["binarySteps"] = binary;
+          port.postMessage(message, [binary.buffer]);
+          return;
+        }
+        if (steps !== null) message["steps"] = steps;
+        port.postMessage(message);
+      }
+
       function scheduleProgramPrefetch(
         ordinal: number,
         core: MountedCore,
@@ -310,18 +327,15 @@ export namespace ZerOS {
           return;
         }
         setTimeout((): void => {
-          if (cores.get(ordinal) !== core || core.installed !== steps || core.heldProgram === steps) {
+          if (cores.get(ordinal) !== core || core.installed !== steps || core.heldProgram === steps
+              || core.imports.length !== 0) {
             return;
           }
           core.heldProgram = steps;
           core.heldProgramKey = programKey;
           try {
             const known = programKey !== null && core.workerProgramKeys.includes(programKey);
-            core.port.postMessage({
-              kind: "prefetch",
-              ...(known ? {} : { steps }),
-              ...(programKey === null ? {} : { programKey }),
-            });
+            sendProgram(core.port, { kind: "prefetch" }, known ? null : steps, programKey);
             if (programKey !== null && !known) {
               rememberWorkerProgram(core, programKey);
             }
@@ -836,7 +850,20 @@ export namespace ZerOS {
       const idleParked = new Set<number>();
       /** 空转或 dwell 在等「有真实工作了」。用微任务叫醒，避免在调用方栈上重入。 */
       const schedWaiters: (() => void)[] = [];
-      const gateLatchWaiters: (() => void)[] = [];
+      /* A core owns a single fetch loop. Preemption must be able to wake that
+         loop even when a different caller still occupies the supervisor latch. */
+      const gateLatchWaiters = new Map<number, () => void>();
+      function wakeGateSenders(): void {
+        for (const wake of gateLatchWaiters.values()) wake();
+        gateLatchWaiters.clear();
+      }
+
+      function interruptGateSender(ordinal: number): void {
+        const wake = gateLatchWaiters.get(ordinal);
+        if (wake === undefined) return;
+        gateLatchWaiters.delete(ordinal);
+        wake();
+      }
 
       /**
        * 这颗核心正在执行的指令序列。
@@ -924,6 +951,13 @@ export namespace ZerOS {
 
       /** 座位 1 的字段。0 核心数，1 寄存器个数，2 至 4 是标识字符，5 至 7 是某个核心的状态、Hz、条数。 */
       function queryCpu(field: number, index: number): bigint {
+        // Supervisor diagnostics. Field 21:0 remains the unmodified attention
+        // epoch. Older hosts return a nonnegative epoch for 21:1 as well.
+        if (field === 21 && index === 1) return -1n;
+        if (field === 23) {
+          // 21-bit physical page index and 11-bit run length minus one.
+          return BigInt(RamPagePoolRoot.Hardware.Memory.residentRamPages(Math.floor(index / 2048), (index % 2048) + 1));
+        }
         if (field === 0) {
           return BigInt(declaredCoreCount);
         }
@@ -1000,6 +1034,11 @@ export namespace ZerOS {
         }
         if (field === 21) {
           return hostAttentionEpoch;
+        }
+        if (field === 22) {
+          if (dwelling.has(index) || idleParked.has(index) || idleSpinner(index)) return 0n;
+          if (core.stopKind === StopReasonWaiting) return 2n;
+          return core.state === CoreStateRunning ? 1n : 0n;
         }
         fail("unknown CPU field");
       }
@@ -3541,9 +3580,14 @@ export namespace ZerOS {
         if (core.burst !== null) {
           publishAbsorbPreempt(target);
         }
-        notifySched();
         return new Promise((resolve): void => {
           core.preemptResolve = resolve;
+          /* The supervisor cannot take the next request while awaiting this
+             core's stop. Recheck the boundary before svc without ever taking
+             or overwriting another core's pending request. */
+          interruptGateSender(target);
+          if (core.native !== null && core.installed === null) releaseGateWait();
+          else notifySched();
         });
       }
 
@@ -3565,6 +3609,7 @@ export namespace ZerOS {
         rejectInstallFlight(core);
         pokeYield();
         const ordinal = mountedOrdinal(core);
+        interruptGateSender(ordinal);
         if (ordinal === 0) {
           pokeFirmwareYield();
         }
@@ -5241,7 +5286,7 @@ export namespace ZerOS {
           /* 先按这一拍开始时的宿主标志写共享字，再把突发交出去。
              已经在跑的那一拍不会走到这里。置 1 发生在交出去之后。 */
           syncAbsorbPreempt(ordinal, core.preemptRequested);
-          core.port.postMessage({
+          sendProgram(core.port, {
             kind: "burst",
             cursor,
             limit,
@@ -5249,10 +5294,8 @@ export namespace ZerOS {
             boundLength: core.boundLength,
             guest: core.guest,
             trace: traceParentOf(ordinal),
-            ...(steps === null ? {} : { steps }),
             ...(inject === null ? {} : { inject }),
-            ...(programKey === null ? {} : { programKey }),
-          });
+          }, steps, programKey);
         });
       }
 
@@ -6439,6 +6482,29 @@ export namespace ZerOS {
       const imageParseCache = createImageParseCache(ProgramImageCacheEntries, ProgramImageCacheBytes);
       let nextProgramImageId = 1;
       const programImageIds = new WeakMap<ProgramImage, number>();
+      // ZPB1 PIE and each ZDLL number their guarded static cells from zero.
+      // Relocate these module-private slots separately; stack, heap pointer,
+      // scratch and argument windows remain shared by the whole program.
+      // Context capture retains the instruction array, so the high-water mark
+      // follows the linked program across restore without pinning old images.
+      const userStaticStart = BigInt(Machine.UserStaticAtBits);
+      const userStaticSize = BigInt(Machine.UserStaticStrideBits);
+      const userStaticEnd = userStaticStart + userStaticSize;
+      const staticUsage = new WeakMap<readonly CpuInstruction[], bigint>();
+      const imageStatics = new WeakMap<ProgramImage, bigint>();
+      function staticExtent(image: ProgramImage): bigint {
+        const cached = imageStatics.get(image);
+        if (cached !== undefined) return cached;
+        let extent = 0n;
+        for (const reloc of image.relocs) {
+          if (reloc.field !== 0 || reloc.addend < userStaticStart || reloc.addend >= userStaticEnd) continue;
+          // Each scalar has one 64-bit initialization guard and a 64-bit value.
+          const end = ((reloc.addend - userStaticStart) / 128n + 1n) * 128n;
+          if (end > extent) extent = end;
+        }
+        imageStatics.set(image, extent);
+        return extent;
+      }
       /** 按映像编号和窗口位移缓存已经重定位好的指令序列，反复派生同一程序不再重建对象。 */
       const relocatedProgramCache = new Map<string, CpuInstruction[]>();
       const RelocatedProgramCacheEntries = 24;
@@ -9145,6 +9211,7 @@ export namespace ZerOS {
         }
         if (packed >= 0n && (packed >> 32n) === BigInt(ordinal)) {
           gate.latch = null;
+          wakeGateSenders();
           notifySched();
         }
       }
@@ -9300,7 +9367,7 @@ export namespace ZerOS {
           requireOrdinal(ordinal).Executed += 1;
           return value;
         }
-        if (seatNumber === 1 && fieldNumber >= 5 && fieldNumber <= 19) {
+        if (seatNumber === 1 && ((fieldNumber >= 5 && fieldNumber <= 19) || (fieldNumber >= 21 && fieldNumber <= 23))) {
           const live = queryCpu(fieldNumber, indexNumber);
           requireOrdinal(ordinal).Executed += 1;
           return live;
@@ -10820,6 +10887,9 @@ export namespace ZerOS {
           attachFail("duplicate export");
         }
         const codeBase = targetCore.installed.length;
+        const staticOffset = staticUsage.get(targetCore.installed) ?? 0n;
+        const staticLimit = staticOffset + staticExtent(image);
+        if (staticLimit > userStaticSize) attachFail("static storage exhausted");
         const library = image.steps.slice();
         const limit = codeBase + library.length;
         /* 任务窗口程序在 attach 之前已经 bound；动态库的数据也落到同一个窗口。 */
@@ -10834,7 +10904,8 @@ export namespace ZerOS {
           if (reloc.field === 1) {
             library[reloc.index] = retarget(current, shiftedTarget(reloc.addend, codeBase, limit, attachFail), attachFail);
           } else {
-            const value = reloc.addend + bias;
+            const local = reloc.addend >= userStaticStart && reloc.addend < userStaticEnd;
+            const value = reloc.addend + bias + (local ? staticOffset : 0n);
             if (value < -9223372036854775808n || value > 9223372036854775807n) {
               attachFail("relocation");
             }
@@ -10875,6 +10946,7 @@ export namespace ZerOS {
           ? `${priorKey}+l${String(imageId)}`
           : null;
         targetCore.installed = prefix.concat(library);
+        staticUsage.set(targetCore.installed, staticLimit);
         scheduleProgramPrefetch(target, targetCore, targetCore.installed, attachedKey);
         targetCore.exports = nextExports;
         targetCore.imports = nextImports;
@@ -11196,6 +11268,7 @@ export namespace ZerOS {
         await seedLegacyStack(target, null);
         clearZcp3Hold(targetCore);
         targetCore.installed = appendZapHandlers(target, placed);
+        staticUsage.set(targetCore.installed, staticExtent(image));
         scheduleProgramPrefetch(target, targetCore, targetCore.installed, installedKey);
         clearNativeHold(targetCore);
         targetCore.exports = copySymbols(image.symbols);
@@ -11932,7 +12005,7 @@ export namespace ZerOS {
               mounted.Executed += 1;
               return value;
             }
-            if (seatNumber === 1 && fieldNumber >= 5 && fieldNumber <= 19) {
+            if (seatNumber === 1 && ((fieldNumber >= 5 && fieldNumber <= 19) || (fieldNumber >= 21 && fieldNumber <= 23))) {
               const value = queryCpu(fieldNumber, indexNumber);
               mounted.Executed += 1;
               return value;
@@ -14678,7 +14751,7 @@ export namespace ZerOS {
                  看见保持位满着时把误停在闩上的监督核叫醒，让它去取。 */
               releaseGateWait();
               await new Promise<void>((resolve): void => {
-                gateLatchWaiters.push(resolve);
+                gateLatchWaiters.set(ordinal, resolve);
               });
             }
             if (stopIfPreempted(ordinal, cursor)) {
@@ -15471,12 +15544,7 @@ export namespace ZerOS {
           fail("latch is empty");
         }
         core.latch = null;
-        if (ordinal === gateOrdinal && gateLatchWaiters.length > 0) {
-          const pending = gateLatchWaiters.splice(0, gateLatchWaiters.length);
-          for (const wake of pending) {
-            wake();
-          }
-        }
+        if (ordinal === gateOrdinal) wakeGateSenders();
         notifySched();
         return value;
       }

@@ -1,0 +1,492 @@
+/* Alternate-screen view. The transcript stores sanitized scalars and roles in
+   a bounded ring. No per-frame Obr object or pointer survives arena compaction.
+   The normal console is left exactly as it was when the app took the screen. */
+import ui;
+import memory;
+import obr.proc.proc;
+import obr.term.activity;
+import obr.text.num;
+
+const int PiCols = 512;
+const int PiLineCount = 1024;
+const int PiCharCount = 36864;
+const long PiCanvasBytes = 196608L;
+const long PiPaper = 0x0e131cL;
+const long PiPanel = 0x192333L;
+const long PiStrip = 0x141d2bL;
+const long PiInk = 0xebf0f5L;
+const long PiMuted = 0x97a9c1L;
+const long PiMint = 0x67e8c0L;
+const long PiLilac = 0xb1a2fcL;
+const long PiAmber = 0xf7be76L;
+const long PiRose = 0xff8b9dL;
+const long PiBlue = 0x83c9ffL;
+const long PiWidthBit = 72057594037927936L;
+
+deRfun piInk(long fg, long bg): long { return fg + bg * 16777216L + PiWidthBit; }
+deRfun piTile(long at, int cp, long style): void {
+  memory::store64((long)cp, at);
+  memory::store64(style, at + 64L);
+}
+deRfun piBand(PiUI* u, int x, int n, long bg): void {
+  if (x < 0 || n <= 0 || x >= u.columns) { return; }
+  if (x + n > u.columns) { n = u.columns - x; }
+  long start = u.row + (long)x * 128L;
+  piTile(start, 32, piInk(PiInk, bg));
+  int copied = 1;
+  while (copied < n) {
+    int next = copied < n - copied ? copied : n - copied;
+    memory::move(start + (long)copied * 128L, start, (long)next * 16L);
+    copied += next;
+  }
+}
+deRfun piBaseRow(PiUI* u): void { memory::move(u.row, u.blank, (long)u.columns * 16L); }
+deRfun piSendRow(PiUI* u, int y): void {
+  if (y >= 0 && y < u.rows) { obr::proc::gridWrite(u.home, y, 0L, u.columns, u.row); }
+}
+deRfun piCell(PiUI* u, int x, int cp, long ink, int w): void {
+  if (x < 0 || w <= 0 || x + w > u.columns) { return; }
+  long at = u.row + (long)x * 128L;
+  if (w == 2) {
+    piTile(at, cp, ink + PiWidthBit);
+    piTile(at + 128L, 0, ink - PiWidthBit);
+  } else { piTile(at, cp, ink); }
+}
+deRfun piLabel(PiUI* u, int x, int end, string text, long fg, long bg): int {
+  long style = piInk(fg, bg);
+  if (end > u.columns) { end = u.columns; }
+  for (char ch in text) {
+    int cp = (int)ch;
+    if (cp < 32 || (cp >= 127 && !piPrintable(cp))) { continue; }
+    int w = piWidth(cp);
+    if (x + w > end) { break; }
+    piCell(u, x, cp, style, w);
+    x += w;
+  }
+  return x;
+}
+deRfun piCenter(PiUI* u, string text, long fg): void {
+  int n = 0;
+  for (char c in text) { n += piWidth((int)c); }
+  piLabel(u, n < u.columns ? (u.columns - n) / 2 : 1, u.columns - 1, text, fg, PiPaper);
+}
+
+deRfun piGridResize(PiUI* u): void {
+  if (obr::proc::gridInfo(u.home) != 0L) { return; }
+  int cols = (int)obr::proc::slot(u.home, 128L);
+  int rows = (int)obr::proc::slot(u.home, 192L);
+  if (cols > PiCols) { cols = PiCols; }
+  if (rows > 256) { rows = 256; }
+  if (cols < 1 || rows < 1 || (u.columns == cols && u.rows == rows)) { return; }
+  u.columns = cols; u.rows = rows; u.tailDirty = false;
+  u.margin = cols > 116 ? (cols - 108) / 2 : (cols > 50 ? 3 : 1);
+  u.bodyCols = cols - 2 * u.margin - (cols >= 48 ? 10 : 3);
+  if (u.bodyCols < 2) { u.bodyCols = 2; }
+  piBand(u, 0, cols, PiPaper);
+  memory::move(u.blank, u.row, (long)cols * 16L);
+  u.redraw = true; u.painted = false; u.scroll = 0;
+  piReflow(u);
+}
+
+/* Offsets are in bits; a line holds the absolute start and end indices and
+   a role (16 added for a soft continuation). Hard newlines stay in the ring. */
+deRfun piLine(PiUI* u, int id): long { return u.lines + (long)(id % PiLineCount) * 192L; }
+deRfun piChar(PiUI* u, int id): long { return u.chars + (long)(id % PiCharCount) * 32L; }
+deRfun piIndex(PiUI* u, int pos, int cp, int w, int kind): void {
+  if (u.width < 0 || (cp != 10 && u.width + w > u.bodyCols)) {
+    long entry = piLine(u, u.seq);
+    memory::store64(pos, entry);
+    memory::store64(u.width < 0 ? kind : kind + 16, entry + 128L);
+    u.seq++;
+    if (u.seq - u.first > PiLineCount) { u.first++; }
+    u.width = 0;
+  }
+  memory::store64(pos + 1, piLine(u, u.seq - 1) + 64L);
+  if (cp == 10) { u.width = -1; } else { u.width += w; }
+}
+deRfun piReflow(PiUI* u): void {
+  int start = u.seq == u.first ? u.written : (int)memory::load64(piLine(u, u.first));
+  u.seq = 0; u.first = 0; u.width = -1;
+  for (int i = start; i < u.written; i++) {
+    long v = memory::load32(piChar(u, i));
+    piIndex(u, i, (int)(v % 2097152L), v >= 33554432L ? 2 : 1, (int)(v / 2097152L % 16L));
+  }
+}
+deRfun piGridPut(PiUI* u, int cp): void {
+  int w = piWidth(cp);
+  if (cp != 10 && w < 1) { return; }
+  if (u.lineKind < 1) { u.lineKind = 3; }
+  int pos = u.written;
+  while (u.first < u.seq && (int)memory::load64(piLine(u, u.first)) <= pos - PiCharCount) { u.first++; }
+  memory::store32((long)cp + (long)u.lineKind * 2097152L + (w == 2 ? 33554432L : 0L), piChar(u, pos));
+  piIndex(u, pos, cp, w, u.lineKind);
+  u.written++; u.dirty = true;
+}
+deRfun piGridBegin(PiUI* u, int kind): void {
+  if (u.width >= 0) { piGridPut(u, 10); }
+  u.lineKind = kind; u.scroll = 0;
+}
+deRfun piGridEnd(PiUI* u): void {
+  if (u.width >= 0) { piGridPut(u, 10); }
+  u.lineKind = 3; u.outputOpen = false; u.outputEscape = 0;
+}
+deRfun piUiReset(PiUI* u): void {
+  u.width = -1; u.written = 0; u.seq = 0; u.first = 0; u.scroll = 0;
+  u.reviewing = false; u.painted = false; u.redraw = true;
+  u.outputOpen = false; u.outputEscape = 0; u.lineKind = 3;
+  if (u.storage > 0L) { memory::repeat(u.chars, 0L, PiCharCount * 4L); }
+}
+deRfun piUiDetails(PiUI* u, boolean expanded): void {
+  u.expanded = expanded;
+  if (u.full) { u.redraw = true; u.scroll = 0; }
+}
+deRfun piGridPage(PiUI* u, int direction): void {
+  int count = u.rows - 10;
+  if (count < 1) { count = 1; }
+  u.scroll += direction * count;
+  if (u.scroll < 0) { u.scroll = 0; }
+  u.redraw = true;
+}
+
+deRfun piGridVisible(PiUI* u, int id): boolean {
+  if (u.expanded) { return true; }
+  long kind = memory::load64(piLine(u, id) + 128L) % 16L;
+  if (kind == 5L) { return u.reviewing && memory::load64(piLine(u, id)) >= (long)u.revealAt; }
+  return kind != 7L && kind != 8L;
+}
+deRfun piGridLine(PiUI* u, int id, int y): void {
+  long entry = piLine(u, id);
+  int start = (int)memory::load64(entry);
+  int end = (int)memory::load64(entry + 64L);
+  int tag = (int)memory::load64(entry + 128L);
+  int role = tag % 16;
+  int x = u.margin;
+  boolean compact = u.columns < 48;
+  int from = x + (compact ? 3 : 10);
+  long bg = role == 1 ? 0x1e2539L : (role == 5 || role == 7 || role == 8 ? 0x161e2aL : PiPaper);
+  long accent = PiMuted;
+  string badge = "";
+  if (role == 1) { accent = PiLilac; badge = u.zh ? "你" : "You"; }
+  else if (role == 2) { accent = PiMint; badge = "Pi"; }
+  else if (role == 3) { accent = PiBlue; badge = u.zh ? "提示" : "Info"; }
+  else if (role == 4) { accent = PiRose; badge = u.zh ? "错误" : "Error"; }
+  else if (role == 5) { accent = PiAmber; badge = u.zh ? "终端" : "Command"; }
+  else if (role == 6) { badge = u.zh ? "用量" : "Stats"; }
+  else if (role == 7) { badge = "stdout"; }
+  else if (role == 8) { accent = PiRose; badge = "stderr"; }
+  else if (role == 9) { accent = PiAmber; badge = u.expanded ? "-  Tool" : "+  Tool"; if (u.zh) { badge = u.expanded ? "-  工具" : "+  工具"; } }
+  else if (role == 10) { accent = PiAmber; badge = u.zh ? "注意" : "Warning"; bg = 0x302621L; }
+  else if (role == 11) { accent = PiLilac; badge = u.zh ? "帮助" : "Help"; }
+  piBaseRow(u);
+  if (bg != PiPaper) { piBand(u, x - 1, u.columns - 2 * x + 2, bg); }
+  boolean repeat = y > 2 && id > u.first && memory::load64(piLine(u, id - 1) + 128L) % 16L == (long)role;
+  if ((tag < 16 || y == 2) && (!repeat || role == 1 || role == 4 || role == 5 || role == 9)) {
+    piLabel(u, x, from - 1, compact ? (role == 1 ? ">" : (role == 2 ? "Pi" : "·")) : badge, accent, bg);
+  }
+  x = from;
+  long ink = piInk(role == 4 || role == 8 ? PiRose : (role == 6 || role == 9 ? PiMuted : (role == 5 ? PiAmber : PiInk)), bg);
+  if (role == 10) { ink = piInk(PiAmber, bg); }
+  if (role == 11 && tag < 16) { ink = piInk(PiMint, bg); }
+  for (int i = start; i < end; i++) {
+    long data = memory::load32(piChar(u, i));
+    int cp = (int)(data % 2097152L);
+    if (cp == 10) { break; }
+    if (role == 11 && cp == 32) { ink = piInk(PiMuted, bg); }
+    int w = data >= 33554432L ? 2 : 1;
+    piCell(u, x, cp, ink, w); x += w;
+  }
+  piSendRow(u, y);
+}
+
+deRfun piHeader(PiUI* u): void {
+  int end = u.columns - u.margin;
+  int x = u.margin;
+  piBaseRow(u);
+  piBand(u, 0, u.columns, PiStrip);
+  piLabel(u, x, end, " Pi ", PiPaper, PiMint);
+  int label = end - (u.zh ? 12 : 14);
+  if (label >= x + 4) {
+    if (label > x + 6) { piLabel(u, x + 6, label - 1, u.model, PiInk, PiStrip); }
+    long color = u.policy == 2 ? PiAmber : (u.policy == 1 ? PiMint : PiMuted);
+    string policy = u.zh ? (u.policy == 2 ? "  全部放行  " : (u.policy == 1 ? "  逐次询问  " : "  工具关闭  ")) :
+      (u.policy == 2 ? "  ALLOW ALL   " : (u.policy == 1 ? "  ASK FIRST   " : "  TOOLS OFF   "));
+    piLabel(u, label, end, policy, PiPaper, color);
+  }
+  piSendRow(u, 0);
+  piBaseRow(u);
+  string auth = u.zh ? (u.showKey ? (u.hasKey ? "本次密钥" : "未设置密钥") : "免鉴权") :
+    (u.showKey ? (u.hasKey ? "Session key" : "No key") : "No auth");
+  if (u.keySource == 2) { auth = u.zh ? "密钥已保存" : "Saved key"; }
+  if (u.keySource == 3) { auth = u.zh ? "配置密钥" : "Config key"; }
+  if (u.keySource == 4) { auth = u.zh ? "密钥文件" : "Key file"; }
+  if (label > 10) { piLabel(u, x, label - 1, u.endpoint, PiMuted, PiPaper); }
+  piLabel(u, label < x ? x : label, end, auth, u.hasKey ? PiMint : PiMuted, PiPaper);
+  piSendRow(u, 1);
+}
+
+/* A two-tone pi mark built from colored cells works with the guest's fixed
+   pitch font even when block-drawing characters are unavailable. */
+deRfun piMark(PiUI* u, int y, int line): void {
+  int x = (u.columns - 26) / 2;
+  if (line == 0) { piBand(u, x + 3, 22, 0xb1fee1L); }
+  else if (line == 1) { piBand(u, x + 1, 24, 0x78eac7L); }
+  else {
+    int a = line < 5 ? 7 : (line == 5 ? 6 : 4);
+    piBand(u, x + a, 5, line < 4 ? 0x56dabbL : 0x34bda8L);
+    int b = line == 6 ? 18 : 17;
+    piBand(u, x + b, line == 6 ? 7 : 5, line < 4 ? 0xa99ff6L : 0x9184e3L);
+  }
+  if (line == 1) { piLabel(u, x - 7, x, "+", PiLilac, PiPaper); }
+  if (line == 4) { piLabel(u, x + 30, u.columns, "+", PiMint, PiPaper); }
+  if (line == 5) { piLabel(u, x - 3, x, "·", PiAmber, PiPaper); }
+  piSendRow(u, y);
+}
+deRfun piWelcome(PiUI* u): void {
+  int room = u.rows - 7;
+  boolean mark = room >= 13 && u.columns >= 46;
+  int start = 2 + (room - (mark ? 13 : 4)) / 2;
+  for (int y = 2; y < u.rows - 5; y++) {
+    piBaseRow(u);
+    if (mark && y >= start && y < start + 7) { piMark(u, y, y - start); continue; }
+    int line = y - start - (mark ? 8 : 0);
+    if (line == 0) { piCenter(u, u.zh ? "今天想做什么？" : "What would you like to do?", PiInk); }
+    if (line == 1 && u.columns >= 48) { piCenter(u, u.zh ? "直接提问，或让 Pi 在 ZerOS 中执行命令。" : "Ask a question or run a command in ZerOS.", PiMuted); }
+    if (line == 3) {
+      if (u.showKey && !u.hasKey) { piCenter(u, u.zh ? "/key save  保存密钥       /help  查看帮助" : "/key save  Save a key      /help  Get started", PiMint); }
+      else { piCenter(u, u.zh ? "/config  当前设置       /help  查看帮助" : "/config  Settings       /help  Commands", PiMint); }
+    }
+    piSendRow(u, y);
+  }
+}
+
+/* A streamed token usually extends the same visible assistant line. Send
+   just its new cells, including wide-character continuations. A wrap, resize,
+   changed role or view always goes through the normal line layout. */
+deRfun piAppendAnswerCells(PiUI* u): boolean {
+  if (u.lineKind != 2 || u.redraw || u.welcome || !u.painted || u.scroll != 0 ||
+      u.lastEnd != u.seq || u.lastWidth < 0 || u.width <= u.lastWidth || u.lastWritten >= u.written) { return false; }
+  int left = u.margin + (u.columns < 48 ? 3 : 10) + u.lastWidth;
+  int x = left;
+  long ink = piInk(PiInk, PiPaper);
+  for (int i = u.lastWritten; i < u.written; i++) {
+    long data = memory::load32(piChar(u, i));
+    int w = data >= 33554432L ? 2 : 1;
+    piCell(u, x, (int)(data % 2097152L), ink, w);
+    x += w;
+  }
+  if (x - left != u.width - u.lastWidth || x > u.columns) { return false; }
+  if (obr::proc::gridWrite(u.home, u.lastRow, left, x - left, u.row + (long)left * 128L) != 0L) { return false; }
+  u.dirty = false; u.lastWritten = u.written; u.lastWidth = u.width;
+  return true;
+}
+
+deRfun piBodyRows(PiUI* u): void {
+  if (u.seq == u.first) {
+    if (u.redraw || !u.welcome) { piWelcome(u); }
+    u.welcome = true; u.dirty = false; u.lastEnd = 0; return;
+  }
+  if (piAppendAnswerCells(u)) { return; }
+  int room = u.rows - 7;
+  int end = u.seq;
+  int skip = 0;
+  while (end > u.first && skip < u.scroll) { end--; if (piGridVisible(u, end)) { skip++; } }
+  int top = end;
+  int visible = 0;
+  while (top > u.first && visible < room) { top--; if (piGridVisible(u, top)) { visible++; } }
+  if (visible < room && skip > 0) {
+    while (end < u.seq && visible < room) { if (piGridVisible(u, end)) { visible++; skip--; } end++; }
+  }
+  u.scroll = skip;
+  boolean all = u.welcome || u.redraw || u.lastTop != top || !u.painted;
+  int y = 2;
+  for (int i = top; i < end; i++) {
+    if (!piGridVisible(u, i)) { continue; }
+    if (all || i >= u.lastEnd - 1) { piGridLine(u, i, y); }
+    y++;
+  }
+  u.lastRow = y - 1; u.lastWritten = u.written; u.lastWidth = u.width;
+  if (all) {
+    piBaseRow(u);
+    while (y < u.rows - 5) { piSendRow(u, y); y++; }
+  }
+  u.welcome = false; u.lastTop = top; u.lastEnd = end; u.dirty = false;
+}
+
+deRfun piFooter(PiUI* u): void {
+  piBaseRow(u);
+  string left = u.zh ? "Enter 发送   PgUp/PgDn 回看   Ctrl+O 工具详情   /help 帮助" : "Enter send   PgUp/PgDn scroll   Ctrl+O tool details   /help";
+  string right = u.zh ? (u.expanded ? "已展开  ·  中文" : "已折叠  ·  中文") : (u.expanded ? "Expanded  ·  EN" : "Collapsed ·  EN");
+  int x = u.columns - u.margin - 16;
+  if (u.columns < 81) { left = u.zh ? "Enter 发送   /help 帮助" : "Enter send   /help"; }
+  piLabel(u, u.margin, x - 1, left, PiMuted, PiPaper);
+  if (x > 0) { piLabel(u, x, u.columns, right, PiLilac, PiPaper); }
+  piSendRow(u, u.rows - 1);
+}
+deRfun piComposer(PiUI* u, int y, long color): void {
+  piBaseRow(u);
+  piBand(u, u.margin - 1, u.columns - 2 * u.margin + 2, PiPanel);
+  piBand(u, u.margin - 1, 1, color);
+  if (y != u.rows - 3) { piSendRow(u, y); }
+}
+deRfun piStatus(PiUI* u): void {
+  int y = u.rows - 5;
+  piBaseRow(u);
+  if (u.busy > 0) {
+    string caption = u.zh ? (u.busy == 1 ? "正在思考" : (u.busy == 2 ? "正在连接" : (u.busy == 3 ? "正在执行命令" : "正在接收工具参数"))) :
+      (u.busy == 1 ? "Thinking" : (u.busy == 2 ? "Connecting" : (u.busy == 3 ? "Running command" : "Receiving tool arguments")));
+    if (u.busy == 5) { caption = u.zh ? "正在生成" : "Writing"; }
+    piLabel(u, u.margin + (u.animate && u.busy != 5 ? 11 : 1), u.columns - u.margin, caption, PiMint, PiPaper);
+    if (u.columns > 54) { piLabel(u, u.columns - u.margin - 14, u.columns, u.zh ? "Ctrl+C 取消" : "Ctrl+C cancel", PiMuted, PiPaper); }
+  } else if (u.scroll > 0) {
+    piLabel(u, u.margin, u.columns, (u.zh ? "回看  +" : "Scroll  +") + obr::num::text(u.scroll), PiAmber, PiPaper);
+  } else if (u.reviewing && u.lastTop < u.seq && memory::load64(piLine(u, u.lastTop)) > (long)u.revealAt) {
+    piLabel(u, u.margin, u.columns, u.zh ? "PgUp  查看完整命令" : "PgUp  Review full command", PiAmber, PiPaper);
+  }
+  piSendRow(u, y);
+}
+deRfun piChrome(PiUI* u): void {
+  if (u.rows < 9 || u.columns < 24) {
+    piBaseRow(u);
+    piLabel(u, 0, u.columns, u.zh ? "请放大终端" : "Enlarge terminal", PiAmber, PiPaper);
+    piSendRow(u, 0);
+    return;
+  }
+  if (u.redraw || !u.painted) { piHeader(u); piFooter(u); }
+  if (u.dirty || u.redraw || !u.painted) { piBodyRows(u); }
+  if (u.redraw || !u.painted) { piStatus(u); }
+  u.redraw = false; u.painted = true;
+}
+
+deRfun piGridEdit(PiUI* u, string prompt, boolean secret): void {
+  piChrome(u);
+  if (u.rows < 9 || u.columns < 24) { obr::proc::gridCursor(u.home, 2L, 0L, 0L); return; }
+  int row = u.rows - 3;
+  int end = u.columns - u.margin - 1;
+  int x = u.margin + 2;
+  long accent = secret ? PiAmber : PiMint;
+  if (!u.tailDirty || u.active != (secret ? 2 : 1)) {
+    piComposer(u, row - 1, accent); piComposer(u, row + 1, accent);
+  }
+  u.active = secret ? 2 : 1;
+  u.tailDirty = true;
+  piComposer(u, row, accent);
+  if (secret) {
+    if (u.columns < 54 && u.reviewing) { prompt = u.zh ? "执行并回传? [y/N] " : "Run & send? [y/N] "; }
+    x = piLabel(u, x, end - 1, prompt, PiAmber, PiPanel);
+  } else {
+    piLabel(u, x, end, ">", PiMint, PiPanel);
+    x += 2;
+    if (u.size == 0) { piLabel(u, x + 1, end, u.zh ? "输入消息，或用 /help 查看命令" : "Message Pi or type /help", PiMuted, PiPanel); }
+    int available = end - x - 2;
+    int first = u.cursor;
+    int used = 0;
+    int start = u.viewStart < u.cursor ? u.viewStart : u.cursor;
+    while (first > start) {
+      int w = piWidth(piPreview(piEditAt(u, first - 1)));
+      if (used + w > available) { break; }
+      used += w; first--;
+    }
+    u.viewStart = first;
+    if (first > 0) { x = piLabel(u, x, end, "‹", PiMuted, PiPanel); }
+    int at = x;
+    for (int i = first; i < u.size; i++) {
+      int cp = piPreview(piEditAt(u, i));
+      int w = piWidth(cp);
+      if (at + w > end - 1) { piLabel(u, at, end, "›", PiMuted, PiPanel); break; }
+      piCell(u, at, cp, piInk(PiInk, PiPanel), w);
+      at += w;
+    }
+    x += used;
+  }
+  piSendRow(u, row);
+  obr::proc::gridCursor(u.home, 1L, row, x);
+}
+deRfun piGridSubmit(PiUI* u, boolean secret, long status): void {
+  if (status == 1L && !secret && u.size > 0 && (piEditAt(u, 0) != 47 || (u.size > 1 && piEditAt(u, 1) == 47))) {
+    piGridBegin(u, 1);
+    for (int i = piEditAt(u, 0) == 47 ? 1 : 0; i < u.size; i++) {
+      int cp = piEditAt(u, i);
+      piGridPut(u, cp == 9 ? 32 : cp);
+    }
+    piGridEnd(u);
+  }
+  if (u.reviewing) { u.reviewing = false; u.redraw = true; }
+  if (u.scroll != 0) { u.scroll = 0; u.redraw = true; }
+}
+deRfun piGridReviewed(PiUI* u): boolean {
+  return !u.full || (u.columns >= 24 && u.rows >= 9 && u.first < u.seq && memory::load64(piLine(u, u.first)) <= (long)u.revealAt);
+}
+deRfun piGridFlush(PiUI* u): void {
+  if (!u.full || (!u.dirty && !u.redraw)) { return; }
+  piChrome(u);
+  obr::proc::gridCursor(u.home, 2L, 0L, 0L);
+}
+
+deRfun piWave(PiUI* u): void {
+  // Animated ribbons of colored dots. The kernel owns copies while the
+  // foreground task sleeps, so no repaint loop competes with model I/O.
+  for (int f = 0; f < 14; f++) {
+    int peak = f <= 7 ? f : 14 - f;
+    for (int x = 0; x < 8; x++) {
+      int d = x > peak ? x - peak : peak - x;
+      long fg = d == 0 ? 0xd8fff4L : (d == 1 ? PiMint : (d == 2 ? 0x4da8aeL : (d == 3 ? 0x8475c0L : 0x484b70L)));
+      piTile(u.frames + (f * 8L + x) * 128L, d == 0 ? 9670 : (d == 1 ? 9679 : 183), piInk(fg, PiPaper));
+    }
+  }
+}
+deRfun piUiBusy(PiUI* u, int state): void {
+  if (!u.full || u.busy == state) { return; }
+  int previous = u.busy;
+  boolean playing = previous != 0 && previous != 5 && u.animate;
+  boolean motion = state != 0 && state != 5 && u.animate;
+  if (playing && !motion) { obr::activity::stop(); }
+  u.busy = state;
+  if (u.columns < 24 || u.rows < 9) { return; }
+  piChrome(u);
+  if (state != 0 && (previous == 0 || state == 5)) {
+    piComposer(u, u.rows - 4, PiLilac); piComposer(u, u.rows - 2, PiLilac);
+    piComposer(u, u.rows - 3, PiLilac);
+    string message = u.zh ? "等待回复…" : "Waiting for response...";
+    if (state == 3) { message = u.zh ? "等待终端返回…" : "Waiting for terminal output..."; }
+    if (state == 5) { message = u.zh ? "正在接收回复…" : "Receiving response..."; }
+    piLabel(u, u.margin + 2, u.columns - 1, message, PiMuted, PiPanel);
+    piSendRow(u, u.rows - 3);
+    u.tailDirty = false;
+  }
+  piStatus(u);
+  if (motion && !playing) { obr::activity::start(u.rows - 5, u.margin + 1, u.frames, 14L, 8L, 100L); }
+  obr::proc::gridCursor(u.home, 2L, 0L, 0L);
+}
+deRfun piGridRelease(PiUI* u): void {
+  if (u.full) {
+    if (u.busy > 0) { obr::activity::stop(); u.busy = 0; }
+    obr::proc::gridScroll(u.home, 4L, 0L);
+    u.full = false;
+  }
+  if (u.storage > 0L) {
+    memory::repeat(u.storage, 0L, PiCanvasBytes);
+    obr::proc::free(u.home, u.storage, PiCanvasBytes * 8L);
+    u.storage = 0L;
+  }
+}
+deRfun piUiScreen(PiUI* u, boolean full): boolean {
+  if ((full && u.full) || (!full && !u.full)) { return true; }
+  if (!full) { piGridRelease(u); return true; }
+  if (obr::proc::gridInfo(u.home) != 0L || obr::proc::slot(u.home, 128L) < 24L || obr::proc::slot(u.home, 192L) < 9L) { return false; }
+  u.storage = obr::proc::alloc(u.home, PiCanvasBytes * 8L);
+  if (u.storage <= 0L) { return false; }
+  if (obr::proc::gridScroll(u.home, 3L, 0L) != 0L) { piGridRelease(u); return false; }
+  u.full = true; u.tailDirty = false;
+  obr::proc::gridScroll(u.home, 10L, 1L);
+  piMode(u, 4L);
+  u.row = u.storage;
+  u.blank = u.row + PiCols * 128L;
+  u.frames = u.blank + PiCols * 128L;
+  u.lines = u.frames + 14L * 8L * 128L;
+  u.chars = u.lines + PiLineCount * 192L;
+  u.columns = 0; u.rows = 0;
+  piUiReset(u);
+  piGridResize(u);
+  piWave(u);
+  return true;
+}

@@ -3,17 +3,17 @@ const PROTOCOL_SOURCE_IDENTITY = {
   "schema": "zeros.protocol.source/1",
   "registryVersion": 3,
   "updated": "2026-12-13",
-  "protocolCount": 20,
+  "protocolCount": 21,
   "tombstoneCount": 21,
   "formatCount": 5,
-  "protocolRegistrySha256": "5cc0b6b04196a607e770657ab7b062d1b2797c8f72e36f725350679ef5bf8d87",
-  "schemasSha256": "e52da2ca2978188589c95d537011a4a6bcae53f605ccd87087c9666bcf48bdd4",
-  "documentsSha256": "09bb915a18e2fd03553196fde8d57a1dc59f8638149a7ee71cbeb43841979aaf",
+  "protocolRegistrySha256": "ab9dcd2a0c7a125f0cd662f263136ddc254bca8c67574cd4d75ca08950301d49",
+  "schemasSha256": "bbafe9d04d4073f3b71499e898927daa93aaa33b5ec47d92f07f238393ea5cc7",
+  "documentsSha256": "d8688a9d1d22a18206bbb97e64fd2087a59e94599ba45170fc9cb6a9b5aa9569",
   "formatsSha256": "4855e1972519c78d942be4998a82cc68665d6c97738fbe9278ae7521f887f5fc",
   "wireSha256": "18678846d7f30170c8f0a48bbc173142e79b9a5a447525edae5d8511247b9bec",
-  "protocolTreeSha256": "f7cf406d2dcd5af5f5fb0dc5218549587c256b749e7855e593a54eac338b233e",
-  "layoutSha256": "97ddd6ee86f683ed496490f23a08d004c7f8203379fe37ec7b9ed3580784cb2a",
-  "sourceIdentitySha256": "1861dc822de9d0b1752656a23cdc6adc34e80423614f9b97684fc4def9e1800d"
+  "protocolTreeSha256": "86e33b1a860ce466fe07ce9818814ba315ac8181fee04f21d06e36c878a05f9f",
+  "layoutSha256": "718a834e2aa3d63266be810172008da64e785509cdc7d354f9af76cfe5705731",
+  "sourceIdentitySha256": "170fc0daff337137dc0210c0f028c88123fca54571888f3a27d262572017de7f"
 };
 const PROTOCOL_IMAGE_HEADER_BYTES_BIGINT = 64n;
 const PROTOCOL_IMAGE_DIRECTORY_ENTRY_BYTES_BIGINT = 48n;
@@ -3528,6 +3528,174 @@ const PROTOCOL_LIST = [
         ]
       }
     ]
+  },
+  {
+    "id": "ZCR1",
+    "shortName": "ZCR",
+    "fullName": "ZerOS Cryptographic Operations Protocol",
+    "displayName": "密码运算协议",
+    "category": "physical-hardware",
+    "status": "normative",
+    "scope": "密钥协商、认证加解密、消息认证与验签",
+    "document": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.md",
+    "schemaPath": "Documents/Protocol/PhysicalHardware/Expansion/ZCR1.schema.json",
+    "schemaVersion": 1,
+    "schemaSha256": "9a21210e068c4680d1b427578f18e8214f5c5451efbcc443d1201a4cc39c9e09",
+    "documentSha256": "2b3f992796af3be3a7074993db64f7b0f8237443d311dfdcffe674d7d3c5540b",
+    "cacheKey": "ZCR1@1:9a21210e068c4680:2b3f992796af3be3",
+    "consumers": [
+      {
+        "path": "ZerOS-PRO/Hardware/Crypto/Provider/ReferenceCryptoProvider.ts",
+        "symbol": "ReferenceCryptoProvider"
+      }
+    ],
+    "consumerPhase": "P1",
+    "config": [
+      {
+        "index": 0,
+        "name": "maxBytes",
+        "unit": "B",
+        "type": "u64",
+        "min": "65536",
+        "max": "65536"
+      },
+      {
+        "index": 1,
+        "name": "headerBytes",
+        "unit": "B",
+        "type": "u64",
+        "min": "16",
+        "max": "16"
+      }
+    ],
+    "tables": [
+      {
+        "name": "Config",
+        "rows": [
+          {
+            "name": "maxBytes",
+            "unit": "B",
+            "type": "u64",
+            "min": "65536",
+            "max": "65536"
+          },
+          {
+            "name": "headerBytes",
+            "unit": "B",
+            "type": "u64",
+            "min": "16",
+            "max": "16"
+          }
+        ]
+      },
+      {
+        "name": "CryptoOperation",
+        "rows": [
+          {
+            "index": 0,
+            "code": 1,
+            "name": "x25519",
+            "contract": "scalar point -> secret"
+          },
+          {
+            "index": 1,
+            "code": 2,
+            "name": "aesGcmSeal",
+            "contract": "key iv aad plain -> cipher tag"
+          },
+          {
+            "index": 2,
+            "code": 3,
+            "name": "aesGcmOpen",
+            "contract": "key iv aad cipher tag -> plain"
+          },
+          {
+            "index": 3,
+            "code": 4,
+            "name": "hmacSha256",
+            "contract": "key data -> mac"
+          },
+          {
+            "index": 4,
+            "code": 5,
+            "name": "sha256",
+            "contract": "message -> digest"
+          },
+          {
+            "index": 5,
+            "code": 10,
+            "name": "rsaPkcs1Sha256",
+            "contract": "spki signature message -> 01"
+          },
+          {
+            "index": 6,
+            "code": 11,
+            "name": "rsaPkcs1Sha384",
+            "contract": "spki signature message -> 01"
+          },
+          {
+            "index": 7,
+            "code": 12,
+            "name": "rsaPkcs1Sha512",
+            "contract": "spki signature message -> 01"
+          },
+          {
+            "index": 8,
+            "code": 13,
+            "name": "rsaPssSha256",
+            "contract": "spki signature message -> 01"
+          },
+          {
+            "index": 9,
+            "code": 14,
+            "name": "rsaPssSha384",
+            "contract": "spki signature message -> 01"
+          },
+          {
+            "index": 10,
+            "code": 15,
+            "name": "rsaPssSha512",
+            "contract": "spki signature message -> 01"
+          },
+          {
+            "index": 11,
+            "code": 16,
+            "name": "ecdsaP256Sha256",
+            "contract": "spki signature message -> 01"
+          },
+          {
+            "index": 12,
+            "code": 17,
+            "name": "ecdsaP256Sha384",
+            "contract": "spki signature message -> 01"
+          },
+          {
+            "index": 13,
+            "code": 18,
+            "name": "ecdsaP256Sha512",
+            "contract": "spki signature message -> 01"
+          },
+          {
+            "index": 14,
+            "code": 19,
+            "name": "ecdsaP384Sha256",
+            "contract": "spki signature message -> 01"
+          },
+          {
+            "index": 15,
+            "code": 20,
+            "name": "ecdsaP384Sha384",
+            "contract": "spki signature message -> 01"
+          },
+          {
+            "index": 16,
+            "code": 21,
+            "name": "ecdsaP384Sha512",
+            "contract": "spki signature message -> 01"
+          }
+        ]
+      }
+    ]
   }
 ];
 const PROTOCOL_SCHEMAS = Object.fromEntries(PROTOCOL_LIST.map((item) => [item.id, { id: item.id, version: item.schemaVersion, config: item.config, tables: item.tables }]));
@@ -3990,17 +4158,17 @@ const PROTOCOL_VECTORS = {
     "schema": "zeros.protocol.source/1",
     "registryVersion": 3,
     "updated": "2026-12-13",
-    "protocolCount": 20,
+    "protocolCount": 21,
     "tombstoneCount": 21,
     "formatCount": 5,
-    "protocolRegistrySha256": "5cc0b6b04196a607e770657ab7b062d1b2797c8f72e36f725350679ef5bf8d87",
-    "schemasSha256": "e52da2ca2978188589c95d537011a4a6bcae53f605ccd87087c9666bcf48bdd4",
-    "documentsSha256": "09bb915a18e2fd03553196fde8d57a1dc59f8638149a7ee71cbeb43841979aaf",
+    "protocolRegistrySha256": "ab9dcd2a0c7a125f0cd662f263136ddc254bca8c67574cd4d75ca08950301d49",
+    "schemasSha256": "bbafe9d04d4073f3b71499e898927daa93aaa33b5ec47d92f07f238393ea5cc7",
+    "documentsSha256": "d8688a9d1d22a18206bbb97e64fd2087a59e94599ba45170fc9cb6a9b5aa9569",
     "formatsSha256": "4855e1972519c78d942be4998a82cc68665d6c97738fbe9278ae7521f887f5fc",
     "wireSha256": "18678846d7f30170c8f0a48bbc173142e79b9a5a447525edae5d8511247b9bec",
-    "protocolTreeSha256": "f7cf406d2dcd5af5f5fb0dc5218549587c256b749e7855e593a54eac338b233e",
-    "layoutSha256": "97ddd6ee86f683ed496490f23a08d004c7f8203379fe37ec7b9ed3580784cb2a",
-    "sourceIdentitySha256": "1861dc822de9d0b1752656a23cdc6adc34e80423614f9b97684fc4def9e1800d"
+    "protocolTreeSha256": "86e33b1a860ce466fe07ce9818814ba315ac8181fee04f21d06e36c878a05f9f",
+    "layoutSha256": "718a834e2aa3d63266be810172008da64e785509cdc7d354f9af76cfe5705731",
+    "sourceIdentitySha256": "170fc0daff337137dc0210c0f028c88123fca54571888f3a27d262572017de7f"
   },
   "config": [
     {
@@ -6656,6 +6824,78 @@ const PROTOCOL_VECTORS = {
           "expect": "EXTRA_FIELD"
         }
       ]
+    },
+    {
+      "protocol": "ZCR1",
+      "expectedCacheKey": "ZCR1@1:9a21210e068c4680:2b3f992796af3be3",
+      "fields": [
+        {
+          "name": "maxBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "65536",
+          "max": "65536",
+          "vectors": [
+            {
+              "value": "65536",
+              "expect": "OK"
+            },
+            {
+              "value": "65536",
+              "expect": "OK"
+            },
+            {
+              "value": "65535",
+              "expect": "RANGE_MIN"
+            },
+            {
+              "value": "65537",
+              "expect": "RANGE_MAX"
+            }
+          ]
+        },
+        {
+          "name": "headerBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "16",
+          "max": "16",
+          "vectors": [
+            {
+              "value": "16",
+              "expect": "OK"
+            },
+            {
+              "value": "16",
+              "expect": "OK"
+            },
+            {
+              "value": "15",
+              "expect": "RANGE_MIN"
+            },
+            {
+              "value": "17",
+              "expect": "RANGE_MAX"
+            }
+          ]
+        }
+      ],
+      "negative": [
+        {
+          "values": [
+            "65536"
+          ],
+          "expect": "MISSING_FIELD"
+        },
+        {
+          "values": [
+            "65536",
+            "16",
+            "1"
+          ],
+          "expect": "EXTRA_FIELD"
+        }
+      ]
     }
   ],
   "tables": [
@@ -7458,6 +7698,47 @@ const PROTOCOL_VECTORS = {
           "expect": "UNKNOWN_CODE"
         }
       ]
+    },
+    {
+      "protocol": "ZCR1",
+      "table": "CryptoOperation",
+      "codes": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21
+      ],
+      "vectors": [
+        {
+          "code": 1,
+          "expect": "OK"
+        },
+        {
+          "code": 21,
+          "expect": "OK"
+        },
+        {
+          "code": 0,
+          "expect": "UNKNOWN_CODE"
+        },
+        {
+          "code": 22,
+          "expect": "UNKNOWN_CODE"
+        }
+      ]
     }
   ],
   "formats": [
@@ -7720,7 +8001,7 @@ const PROTOCOL_VECTORS = {
     "expectTable": "UNKNOWN_TABLE",
     "expectCode": "UNKNOWN_CODE"
   },
-  "vectorsSha256": "ea91916c4dcc271cb8eff807e640324c93c0b574770f9909bc9edb4156bc93c9"
+  "vectorsSha256": "e6230eabc763385bdd11664062dd4e0b063976645289c5387da694ff62d6c35c"
 };
 
 function protocolById(id) {

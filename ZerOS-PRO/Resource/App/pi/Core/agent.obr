@@ -1,0 +1,181 @@
+/* A tool request and its answers form an indivisible unit. Failed turns never
+   leave orphaned tool messages or an unfinished user prompt in the next POST. */
+import pi;
+import ui;
+import obr.proc.proc;
+import obr.proc.signal;
+import obr.text.text;
+import obr.text.num;
+import obr.text.json;
+import obr.mem.arena;
+import netlib;
+import memory;
+
+deRfun piNow(Pi* p): long {
+  if (obr::proc::clock(p.home) != 0L) { return 0L; }
+  return obr::proc::slot(p.home, 128L);
+}
+deRfun piCancel(): boolean { return (long)(obr::signal::pending() & 32772L) != 0L; }
+deRfun piFail(Pi* p, string why): boolean { p.failure = why; return false; }
+
+/* Joining a fragmented answer has linear storage cost, including after a
+   generation boundary where the first part can be most of the answer. */
+deRfun piJoin(list[string] parts): string {
+  int count = length(parts);
+  if (count == 0) { return ""; }
+  if (count == 1) { return parts[0]; }
+  if (count == 2) { return parts[0] + parts[1]; }
+  int n = 0;
+  for (string s in parts) { n += length(s); }
+  array[long] chars = new array[long](n);
+  int at = 0;
+  for (string part in parts) { for (char c in part) { chars[at++] = (long)c; } }
+  return obr::text::from(chars, n);
+}
+
+deRfun piClear(Pi* p): void {
+  if (p.history > 0L && p.bytes > 0L) { memory::repeat(p.history, 0L, p.bytes); }
+  p.turns = 0;
+  p.current = "";
+  p.bytes = 0L;
+}
+
+/* The PIE runtime does not garbage-collect. At a safe point all live text
+   consists of the session, terminal paths, edit history and unfinished reply.
+   UI arrays, config, SSE partial line and root table predate the checkpoint. */
+deRfun piCollect(Pi* p, PiReply* r): boolean {
+  if (obr::arena::remaining(&p.arena) >= 1572864L) { return true; }
+  int used = 0;
+  p.roots[used++] = p.key;
+  p.roots[used++] = p.cfg.endpoint;
+  p.roots[used++] = p.cfg.model;
+  p.roots[used++] = p.cfg.extra;
+  p.roots[used++] = p.term.cwd;
+  p.roots[used++] = p.term.sessionCwd;
+  p.roots[used++] = p.current;
+  for (int i = 0; i < p.screen.historyCount; i++) { p.roots[used++] = p.screen.history[i]; }
+  if (r != null) {
+    if (!piFinishArguments(r)) { return piFail(p, "Oversized tool request"); }
+    p.roots[used++] = r.finish;
+    p.roots[used++] = piJoin(r.parts);
+    p.roots[used++] = piJoin(r.thoughts);
+    for (int i = 0; i < r.calls; i++) {
+      p.roots[used++] = r.ids[i]; p.roots[used++] = r.names[i]; p.roots[used++] = r.arguments[i];
+    }
+  }
+  if (!obr::arena::compact(&p.arena, p.roots, used)) { p.quit = true; return piFail(p, "Cannot retain session safely"); }
+  int at = 0;
+  p.key = p.roots[at++];
+  p.cfg.endpoint = p.roots[at++];
+  p.cfg.model = p.roots[at++];
+  p.cfg.extra = p.roots[at++];
+  p.term.cwd = p.roots[at++];
+  p.term.sessionCwd = p.roots[at++];
+  p.current = p.roots[at++];
+  for (int i = 0; i < p.screen.historyCount; i++) { p.screen.history[i] = p.roots[at++]; }
+  p.screen.draft = "";
+  p.term.output = ""; p.term.error = ""; p.failure = "";
+  if (r != null) {
+    long chars = r.chars;
+    int fragments = r.fragments;
+    int calls = r.calls;
+    boolean visible = r.visible;
+    boolean done = r.done;
+    piBeginReply(r);
+    r.chars = chars; r.calls = calls; r.visible = visible; r.done = done; r.fragments = fragments;
+    r.finish = p.roots[at++];
+    r.parts.push(p.roots[at++]);
+    string thought = p.roots[at++];
+    if (thought != "") { r.thoughts.push(thought); }
+    for (int i = 0; i < calls; i++) {
+      r.ids[i] = p.roots[at++]; r.names[i] = p.roots[at++]; r.arguments[i] = p.roots[at++];
+    }
+  }
+  for (int i = 0; i < used; i++) { p.roots[i] = ""; }
+  if (p.ready) {
+    netlib::setOption(netlib::HttpOptInterruptMask, 32772L);
+    netlib::setOption(netlib::HttpOptReceiveBatch, 1L);
+  }
+  piSync(p);
+  return true;
+}
+
+deRfun piRemember(Pi* p, string group): void {
+  // Keep UTF-8 wire bytes including the separator after each complete turn.
+  // Sending the next message takes one copy regardless of conversation length.
+  long size = obr::text::span(group) + 1L;
+  if (size > PiContextBytes || size < 2L) {
+    piClear(p);
+    piUiNote(&p.screen, "info", p.cfg.zh ? "本轮内容超过上下文上限，已显示并重新开始对话。" : "Large turn was displayed but could not fit in context. Starting fresh.");
+    return;
+  }
+  int first = 0;
+  long drop = 0L;
+  while (first < p.turns && (p.bytes + size > PiContextBytes || p.turns - first >= 64)) {
+    drop += p.sizes[first];
+    p.bytes -= p.sizes[first];
+    first++;
+  }
+  if (first > 0) {
+    if (p.bytes > 0L) { memory::move(p.history, p.history + drop * 8L, p.bytes); }
+    for (int i = first; i < p.turns; i++) { p.sizes[i - first] = p.sizes[i]; }
+    p.turns -= first;
+  }
+  if (obr::text::encode(p.history + p.bytes * 8L, size - 1L, group) != size - 1L) { piClear(p); return; }
+  p.sizes[p.turns] = size;
+  p.turns++;
+  p.bytes += size;
+  memory::storeOctet(44L, p.history + (p.bytes - 1L) * 8L);
+}
+
+deRfun piStats(Pi* p): void {
+  long now = piNow(p);
+  if (p.cfg.zh) {
+    string line = "准备 " + obr::num::text(p.sent - p.started) + " ms  |  响应头 " + obr::num::text(p.opened - p.started) + " ms";
+    if (p.first > 0L) { line = line + "  |  首字 " + obr::num::text(p.first - p.started) + " ms"; }
+    line = line + "  |  总计 " + obr::num::text(now - p.started) + " ms";
+    if (p.tokens > 0L) { line = line + "  |  " + obr::num::text(p.tokens) + " tokens"; }
+    piUiNote(&p.screen, "usage", line + (p.reused ? "  |  复用" : "  |  新连接"));
+    return;
+  }
+  string stats = "prepare " + obr::num::text(p.sent - p.started) + " ms | headers " + obr::num::text(p.opened - p.started) + " ms";
+  if (p.first > 0L) { stats = stats + " | first text " + obr::num::text(p.first - p.started) + " ms"; }
+  stats = stats + " | total " + obr::num::text(now - p.started) + " ms";
+  if (p.tokens > 0L) { stats = stats + " | " + obr::num::text(p.tokens) + " tokens"; }
+  stats = stats + (p.reused ? " | reused" : " | new");
+  piUiNote(&p.screen, "usage", stats);
+}
+
+deRfun piChat(Pi* p, string prompt): boolean {
+  p.failure = "";
+  if (length(prompt) > 32768 || obr::text::span(prompt) > 32768L) { return piFail(p, "Prompt exceeds 32 KiB"); }
+  p.current = "{\"role\":\"user\",\"content\":" + obr::json::quote(prompt) + "}";
+  int calls = 0;
+  for (int round = 0; round <= PiMaxRounds; round++) {
+    PiReply reply;
+    if (piCancel()) { return piFail(p, "Cancelled"); }
+    if (!piCollect(p, null)) { return false; }
+    piUiBusy(&p.screen, p.ready ? 1 : 2);
+    boolean ok = piRequest(p, p.current, &reply);
+    piUiBusy(&p.screen, 0);
+    if (!ok) { return false; }
+    if (piCancel()) { return piFail(p, "Cancelled"); }
+    if (p.cfg.stats) { piStats(p); }
+    if (!piCollect(p, &reply)) { return false; }
+    string content = obr::json::quote(piJoin(reply.parts));
+    p.current = p.current + (",{\"role\":\"assistant\",\"content\":" + content);
+    if (reply.calls == 0) {
+      piRemember(p, p.current + "}");
+      return true;
+    }
+    calls += reply.calls;
+    if (calls > PiMaxCalls || round == PiMaxRounds) { return piFail(p, "Terminal call limit reached"); }
+    if (!piFinishArguments(&reply)) { return piFail(p, "Oversized tool request"); }
+    if (length(reply.thoughts) > 0) {
+      p.current = p.current + (",\"reasoning_content\":" + obr::json::quote(piJoin(reply.thoughts)));
+    }
+    reply.parts = new list[string](); reply.thoughts = new list[string]();
+    if (!piCollect(p, &reply) || !piAppendTools(p, &reply, &p.current)) { return false; }
+  }
+  return piFail(p, "Too many rounds");
+}

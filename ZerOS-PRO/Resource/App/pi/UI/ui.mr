@@ -1,0 +1,116 @@
+/* Pi 的前台交互。每个实例在整个会话中重复使用。 */
+struct PiUI {
+  long home;
+  long io;
+  long inputOffset;
+  long outputOffset;
+  array[long] edit;
+  array[string] history;
+  int inputAt;
+  int inputEnd;
+  int size;
+  int cursor;
+  int gapEnd;
+  int historyCount;
+  int historyNext;
+  int historyAge;
+  string draft;
+  int draftCursor;
+  long inputUtf;
+  long outputUtf;
+  int columns;
+  int shown;
+  int viewStart;
+  int outputSize;
+  int outputEscape;
+  int inputEscape;
+  int parameter;
+  boolean extraParameter;
+  boolean pasted;
+  boolean dropPaste;
+  boolean skipLF;
+  boolean outputOpen;
+  boolean overflow;
+  boolean full;
+  boolean zh;
+  boolean expanded;
+  boolean animate;
+  boolean showKey;
+  boolean hasKey;
+  int keySource;
+  boolean redraw;
+  boolean painted;
+  boolean welcome;
+  boolean dirty;
+  boolean tailDirty;
+  boolean reviewing;
+  int policy;
+  int rows;
+  int busy;
+  int active;
+  int margin;
+  int bodyCols;
+  int scroll;
+  int written;
+  int width;
+  int lineKind;
+  int seq;
+  int first;
+  int revealAt;
+  int lastTop;
+  int lastEnd;
+  int lastRow;
+  int lastWritten;
+  int lastWidth;
+  long storage;
+  long row;
+  long blank;
+  long frames;
+  long lines;
+  long chars;
+  string model;
+  string endpoint;
+}
+
+/* Init 一次；会话结束后 Close。所有接口在同一个前台任务顺序调用。 */
+deRfun piUiInit(PiUI* u): void;
+deRfun piUiBanner(PiUI* u, string model, string endpoint): void;
+/* 1 提交，0 EOF，-1 中断（含 SIGINT/SIGTERM）。非提交时 result 为空。
+   信号由调用方注册与清理。secret 不回显、不进入历史；历史只在会话内保存。
+   每次输入最多 32768 个 Unicode 标量，超限时整条拒绝并重新提示。 */
+deRfun piUiRead(PiUI* u, string prompt, boolean secret, string* result): long;
+/* A split read lets the caller prepare resources while input is hidden. */
+deRfun piUiBegin(PiUI* u, string prompt, boolean secret): long;
+deRfun piUiFinish(PiUI* u, string prompt, boolean secret, long mode, string* result): long;
+/* Obr string 已解码为 Unicode 标量；原始传输分片用 piUiPrintBytes。 */
+deRfun piUiPrint(PiUI* u, string text): void;
+deRfun piUiAppend(PiUI* u, string text): void;
+deRfun piUiFlush(PiUI* u): void;
+deRfun piUiClearHistory(PiUI* u): void;
+deRfun piUiFreshInput(PiUI* u): boolean;
+/* address 是位地址，相邻字节隔 8 位；跨分片继续解码 UTF-8。 */
+deRfun piUiPrintBytes(PiUI* u, long address, long count): void;
+deRfun piUiNote(PiUI* u, string kind, string text): void;
+deRfun piUiClose(PiUI* u): void;
+deRfun piUiScreen(PiUI* u, boolean full): boolean;
+deRfun piUiReset(PiUI* u): void;
+deRfun piUiBusy(PiUI* u, int state): void;
+deRfun piUiDetails(PiUI* u, boolean expanded): void;
+deRfun piUiAction(PiUI* u, string text, boolean ask): void;
+deRfun piUiAnswer(PiUI* u): void;
+deRfun piUiResult(PiUI* u, string output, string errors, string summary): void;
+deRfun piGridPut(PiUI* u, int cp): void;
+deRfun piGridBegin(PiUI* u, int kind): void;
+deRfun piGridEnd(PiUI* u): void;
+deRfun piGridFlush(PiUI* u): void;
+deRfun piGridEdit(PiUI* u, string prompt, boolean secret): void;
+deRfun piGridSubmit(PiUI* u, boolean secret, long status): void;
+deRfun piGridReviewed(PiUI* u): boolean;
+deRfun piGridPage(PiUI* u, int direction): void;
+deRfun piGridResize(PiUI* u): void;
+deRfun piGridRelease(PiUI* u): void;
+deRfun piEditAt(PiUI* u, int i): int;
+deRfun piWidth(int c): int;
+deRfun piPreview(int c): int;
+deRfun piPrintable(int c): boolean;
+deRfun piMode(PiUI* u, long mode): long;

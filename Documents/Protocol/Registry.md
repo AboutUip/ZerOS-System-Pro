@@ -26,5 +26,6 @@
 | `ZKABI2` | ZerOS Kernel ABI | `ZKABI` | 内核 ABI | normative | 内核服务、进程、文件与异步事件 | `c56b0f41ac91f03162a161e52b907f9b5d613b46501f2e51351802d584d5c11e` | P1 | [ZKABI2.md](./PhysicalHardware/Cpu/ZKABI2.md) |
 | `ZPMM2` | ZerOS Physical Memory Manager | `ZPMM` | 物理内存管理协议 | normative | 按需提交、分区分配与资源回收 | `2fa39ed9ac7e0cbfee9c3eb17427c81b58c9a9a11c3840bfb7e033b13935ef11` | P1 | [ZPMM2.md](./PhysicalHardware/Memory/ZPMM2.md) |
 | `ZCLK2` | ZerOS Clock Protocol | `ZCLK` | 时钟协议 | normative | 绝对期限、事件计时与记账 | `4a2d766dc934c5bf393ecd55aed68af793c27fa643592f502e865a33bf9ee5b9` | P1 | [ZCLK2.md](./PhysicalHardware/Clock/ZCLK2.md) |
+| `ZCR1` | ZerOS Cryptographic Operations Protocol | `ZCR` | 密码运算协议 | normative | 密钥协商、认证加解密、消息认证与验签 | `9a21210e068c4680d1b427578f18e8214f5c5451efbcc443d1201a4cc39c9e09` | P1 | [ZCR1.md](./PhysicalHardware/Expansion/ZCR1.md) |
 
 软件种类见 [软件登记](./Software/FormatRegistry.md)。追加须同轮更新正文、字段、索引、schema、负例和消费者，执行 Toolchain 的 npm run protocol:check。

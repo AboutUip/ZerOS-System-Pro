@@ -137,7 +137,8 @@ assert.ok(dynPathAt + 64 + (10 + 64) * 8 <= layout.imageStageScratchBits, "dynam
 assert.ok(!terminals.includes("MachineTaskPoolOriginBits"), "terminals allocate after the reserved stage/cache");
 assert.match(terminals, /if \(next == 0L\) \{ next = MachineTaskPoolUsableOriginBits; \}/);
 assert.match(terminals, /at < MachineTaskPoolUsableOriginBits/);
-assert.match(charge, /MachineTaskPoolUsableOriginBits/);
+assert.match(charge, /procWindowPages\(\)/);
+assert.doesNotMatch(charge, /MachineSlotBits|procByCore\(/, 'charge unique windows and fork snapshots, independently of core assignment');
 assert.ok(!termface.includes("MachineWindowLimitBits"), "font staging uses the dedicated image stage");
 assert.match(termface, /long base = MachineImageStageOriginBits;/);
 assert.match(termface, /size > MachineImageStageBits \/ 8L/);

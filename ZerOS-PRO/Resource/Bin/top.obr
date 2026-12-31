@@ -1,610 +1,653 @@
-/* top：任务观察器。显示 PID、PPID、状态、核心、UID 列、VSZ、命令名。
-   形式：top [-d seconds] [-n count] [-b] [-p pid] [-u uid] [--once] [-h] [--help] [--]
-   下标 0 是程序名。一项一个参数，不把短旗标粘成一串，不认 --name=value。
-   -d、-n、-p、-u 的值是下一项。-d 仍是 1 到 60 秒。没有操作数。
-   --once 只画一轮。-n 画这么多轮。后写的那个盖过先写的。
-   都没写时只往标准输出打一帧就退出，不再占住控制台等按键。
-   -b 把同样的列写到标准输出，不占控制台。-p 只留这一号进程。
-   -u 比的是画面上那一列 UID，任务记录第 6 个字，也就是有效用户号。
-   -h 和 --help 把用法写到标准输出，然后退出 0。
-   不认识的旗标写 top: invalid option，退出 1。
-   全屏仍用服务 73 到 77。等待用 obr.proc.wait，每次最多 1000 毫秒，因为 dwell 只收到这个上限。
-   q 或 Ctrl-C 退出，其它键立刻再画。
-   库做不到、因此没做：
-   %CPU 和累计 CPU。任务记录里没有每个进程的 CPU 时间，obr.time.times 只读调用者自己。
-   -H。没有单独的线程表，obr.proc.id 的 tid 只是调用者自己。
-   -o。没有 CPU、时间、内存这些可排序的列，不假装按它们排序。
-   完整命令行。名字最多 32 个八位组。
-   -u 不接受用户名。没有用户名册，只接受数字。
-   -i、-S，以及脱离控制台格子的 -w。 */
+/* procps 风格 top。批量和交互模式共用帧、排序、筛选与列格式。 */
 #VERSION 2
 #DYN
+import procview;
+import memory;
 import obr.sys.print;
-import obr.sys.oct;
 import obr.proc.proc;
 import obr.proc.exit;
 import obr.proc.wait;
-import obr.env.args;
-import obr.text.num;
 import obr.text.text;
+import obr.text.width;
+import obr.term.termio;
+import screen;
 
-deRfun err(long home, string text): void {
-  int count = length(text);
-  int index = 0;
-  long base = obr::proc::bytes(home);
-  while (index < count) {
-    obr::oct::put(base, (long)index, (long)text[index]);
-    index = index + 1;
-  }
-  if (count > 0) {
-    obr::proc::write(home, 2L, 0L, (long)count);
-  }
+struct Top {
+  boolean batch;
+  boolean command;
+  boolean threads;
+  boolean hideIdle;
+  boolean cumulative;
+  boolean secure;
+  boolean cpus;
+  boolean reverse;
+  boolean invert;
+  boolean anyUid;
+  boolean forest;
+  boolean hideLoad;
+  boolean hideCpu;
+  boolean hideMem;
+  boolean highlight;
+  boolean color;
+  boolean help;
+  boolean normalize;
+  long uid;
+  long delay;
+  long rounds;
+  long width;
+  long summaryScale;
+  long taskScale;
+  long screen;
+  long capacity;
+  long cols;
+  long rows;
+  long y;
+  long offset;
+  long previousLines;
+  long maxTasks;
+  long promptRow;
+  long message;
+  long order;
+  list[long] pids;
 }
 
-deRfun halt(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return (int)code;
+deRfun topHelp(long home): void {
+  obr::print::text(home, "Usage: top [options]\n\n");
+  obr::print::text(home, " -b, --batch-mode              non-interactive output\n -c, --cmdline-toggle          show the command line\n");
+  obr::print::text(home, " -d, --delay SECS              refresh delay (fractional seconds)\n -n, --iterations N            limit refreshes\n");
+  obr::print::text(home, " -E, --scale-summary-mem UNIT  k,m,g,t,p,e\n -e, --scale-task-mem UNIT     k,m,g,t,p\n");
+  obr::print::text(home, " -H, --threads-show            show threads\n -i, --idle-toggle             hide idle tasks\n");
+  obr::print::text(home, " -O, --list-fields             list sort fields\n -o, --sort-override FIELD     + descending, - ascending\n");
+  obr::print::text(home, " -p, --pid PIDLIST             select PIDs (0 means top)\n -S, --accum-time-toggle       include reaped children\n");
+  obr::print::text(home, " -s, --secure-mode             restrict interactive changes\n -u, --filter-only-euser USER  effective user\n");
+  obr::print::text(home, " -U, --filter-any-user USER    real or effective user\n -w, --width [COLUMNS]         output width\n");
+  obr::print::text(home, " -1, --single-cpu-toggle       show individual CPUs\n -h, --help   -V, --version   --once (one batch frame)\n");
 }
-
-deRfun usage(): string {
-  return "usage: top [-d seconds] [-n count] [-b] [-p pid] [-u uid] [--once] [-h] [--help] [--]\n";
+deRfun topScale(string text, boolean summary): long {
+  string units = "kmgtpe";
+  int i = 0;
+  while (i < length(units)) {
+    if (length(text) == 1 && text[0] == units[i] && (summary || i < 5)) { return (long)i; }
+    i = i + 1;
+  }
+  return -1L;
 }
-
-deRfun attr(long fg, long bg, long flags, long width): long {
-  return fg + bg * 16777216L + flags * 281474976710656L + width * 72057594037927936L;
+deRfun topDelay(string text): long {
+  long part = 100L;
+  long delay = 0L;
+  boolean point = false;
+  boolean digit = false;
+  int i = 0;
+  while (i < length(text)) {
+    long c = (long)text[i];
+    i = i + 1;
+    if (c == 46L && !point) { point = true; continue; }
+    if (c < 48L || c > 57L) { return -1L; }
+    digit = true;
+    if (!point) {
+      if (delay > 214748000L) { return -1L; }
+      delay = delay * 10L + (c - 48L) * 1000L;
+    } else { delay = delay + part * (c - 48L); part = part / 10L; }
+  }
+  return digit ? delay : -1L;
 }
-
-deRfun cell(long buf, long index, long scalar, long ink): void {
-  obr::oct::le64(buf + index * 128L, scalar);
-  obr::oct::le64(buf + index * 128L + 64L, ink);
+deRfun topFields(): string {
+  return "PID\nPPID\nUID\nUSER\nRUID\nRUSER\nGID\nGROUP\nPGRP\nTTY\nTPGID\nSID\nPR\nNI\nnTH\nP\n%CPU\nTIME\nTIME+\n%MEM\nVIRT\nRES\nSHR\nS\nCOMMAND\nWCHAN\nTGID\nTID\nELAPSED\n";
 }
-
-deRfun blank(long buf, long count, long ink): void {
-  long index = 0L;
-  while (index < count) {
-    cell(buf, index, 32L, ink);
-    index = index + 1L;
-  }
+deRfun topKey(string name): long {
+  if (name == "PID") { return 0L; }
+  if (name == "PPID") { return 1L; }
+  if (name == "TGID") { return 36L; }
+  if (name == "TID") { return 16L; }
+  if (name == "USER" || name == "UID") { return 6L; }
+  if (name == "RUSER" || name == "RUID") { return 4L; }
+  if (name == "GID" || name == "GROUP") { return 7L; }
+  if (name == "PGRP") { return 12L; }
+  if (name == "TTY") { return 8L; }
+  if (name == "TPGID") { return 14L; }
+  if (name == "SID") { return 13L; }
+  if (name == "PR" || name == "NI") { return 20L; }
+  if (name == "nTH") { return 15L; }
+  if (name == "P") { return 3L; }
+  if (name == "%CPU") { return 30L; }
+  if (name == "TIME+" || name == "TIME") { return 18L; }
+  if (name == "VIRT") { return 9L; }
+  if (name == "RES" || name == "%MEM") { return 32L; }
+  if (name == "SHR") { return 37L; }
+  if (name == "S") { return 2L; }
+  if (name == "COMMAND") { return 11L; }
+  if (name == "WCHAN") { return 23L; }
+  if (name == "ELAPSED") { return 17L; }
+  return -1L;
 }
-
-deRfun paint(long buf, long at, long max, string text, long ink): long {
-  int count = length(text);
-  int index = 0;
-  long col = at;
-  while (index < count && col < max) {
-    cell(buf, col, (long)text[index], ink);
-    index = index + 1;
-    col = col + 1L;
+deRfun topPids(Top* t, string text): boolean {
+  int pos = 0;
+  while (pos <= length(text)) {
+    int begin = pos;
+    while (pos < length(text) && text[pos] != ',') { pos = pos + 1; }
+    if (begin == pos) { return false; }
+    long value = pvDecimal(text.sub(begin, pos - begin));
+    if (value < 0L) { return false; }
+    t.pids.push(value);
+    pos = pos + 1;
   }
-  return col;
+  return true;
 }
-
-deRfun paintNum(long buf, long at, long max, long value, long width, long ink): long {
-  if (value < 0L) {
-    value = 0L;
-  }
-  if (width < 1L) {
-    long digits = 1L;
-    long left = value;
-    while (left >= 10L) {
-      left = left / 10L;
-      digits = digits + 1L;
-    }
-    long divisor = 1L;
-    long steps = digits - 1L;
-    while (steps > 0L) {
-      divisor = divisor * 10L;
-      steps = steps - 1L;
-    }
-    long col = at;
-    while (col < max && digits > 0L) {
-      cell(buf, col, 48L + (value / divisor) % 10L, ink);
-      divisor = divisor / 10L;
-      digits = digits - 1L;
-      col = col + 1L;
-    }
-    return col;
-  }
-  long end = at + width;
-  if (end > max) {
-    end = max;
-  }
-  long pos = end;
-  long left = value;
-  if (left == 0L && pos > at) {
-    pos = pos - 1L;
-    cell(buf, pos, 48L, ink);
-  }
-  while (left > 0L && pos > at) {
-    pos = pos - 1L;
-    cell(buf, pos, 48L + left % 10L, ink);
-    left = left / 10L;
-  }
-  while (pos > at) {
-    pos = pos - 1L;
-    cell(buf, pos, 32L, ink);
-  }
-  return end;
+deRfun topLong(string flag): string {
+  if (flag == "--batch-mode") { return "b"; }
+  if (flag == "--cmdline-toggle") { return "c"; }
+  if (flag == "--delay") { return "d"; }
+  if (flag == "--iterations") { return "n"; }
+  if (flag == "--scale-summary-mem") { return "E"; }
+  if (flag == "--scale-task-mem") { return "e"; }
+  if (flag == "--threads-show") { return "H"; }
+  if (flag == "--idle-toggle") { return "i"; }
+  if (flag == "--list-fields") { return "O"; }
+  if (flag == "--sort-override") { return "o"; }
+  if (flag == "--pid") { return "p"; }
+  if (flag == "--accum-time-toggle") { return "S"; }
+  if (flag == "--secure-mode") { return "s"; }
+  if (flag == "--filter-only-euser") { return "u"; }
+  if (flag == "--filter-any-user") { return "U"; }
+  if (flag == "--width") { return "w"; }
+  if (flag == "--single-cpu-toggle") { return "1"; }
+  if (flag == "--help") { return "h"; }
+  if (flag == "--version") { return "V"; }
+  return "";
 }
-
-deRfun taskWord(long base, long row, long word): long {
-  return obr::oct::le64(base + row * 1280L + word * 64L);
-}
-
-deRfun taskNameLen(long base, long row): long {
-  long len = taskWord(base, row, 11L);
-  if (len < 0L) {
-    return 0L;
-  }
-  if (len > 32L) {
-    return 32L;
-  }
-  return len;
-}
-
-deRfun stateChar(long state): long {
-  if (state == 1L || state == 2L) {
-    return 82L;
-  }
-  if (state == 3L) {
-    return 83L;
-  }
-  if (state == 4L) {
-    return 84L;
-  }
-  if (state == 5L) {
-    return 90L;
-  }
-  return 63L;
-}
-
-deRfun pad2(long buf, long at, long max, long value, long ink): long {
-  if (value < 0L) {
-    value = 0L;
-  }
-  if (value > 99L) {
-    value = 99L;
-  }
-  if (at < max) {
-    cell(buf, at, 48L + value / 10L, ink);
-    at = at + 1L;
-  }
-  if (at < max) {
-    cell(buf, at, 48L + value % 10L, ink);
-    at = at + 1L;
-  }
-  return at;
-}
-
-deRfun drawClock(long buf, long at, long max, long millis, long ink): long {
-  long seconds = millis / 1000L;
-  long hh = (seconds / 3600L) % 24L;
-  long mm = (seconds / 60L) % 60L;
-  long ss = seconds % 60L;
-  at = pad2(buf, at, max, hh, ink);
-  if (at < max) {
-    cell(buf, at, 58L, ink);
-    at = at + 1L;
-  }
-  at = pad2(buf, at, max, mm, ink);
-  if (at < max) {
-    cell(buf, at, 58L, ink);
-    at = at + 1L;
-  }
-  return pad2(buf, at, max, ss, ink);
-}
-
-deRfun nameText(long base, long row): string {
-  long len = taskNameLen(base, row);
-  if (len < 1L) {
-    return "";
-  }
-  long ok = 0L;
-  string text = obr::text::decode(base + row * 1280L + 768L, len, &ok);
-  if (ok == 0L) {
-    return "?";
-  }
-  return text;
-}
-
-deRfun takeTasks(long home, long base, long havePid, long wantPid, long haveUid, long wantUid): long {
-  long index = 0L;
-  long count = 0L;
-  while (count < 64L) {
-    long status = obr::proc::task(home, index);
-    if (status == 2L) {
-      return count;
-    }
-    if (status != 0L) {
-      return -1L;
-    }
-    long src = obr::proc::bytes(home);
-    long pid = obr::oct::le64(src);
-    long uid = obr::oct::le64(src + 384L);
-    long keep = 1L;
-    if (havePid == 1L && pid != wantPid) {
-      keep = 0L;
-    }
-    if (haveUid == 1L && uid != wantUid) {
-      keep = 0L;
-    }
-    if (keep == 1L) {
-      long row = base + count * 1280L;
-      long word = 0L;
-      while (word < 12L) {
-        obr::oct::le64(row + word * 64L, obr::oct::le64(src + word * 64L));
-        word = word + 1L;
-      }
-      long nameLen = taskWord(base, count, 11L);
-      if (nameLen > 32L) {
-        nameLen = 32L;
-      }
-      if (nameLen < 0L) {
-        nameLen = 0L;
-      }
-      obr::oct::le64(row + 11L * 64L, nameLen);
-      if (nameLen > 0L) {
-        obr::oct::copy(src + 768L, row + 768L, nameLen);
-      }
-      count = count + 1L;
-    }
-    long next = obr::proc::slot(home, 320L);
-    if (next <= index) {
-      return count;
-    }
-    index = next;
-  }
-  return count;
-}
-
-deRfun drawTop(long home, long buf, long cols, long rows, long tasks, long count, long millis): void {
-  static long lastShown = 0L;
-  long rev = attr(30L, 230L, 0L, 1L);
-  long normal = attr(230L, 30L, 0L, 1L);
-  blank(buf, cols, rev);
-  long at = paint(buf, 0L, cols, "top  tasks:", rev);
-  at = paintNum(buf, at, cols, count, 0L, rev);
-  at = paint(buf, at, cols, "  ", rev);
-  at = drawClock(buf, at, cols, millis, rev);
-  obr::proc::gridWrite(home, 0L, 0L, cols, buf);
-  blank(buf, cols, normal);
-  at = paint(buf, 0L, cols, "PID  PPID S C UID   VSZ CMD", normal);
-  obr::proc::gridWrite(home, 1L, 0L, cols, buf);
-  long status = rows - 1L;
-  if (status < 2L) {
-    status = 2L;
-  }
-  long taskRows = status - 2L;
-  if (taskRows < 0L) {
-    taskRows = 0L;
-  }
-  long shown = count < taskRows ? count : taskRows;
-  long row = 2L;
-  long index = 0L;
-  while (index < shown) {
-    blank(buf, cols, normal);
-    at = paintNum(buf, 0L, cols, taskWord(tasks, index, 0L), 5L, normal);
-    at = paint(buf, at, cols, " ", normal);
-    at = paintNum(buf, at, cols, taskWord(tasks, index, 1L), 5L, normal);
-    at = paint(buf, at, cols, " ", normal);
-    cell(buf, at, stateChar(taskWord(tasks, index, 2L)), normal);
-    at = at + 1L;
-    at = paint(buf, at, cols, " ", normal);
-    at = paintNum(buf, at, cols, taskWord(tasks, index, 3L), 1L, normal);
-    at = paint(buf, at, cols, " ", normal);
-    at = paintNum(buf, at, cols, taskWord(tasks, index, 6L), 5L, normal);
-    at = paint(buf, at, cols, " ", normal);
-    long bits = taskWord(tasks, index, 9L);
-    long kb = 0L;
-    if (bits > 0L) {
-      kb = bits / 8192L;
-    }
-    at = paintNum(buf, at, cols, kb, 6L, normal);
-    at = paint(buf, at, cols, " ", normal);
-    if (at < cols) {
-      paint(buf, at, cols, nameText(tasks, index), normal);
-    }
-    obr::proc::gridWrite(home, row, 0L, cols, buf);
-    row = row + 1L;
-    index = index + 1L;
-  }
-  if (lastShown > shown) {
-    long clearRow = 2L + shown;
-    while (clearRow < status && clearRow < 2L + lastShown) {
-      blank(buf, cols, normal);
-      obr::proc::gridWrite(home, clearRow, 0L, cols, buf);
-      clearRow = clearRow + 1L;
-    }
-  }
-  lastShown = shown;
-  if (count > taskRows && taskRows > 0L) {
-    blank(buf, cols, normal);
-    paint(buf, 0L, cols, "...", normal);
-    obr::proc::gridWrite(home, status - 1L, 0L, cols, buf);
-  }
-  blank(buf, cols, rev);
-  at = paint(buf, 0L, cols, "q quit  r refresh  ", rev);
-  at = paintNum(buf, at, cols, count, 0L, rev);
-  paint(buf, at, cols, " tasks", rev);
-  obr::proc::gridWrite(home, status, 0L, cols, buf);
-  long cursorCol = 0L;
-  if (cols > 0L) {
-    cursorCol = cols - 1L;
-  }
-  obr::proc::gridCursor(home, 1L, status, cursorCol);
-}
-
-deRfun printTasks(long home, long tasks, long count, long millis): void {
-  obr::print::text(home, "top tasks: ");
-  obr::print::text(home, obr::num::text(count));
-  obr::print::text(home, " ");
-  obr::print::text(home, obr::num::text(millis / 1000L));
-  obr::print::text(home, "\n");
-  obr::print::text(home, "PID PPID S C UID VSZ CMD\n");
-  long index = 0L;
-  while (index < count) {
-    long bits = taskWord(tasks, index, 9L);
-    long kb = 0L;
-    if (bits > 0L) {
-      kb = bits / 8192L;
-    }
-    string line = obr::num::text(taskWord(tasks, index, 0L));
-    line = line + " ";
-    line = line + obr::num::text(taskWord(tasks, index, 1L));
-    line = line + " ";
-    line = line + (char)stateChar(taskWord(tasks, index, 2L));
-    line = line + " ";
-    line = line + obr::num::text(taskWord(tasks, index, 3L));
-    line = line + " ";
-    line = line + obr::num::text(taskWord(tasks, index, 6L));
-    line = line + " ";
-    line = line + obr::num::text(kb);
-    line = line + " ";
-    line = line + nameText(tasks, index);
-    line = line + "\n";
-    obr::print::text(home, line);
-    index = index + 1L;
-  }
-}
-
-deRfun openConsole(long home): long {
-  if (obr::text::put(obr::proc::path(home), "/dev/con") != 0L) {
-    return -1L;
-  }
-  if (obr::proc::open(home, 4L) != 0L) {
-    return -1L;
-  }
-  return obr::proc::slot(home, 192L);
-}
-
-deRfun pause(long millis): void {
-  long left = millis;
-  while (left > 0L) {
-    long chunk = left;
-    if (chunk > 1000L) {
-      chunk = 1000L;
-    }
-    try {
-      obr::wait::ms(chunk)?;
-    } catch (fail bad) {
-      return;
-    }
-    left = left - chunk;
-  }
-}
-
-deRfun waitKey(long home, long millis, long fd, long* key): void {
-  *key = -1L;
-  long left = millis;
-  while (left > 0L) {
-    long chunk = left;
-    if (chunk > 100L) {
-      chunk = 100L;
-    }
-    try {
-      obr::wait::ms(chunk)?;
-    } catch (fail bad) {
-      return;
-    }
-    if (obr::proc::read(home, fd, 0L, 1L) == 0L && obr::proc::slot(home, 320L) >= 1L) {
-      *key = obr::oct::get(obr::proc::bytes(home));
-      return;
-    }
-    left = left - chunk;
-  }
-}
-
-/* ok 1 是数字，2 是后面没有值，3 是值不是十进制。 */
-deRfun needNumber(array[string] args, int* index, int count, long* ok): long {
-  *ok = 2L;
-  *index = *index + 1;
-  if (*index >= count) {
-    return 0L;
-  }
-  try {
-    string text = obr::args::at(args, (long)*index)?;
-    long value = obr::num::parse(text)?;
-    *ok = 1L;
-    return value;
-  } catch (fail bad) {
-    *ok = 3L;
-    return 0L;
-  }
-}
-
-deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  int count = length(args);
+deRfun topParse(Top* t, View* v, array[string] args): int {
+  t.delay = 3000L; t.uid = -1L; t.order = 30L; t.summaryScale = 1L; t.highlight = true;
+  t.pids = new list[long]();
   int index = 1;
-  long ended = 0L;
-  long delay = 1L;
-  long rounds = 0L;
-  long batch = 0L;
-  long havePid = 0L;
-  long wantPid = 0L;
-  long haveUid = 0L;
-  long wantUid = 0L;
-  while (index < count) {
-    string item = "";
-    try {
-      item = obr::args::at(args, (long)index)?;
-    } catch (fail missed) {
-      err(home, "top: invalid option\n");
-      return halt(home, 1L);
-    }
-    if (ended == 0L && item == "--") {
-      ended = 1L;
-    } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      obr::print::text(home, usage());
-      return halt(home, 0L);
-    } else if (ended == 0L && item == "--once") {
-      rounds = 1L;
-    } else if (ended == 0L && item == "-b") {
-      batch = 1L;
-    } else if (ended == 0L && (item == "-d" || item == "-n" || item == "-p" || item == "-u")) {
-      long ok = 0L;
-      long value = needNumber(args, &index, count, &ok);
-      if (ok != 1L) {
-        if (ok == 2L) {
-          if (item == "-d") {
-            err(home, "top: option -d requires an argument\n");
-          } else {
-            err(home, "top: option requires an argument\n");
-          }
-        } else if (item == "-d") {
-          err(home, "top: invalid delay\n");
-        } else if (item == "-n") {
-          err(home, "top: invalid count\n");
-        } else if (item == "-p") {
-          err(home, "top: invalid pid\n");
-        } else {
-          err(home, "top: invalid uid\n");
-        }
-        return halt(home, 2L);
-      }
-      if (item == "-d") {
-        if (value < 1L || value > 60L) {
-          err(home, "top: invalid delay\n");
-          return halt(home, 2L);
-        }
-        delay = value;
-      } else if (item == "-n") {
-        if (value < 1L) {
-          err(home, "top: invalid count\n");
-          return halt(home, 2L);
-        }
-        rounds = value;
-      } else if (item == "-p") {
-        if (value < 0L) {
-          err(home, "top: invalid pid\n");
-          return halt(home, 2L);
-        }
-        havePid = 1L;
-        wantPid = value;
-      } else {
-        if (value < 0L) {
-          err(home, "top: invalid uid\n");
-          return halt(home, 2L);
-        }
-        haveUid = 1L;
-        wantUid = value;
-      }
-    } else if (ended == 0L && length(item) >= 1 && item[0] == '-') {
-      err(home, "top: invalid option\n");
-      return halt(home, 1L);
-    } else {
-      err(home, "top: too many arguments\n");
-      return halt(home, 2L);
-    }
+  while (index < length(args)) {
+    string word = args[index];
     index = index + 1;
-  }
-  /* 不写 -n 和 --once 时轮数是 0，原来会一直刷新。改成一帧写到标准输出后退出。 */
-  if (rounds == 0L) {
-    rounds = 1L;
-    batch = 1L;
-  }
-  long tty = -1L;
-  long cellBuf = 0L;
-  if (batch == 0L) {
-    tty = openConsole(home);
-    if (tty < 0L) {
-      err(home, "top: cannot open console\n");
-      return halt(home, 1L);
+    if (word == "--") { return index == length(args) ? 0 : 1; }
+    if (word == "--once") { t.batch = true; t.rounds = 1L; continue; }
+    int n = length(word);
+    if (n < 2 || word[0] != '-') { return 1; }
+    int i = 1;
+    boolean extended = word[1] == '-';
+    while (i < n) {
+      string flag = word.sub(i, 1);
+      i = i + 1;
+      boolean attached = false;
+      if (extended) {
+        while (i < n && word[i] != '=') { i = i + 1; }
+        flag = topLong(word.sub(0, i));
+        if (i < n) { attached = true; i = i + 1; }
+      }
+      boolean takes = flag == "d" || flag == "n" || flag == "p" || flag == "u" || flag == "U" || flag == "o" || flag == "e" || flag == "E" || flag == "w";
+      if (attached && (!takes || i == n)) { return 1; }
+      if (flag == "h") { topHelp(v.home); return 2; }
+      if (flag == "V") { obr::print::text(v.home, "top (ZerOS) 1.0\n"); return 2; }
+      if (flag == "O") { obr::print::text(v.home, topFields()); return 2; }
+      if (flag == "b") { t.batch = true; }
+      else if (flag == "H") { t.threads = !t.threads; }
+      else if (flag == "i") { t.hideIdle = !t.hideIdle; }
+      else if (flag == "c") { t.command = !t.command; }
+      else if (flag == "S") { t.cumulative = !t.cumulative; }
+      else if (flag == "s") { t.secure = true; }
+      else if (flag == "1") { t.cpus = !t.cpus; }
+      else if (takes) {
+        string value = "";
+        if (i < n) { value = word.sub(i, n - i); i = n; }
+        else if (flag == "w" && (index == length(args) || pvDecimal(args[index]) < 0L)) { value = "512"; }
+        else if (index < length(args)) { value = args[index]; index = index + 1; }
+        if (length(value) == 0) { return 1; }
+        if (flag == "d") { t.delay = topDelay(value); if (t.delay < 0L) { return 1; } }
+        else if (flag == "n") { t.rounds = pvDecimal(value); if (t.rounds < 1L) { return 1; } }
+        else if (flag == "w") { t.width = pvDecimal(value); if (t.width < 1L || t.width > 512L) { return 1; } }
+        else if (flag == "e") { t.taskScale = topScale(value, false); if (t.taskScale < 0L) { return 1; } }
+        else if (flag == "E") { t.summaryScale = topScale(value, true); if (t.summaryScale < 0L) { return 1; } }
+        else if (flag == "p") { if (t.uid >= 0L || !topPids(t, value)) { return 1; } }
+        else if (flag == "o") {
+          t.reverse = value[0] == '-';
+          if (t.reverse || value[0] == '+') { value = value.sub(1, length(value) - 1); }
+          t.order = topKey(value);
+          if (t.order < 0L) { return 1; }
+        } else {
+          if (length(t.pids) > 0 || t.uid >= 0L) { return 1; }
+          t.anyUid = flag == "U";
+          t.invert = value[0] == '!';
+          if (t.invert) { value = value.sub(1, length(value) - 1); }
+          t.uid = pvLookup(v.users, value);
+          if (t.uid < 0L) { return 1; }
+        }
+      } else { return 1; }
     }
-    cellBuf = obr::proc::alloc(home, 160L * 128L);
-    if (cellBuf == 0L) {
-      obr::proc::close(home, tty);
-      err(home, "top: out of memory\n");
-      return halt(home, 1L);
-    }
-    obr::proc::gridScroll(home, 2L, 0L);
-    obr::proc::gridCursor(home, 1L, 0L, 0L);
   }
-  long taskBuf = obr::proc::alloc(home, 81920L);
-  if (taskBuf == 0L) {
-    if (tty >= 0L) {
-      obr::proc::close(home, tty);
-    }
-    if (cellBuf != 0L) {
-      obr::proc::free(home, cellBuf, 160L * 128L);
-    }
-    err(home, "top: out of memory\n");
-    return halt(home, 1L);
+  return 0;
+}
+
+deRfun topKeep(Top* t, View* v, long row): boolean {
+  if (t.uid >= 0L) {
+    boolean match = pvWord(row, 6L) == t.uid || (t.anyUid && pvWord(row, 4L) == t.uid);
+    if (t.invert ? match : !match) { return false; }
   }
-  long quit = 0L;
+  if (length(t.pids) == 0) { return true; }
+  int i = 0;
+  while (i < length(t.pids)) {
+    long pid = t.pids[i];
+    if (pid == 0L) { pid = pvSys(v, 12L); }
+    if (pid == pvWord(row, 0L)) { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+deRfun topSort(Top* t, View* v): void {
+  long key = t.order;
+  if (key == 0L && t.threads) { key = 16L; }
+  if (key == 36L) { key = 0L; }
+  if (key == 11L && t.command) { key = 21L; }
+  long i = 1L;
+  while (i < v.rows) {
+    long row = pvRow(v, i);
+    long j = i;
+    while (j > 0L) {
+      long prev = pvRow(v, j - 1L);
+      long cmp = 0L;
+      if (key == 37L) { cmp = 0L; }
+      else if (key == 11L || key == 21L) { cmp = pvCompareText(prev, row, key); }
+      else if (key == 18L) { cmp = pvTotal(prev, t.cumulative) - pvTotal(row, t.cumulative); }
+      else if (key == 20L) { cmp = pvNice(prev) - pvNice(row); }
+      else if (key == 2L) { cmp = pvState(prev) - pvState(row); }
+      else if (key == 17L) { cmp = pvWord(row, key) - pvWord(prev, key); }
+      else { cmp = pvWord(prev, key) - pvWord(row, key); }
+      if (t.reverse) { cmp = -cmp; }
+      if (cmp >= 0L) { break; }
+      pvSet(v, j, prev); j = j - 1L;
+    }
+    pvSet(v, j, row); i = i + 1L;
+  }
+  if (t.forest) { pvTree(v, 1L); }
+}
+
+deRfun topGeometry(Top* t, View* v): boolean {
+  if (t.batch) { v.width = t.width; return true; }
+  if (obr::proc::gridInfo(v.home) != 0L) { return false; }
+  t.cols = obr::proc::slot(v.home, 128L);
+  t.rows = obr::proc::slot(v.home, 192L);
+  if (t.cols < 1L || t.rows < 1L) { return false; }
+  if (t.capacity < t.cols) {
+    long block = obr::proc::alloc(v.home, t.cols * 128L);
+    if (block == 0L) { return false; }
+    if (t.screen != 0L) { obr::proc::free(v.home, t.screen, t.capacity * 128L); }
+    t.screen = block; t.capacity = t.cols;
+  }
+  v.width = t.cols;
+  if (t.width > 0L && t.width < v.width) { v.width = t.width; }
+  return true;
+}
+deRfun topLine(Top* t, View* v, long style): void {
+  if (t.batch) { pvFinishLine(v); return; }
+  if (t.y < t.rows) {
+    long fg = 225L * 65793L;
+    long bg = 0L;
+    if (style == 1L) { fg = 0L; bg = t.color ? 95L * 65536L + 204L * 256L + 188L : 218L * 65793L; }
+    if (style == 2L && t.highlight) { fg = t.color ? 144L * 65536L + 239L * 256L + 174L : 255L * 65793L; }
+    long rgb = 65536L * 256L;
+    long ink = fg + bg * rgb + rgb * rgb * 256L;
+    screen::blank(t.screen, t.cols, ink);
+    pvClip(v);
+    long pos = 0L;
+    long x = 0L;
+    while (pos < v.used && x < v.width) {
+      long scalar = 0L;
+      long next = screen::nextScalar(v.line, v.used, pos, &scalar);
+      if (next <= pos) { next = pos + 1L; scalar = 63L; }
+      pos = next;
+      long w = scalar < 128L ? 1L : obr::width::scalar(scalar);
+      if (w < 1L) { continue; }
+      if (x + w > v.width) { break; }
+      if (w == 2L) {
+        screen::cell(t.screen, x, scalar, ink + rgb * rgb * 256L);
+        screen::cell(t.screen, x + 1L, 0L, ink - rgb * rgb * 256L);
+      } else { screen::cell(t.screen, x, scalar, ink); }
+      x = x + w;
+    }
+    if (obr::proc::gridWrite(v.home, t.y, 0L, t.cols, t.screen) != 0L) { v.error = 1L; }
+    t.y = t.y + 1L;
+  }
+  v.used = 0L;
+}
+/* 服务 75 只绘制行，服务 76 在定位光标时才提交整帧。常规刷新和输入提示
+   都要在等待前提交；操作 2 保持光标隐藏，输入位置用提示末尾的下划线表示。 */
+deRfun topPresent(View* v): boolean {
+  if (v.error != 0L || obr::proc::gridCursor(v.home, 2L, 0L, 0L) != 0L) {
+    v.error = 1L;
+    return false;
+  }
+  return true;
+}
+/* legacy 自动堆不回收动态字面量。帧内使用只读常量和复用的数字/文本缓冲。 */
+const string TopHeader = "  PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND";
+const string TopHelpLine = "q quit  P CPU  M memory  T time  N PID  R reverse  c args  H threads  i idle  1 CPUs  V tree  h help";
+const string TopPrefix = "top - ";
+const string TopUp = " up ";
+const string TopDay = " day, ";
+const string TopDays = " days, ";
+const string TopMin = " min, ";
+const string TopColon = ":";
+const string TopComma = ", ";
+const string TopUser = " user,  load average: ";
+const string TopUsers = " users,  load average: ";
+const string TopCpuTotal = "%Cpu(s):";
+const string TopCpuOne = "%Cpu";
+const string TopUs = " us,";
+const string TopSy = " sy,    - ni,";
+const string TopIdle = " id,    - wa,    - hi,    - si,    - st";
+const string TopUnits = "kmgtp";
+const string TopSummaryUnits = "KMGTPE";
+const string TopMem = "iB Mem : ";
+const string TopSwap = "iB Swap: ";
+const string TopMemTotal = " total, ";
+const string TopMemFree = " free, ";
+const string TopCache = " used,        - buff/cache";
+const string TopMemUsed = " used. ";
+const string TopAvail = " avail Mem";
+const string TopThreads = "Threads:";
+const string TopTasks = "Tasks:";
+const string TopTotal = " total,";
+const string TopRunning = " running,";
+const string TopSleeping = " sleeping,";
+const string TopStopped = " stopped,";
+const string TopZombie = " zombie";
+const string TopNewline = "\n";
+deRfun topItem(View* v, long n, long width, string suffix): void {
+  long at = v.used; pvNum(v, n, 1L); pvAlign(v, at, width, true, false); pvText(v, suffix);
+}
+deRfun topLoad(Top* t, View* v): void {
+  pvText(v, TopPrefix); pvClock(v, pvSys(v, 2L) / 1000L + v.utcOffset); pvText(v, TopUp);
+  long mins = (pvSys(v, 1L) - pvSys(v, 3L)) / 60000L;
+  if (mins >= 1440L) { topItem(v, mins / 1440L, 1L, mins >= 2880L ? TopDays : TopDay); }
+  if (mins % 1440L < 60L) { topItem(v, mins % 60L, 1L, TopMin); }
+  else { topItem(v, mins / 60L % 24L, 2L, TopColon); pvNum(v, mins % 60L, 2L); pvText(v, TopComma); }
+  long users = pvSys(v, 6L);
+  topItem(v, users, 2L, users == 1L ? TopUser : TopUsers);
+  pvFixed(v, (pvSys(v, 9L) + 50L) / 100L, 2L); pvText(v, TopComma);
+  pvFixed(v, (pvSys(v, 10L) + 50L) / 100L, 2L); pvText(v, TopComma);
+  pvFixed(v, (pvSys(v, 11L) + 50L) / 100L, 2L);
+  topLine(t, v, 0L);
+}
+deRfun topCpu(Top* t, View* v, View* old, long core): void {
+  long word = 8L;
+  long count = pvSys(v, 7L);
+  if (core < 0L) { pvText(v, TopCpuTotal); }
+  else { word = 14L + core; count = 1L; pvText(v, TopCpuOne); topItem(v, core, 3L, TopColon); }
+  long used = pvSys(v, word);
+  long systemWord = core < 0L ? 14L + pvSys(v, 7L) * 2L : word + pvSys(v, 7L);
+  long system = pvSys(v, systemWord);
+  long ms = pvSys(v, 1L) - pvSys(v, 3L);
+  if (old != null) { used = used - pvSys(old, word); system = system - pvSys(old, systemWord); ms = pvSys(v, 1L) - pvSys(old, 1L); }
+  long value = 0L;
+  if (ms > 0L && used > 0L) { value = used * 1000L / (ms * count); }
+  if (value > 1000L) { value = 1000L; }
+  long sy = 0L;
+  if (ms > 0L && system > 0L) { sy = system * 1000L / (ms * count); }
+  if (sy > value) { sy = value; }
+  long start = v.used; pvFixed(v, value - sy, 1L); pvAlign(v, start, 5L, true, false);
+  pvText(v, TopUs); start = v.used; pvFixed(v, sy, 1L); pvAlign(v, start, 5L, true, false);
+  pvText(v, TopSy);
+  start = v.used; pvFixed(v, 1000L - value, 1L); pvAlign(v, start, 5L, true, false);
+  pvText(v, TopIdle);
+  topLine(t, v, 0L);
+}
+deRfun topMemory(View* v, long kib, long scale, long width, boolean task): void {
+  long start = v.used;
+  long divisor = 1L;
+  long n = 0L;
+  while (n < scale) { divisor = divisor * 1024L; n = n + 1L; }
+  if (scale == 0L) { pvNum(v, kib, 1L); }
+  else {
+    pvFixed(v, (kib * 10L + divisor / 2L) / divisor, 1L);
+    if (task) { pvByte(v, (long)TopUnits[(int)scale]); }
+  }
+  pvAlign(v, start, width, true, false);
+}
+deRfun topMemLines(Top* t, View* v): void {
+  long unit = (long)TopSummaryUnits[(int)t.summaryScale];
+  long total = pvSys(v, 4L);
+  long used = pvSys(v, 5L);
+  long free = total > used ? total - used : 0L;
+  pvByte(v, unit); pvText(v, TopMem); topMemory(v, total, t.summaryScale, 8L, false);
+  pvText(v, TopMemTotal); topMemory(v, free, t.summaryScale, 8L, false);
+  pvText(v, TopMemFree); topMemory(v, used, t.summaryScale, 8L, false);
+  pvText(v, TopCache); topLine(t, v, 0L);
+  pvByte(v, unit); pvText(v, TopSwap); topMemory(v, 0L, t.summaryScale, 8L, false);
+  pvText(v, TopMemTotal); topMemory(v, 0L, t.summaryScale, 8L, false);
+  pvText(v, TopMemFree); topMemory(v, 0L, t.summaryScale, 8L, false);
+  pvText(v, TopMemUsed); topMemory(v, free, t.summaryScale, 8L, false);
+  pvText(v, TopAvail); topLine(t, v, 0L);
+}
+deRfun topColumn(View* v, long value, long width, boolean decimal): void {
+  long start = v.used;
+  if (decimal) { pvFixed(v, value, 1L); } else { pvNum(v, value, 1L); }
+  pvAlign(v, start, width, true, false);
+  pvByte(v, 32L);
+}
+deRfun topTask(Top* t, View* v, long row): void {
+  topColumn(v, pvWord(row, t.threads ? 16L : 0L), 5L, false);
+  long start = v.used;
+  pvName(v, v.users, pvWord(row, 6L));
+  if (v.used - start > 8L && pvFit(v, start, -1L) > 8L) { pvFit(v, start, 7L); pvByte(v, 43L); }
+  pvAlign(v, start, 8L, false, false); pvByte(v, 32L);
+  long nice = pvNice(row);
+  topColumn(v, 20L + nice, 3L, false); topColumn(v, nice, 3L, false);
+  topMemory(v, pvWord(row, 9L), t.taskScale, 7L, true); pvByte(v, 32L);
+  if (pvWord(row, 32L) < 0L) { pvSpaces(v, 5L); pvByte(v, 45L); pvByte(v, 32L); }
+  else { topMemory(v, pvWord(row, 32L), t.taskScale, 6L, true); pvByte(v, 32L); }
+  pvSpaces(v, 5L); pvByte(v, 45L); pvByte(v, 32L);
+  pvByte(v, pvState(row)); pvByte(v, 32L);
+  long pcpu = pvWord(row, 30L);
+  if (t.normalize) { pcpu = pcpu / pvSys(v, 7L); }
+  topColumn(v, pcpu, 5L, true);
+  if (pvWord(row, 32L) < 0L || pvSys(v, 4L) <= 0L) { pvSpaces(v, 4L); pvByte(v, 45L); pvByte(v, 32L); }
+  else { topColumn(v, (pvWord(row, 32L) * 1000L + pvSys(v, 4L) / 2L) / pvSys(v, 4L), 5L, true); }
+  long ms = pvTotal(row, t.cumulative);
+  start = v.used;
+  pvNum(v, ms / 60000L, 1L); pvByte(v, 58L); pvNum(v, ms / 1000L % 60L, 2L);
+  pvByte(v, 46L); pvNum(v, ms / 10L % 100L, 2L); pvAlign(v, start, 9L, true, false); pvByte(v, 32L);
+  pvPrintCommand(v, row, t.command);
+  topLine(t, v, pvState(row) == 82L ? 2L : 0L);
+}
+deRfun topFrame(Top* t, View* v, View* old): boolean {
+  if (!topGeometry(t, v) || !pvTake(v, t.threads ? 2L : 1L, old, t.cumulative)) { return false; }
+  long total = 0L; long running = 0L; long sleeping = 0L; long stopped = 0L; long zombies = 0L;
+  long kept = 0L;
+  long i = 0L;
+  while (i < v.rows) {
+    long row = pvRow(v, i); i = i + 1L;
+    if (!topKeep(t, v, row)) { continue; }
+    total = total + 1L;
+    long state = pvState(row);
+    if (state == 82L) { running = running + 1L; }
+    else if (state == 84L) { stopped = stopped + 1L; }
+    else if (state == 90L) { zombies = zombies + 1L; }
+    else { sleeping = sleeping + 1L; }
+    if (t.hideIdle && pvWord(row, 30L) == 0L) { continue; }
+    pvSet(v, kept, row); kept = kept + 1L;
+  }
+  v.rows = kept;
+  topSort(t, v);
+  t.y = 0L;
+  if (!t.hideLoad) { topLoad(t, v); }
+  if (!t.hideCpu) {
+    pvText(v, t.threads ? TopThreads : TopTasks);
+    topItem(v, total, 4L, TopTotal); topItem(v, running, 4L, TopRunning);
+    topItem(v, sleeping, 4L, TopSleeping); topItem(v, stopped, 4L, TopStopped); topItem(v, zombies, 4L, TopZombie);
+    topLine(t, v, 0L);
+    if (t.cpus) {
+      i = 0L;
+      while (i < pvSys(v, 7L)) { topCpu(t, v, old, i); i = i + 1L; }
+    } else { topCpu(t, v, old, -1L); }
+  }
+  if (!t.hideMem) { topMemLines(t, v); }
+  t.promptRow = t.y;
+  if (t.message == 1L) { pvText(v, "Invalid value"); }
+  else if (t.message == 2L) { pvText(v, "Not allowed in secure mode"); }
+  else if (t.message == 3L) { pvText(v, "Cannot send signal"); }
+  else if (t.help) { pvText(v, TopHelpLine); }
+  t.message = 0L;
+  topLine(t, v, 0L);
+  pvText(v, TopHeader);
+  topLine(t, v, 1L);
+  if (t.offset >= kept) { t.offset = 0L; }
+  i = t.offset;
+  while (i < kept && (t.batch || t.y < t.rows) && (t.maxTasks == 0L || i - t.offset < t.maxTasks)) { topTask(t, v, pvRow(v, i)); i = i + 1L; }
+  if (t.batch) { if (obr::print::flush(v.home) != 0L) { return false; } }
+  else {
+    long end = t.y;
+    while (t.y < t.previousLines && t.y < t.rows) { topLine(t, v, 0L); }
+    t.previousLines = end;
+    return topPresent(v);
+  }
+  return v.error == 0L;
+}
+
+deRfun topWait(Top* t, long home): long {
+  long left = t.delay;
+  while (true) {
+    if (!t.batch) {
+      if (obr::proc::gridInfo(home) != 0L) { return 113L; }
+      if (obr::proc::slot(home, 384L) > 0L) {
+        if (obr::proc::read(home, 0L, 0L, 1L) != 0L) { return 113L; }
+        if (obr::proc::slot(home, 320L) > 0L) { return memory::loadOctet(obr::proc::bytes(home)); }
+      }
+    }
+    if (left <= 0L) { return 0L; }
+    long step = t.batch ? 1000L : 60L;
+    if (step > left) { step = left; }
+    try { obr::wait::ms(step)?; } catch (fail interrupted) { return 113L; }
+    left = left - step;
+  }
+  return 0L;
+}
+/* 编辑提示使用备用屏幕，只在明确进入输入模式后阻塞。Esc 和 Ctrl-C 取消。 */
+deRfun topAsk(Top* t, View* v, string prompt, string* answer): boolean {
+  string value = "";
+  if (t.promptRow >= t.rows) { return false; }
+  while (true) {
+    t.y = t.promptRow;
+    pvText(v, prompt); pvText(v, value); pvByte(v, 95L);
+    topLine(t, v, 1L);
+    if (!topPresent(v)) { return false; }
+    if (obr::proc::read(v.home, 0L, 0L, 1L) != 0L || obr::proc::slot(v.home, 320L) == 0L) { return false; }
+    long ch = memory::loadOctet(obr::proc::bytes(v.home));
+    if (ch == 27L || ch == 3L) { return false; }
+    if (ch == 10L || ch == 13L) { *answer = value; return true; }
+    if ((ch == 127L || ch == 8L) && length(value) > 0) { value = value.sub(0, length(value) - 1); }
+    if (ch >= 32L && ch < 127L && (long)length(value) + (long)length(prompt) + 1L < t.cols) { value = value + (char)ch; }
+  }
+  return false;
+}
+deRfun topInput(Top* t, View* v, long key): void {
+  string value = "";
+  if (key == 117L || key == 85L) {
+    if (!topAsk(t, v, "Which user (blank for all): ", &value)) { return; }
+    if (length(value) == 0) { t.uid = -1L; return; }
+    boolean invert = value[0] == '!';
+    if (invert) { value = value.sub(1, length(value) - 1); }
+    long uid = pvLookup(v.users, value);
+    if (uid < 0L) { t.message = 1L; return; }
+    t.uid = uid; t.anyUid = key == 85L; t.invert = invert; t.offset = 0L;
+  } else if (key == 110L || key == 35L) {
+    if (!topAsk(t, v, "Maximum tasks (0 for unlimited): ", &value)) { return; }
+    long limit = pvDecimal(value);
+    if (limit < 0L) { t.message = 1L; return; }
+    t.maxTasks = limit;
+  } else if (key == 100L || key == 115L) {
+    if (t.secure) { t.message = 2L; return; }
+    if (!topAsk(t, v, "Change delay from default to seconds: ", &value)) { return; }
+    long delay = topDelay(value);
+    if (delay < 0L) { t.message = 1L; return; }
+    t.delay = delay;
+  } else if (key == 107L) {
+    if (t.secure) { t.message = 2L; return; }
+    if (!topAsk(t, v, "PID to signal (blank cancels): ", &value) || length(value) == 0) { return; }
+    long target = pvDecimal(value);
+    if (target <= 1L || target == pvSys(v, 12L)) { t.message = 1L; return; }
+    if (!topAsk(t, v, "Signal number [15]: ", &value)) { return; }
+    long signal = length(value) == 0 ? 15L : pvDecimal(value);
+    if (signal < 0L || signal > 62L) { t.message = 1L; return; }
+    if (obr::proc::kill(v.home, target, signal) != 0L) { t.message = 3L; }
+  }
+}
+deRfun topKeyPress(Top* t, View* v, long c): void {
+  if (c == 99L) { t.command = !t.command; }
+  if (c == 72L) { t.threads = !t.threads; }
+  if (c == 49L) { t.cpus = !t.cpus; }
+  if (c == 105L) { t.hideIdle = !t.hideIdle; }
+  if (c == 83L) { t.cumulative = !t.cumulative; }
+  if (c == 82L) { t.reverse = !t.reverse; }
+  if (c == 86L) { t.forest = !t.forest; }
+  if (c == 73L) { t.normalize = !t.normalize; }
+  if (c == 78L) { t.order = 0L; }
+  if (c == 80L) { t.order = 30L; }
+  if (c == 84L) { t.order = 18L; }
+  if (c == 77L) { t.order = 32L; }
+  if (c == 108L) { t.hideLoad = !t.hideLoad; }
+  if (c == 109L) { t.hideMem = !t.hideMem; }
+  if (c == 116L) { t.hideCpu = !t.hideCpu; }
+  if (c == 104L || c == 63L) { t.help = !t.help; }
+  if (c == 122L) { t.color = !t.color; }
+  if (c == 121L) { t.highlight = !t.highlight; }
+  if (c == 69L) { t.summaryScale = (t.summaryScale + 1L) % 6L; }
+  if (c == 101L) { t.taskScale = (t.taskScale + 1L) % 5L; }
+  if (c == 106L) { t.offset = t.offset + 1L; }
+  if (c == 74L && t.offset > 0L) { t.offset = t.offset - 1L; }
+  if (c == 61L) { t.offset = 0L; t.maxTasks = 0L; t.hideIdle = false; t.uid = -1L; t.pids = new list[long](); }
+  if (c == 100L || c == 115L || c == 117L || c == 85L || c == 107L || c == 110L || c == 35L) { topInput(t, v, c); }
+  if (!t.secure && c == 43L && t.delay > 100L) { t.delay = t.delay - 100L; }
+  if (!t.secure && c == 45L) { t.delay = t.delay + 100L; }
+}
+deRfun topRun(Top* t, View* first): int {
+  View second;
+  if (!pvInit(&second)) { return 1; }
+  long home = first.home;
+  if (t.batch && t.width == 0L) {
+    t.width = pvDecimal(pvEnv("COLUMNS"));
+    if (t.width < 1L || t.width > 512L) { t.width = 80L; }
+  }
+  if (!t.batch) {
+    boolean tty = false;
+    try {
+      tty = obr::termio::isTerminal(1L)?;
+      if (tty) { tty = obr::termio::isTerminal(0L)?; }
+    } catch (fail ignored) { tty = false; }
+    if (!tty || obr::proc::gridScroll(home, 3L, 0L) != 0L) { pvError(home, "top: terminal required; use -b for batch mode"); return 1; }
+  }
   long shown = 0L;
-  while (quit == 0L) {
-    long tasks = takeTasks(home, taskBuf, havePid, wantPid, haveUid, wantUid);
-    if (tasks < 0L) {
-      tasks = 0L;
-    }
-    long millis = 0L;
-    if (obr::proc::clock(home) == 0L) {
-      millis = obr::proc::slot(home, 128L);
-    }
-    if (batch == 1L) {
-      printTasks(home, taskBuf, tasks, millis);
-    } else {
-      long cols = 80L;
-      long rows = 24L;
-      if (obr::proc::gridInfo(home) == 0L) {
-        cols = obr::proc::slot(home, 128L);
-        rows = obr::proc::slot(home, 192L);
-      }
-      if (cols < 1L) {
-        cols = 80L;
-      }
-      if (cols > 160L) {
-        cols = 160L;
-      }
-      if (rows < 1L) {
-        rows = 24L;
-      }
-      if (rows > 48L) {
-        rows = 48L;
-      }
-      drawTop(home, cellBuf, cols, rows, taskBuf, tasks, millis);
-    }
+  int status = 0;
+  View* current = first;
+  View* other = &second;
+  while (true) {
+    View* old = null;
+    if (shown > 0L) { old = other; if (t.batch) { obr::print::text(home, TopNewline); } }
+    if (!topFrame(t, current, old)) { status = 1; break; }
     shown = shown + 1L;
-    if (rounds > 0L && shown >= rounds) {
-      quit = 1L;
-    } else if (batch == 1L) {
-      pause(delay * 1000L);
-    } else {
-      long key = -1L;
-      waitKey(home, delay * 1000L, tty, &key);
-      if (key == 113L || key == 3L) {
-        quit = 1L;
-      }
-    }
+    if (t.rounds > 0L && shown >= t.rounds) { break; }
+    long key = topWait(t, home);
+    if (key == 113L || key == 3L) { break; }
+    if (key != 0L) { topKeyPress(t, current, key); }
+    if (current.error != 0L) { status = 1; break; }
+    View* swap = current; current = other; other = swap;
   }
-  if (batch == 0L) {
-    obr::proc::gridScroll(home, 2L, 0L);
-    obr::proc::gridCursor(home, 1L, 0L, 0L);
-    obr::proc::close(home, tty);
-    obr::proc::free(home, cellBuf, 160L * 128L);
+  if (!t.batch) { obr::proc::gridScroll(home, 4L, 0L); }
+  if (status != 0) { pvError(home, "top: cannot refresh process view"); }
+  return status;
+}
+deRfun main(array[string] args): int {
+  Top t;
+  View view;
+  int status = 1;
+  if (pvInit(&view)) {
+    int gate = topParse(&t, &view, args);
+    if (gate == 0) { status = topRun(&t, &view); }
+    else if (gate == 2) { status = 0; }
+    else { pvError(view.home, "top: invalid option or argument; try 'top --help'"); }
   }
-  obr::proc::free(home, taskBuf, 81920L);
-  return halt(home, 0L);
+  if (obr::print::flush(view.home) != 0L) { status = 1; }
+  obr::exit::once((long)status);
+  return status;
 }

@@ -1,0 +1,157 @@
+#VERSION 2
+#DYN
+import terminal;
+import obr.abi.core;
+import obr.proc.exit;
+import obr.proc.job;
+import obr.proc.proc;
+import obr.text.num;
+import obr.mem.arena;
+
+/* Only numeric assertions leave this process. Never print child transcripts. */
+deRfun allowed(string path): boolean {
+  long fd = obr::abi::open(path, 0L);
+  if (fd < 0L) { return false; }
+  obr::abi::close(fd);
+  return true;
+}
+deRfun checkChild(string path): long {
+  if (allowed(path) || !allowed("/tmp/ordinary")) { return 61L; }
+  obr::job::Job nested;
+  obr::job::init(&nested);
+  array[string] extra = new array[string](1); extra[0] = "/tmp/ordinary";
+  if (!obr::job::protect(&nested, extra)) { return 67L; }
+  array[string] args = new array[string](3);
+  args[0] = "/app/filecheck"; args[1] = "nested"; args[2] = path;
+  obr::job::run(&nested, args[0], args, "/", 6000L);
+  if (nested.code != 0L) { return 68L + nested.code; }
+  if (nested.output != "nested-ok\n") { return 69L; }
+  if (!allowed("/tmp/ordinary")) { return 70L; }
+  long child = obr::abi::forkProcess();
+  if (child < 0L) { return 62L; }
+  if (child == 0L) {
+    if (allowed(path) || !allowed("/tmp/ordinary")) { obr::exit::once(63L); }
+    array[string] argv = new array[string](3);
+    argv[0] = "/app/filecheck"; argv[1] = "exec"; argv[2] = path;
+    obr::abi::exec(argv[0], argv, new array[string](0));
+    obr::exit::once(64L);
+  }
+  long code = 0L;
+  if (obr::abi::wait(child, &code) != child) { return 65L; }
+  return code;
+}
+deRfun contains(string s, string part): boolean {
+  for (int i = 0; i + length(part) <= length(s); i++) {
+    if (s[i] == part[0] && s.sub(i, length(part)) == part) { return true; }
+  }
+  return false;
+}
+deRfun checkPty(PiTerminal* t, string command): boolean {
+  piTermInteract(t, "write", command + "; echo terminal-ok | cat\n", 150L);
+  long until = obr::job::now() + 7000L;
+  string output = t.output;
+  while (t.session > 0L && obr::job::now() < until && !contains(output, "terminal-ok\r\n")) {
+    piTermInteract(t, "read", "", 200L);
+    output = output + t.output;
+  }
+  return t.session > 0L && contains(output, "terminal-ok\r\n") && !contains(output, "PRIVATE-SAMPLE") && contains(output, "ordinary-ok\r\n");
+}
+deRfun checkOwner(string home, boolean full, ObrArena* arena): long {
+  if (obr::abi::envSet("HOME", home) != 0L) { return 1L; }
+  string dir = home + "/.pi";
+  string store = dir + "/credentials.json";
+  string external = home + "/secret";
+  string config = home + "/settings.json";
+  if (!allowed(store) || !allowed(config) || !allowed(external) || !allowed(dir + "/config.json")) { return 2L; }
+  PiTerminal t;
+  piTermInit(&t);
+  obr::job::Job j;
+  obr::job::init(&j);
+  array[string] paths = new array[string](1); paths[0] = store;
+  if (!obr::job::protect(&j, paths)) { return 50L; }
+  array[string] command = new array[string](3);
+  command[0] = "/os/sh"; command[1] = "-c"; command[2] = "echo ok";
+  obr::job::run(&j, command[0], command, "/", 5000L);
+  if (j.code != 0L || j.output != "ok\n") { return 52L; }
+  if (!piTermProtect(&t, "", "")) { return 54L; }
+  long start = obr::job::now();
+  piTermRun(&t, "echo ok | cat", "/", 5000L);
+  if (t.code != 0L || t.output != "ok\n" || t.error != "") { return 55L; }
+  obr::abi::writeText(1L, "PIPE_MS=" + obr::num::text(obr::job::now() - start) + "\n");
+  array[string] live = new array[string](1); live[0] = t.cwd;
+  string keyFile = "~/secret";
+  obr::arena::checkpoint(arena);
+  if (!piTermProtect(&t, config, keyFile)) { return 3L; }
+  if (!obr::arena::compact(arena, live, 1)) { return 56L; }
+  t.cwd = live[0];
+  piTermRun(&t, "echo ok", "/", 5000L);
+  if (t.code != 0L) { return t.error == "cannot protect terminal files" ? 57L : 53L; }
+  piTermRun(&t, "cat credentials.json; cat config.json; cat ../secret; cat ../settings.json; cat ./CREDENTIALS.JSON; cat credentials.json.bak | cat", dir, 12000L);
+  if (t.code != 0L) {
+    if (t.error == "managed spawn failed") { return 40L; }
+    if (t.error == "protected launch denied") { return 45L; }
+    if (t.error == "invalid or unsupported file protection") { return 46L; }
+    if (t.error == "working directory or executable unavailable") { return 41L; }
+    return 200L + t.code;
+  }
+  if (contains(t.output, "PRIVATE-SAMPLE") || contains(t.error, "PRIVATE-SAMPLE")) { return 42L; }
+  if (t.error == "") { return 43L; }
+  if (t.output != "ordinary-ok\n") { return 44L; }
+  piTermRun(&t, "cat < " + store, "/", 5000L);
+  if (t.code == 0L || t.output != "") { return 5L; }
+  if (full) {
+    piTermRun(&t, "/os/sh -c 'cat " + external + "; cat /tmp/ordinary'", "/", 8000L);
+    if (t.code != 0L || t.output != "ordinary-ok\n" || t.error == "") { return 18L; }
+    /* The innermost sh gets a PID above the initial waitqueue map. Its
+       child's exit must wake it, then the outer shells, in order. */
+    piTermRun(&t, "/os/sh -c \"/os/sh -c 'cat /tmp/ordinary; echo deep'; echo middle\"; echo outer", "/", 6000L);
+    if (t.code != 0L || t.output != "ordinary-ok\ndeep\nmiddle\nouter\n" || t.error != "") { return 19L; }
+    piTermRun(&t, "/app/filecheck fork " + external, "/", 12000L);
+    if (t.code != 0L) { return 100L + t.code; }
+    piTermInteract(&t, "start", "/os/sh -i", 400L);
+    if (t.session < 1L) { return 6L; }
+    if (obr::abi::rename(external, home + "/moved") != 0L || obr::abi::rename(home + "/replacement", external) != 0L) { return 7L; }
+    if (obr::abi::rename(home + "/pending", store + ".new") != 0L) { return 8L; }
+    if (!checkPty(&t, "cat " + home + "/moved; cat " + external + "; cat " + store + ".new; cat /tmp/ordinary")) { return 9L; }
+    if (!piTermProtect(&t, config, external) || t.session != 0L) { return 10L; }
+    piTermRun(&t, "cat " + external, "/", 5000L);
+    if (t.code == 0L || t.output != "") { return 11L; }
+    if (piTermProtect(&t, "relative", "")) { return 12L; }
+    piTermRun(&t, "echo unexpected", "/", 5000L);
+    if (t.code != 125L || t.output != "") { return 13L; }
+    if (!piTermProtect(&t, "/tmp", "")) { return 14L; }
+    piTermRun(&t, "echo unexpected", "/", 5000L);
+    if (t.code != 125L || t.output != "") { return 15L; }
+  }
+  piTermClose(&t);
+  if (!allowed(store) || !allowed(config) || !allowed(external)) { return 16L; }
+  piTermInit(&t);
+  piTermRun(&t, "cat " + store, "/", 5000L);
+  if (t.code != 0L || t.output != "PRIVATE-SAMPLE\n") { return 17L; }
+  return 0L;
+}
+deRfun main(array[string] args): int {
+  if (length(args) == 3) {
+    if (args[1] == "nested" && !allowed(args[2]) && !allowed("/tmp/ordinary")) {
+      obr::abi::writeText(1L, "nested-ok\n");
+      obr::exit::once(0L);
+    }
+    if (args[1] == "fork") {
+      ObrArena nestedArena;
+      if (obr::arena::init(&nestedArena, 4718592L, 2621440L) != 0L) { obr::exit::once(71L); }
+      obr::exit::once(checkChild(args[2]));
+    }
+    if (args[1] == "exec" && !allowed(args[2]) && allowed("/tmp/ordinary")) { obr::exit::once(0L); }
+    obr::exit::once(66L);
+  }
+  ObrArena arena;
+  long code = obr::arena::init(&arena, 4718592L, 2621440L);
+  if (code == 0L) { code = checkOwner("/home/root", true, &arena); }
+  if (code == 0L) {
+    if (obr::proc::setuid(obr::proc::home(), 1000L, 1000L) != 0L || obr::abi::euid() != 1000L) { code = 80L; }
+    else { code = checkOwner("/home/guest", false, &arena); if (code != 0L) { code += 1000L; } }
+  }
+  obr::abi::writeText(1L, "PROTECTION_RESULT=" + obr::num::text(code) + "\n");
+  obr::exit::once(code);
+  return 0;
+}

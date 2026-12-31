@@ -18,6 +18,13 @@ namespace obr {
 namespace proc {
 /* 本核心的界限起点。 */
 deRfun home(): long;
+/* ZCR1 原地交换。返回应答字节数或负错误。 */
+deRfun cryptoOffer(long home, long frame, long count, long limit): long;
+deRfun randomInto(long home, long dest, long count): long;
+/* ZCR1：0 成功，-95 无设备/不支持，其他错误不得当作成功。 */
+deRfun cryptoRun(long op, long key, long k, long aux, long a, long data, long n, long dest, long nonce, long tag): long;
+/* 可提供不与输入输出重叠的独立临时区；不足时改用临时堆块。 */
+deRfun cryptoBuffered(long op, long key, long k, long aux, long a, long data, long n, long dest, long nonce, long tag, long scratch, long capacity): long;
 /* 请求路径的起点，home + 16384。 */
 deRfun path(long home): long;
 /* 读写字节的便利起点，home + 131072。实际长度受任务映射窗口约束。 */
@@ -37,6 +44,9 @@ deRfun write(long home, long fd, long offset, long count): long;
 /* 服务 78/79：直接读写调用者缓冲区（位地址，按八位组对齐）。参数在
    home+128 fd、+192 偏移、+256 个数、+384 缓冲区位地址；实际个数在 +320。 */
 deRfun readInto(long home, long fd, long offset, long address, long count): long;
+/* Non-blocking read at the current descriptor position. Returns byte count,
+   -11 if the stream is temporarily empty, or a negative errno. */
+deRfun tryRead(long home, long fd, long address, long count): long;
 deRfun writeFrom(long home, long fd, long offset, long address, long count): long;
 /* 服务 6。 */
 deRfun close(long home, long fd): long;

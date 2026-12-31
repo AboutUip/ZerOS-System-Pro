@@ -12,6 +12,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const { outputFiles } = await build({
   stdin: {
     contents: `export { ZerOS as Bridge } from "./Host/InputHostBridge";
+      export { ZerOS as Layout } from "./Structure/KeyboardLayout";
       export { ZerOS as Protocol } from "./Structure/InputProtocol";`,
     resolveDir: path.resolve(here, "../ZerOS-PRO/Hardware/Keyboard"),
     sourcefile: "input-host-bridge-entry.ts",
@@ -27,6 +28,27 @@ const { KeyboardHostQueue, splitTextCommit } = module.Bridge.Hardware.Keyboard;
 const { PointerHostQueue } = module.Bridge.Hardware.Pointer;
 const { Zkp2Action, Zkp2Status, Zkp2Modifier } = module.Protocol.Hardware.Keyboard;
 const { Zpp2Status } = module.Protocol.Hardware.Pointer;
+
+/* Keypad hits retain numeric usages. The OS supplies navigation via .key
+   when NumLock is off or Shift temporarily inverts it. */
+{
+  const {keypadUsage, hidUsageOfCode} = module.Layout.Hardware.Keyboard;
+  const nav = ['Insert','End','ArrowDown','PageDown','ArrowLeft','Clear','ArrowRight','Home','ArrowUp','PageUp'];
+  for (const [i,key] of nav.entries()) {
+    const code = `Numpad${i}`;
+    assert.equal(keypadUsage(code, String(i)), i === 0 ? 98 : 88+i);
+    assert.equal(keypadUsage(code,key), hidUsageOfCode(key==='Clear' ? 'NumpadClear' : key));
+  }
+  assert.equal(keypadUsage('NumpadDecimal','Delete'), 76);
+  assert.equal(keypadUsage('NumpadDecimal',','), 133);
+  assert.equal(keypadUsage('NumpadDecimal','.'), 99);
+  assert.equal(keypadUsage('NumpadComma','.'), 99);
+  for (const [i,op] of ['Divide','Multiply','Subtract','Add','Enter'].entries()) {
+    assert.equal(hidUsageOfCode('Numpad'+op),84+i);
+  }
+  assert.equal(hidUsageOfCode('NumpadEqual'), 103);
+  assert.equal(hidUsageOfCode('NumLock'), 83);
+}
 
 /* Keyboard ordering, repeat, pressed snapshot and drain. */
 {

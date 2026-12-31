@@ -76,6 +76,9 @@ const boundLengthBits = BigInt(boundBytes * 8);
 
 const poolBuffer = new SharedArrayBuffer(PageCount * PageBytes);
 const directoryBuffer = new SharedArrayBuffer(directoryBytes);
+assert.equal(poolApi.residentRamPages(BasePage, PageCount), -1, 'unbound directory is unknown');
+poolApi.bindRamPageView(poolBuffer, directoryBuffer);
+assert.equal(poolApi.residentRamPages(BasePage, PageCount), 0, 'query does not allocate');
 assert.equal(poolApi.bindRamPageAllocator(poolBuffer, directoryBuffer), true, "bind RAM page allocator");
 const pages = [];
 for (let index = 0; index < PageCount; index += 1) {
@@ -83,6 +86,11 @@ for (let index = 0; index < PageCount; index += 1) {
   assert.ok(page !== null, `allocate shared RAM page ${String(BasePage + index)}`);
   pages.push(page);
 }
+assert.equal(poolApi.residentRamPages(BasePage, PageCount), PageCount);
+assert.equal(poolApi.residentRamPages(-1, 2), -1);
+assert.equal(poolApi.allocateRamPage(BasePage + PageCount), null);
+assert.equal(poolApi.residentRamPages(BasePage, PageCount + 1), PageCount + 1, 'private fallback is counted');
+assert.equal(poolApi.ramPageBytes(BigInt((BasePage + PageCount) * PageBytes)), null, 'private page stays on bridge');
 
 function fillPattern() {
   for (let index = 0; index < boundBytes; index += 1) {
@@ -155,16 +163,7 @@ function createHarness() {
       waiters.push(waiter);
     });
   }
-  async function runMove(toByte, fromByte, count) {
-    const toBit = boundOriginBits + BigInt(toByte) * 8n;
-    const fromBit = boundOriginBits + BigInt(fromByte) * 8n;
-    const steps = [
-      { Op: "place", Register: 1, Data: toBit },
-      { Op: "place", Register: 2, Data: fromBit },
-      { Op: "place", Register: 3, Data: BigInt(count) },
-      { Op: "move", Result: 7, To: 1, From: 2, Count: 3 },
-      { Op: "halt" },
-    ];
+  async function runSteps(steps, expectedExecuted) {
     const reply = nextCpu((record) => record.kind === "burst");
     cpuOut.postMessage({
       kind: "burst",
@@ -177,12 +176,25 @@ function createHarness() {
     });
     const result = await reply;
     assert.equal(result.ok, true, `burst failed: ${String(result.message)}`);
-    assert.equal(result.executed, 4, "direct guest move must be absorbed in the core");
-    assert.equal(result.cursor, 4, "burst stops at trailing halt");
+    assert.equal(result.executed, expectedExecuted, "wide operator must be absorbed in the core");
+    assert.equal(result.cursor, expectedExecuted, "burst stops at trailing halt");
     assert.equal(result.stop, "halt");
+    return result;
+  }
+  async function runMove(toByte, fromByte, count) {
+    const toBit = boundOriginBits + BigInt(toByte) * 8n;
+    const fromBit = boundOriginBits + BigInt(fromByte) * 8n;
+    const steps = [
+      { Op: "place", Register: 1, Data: toBit },
+      { Op: "place", Register: 2, Data: fromBit },
+      { Op: "place", Register: 3, Data: BigInt(count) },
+      { Op: "move", Result: 7, To: 1, From: 2, Count: 3 },
+      { Op: "halt" },
+    ];
+    const result = await runSteps(steps, 4);
     assert.equal(result.registers?.[7], BigInt(count), "move result is byte count");
   }
-  return { runMove, close() { boardIn.close(); boardOut.close(); cpuIn.close(); cpuOut.close(); } };
+  return { runSteps, runMove, close() { boardIn.close(); boardOut.close(); cpuIn.close(); cpuOut.close(); } };
 }
 
 const harness = createHarness();
@@ -207,10 +219,114 @@ try {
     await harness.runMove(toByte, fromByte, count);
     assert.deepEqual(windowBytes(), expected, "overlapping dest>source across pages copies backward");
   }
+  /* wide operators: prod/mac/wxor absorb directly in the core and cross pages. */
+  fillPattern();
+  {
+    const destByte = 3896;
+    const leftByte = 100;
+    const rightByte = 700;
+    const n = 16;
+    const bit = (byteOff) => boundOriginBits + BigInt(byteOff) * 8n;
+    const view = windowBytes();
+    const words = (offset, count) => {
+      const dv = new DataView(view.buffer, view.byteOffset + offset, count * 8);
+      return Array.from({ length: count }, (_, i) => dv.getBigUint64(i * 8, true));
+    };
+    const leftWords = words(leftByte, n);
+    const rightWords = words(rightByte, n);
+    const steps = [
+      { Op: "place", Register: 1, Data: bit(destByte) },
+      { Op: "place", Register: 2, Data: bit(leftByte) },
+      { Op: "place", Register: 3, Data: bit(rightByte) },
+      { Op: "place", Register: 4, Data: BigInt(n) },
+      { Op: "prod", Result: 7, Dest: 1, Left: 2, Right: 3, Count: 4 },
+      { Op: "halt" },
+    ];
+    const result = await harness.runSteps(steps, 5);
+    assert.equal(result.registers?.[7], BigInt(n), "prod result is word count");
+    const mask = (1n << 64n) - 1n;
+    const expected = new Array(n * 2).fill(0n);
+    for (let i = 0; i < n; i += 1) {
+      for (let j = 0; j < n; j += 1) {
+        expected[i + j] = ((expected[i + j] ?? 0n) + (leftWords[i] ?? 0n) * (rightWords[j] ?? 0n)) & mask;
+      }
+    }
+    const out = new DataView(windowBytes().buffer);
+    for (let i = 0; i < n * 2; i += 1) {
+      assert.equal(out.getBigUint64(destByte + i * 8, true), expected[i], `prod limb ${String(i)}`);
+    }
+    const zeroSteps = [
+      { Op: "place", Register: 1, Data: bit(destByte) },
+      { Op: "place", Register: 2, Data: bit(leftByte) },
+      { Op: "place", Register: 3, Data: bit(rightByte) },
+      { Op: "place", Register: 4, Data: 0n },
+      { Op: "prod", Result: 7, Dest: 1, Left: 2, Right: 3, Count: 4 },
+      { Op: "halt" },
+    ];
+    const zero = await harness.runSteps(zeroSteps, 5);
+    assert.equal(zero.registers?.[7], 0n, "zero-length prod returns 0");
+    assert.deepEqual(windowBytes(), new Uint8Array(out.buffer, out.byteOffset, boundBytes), "zero-length prod writes nothing");
+    const invalidSteps = [
+      { Op: "place", Register: 1, Data: bit(destByte) },
+      { Op: "place", Register: 2, Data: bit(leftByte) },
+      { Op: "place", Register: 3, Data: bit(rightByte) },
+      { Op: "place", Register: 4, Data: 33n },
+      { Op: "prod", Result: 7, Dest: 1, Left: 2, Right: 3, Count: 4 },
+      { Op: "halt" },
+    ];
+    const invalid = await harness.runSteps(invalidSteps, 5);
+    assert.equal(invalid.registers?.[7], -22n, "oversized prod reports -22");
+  }
+  {
+    const destByte = 4000;
+    const srcByte = 1500;
+    const n = 12;
+    const scalar = 0x123456789n;
+    const bit = (byteOff) => boundOriginBits + BigInt(byteOff) * 8n;
+    const before = new DataView(windowBytes().buffer);
+    const destWords = Array.from({ length: n }, (_, i) => before.getBigUint64(destByte + i * 8, true));
+    const srcWords = Array.from({ length: n }, (_, i) => before.getBigUint64(srcByte + i * 8, true));
+    const steps = [
+      { Op: "place", Register: 1, Data: bit(destByte) },
+      { Op: "place", Register: 2, Data: scalar },
+      { Op: "place", Register: 3, Data: bit(srcByte) },
+      { Op: "place", Register: 4, Data: BigInt(n) },
+      { Op: "mac", Result: 7, Dest: 1, Scalar: 2, Src: 3, Count: 4 },
+      { Op: "halt" },
+    ];
+    const result = await harness.runSteps(steps, 5);
+    assert.equal(result.registers?.[7], BigInt(n), "mac result is word count");
+    const mask = (1n << 64n) - 1n;
+    const out = new DataView(windowBytes().buffer);
+    for (let i = 0; i < n; i += 1) {
+      const expected = ((destWords[i] ?? 0n) + scalar * (srcWords[i] ?? 0n)) & mask;
+      assert.equal(out.getBigUint64(destByte + i * 8, true), expected, `mac limb ${String(i)}`);
+    }
+  }
+  {
+    const destByte = 3904;
+    const srcByte = 2200;
+    const n = 24;
+    const bit = (byteOff) => boundOriginBits + BigInt(byteOff) * 8n;
+    const before = windowBytes();
+    const steps = [
+      { Op: "place", Register: 1, Data: bit(destByte) },
+      { Op: "place", Register: 2, Data: bit(srcByte) },
+      { Op: "place", Register: 3, Data: BigInt(n) },
+      { Op: "wxor", Result: 7, Dest: 1, Src: 2, Count: 3 },
+      { Op: "halt" },
+    ];
+    const result = await harness.runSteps(steps, 4);
+    assert.equal(result.registers?.[7], BigInt(n), "wxor result is word count");
+    const after = windowBytes();
+    for (let i = 0; i < n * 8; i += 1) {
+      assert.equal(after[destByte + i], before[destByte + i] ^ before[srcByte + i], `wxor byte ${String(i)}`);
+    }
+  }
 } finally {
   harness.close();
 }
 
-console.log("core-move: no local BigInt-key per-byte move; host programMove chunked <=1MiB both directions; direct-guest overlaps both directions across pages");
+console.log("core-move: no local BigInt-key per-byte move; host programMove chunked <=1MiB both directions; direct-guest overlaps both directions across pages; direct-guest prod/mac/wxor absorb without falling back");
 /* CoreDispatch owns module-level MessageChannel state; exit cleanly after assertions. */
 process.exit(0);

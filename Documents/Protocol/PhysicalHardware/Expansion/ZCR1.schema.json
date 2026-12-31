@@ -1,0 +1,120 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZCR1",
+  "version": 1,
+  "fullName": "ZerOS Cryptographic Operations Protocol",
+  "document": "PhysicalHardware/Expansion/ZCR1.md",
+  "documentSha256": "2b3f992796af3be3a7074993db64f7b0f8237443d311dfdcffe674d7d3c5540b",
+  "fieldTableSha256": "1434ed0e8132e34e713b61ec9e633c82e9ab61724238f7fb979131aa259e113a",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "maxBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "65536",
+          "max": "65536"
+        },
+        {
+          "name": "headerBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "16",
+          "max": "16"
+        }
+      ]
+    },
+    {
+      "name": "CryptoOperation",
+      "rows": [
+        {
+          "name": "x25519",
+          "code": 1,
+          "contract": "scalar point -> secret"
+        },
+        {
+          "name": "aesGcmSeal",
+          "code": 2,
+          "contract": "key iv aad plain -> cipher tag"
+        },
+        {
+          "name": "aesGcmOpen",
+          "code": 3,
+          "contract": "key iv aad cipher tag -> plain"
+        },
+        {
+          "name": "hmacSha256",
+          "code": 4,
+          "contract": "key data -> mac"
+        },
+        {
+          "name": "sha256",
+          "code": 5,
+          "contract": "message -> digest"
+        },
+        {
+          "name": "rsaPkcs1Sha256",
+          "code": 10,
+          "contract": "spki signature message -> 01"
+        },
+        {
+          "name": "rsaPkcs1Sha384",
+          "code": 11,
+          "contract": "spki signature message -> 01"
+        },
+        {
+          "name": "rsaPkcs1Sha512",
+          "code": 12,
+          "contract": "spki signature message -> 01"
+        },
+        {
+          "name": "rsaPssSha256",
+          "code": 13,
+          "contract": "spki signature message -> 01"
+        },
+        {
+          "name": "rsaPssSha384",
+          "code": 14,
+          "contract": "spki signature message -> 01"
+        },
+        {
+          "name": "rsaPssSha512",
+          "code": 15,
+          "contract": "spki signature message -> 01"
+        },
+        {
+          "name": "ecdsaP256Sha256",
+          "code": 16,
+          "contract": "spki signature message -> 01"
+        },
+        {
+          "name": "ecdsaP256Sha384",
+          "code": 17,
+          "contract": "spki signature message -> 01"
+        },
+        {
+          "name": "ecdsaP256Sha512",
+          "code": 18,
+          "contract": "spki signature message -> 01"
+        },
+        {
+          "name": "ecdsaP384Sha256",
+          "code": 19,
+          "contract": "spki signature message -> 01"
+        },
+        {
+          "name": "ecdsaP384Sha384",
+          "code": 20,
+          "contract": "spki signature message -> 01"
+        },
+        {
+          "name": "ecdsaP384Sha512",
+          "code": 21,
+          "contract": "spki signature message -> 01"
+        }
+      ]
+    }
+  ]
+}

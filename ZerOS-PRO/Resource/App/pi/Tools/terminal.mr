@@ -1,0 +1,21 @@
+#VERSION 2
+struct PiTerminal {
+  long code;
+  string output;
+  string error;
+  boolean truncated;
+  long session;
+  string cwd;
+  long master;
+  string sessionCwd;
+  long utf8Tail;
+  string protectedConfig;
+  string protectedExternal;
+  boolean protectedFiles;
+  boolean protectionReady;
+}
+deRfun piTermInit(PiTerminal* t): void;
+deRfun piTermProtect(PiTerminal* t, string config, string external): boolean;
+deRfun piTermRun(PiTerminal* t, string command, string cwd, long timeoutMs): void;
+deRfun piTermClose(PiTerminal* t): void;
+deRfun piTermInteract(PiTerminal* t, string action, string input, long waitMs): void;

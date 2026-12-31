@@ -3,6 +3,8 @@
 deRfun parkGuestIo(long service): long;
 deRfun parkGuestWriting(long service): long;
 deRfun parkRead(long caller, long service): long;
+/* NIC 接收在内核中保留调用者的总超时，长等待交回调度器。 */
+deRfun parkNicReceive(long caller): long;
 deRfun parkWait(long caller, long target, long address, long service): long;
 deRfun parkTimer(long caller, long address): long;
 /* clock_nanosleep 的 realtime/monotonic 相对与 TIMER_ABSTIME 等待入口。 */
@@ -10,6 +12,7 @@ deRfun parkClock(long caller, long clockId, long flags, long request, long remai
 deRfun parkTimerRemain(long caller): void;
 deRfun parkSignal(long sender, long target, long signal): long;
 deRfun parkTask(long home): long;
+deRfun parkWaitKind(long pid, long core): long;
 deRfun parkForget(long caller): void;
 /* D2 fork shadow 挂起父核占位（kind=6）与释放清理。 */
 deRfun parkForkWait(long caller): void;

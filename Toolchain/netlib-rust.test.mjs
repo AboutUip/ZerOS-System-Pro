@@ -9,6 +9,7 @@
  * - 所有交换都经过真实 ZNC2 WebSocket 服务与虚拟交换机，不使用内核模拟以太网。
  */
 import assert from "node:assert/strict";
+import { guestRandom } from "./fixtures/netlib-random.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Duplex } from "node:stream";
@@ -1021,6 +1022,7 @@ function makeGuest(name, image, config) {
 }
 async function handleSvc(guest, service) {
   const memory = guest.memory;
+  if (service === 16n) return guestRandom(memory, homeBit, readI64);
   if (service === 5n) {
     const len = Number(readI64(memory, homeBit + 16384n));
     const pathText = Buffer.from(readBytes(memory, homeBit + 16448n, len)).toString("utf8");

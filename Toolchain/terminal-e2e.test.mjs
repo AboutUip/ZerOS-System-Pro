@@ -479,6 +479,6 @@ await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate 
   fs.rmSync(path.join(root,'home/root/.shrc'), {force:true});
   await shot('restored');
   assert.deepEqual(fs.readdirSync(testDir).filter(x => x.startsWith('.vim-write-')), []);
-});
+}, { isolatedPorts:true });
 fs.writeFileSync(path.join(work, 'result.json'), JSON.stringify({ checks, passed: checks.length }, null, 2));
 console.log(`terminal-e2e: ${checks.length} scenarios passed; ${work}`);

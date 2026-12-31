@@ -243,31 +243,28 @@ deRfun imagecheckLink(long base, long cursor, long size, long steps, long role):
     cursor = afterModule + 4L;
     index = index + 1L;
   }
-  index = 0L;
-  while (index < relocs) {
-    if (cursor + 14L > size) {
+  /* Fixed-width final table: prove exact extent once before any loads.
+     Both counts are bounded, and fields is little-endian (field, zero pad). */
+  if (size - cursor != relocs * 14L) {
+    return ImagecheckFormatError;
+  }
+  long record = base + cursor * 8L;
+  long end = base + size * 8L;
+  while (record < end) {
+    long site = memory::load32(record) & 4294967295L;
+    long fields = memory::load16(record + 32L) & 65535L;
+    if (site >= steps || fields > 1L) {
       return ImagecheckFormatError;
     }
-    long site = memory::load32(base + cursor * 8L) & 4294967295L;
-    long fields = memory::load16(base + (cursor + 4L) * 8L) & 65535L;
-    long field = fields & 255L;
-    long pad = (fields >> 8L) & 255L;
-    if (site >= steps || (field != 0L && field != 1L) || pad != 0L) {
-      return ImagecheckFormatError;
-    }
-    long addend = memory::load64(base + (cursor + 6L) * 8L);
-    if (field == 0L) {
+    long addend = memory::load64(record + 48L);
+    if (fields == 0L) {
       if (addend <= 0L) {
         return ImagecheckFormatError;
       }
     } else if (addend < 0L || addend >= steps) {
       return ImagecheckFormatError;
     }
-    cursor = cursor + 14L;
-    index = index + 1L;
-  }
-  if (cursor != size) {
-    return ImagecheckFormatError;
+    record = record + 112L;
   }
   return 0L;
 }

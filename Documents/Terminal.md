@@ -23,9 +23,12 @@ TERM_FOREGROUND=e5e5e5
 TERM_BACKGROUND=000000
 TERM_CURSOR=ffffff
 TERM_CURSOR_SHAPE=block
+TERM_CURSOR_BLINK=500
 ```
 
 颜色为六位十六进制，不带 `#`。光标形状可选 `block`、`underline`、`bar`；字形内部使用下划线以免覆盖文字。系统配色也可以放在 `/etc/terminal.conf`，每行一个 `NAME=value`。`export` 作用于子进程，持久化设置请写入配置文件。若先前版本将变量写入 `.environment`，新版本仍会读取它。
+
+Shell 和 Vim 默认共用闪烁光标，亮、暗各 500 毫秒。输入或移动光标后立即恢复亮相位。直接执行 `TERM_CURSOR_BLINK=off` 保持常亮，`TERM_CURSOR_BLINK=on` 恢复默认。也可指定每次切换的间隔，例如 `TERM_CURSOR_BLINK=750` 表示亮 750 毫秒、暗 750 毫秒。有效范围是 100 到 5000 毫秒；`0`、`no`、`false` 与 `off` 等效。设置随当前终端生效。应用主动隐藏光标或查看回滚时暂停闪烁。
 
 提示符支持 `\u` 用户、`\h` 主机、`\w` 路径、`\W` 末级目录、`\$` 身份符、`\!` 历史序号、`\?` 上次状态、`\n` 换行、`\t` 时分秒、`\d` 日期和 `\e[...m` 颜色；`\[` 与 `\]` 标注不占列的颜色序列。时间采用系统默认 Asia/Shanghai（其他 TZ 当前按 UTC）。示例：
 
@@ -39,12 +42,17 @@ PS1='\[\e[32m\]\u@\h\[\e[0m\] \W \$ '
 - `Ctrl+A/E` 首尾，`Ctrl+B/F` 左右，`Alt+B/F` 前后移动单词，`Ctrl+W/U/K` 剪切，`Ctrl+Y` 粘回。`Ctrl+P/N` 上下历史，`Ctrl+R` 反向搜索并继续向前匹配，`Ctrl+G` 或 Esc 取消。`Ctrl+L` 清屏重画。
 - `set -o vi` 打开 vi 式行编辑。Esc 后用 `h/l/w/b/0/$` 定位、`j/k` 选历史、`x/dd/dw/D` 删除、`p/P` 粘贴、`i/a/I/A` 回到插入。`set -o emacs` 切回默认。`fc` 编辑上一条历史，优先使用 `FCEDIT`，其次 `EDITOR`，默认 `vim`；`fc -l` 列出，`fc -s` 重放。
 - `Ctrl+Shift+V` 或 Shift+Insert 使用浏览器提供的文本粘贴。多行粘贴在壳中以分号预览，回车才提交；Vim 中按原始换行和制表符插入。`Ctrl+V` 在 Vim 内保留块选语义。
+- 小键盘支持 `0` 到 `9`、`+`、`-`、`*`、`/`、小数点和回车，也识别扩展键盘的等号、逗号和括号。浏览器按系统键盘布局报告小数分隔符。NumLock 关闭时，数字区跟随系统的方向键、Home、End、PageUp、PageDown、Insert 和 Delete 语义；中间的 Clear 键不输入数字。
 
 ### 作业和控制台
 
 `Ctrl+C` 取消当前输入或中断前台命令。运行 `sleep 60`，按 `Ctrl+Z` 暂停，`jobs` 查看作业，`bg` 继续在后台执行，`fg` 取回前台；有多个作业时可以写 `fg %1`。`sleep 1 &` 启动后台命令，`$!` 是最近后台管道最后一个子进程的 PID。`wait $!` 等这个进程，`wait` 等全部未暂停的后台作业。每个壳当前最多同时记录 16 个作业、每条管道最多 16 段，能并发运行的进程还受可用客机核心和内存约束。
 
 `F12` 在 `/etc/init.conf` 中启用的控制台间轮换，跳过空槽。发行默认只配置一个登录控制台。需要新增控制台时，为它另写一个服务段，使用未占用的 `console` 编号，保留 `/bin/login`、`user=65534`、`group=65534` 和 `restart=always`。各控制台单独保存屏幕、未提交的输入与用户会话。
+
+## Pi 对话
+
+输入 `pi` 或 `/app/pi` 进入中文全屏会话。核对服务地址，用 `/key` 输入临时密钥或 `/key save` 保存到本人的客机目录。默认逐次确认终端调用。`Ctrl+O` 展开工具详情，`/lang en` 切换英文，`/help` 查看操作。详见 [Pi 配置、终端权限和测试](Pi.md)。
 
 ## 脚本
 
@@ -106,7 +114,11 @@ augroup END
 
 普通整文件写入先在同一父目录的私有暂存目录写新文件，核对关闭状态、大小及目标是否变化后才 rename 提交。需要父目录可写。直接追加 `:w >> file` 仍使用追加语义。发现多硬链接或链接类型目标时拒绝整文件替换，请另存。读取或解码失败后会禁止写回。大小超过 64 KiB 的文件按页建索引并按需解码，缓存最多 512 行；完整行、编辑记录和撤销分支仍会占用客机进程内存。大文件比较的耗时随两边差异区的长度增加。
 
-自动检查点为同路径加 `.vim-swap`，在完成编辑或长输入达到检查点时更新。`vim -r file` 或 `:recover` 只把恢复内容载入内存，检查后再执行 `:w`。上一次会话留下的恢复点不会自动删除，可在确认保存后手动清理。`:preserve` 的显式副本另存为 `.vim-recover`。两者均为 UTF-8 文本，不能与其他系统的 Vim 二进制交换文件互换。
+初次打开大文件时，Vim 只索引首屏附近的页。移动光标和局部编辑会复用已显示的正文，按需扩展行索引。按 `Ctrl-G` 查询总行数、第一次按 `G` 跳到末行或保存时，需要读完尚未索引的部分。
+
+自动检查点在完成编辑或长输入达到检查点时更新。打开时达到 1 MiB，或首个 256 KiB 索引页中没有换行的分页文件，使用同名 `.vim-delta` 记录变更；其他文件使用 `.vim-swap` 保存全文。**增量恢复需要保留对应的原文件**，设备号、文件号、大小或修改时间变化时会拒绝恢复。需要可独立打开的 UTF-8 副本时，用 `:preserve` 生成 `.vim-recover`。
+
+用 `vim -r file` 或 `:recover` 在内存中恢复，检查后再 `:w`。旧版 `.vim-swap` 仍能读取，旧版 Vim 无法读取 `.vim-delta`。上次会话留下的恢复文件可在确认保存后手动清理。详见 [大文件读写与恢复](../ZerOS-PRO/Resource/App/vim/LargeFiles.md)。
 
 ## 验收
 
@@ -114,13 +126,16 @@ augroup END
 
 | 命令 | 内容 |
 |---|---|
-| `npm run terminal:verify` | 一次编译，串行执行交互、Vim 参考对照、压力和登录四个套件。记录七个映像的 SHA-256，逐套核对未变 |
+| `npm run terminal:verify` | 一次编译，串行执行交互、光标与小键盘、Vim 参考对照、压力和登录五个套件。记录七个映像的 SHA-256，逐套核对未变 |
 | `npm run terminal:verify -- --installed` | 对已安装的产品映像执行同一套验收，不重编；完成后再核对产品客根与隔离客根里的七份映像 |
-| `npm run build` 后执行 `npm run terminal:verify -- --installed --bundle` | 上述四套验收结束后，再用生产构建的 `Dist` 页面和同一份客机程序做一次编辑与管道回读。单独运行用 `npm run terminal:bundle` |
+| `npm run build` 后执行 `npm run terminal:verify -- --installed --bundle` | 上述五套验收结束后，再用生产构建的 `Dist` 页面和同一份客机程序做一次编辑与管道回读。单独运行用 `npm run terminal:bundle` |
+| `npm run terminal:cursor` | 比较光标闪烁和移动前后的像素，检查 Shell 和 Vim 的小键盘输入。加 `-- --installed --software` 使用已安装映像和软件渲染 |
 | `npm run terminal:login` | 使用发行配置和隔离的测试账号，经过 `/bin/login`、普通用户家目录、Vim 保存、注销和服务重启 |
 | `npm run terminal:acceptance` | 从源码编译内核、行编辑库、两个 Shell 入口和 Vim，实机输入、字符网格、屏幕截图、文件回读、重启恢复 |
 | `npm run vim:e2e` | 只运行编辑器相关场景 |
+| `npm run vim:large-file` | 首屏读取量、跨页字符、混合换行、保存和错误保护 |
+| `npm run vim:interactive` | 打开后逐键移动、滚动、输入、命令和自动恢复，记录延迟及 NAS 实际读写量 |
 | `npm run vim:parity` | 对本机 Vim 9.2 和客机发送相同编辑序列，逐字节对照结果。可用 `ZEROS_REFERENCE_VIM` 指定可执行文件 |
 | `npm run terminal:stress` | 1/10 MiB 文件、万字输入、100 次 Vim 启停、1000 次按键与补全；延迟边界为按键到字符网格回读，不包含 GPU 扫描输出 |
 
-截图及报告放在 `$ZEROS_DEV_ROOT/Debug/terminal/`（默认 `dev/Debug/terminal/`）。汇总报告为 `acceptance.json`，分项为 `result.json`、`parity.json`、`stress.json` 和 `login.json`。除登录套件外，其余套件直接进入隔离 Shell。测试不读取产品客根的用户数据库、历史或家目录。Chrome/Chromium 路径可用 `ZEROS_CHROME` 指定。测试期间用进程锁保护隔离客根；不要手动向其中放入需要保留的文件，下次运行会重新创建该目录。
+截图及报告放在 `$ZEROS_DEV_ROOT/Debug/terminal/`（默认 `dev/Debug/terminal/`）。汇总报告为 `acceptance.json`，分项为 `result.json`、`cursor.json`、`parity.json`、`stress.json`、`login.json` 和可选的 `bundle.json`。除登录套件外，其余套件直接进入隔离 Shell。测试不读取产品客根的用户数据库、历史或家目录。Chrome/Chromium 路径可用 `ZEROS_CHROME` 指定。测试期间用进程锁保护隔离客根；不要手动向其中放入需要保留的文件，下次运行会重新创建该目录。

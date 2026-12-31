@@ -28,16 +28,35 @@ export namespace ZerOS {
         PrintScreen: 0x46, ScrollLock: 0x47, Pause: 0x48, Insert: 0x49,
         Home: 0x4a, PageUp: 0x4b, Delete: 0x4c, End: 0x4d, PageDown: 0x4e,
         ArrowRight: 0x4f, ArrowLeft: 0x50, ArrowDown: 0x51, ArrowUp: 0x52,
-        NumpadDivide: 0x54, NumpadMultiply: 0x55, NumpadSubtract: 0x56,
+        NumLock: 0x53, NumpadDivide: 0x54, NumpadMultiply: 0x55, NumpadSubtract: 0x56,
         NumpadAdd: 0x57, Numpad1: 0x59, Numpad2: 0x5a, Numpad3: 0x5b,
         Numpad4: 0x5c, Numpad5: 0x5d, Numpad6: 0x5e, Numpad7: 0x5f,
         Numpad8: 0x60, Numpad9: 0x61, Numpad0: 0x62, NumpadDecimal: 0x63,
+        NumpadEqual: 0x67, NumpadComma: 0x85, NumpadParenLeft: 0xb6, NumpadParenRight: 0xb7,
+        NumpadBackspace: 0xbb, NumpadClear: 0xd8,
         ControlLeft: 0xe0, ShiftLeft: 0xe1, AltLeft: 0xe2, MetaLeft: 0xe3,
         ControlRight: 0xe4, ShiftRight: 0xe5, AltRight: 0xe6, MetaRight: 0xe7,
       };
 
       export function hidUsageOfCode(code: string): number | null {
         return HidUsageByCode[code] ?? null;
+      }
+
+      // ZKP2 has no lock-state bits. The browser already resolves NumLock and
+      // temporary Shift inversion into .key, including after a focus change.
+      const KeypadNavigation: Readonly<Record<string, string>> = {
+        Numpad0: "Insert", Numpad1: "End", Numpad2: "ArrowDown", Numpad3: "PageDown",
+        Numpad4: "ArrowLeft", Numpad5: "Clear", Numpad6: "ArrowRight", Numpad7: "Home",
+        Numpad8: "ArrowUp", Numpad9: "PageUp", NumpadDecimal: "Delete",
+      };
+
+      export function keypadUsage(code: string, key: string): number | null {
+        if (KeypadNavigation[code] === key) {
+          return hidUsageOfCode(key === "Clear" ? "NumpadClear" : key);
+        }
+        if (code === "NumpadDecimal" && key === ",") return hidUsageOfCode("NumpadComma");
+        if (code === "NumpadComma" && key === ".") return hidUsageOfCode("NumpadDecimal");
+        return hidUsageOfCode(code);
       }
 
       export interface CharacterKey {

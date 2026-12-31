@@ -25,5 +25,7 @@ deRfun pttyRows(long id): long;
 deRfun pttyCols(long id): long;
 deRfun pttySetWinsize(long id, long rows, long cols): long;
 deRfun pttySetFg(long id, long pgid): long;
+deRfun pttyCreatedBy(long id, long pid): boolean;
+deRfun pttyManage(long id, long pgid): void;
 deRfun pttyGetFg(long id): long;
 deRfun pttyTakeSignal(long id): long;

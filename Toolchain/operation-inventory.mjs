@@ -16,6 +16,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { guestTargets } from "./Build/Plan.mjs";
 
@@ -339,9 +340,16 @@ function buildInventory(root) {
     74: { disposition: "guest-combination", composedOf: [k("terminal")], note: "前台终端格子回读" },
     75: { disposition: "guest-combination", composedOf: [k("terminal")], note: "前台终端格子与属性写入" },
     76: { disposition: "guest-combination", composedOf: [k("terminal")], note: "光标定位和可见性" },
-    77: { disposition: "guest-combination", composedOf: [k("terminal")], note: "滚屏、清屏和备用屏" },
+    77: { disposition: "guest-combination", composedOf: [k("terminal")], note: "滚屏、清屏、备用屏、定时格子动画、滚轮和输入法预编辑" },
     172: { disposition: "guest-combination", composedOf: [k("terminal")], note: "独立于命令标准流的交互回显" },
     173: { disposition: "guest-combination", composedOf: [k("spawn"), k("terminal"), k("signal")], note: "将新进程加入终端作业后启用调度" },
+    174: { disposition: "guest-combination", composedOf: [k("enumerate"), k("usage"), k("clock")], note: "进程和线程快照、启动参数及调度采样" },
+    175: { disposition: "guest-combination", composedOf: [k("spawn"), k("terminal"), k("pipe")], note: "建立受管子进程、标准流和工作目录，可附加继承式文件访问限制" },
+    176: { disposition: "guest-combination", composedOf: [k("device"), ...newOperations.filter(row => row.protocol === "ZCR1").map(row => row.id)], note: "已校验用户缓冲区的可选密码设备请求" },
+    177: { disposition: "guest-combination", composedOf: [k("read"), k("terminal")], note: "尝试读管道或终端，暂不可用返回 -11" },
+    178: { disposition: "guest-combination", composedOf: [k("write"), k("terminal")], note: "尝试写管道或终端，暂不可用返回 -11" },
+    179: { disposition: "guest-combination", composedOf: [k("wait"), k("signal"), k("clock")], note: "轮询和清理受管子进程，读取单调时钟与待处理信号" },
+    180: { disposition: "guest-combination", composedOf: [k("map"), k("limits")], note: "为固定工作区、可释放堆和临时对象划分互不重叠的进程内存" },
     41: { disposition: "guest-combination", composedOf: [op("ZNC2", "NCOperation", "link")], note: "网卡客服务由 ZNC2 link 组合" },
     42: { disposition: "guest-combination", composedOf: [op("ZNC2", "NCOperation", "tx")], note: "网卡客服务由 ZNC2 tx 组合" },
     43: { disposition: "guest-combination", composedOf: [op("ZNC2", "NCOperation", "rx")], note: "网卡客服务由 ZNC2 rx 组合" },
@@ -408,7 +416,7 @@ function buildInventory(root) {
     for (const match of text.matchAll(/const long ConlineNo = (\d+)L/g)) implementedServices.add(Number(match[1]));
   }
   const legacyServiceCallSites = [];
-  const callRoots = ["ZerOS-PRO/Resource/Bin", "ZerOS-PRO/Resource/App", "ZerOS-PRO/Resource/User", "ZerOS-PRO/System", "Driver", "Compiler/ObrCompiler/lib"];
+  const callRoots = ["ZerOS-PRO/Resource/Bin", "ZerOS-PRO/Resource/Procps", "ZerOS-PRO/Resource/App", "ZerOS-PRO/Resource/User", "ZerOS-PRO/System", "Driver", "Compiler/ObrCompiler/lib"];
   const callFiles = callRoots.flatMap((dir) => walkFiles(root, dir, new Set([".obr"]), new Set(["Test", "rootfs"])));
   for (const rel of callFiles) {
     const text = readText(root, rel);
@@ -557,6 +565,7 @@ function buildInventory(root) {
     if (rel.includes("/audit/")) return [k("audit"), k("identity")];
     if (rel.includes("/draw/")) return [op("ZGP2", "GPOperation", "batch"), op("ZGP2", "Draw", "glyphs")];
     if (rel.includes("/env/")) return [k("cwd"), k("chdir"), k("umask")];
+    if (rel.includes("/mem/")) return [k("limits"), k("map"), k("unmap")];
     if (rel.includes("/fs/")) return [k("open"), k("close"), k("read"), k("write"), k("stat"), k("list")];
     if (rel.includes("/proc/")) return [k("identity"), k("spawn"), k("wait"), k("exit"), k("fork"), k("exec")];
     if (rel.includes("/stat/")) return [k("stat"), k("statfd"), k("list")];
@@ -610,7 +619,7 @@ function buildInventory(root) {
     newOperations: [op("ZRNG2", "RNGOperation", "random"), op("ZRNG2", "RNGOperation", "health"), op("ZBAR2", "BAROperation", "region"), op("ZBAR2", "BAROperation", "read"), op("ZBAR2", "BAROperation", "write"), op("ZIRQ2", "IRQOperation", "route"), op("ZIRQ2", "IRQOperation", "claim")],
     source: "ZerOS-PRO/Hardware/Machine/MachineSpec.json",
   }));
-  const protocolEndpoints = protocols.map(({ entry, schema }) => ({
+  const protocolEndpoints = protocols.map(({ entry }) => ({
     id: `endpoint.${entry.id}`,
     kind: "protocol-endpoint",
     protocol: entry.id,
@@ -662,7 +671,9 @@ function buildInventory(root) {
         const full = path.join(current, entry.name);
         const rel = path.relative(root, full).split(path.sep).join("/");
         if (entry.isDirectory()) {
-          if (!skipDirNames.has(entry.name)) walk(full);
+          // The live NAS volume can contain user files and guest copies of
+          // this repository. They are not build inputs or product consumers.
+          if (rel !== "ZerOS-PRO/Hardware/Nas/Root" && !skipDirNames.has(entry.name)) walk(full);
         } else if (scanExts.has(path.extname(entry.name)) && !/\.generated\.|Generated\./.test(rel)) {
           scanFiles.push(rel);
         }

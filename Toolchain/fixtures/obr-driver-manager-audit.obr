@@ -220,7 +220,11 @@ deRfun procPrepareInstall(long core): long {
   return 0L;
 }
 
-deRfun procSpawn(long ppid, long core, long fdTable): long {
+deRfun procSpawn(long ppid, long core, long fdTable, string execPath): long {
+  long loaded = getv(12L);
+  if (loaded == 1L && obr::text::same(execPath, "/drivers/a.zo") != 1L) { return -22L; }
+  if (loaded == 2L && obr::text::same(execPath, "/drivers/b.zo") != 1L) { return -22L; }
+  if (loaded == 3L && obr::text::same(execPath, "/drivers/c.zo") != 1L) { return -22L; }
   long pid = getv(2L);
   if (pid < 10L) { pid = 10L; }
   setv(2L, pid + 1L);

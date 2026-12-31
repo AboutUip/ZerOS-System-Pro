@@ -435,6 +435,30 @@ deRfun guestCwd(long caller): long {
   return 0L;
 }
 
+/* Reserve a private bump arena at the top of an otherwise unused process
+   window. The middle is one ordinary free-list block. Fixed device workspaces
+   and image/argument data occupy the prefix; neither allocator can grow into
+   the other. This operation is opt-in and must precede the first heap call. */
+deRfun guestArena(long caller, long pid, long home): long {
+  long span = procCoreSpan(caller);
+  long prefix = memory::load64(home + 128L);
+  long size = memory::load64(home + 192L);
+  if (prefix < 2097152L || prefix > span / 8L || size < 4096L || size > span / 8L || prefix % 64L != 0L || size % 64L != 0L) { return -22L; }
+  if (span / 8L - prefix - size < 4096L) { return -12L; }
+  if (procGuestHeapGet(pid, 0L) != 0L || procGuestHeapGet(pid, 1L) != 0L) { return -16L; }
+  long block = home + prefix * 8L;
+  long begin = home + span - size * 8L;
+  memory::store64(begin - block - 128L, block);
+  memory::store64(0L, block + 64L);
+  procGuestHeapSet(pid, 0L, home + span);
+  procGuestHeapSet(pid, 1L, block);
+  memory::store64(begin, home + 128L);
+  memory::store64(home + MachineUserHeapPtrAtBits - MachineDataFloorBits, home + 192L);
+  memory::store64(home + MachineUserStaticAtBits - MachineDataFloorBits, home + 256L);
+  memory::store64(MachineUserStaticStrideBits / 8L, home + 320L);
+  return 0L;
+}
+
 deRfun guestSvc(long caller, long service): long {
   long home = guestHome(caller);
   long pid = procByCore(caller);
@@ -447,6 +471,7 @@ deRfun guestSvc(long caller, long service): long {
   if (service == 3L) {
     return guestFree(caller);
   }
+  if (service == 180L) { return guestArena(caller, pid, home); }
   if (service == 78L) {
     return guestReadInto(caller);
   }

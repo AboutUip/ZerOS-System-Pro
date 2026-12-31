@@ -16,6 +16,22 @@ deRfun keyFeedHid(long usage, long modifiers): long {
   long shift = modifiers % 2L;
   long ctrl = (modifiers / 2L) % 2L;
   long alt = (modifiers / 4L) % 2L;
+  /* USB HID Keyboard/Keypad。保留独立的小键盘 usage，数字不套用主键盘
+     Shift 符号表；NumLock 关闭时宿主交给现有的导航键路径。 */
+  if (usage >= 84L && usage <= 99L) {
+    if (usage == 88L) { return consoleInput(10L); }
+    if (alt == 1L) { consoleInput(27L); }
+    if (usage == 84L) { return consoleInput(47L); }
+    if (usage == 85L) { return consoleInput(42L); }
+    if (usage == 86L) { return consoleInput(45L); }
+    if (usage == 87L) { return consoleInput(43L); }
+    if (usage == 99L) { return consoleInput(46L); }
+    return consoleInput(usage == 98L ? 48L : 49L + usage - 89L);
+  }
+  if (usage == 103L || usage == 134L) { return consoleInput(61L); }
+  if (usage == 133L) { return consoleInput(44L); }
+  if (usage == 182L || usage == 183L) { return consoleInput(usage == 182L ? 40L : 41L); }
+  if (usage == 187L) { return consoleInput(127L); }
   if (usage >= 4L && usage <= 29L) {
     long lower = 97L + usage - 4L;
     if (alt == 1L) {
@@ -51,7 +67,7 @@ deRfun keyFeedHid(long usage, long modifiers): long {
     }
     return consoleInput(digit);
   }
-  if (usage == 40L || usage == 88L) { return consoleInput(10L); }
+  if (usage == 40L) { return consoleInput(10L); }
   if (ctrl == 1L && usage == 47L) { return consoleInput(27L); }
   if (ctrl == 1L && usage == 48L) { return consoleInput(29L); }
   if (ctrl == 1L && usage == 49L) { return consoleInput(28L); }
@@ -95,13 +111,14 @@ deRfun composeRemove(): void {
 }
 
 deRfun composePreview(long address, long count): long {
-  /* 全屏程序的预编辑不能混入宏或触发 Normal 命令，只交付提交文本。 */
-  if (consoleScreenOwner() != 0L) { return count; }
+  /* 全屏默认只交付提交文本，避免预编辑混入宏或触发 Normal 命令。 */
+  if (!consolePreviewEnabled()) { return count; }
   composeRemove();
   long scalars = 0L;
   long index = 0L;
   while (index < count) {
     long value = memory::loadOctet(address + index * 8L) & 255L;
+    if (value < 32L || value == 127L) { index++; continue; }
     if (value < 128L || value >= 192L) {
       scalars = scalars + 1L;
     }
@@ -123,12 +140,13 @@ deRfun composeCommit(long address, long count): long {
 }
 
 deRfun composePreviewHub(long count): long {
-  if (consoleScreenOwner() != 0L) { return count; }
+  if (!consolePreviewEnabled()) { return count; }
   composeRemove();
   long scalars = 0L;
   long index = 0L;
   while (index < count) {
     long value = inputHubFrameGetOctet(1L, 56L + index);
+    if (value < 32L || value == 127L) { index++; continue; }
     if (value < 128L || value >= 192L) {
       scalars = scalars + 1L;
     }

@@ -156,7 +156,8 @@ deRfun readDoc(Vim* v, string path, boolean allowNew): Document* {
     problem(v, "E513: Read failed or invalid UTF-8");
     return null;
   }
-  tell(v, path + "  " + number(lineCount(d)) + "L");
+  if (d.indexedBytes < d.originalBytes) { tell(v, path + "  [Ctrl-G for line count]"); }
+  else { tell(v, path + "  " + number(lineCount(d)) + "L"); }
   return d;
 }
 
@@ -178,6 +179,8 @@ deRfun emitText(long home, long fd, string text): void {
 }
 deRfun writeBody(long home, long fd, Document* d, int a, int b, boolean append, out long bytes): boolean {
   bytes = 0L;
+  int rows = lineCount(d);
+  if (d.readFailed) { return false; }
   long buf = obr::proc::bytes(home);
   long used = 0L;
   long offset = 0L;
@@ -192,7 +195,7 @@ deRfun writeBody(long home, long fd, Document* d, int a, int b, boolean append, 
         long start = originalOffset(d, source);
         long end = originalOffset(d, source + n);
         boolean hasBreak = source + n < d.originalRows || d.originalEnd;
-        boolean wantBreak = i + n < lineCount(d) || d.eol;
+        boolean wantBreak = i + n < rows || d.eol;
         if (hasBreak && !wantBreak) { end -= end - start >= 2L && originalByte(d, end - 2L) == 13L ? 2L : 1L; }
         if (!copyOriginal(d, fd, offset, start, end)) { return false; }
         offset += end - start;
@@ -203,29 +206,37 @@ deRfun writeBody(long home, long fd, Document* d, int a, int b, boolean append, 
         i += n - 1; continue;
       }
     }
-    if (d.file > 0L && (d.convertFormat || (int)d.crlf != (int)d.originalDos)) {
-      if (!flushBytes(home, fd, offset, used)) { return false; }
-      offset += used; used = 0L;
-    }
     string s = rowAt(d, i);
     if (d.readFailed) { return false; }
+    long scalars = memory::load64((long)&s) + 64L;
     for (int j = 0; j < length(s); j += 32768) {
-      string piece = part(s, j, j + 32768);
       if (used > 131070L) {
         if (!flushBytes(home, fd, offset, used)) { return false; }
         offset += used;
         used = 0L;
       }
-      long got = obr::text::encode(buf + used * 8L, 262144L - used, piece);
-      if (got < 0L) { return false; }
-      used += got;
+      // 每块最多 32768 个标量，剩余空间足够最坏的四字节编码。ASCII
+      // 直接写，遇到多字节标量再把块内余段交给严格的 UTF-8 编码器。
+      int end = low(length(s), j + 32768);
+      int at = j;
+      while (at < end) {
+        int cp = (int)memory::load32(scalars + (long)at * 32L);
+        if (cp >= 128 || cp < 0) { break; }
+        memory::storeOctet(cp, buf + used * 8L);
+        used++; at++;
+      }
+      if (at < end) {
+        long got = obr::text::encode(buf + used * 8L, 262144L - used, part(s, at, end));
+        if (got < 0L) { return false; }
+        used += got;
+      }
     }
     if (used > 262142L) {
       if (!flushBytes(home, fd, offset, used)) { return false; }
       offset += used;
       used = 0L;
     }
-    if (i + 1 < lineCount(d) || (d.eol && !d.emptyFile)) {
+    if (i + 1 < rows || (d.eol && !d.emptyFile)) {
       boolean dos = d.crlf;
       if (d.mixed && !d.convertFormat) {
         int original = 0;
@@ -247,12 +258,15 @@ deRfun discardStage(string temp, string dir): void {
   try { obr::ops::remove(dir); } catch (fail ignored) { }
 }
 deRfun writeDoc(Vim* v, Document* d, string path, int a, int b, boolean force, boolean append): boolean {
+  return writeTarget(v, d, path, a, b, force, append, false);
+}
+deRfun writeTarget(Vim* v, Document* d, string path, int a, int b, boolean force, boolean append, boolean delta): boolean {
   if (path == "") { problem(v, "E32: No file name"); return false; }
+  boolean full = !delta && b + 1 == lineCount(d) && a == 0;
   if (d.readFailed) { problem(v, "E513: Read error; refusing to write partial data"); return false; }
   long home = v.home;
   long status = inspectPath(home, path);
   boolean same = path == d.path;
-  boolean full = a == 0 && b + 1 == lineCount(d);
   long oldSize = status == 0L ? obr::proc::slot(home, 192L) : 0L;
   long mode = obr::proc::slot(home, 256L);
   long uid = obr::proc::slot(home, 320L);
@@ -305,7 +319,7 @@ deRfun writeDoc(Vim* v, Document* d, string path, int a, int b, boolean force, b
   }
   long fd = obr::proc::slot(home, 192L);
   long bytes = 0L;
-  boolean ok = writeBody(home, fd, d, a, b, append, bytes);
+  boolean ok = delta ? writeDelta(home, fd, d, bytes) : writeBody(home, fd, d, a, b, append, bytes);
   if (obr::proc::close(home, fd) != 0L || !ok || inspectPath(home, target) != 0L || obr::proc::slot(home, 192L) != bytes + (append ? oldSize : 0L)) {
     if (!append) { discardStage(target, dir); }
     problem(v, append ? "E514: Append incomplete" : "E514: Write failed; original unchanged"); return false;
@@ -339,6 +353,7 @@ deRfun writeDoc(Vim* v, Document* d, string path, int a, int b, boolean force, b
     d.device = obr::proc::slot(home, 704L);
     d.inode = obr::proc::slot(home, 768L);
     d.saved = d.head;
+    d.diskHead = d.head;
     removeRecovery(v, d);
   }
   tell(v, path + "  " + number(b - a + 1) + "L written");

@@ -18,6 +18,7 @@
 /* -------------------------------------------------------------------------- */
 
 import { ZerOS as CompactRoot } from "./CompactProgram";
+import { ZerOS as BinaryRoot } from "../Structure/ProgramBinary";
 import { ZerOS as ConfigRoot } from "../Config/CpuConfig";
 import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
 import { ZerOS as GpuConfigRoot } from "../../Gpu/Config/GpuConfig";
@@ -141,6 +142,28 @@ export namespace ZerOS {
           return null;
         }
         return data as Record<string, unknown>;
+      }
+
+      // Both prefetch and first burst use the same wire format. Decoding already
+      // constructs a private, validated array of instruction records.
+      function receivedProgram(message: Record<string, unknown>): readonly Record<string, unknown>[] | null {
+        const binary = message["binarySteps"];
+        if (binary instanceof Uint8Array) {
+          try {
+            return BinaryRoot.Hardware.Cpu.decodeProgramBinary(binary);
+          } catch {
+            return null;
+          }
+        }
+        const steps = message["steps"];
+        if (!isUnknownList(steps)) return null;
+        const stored: Record<string, unknown>[] = [];
+        for (const step of steps) {
+          const item = asRecord(step);
+          if (item === null) return null;
+          stored.push(item);
+        }
+        return stored;
       }
 
       /** Array.isArray 的元素是 any。收�?unknown 之后再按字段辨认，避免把 any 传进后面的判断�?*/
@@ -2944,6 +2967,158 @@ export namespace ZerOS {
         return false;
       }
 
+      /** 客核窗口内的 64 位字运算：按字读取、一次算完后写回，不回到 CPU 线程逐条转发。 */
+      function limbCount(resultReg: number, countReg: number, limit: bigint): number | null | undefined {
+        const raw = registers[countReg] ?? 0n;
+        const count = guestSigned64(raw);
+        if (count < 0n || count > limit) {
+          registers[resultReg] = -22n;
+          return null;
+        }
+        if (count === 0n) {
+          registers[resultReg] = 0n;
+          return null;
+        }
+        const countNum = Number(count);
+        if (!Number.isSafeInteger(countNum) || countNum < 1) {
+          return undefined;
+        }
+        return countNum;
+      }
+
+      function limbAddress(value: bigint): number | null {
+        if (value < 0n || value % 8n !== 0n || value > maxSafeBig) {
+          return null;
+        }
+        return Number(value);
+      }
+
+      function limbWords(bytes: Uint8Array): bigint[] {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const words: bigint[] = [];
+        for (let offset = 0; offset < bytes.length; offset += 8) {
+          words.push(view.getBigUint64(offset, true));
+        }
+        return words;
+      }
+
+      function limbBytes(words: readonly bigint[]): Uint8Array {
+        const bytes = new Uint8Array(words.length * 8);
+        const view = new DataView(bytes.buffer);
+        for (let index = 0; index < words.length; index += 1) {
+          view.setBigUint64(index * 8, BigInt.asUintN(64, words[index] ?? 0n), true);
+        }
+        return bytes;
+      }
+
+      function forgetLimbWrite(bitStart: bigint, bytes: number): void {
+        const start = bitStart / 8n;
+        forgetKeptRange(start, bytes);
+        forgetReadRange(start, start + BigInt(bytes));
+      }
+
+      function absorbGuestWxor(step: Record<string, unknown>): boolean {
+        if (!guestCore || !directGuestBoundActive) return false;
+        const resultReg = registerIndex(step["Result"]);
+        const destReg = registerIndex(step["Dest"]);
+        const srcReg = registerIndex(step["Src"]);
+        const countReg = registerIndex(step["Count"]);
+        if (resultReg === null || destReg === null || srcReg === null || countReg === null) return false;
+        const countNum = limbCount(resultReg, countReg, 4096n);
+        if (countNum === null) return true;
+        if (countNum === undefined) return false;
+        const dest = registers[destReg] ?? 0n;
+        const src = registers[srcReg] ?? 0n;
+        const destNum = limbAddress(dest);
+        const srcNum = limbAddress(src);
+        if (destNum === null || srcNum === null) return false;
+        const bytes = countNum * 8;
+        const oldBytes = directGuestReadSpan(destNum, bytes);
+        const fromBytes = directGuestReadSpan(srcNum, bytes);
+        if (oldBytes === null || fromBytes === null) return false;
+        const out = new Uint8Array(bytes);
+        for (let index = 0; index < bytes; index += 1) {
+          out[index] = (oldBytes[index] ?? 0) ^ (fromBytes[index] ?? 0);
+        }
+        if (!directGuestWriteSpan(destNum, out)) return false;
+        forgetLimbWrite(dest, bytes);
+        registers[resultReg] = BigInt(countNum);
+        return true;
+      }
+
+      function absorbGuestProd(step: Record<string, unknown>): boolean {
+        if (!guestCore || !directGuestBoundActive) return false;
+        const resultReg = registerIndex(step["Result"]);
+        const destReg = registerIndex(step["Dest"]);
+        const leftReg = registerIndex(step["Left"]);
+        const rightReg = registerIndex(step["Right"]);
+        const countReg = registerIndex(step["Count"]);
+        if (resultReg === null || destReg === null || leftReg === null || rightReg === null || countReg === null) return false;
+        const countNum = limbCount(resultReg, countReg, 32n);
+        if (countNum === null) return true;
+        if (countNum === undefined) return false;
+        const dest = registers[destReg] ?? 0n;
+        const left = registers[leftReg] ?? 0n;
+        const right = registers[rightReg] ?? 0n;
+        const destNum = limbAddress(dest);
+        const leftNum = limbAddress(left);
+        const rightNum = limbAddress(right);
+        if (destNum === null || leftNum === null || rightNum === null) return false;
+        const inputBytes = countNum * 8;
+        const destBytes = countNum * 16;
+        const leftBytes = directGuestReadSpan(leftNum, inputBytes);
+        const rightBytes = directGuestReadSpan(rightNum, inputBytes);
+        if (leftBytes === null || rightBytes === null || !directGuestSpanReady(destNum, destBytes)) return false;
+        const leftWords = limbWords(leftBytes);
+        const rightWords = limbWords(rightBytes);
+        const mask = (1n << 64n) - 1n;
+        const out = new Array<bigint>(countNum * 2).fill(0n);
+        for (let i = 0; i < countNum; i += 1) {
+          const a = leftWords[i] ?? 0n;
+          for (let j = 0; j < countNum; j += 1) {
+            out[i + j] = ((out[i + j] ?? 0n) + a * (rightWords[j] ?? 0n)) & mask;
+          }
+        }
+        if (!directGuestWriteSpan(destNum, limbBytes(out))) return false;
+        forgetLimbWrite(dest, destBytes);
+        registers[resultReg] = BigInt(countNum);
+        return true;
+      }
+
+      function absorbGuestMac(step: Record<string, unknown>): boolean {
+        if (!guestCore || !directGuestBoundActive) return false;
+        const resultReg = registerIndex(step["Result"]);
+        const destReg = registerIndex(step["Dest"]);
+        const scalarReg = registerIndex(step["Scalar"]);
+        const srcReg = registerIndex(step["Src"]);
+        const countReg = registerIndex(step["Count"]);
+        if (resultReg === null || destReg === null || scalarReg === null || srcReg === null || countReg === null) return false;
+        const countNum = limbCount(resultReg, countReg, 4096n);
+        if (countNum === null) return true;
+        if (countNum === undefined) return false;
+        const dest = registers[destReg] ?? 0n;
+        const src = registers[srcReg] ?? 0n;
+        const scalar = registers[scalarReg] ?? 0n;
+        const destNum = limbAddress(dest);
+        const srcNum = limbAddress(src);
+        if (destNum === null || srcNum === null) return false;
+        const bytes = countNum * 8;
+        const oldBytes = directGuestReadSpan(destNum, bytes);
+        const srcBytes = directGuestReadSpan(srcNum, bytes);
+        if (oldBytes === null || srcBytes === null) return false;
+        const oldWords = limbWords(oldBytes);
+        const srcWords = limbWords(srcBytes);
+        const mask = (1n << 64n) - 1n;
+        const out = new Array<bigint>(countNum);
+        for (let index = 0; index < countNum; index += 1) {
+          out[index] = ((oldWords[index] ?? 0n) + scalar * (srcWords[index] ?? 0n)) & mask;
+        }
+        if (!directGuestWriteSpan(destNum, limbBytes(out))) return false;
+        forgetLimbWrite(dest, bytes);
+        registers[resultReg] = BigInt(countNum);
+        return true;
+      }
+
       function absorbGuestRepeat(step: Record<string, unknown>): boolean {
         if (!guestCore || boundLength <= 0n || boundOrigin < 0n) {
           return false;
@@ -3567,6 +3742,21 @@ export namespace ZerOS {
             continue;
           }
           if (step["Op"] === "move" && absorbGuestMove(step)) {
+            cursor += 1;
+            executed += 1;
+            continue;
+          }
+          if (step["Op"] === "wxor" && absorbGuestWxor(step)) {
+            cursor += 1;
+            executed += 1;
+            continue;
+          }
+          if (step["Op"] === "prod" && absorbGuestProd(step)) {
+            cursor += 1;
+            executed += 1;
+            continue;
+          }
+          if (step["Op"] === "mac" && absorbGuestMac(step)) {
             cursor += 1;
             executed += 1;
             continue;
@@ -7455,21 +7645,14 @@ export namespace ZerOS {
         if (kind === "prefetch") {
           const programKeyValue = record["programKey"];
           const programKey = typeof programKeyValue === "string" && programKeyValue.length > 0 ? programKeyValue : null;
-          const steps = record["steps"];
-          if (!Array.isArray(steps)) {
+          if (record["binarySteps"] === undefined && !Array.isArray(record["steps"])) {
             if (programKey !== null) {
               restoreProgram(programKey);
             }
             return;
           }
-          const stored: Record<string, unknown>[] = [];
-          for (const item of steps) {
-            const step = asRecord(item);
-            if (step === null) {
-              return;
-            }
-            stored.push(step);
-          }
+          const stored = receivedProgram(record);
+          if (stored === null) return;
           installProgram(stored, programKey);
           if (stored.length > 0) {
             try {
@@ -7498,16 +7681,11 @@ export namespace ZerOS {
           };
           const programKeyValue = record["programKey"];
           const programKey = typeof programKeyValue === "string" && programKeyValue.length > 0 ? programKeyValue : null;
-          const steps = record["steps"];
-          if (Array.isArray(steps)) {
-            const stored: Record<string, unknown>[] = [];
-            for (const item of steps) {
-              const step = asRecord(item);
-              if (step === null) {
-                refuse("local instruction is incomplete");
-                return;
-              }
-              stored.push(step);
+          if (record["binarySteps"] !== undefined || Array.isArray(record["steps"])) {
+            const stored = receivedProgram(record);
+            if (stored === null) {
+              refuse("local instruction is incomplete");
+              return;
             }
             installProgram(stored, programKey);
           } else if (programKey !== null && programKey !== activeProgramKey) {

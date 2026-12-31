@@ -1,5 +1,5 @@
 /* TLS 1.3 客户端：x25519、AES-128-GCM、SHA-256，套件 TLS_AES_128_GCM_SHA256。
-   只在调用方已经连上的 TCP 上握手和收发。不解析域名，不组 HTTP，不校验证书链。
+   只在调用方已经连上的 TCP 上握手和收发。不解析域名，不组 HTTP。验证调用客机 x509。
    Finished 对不上就失败。窗口里的大缓冲位置写在 tls.mr，不占用 TCP 和 https 正文区。
    八位组地址都是 ZMP2 位地址，相邻隔 8 位。移位只用于 32 位以内的 AES；
    25519 的进位用乘除，避免「移位先收成 32 位」。 */
@@ -287,10 +287,27 @@ deRfun tlsTrEnsure(long home, long conn, long need): long {
   return block;
 }
 
+/* Incremental handshake-transcript SHA-256 state per connection:
+   [0] valid, [1] hashed full-block byte offset, [2..9] chaining words. */
+deRfun tlsTrSha(): array[long] {
+  static array[long] slots = new array[long](64);
+  return slots;
+}
+
+deRfun tlsTrShaClear(long conn): void {
+  if (conn < 0L || conn > 3L) {
+    return;
+  }
+  array[long] slots = tlsTrSha();
+  slots[conn * 16L] = 0L;
+  slots[conn * 16L + 1L] = 0L;
+}
+
 deRfun tlsTrFree(long home, long conn): void {
   if (home <= 0L || conn < 0L || conn > 3L) {
     return;
   }
+  tlsTrShaClear(conn);
   long ptr = memory::load64(tlsStateByte(home, conn, TrPtrOff));
   long cap = memory::load64(tlsStateByte(home, conn, TrCapOff));
   if (ptr != 0L && ptr >= home && cap > 0L) {
@@ -311,19 +328,6 @@ deRfun tlsEq(long left, long right, long count): long {
     return 1L;
   }
   return 0L;
-}
-
-deRfun tlsFill(long base, long count, long seed): void {
-  long mixed = seed % 2147483648L;
-  if (mixed <= 0L) {
-    mixed = 1L;
-  }
-  long index = 0L;
-  while (index < count) {
-    mixed = (mixed * 1103515245L + 12345L) % 2147483648L;
-    tlsPut8(base, index, mixed / 256L);
-    index = index + 1L;
-  }
 }
 
 /* ---- 2^255-19，16 个 16 位肢体，小端。和 crypto-ref.mjs 同一套进位。 ---- */
@@ -717,18 +721,6 @@ deRfun tlsFeInvert(long dest, long value): void {
 }
 
 /* 只把 (X2 : Z2) 加倍。和梯子里更新 X2、Z2 的那几步相同，不碰基点。 */
-deRfun tlsFeDouble(): void {
-  tlsFeAdd(FeA, FeX2, FeZ2);
-  tlsFeMul(FeAA, FeA, FeA);
-  tlsFeSub(FeB, FeX2, FeZ2);
-  tlsFeMul(FeBB, FeB, FeB);
-  tlsFeSub(FeE, FeAA, FeBB);
-  tlsFeMul(FeX2, FeAA, FeBB);
-  tlsFeMul(FeT1, FeA24, FeE);
-  tlsFeAdd(FeT1, FeAA, FeT1);
-  tlsFeMul(FeZ2, FeE, FeT1);
-}
-
 deRfun tlsScalarBit(long address, long bit): long {
   long shift = bit % 8L;
   long place = 1L;
@@ -740,7 +732,17 @@ deRfun tlsScalarBit(long address, long bit): long {
   return (tlsGet8(address, bit / 8L) / place) % 2L;
 }
 
+deRfun tlsAllZero(long at): long {
+  long combined = 0L;
+  long i = 0L;
+  while (i < 32L) { combined = combined | tlsGet8(at, i); i += 1L; }
+  return combined == 0L ? 1L : 0L;
+}
+
 deRfun tlsScalarmult(long home, long scalarAt, long pointAt, long destAt): void {
+  long accelerated = obr::proc::cryptoBuffered(1L, scalarAt, 32L, 0L, 0L, pointAt, 32L, destAt, 0L, 0L, home + tls::TransAt, tls::TransBytes);
+  if (accelerated == 0L) { return; }
+  if (accelerated != -95L) { tlsZero(destAt, 32L); return; }
   long scalar = tlsScratch(home, ScScalar);
   tlsCopy(scalar, scalarAt, 32L);
   tlsPut8(scalar, 0L, tlsGet8(scalar, 0L) & 248L);
@@ -753,31 +755,6 @@ deRfun tlsScalarmult(long home, long scalarAt, long pointAt, long destAt): void 
   tlsFeZero(FeA24);
   array[long] mem = tlsFeMem();
   mem[FeA24] = 121665L;
-  /* 私钥夹紧后若只剩 2^254，连续加倍即可。梯子仍留给自检里的一般标量。 */
-  long sparse = 1L;
-  long index = 0L;
-  while (index < 31L) {
-    if (tlsGet8(scalar, index) != 0L) {
-      sparse = 0L;
-    }
-    index = index + 1L;
-  }
-  if (tlsGet8(scalar, 31L) != 64L) {
-    sparse = 0L;
-  }
-  if (sparse == 1L) {
-    tlsFeFromBytes(FeX2, pointAt);
-    tlsFeSet1(FeZ2);
-    long round = 0L;
-    while (round < 254L) {
-      tlsFeDouble();
-      round = round + 1L;
-    }
-    tlsFeInvert(FeT2, FeZ2);
-    tlsFeMul(FeOut, FeX2, FeT2);
-    tlsFeToBytes(FeOut, destAt);
-    return;
-  }
   long swap = 0L;
   long bit = 254L;
   while (bit >= 0L) {
@@ -811,6 +788,7 @@ deRfun tlsScalarmult(long home, long scalarAt, long pointAt, long destAt): void 
   tlsFeInvert(FeT2, FeZ2);
   tlsFeMul(FeOut, FeX2, FeT2);
   tlsFeToBytes(FeOut, destAt);
+  tlsZero(scalar, 32L);
 }
 
 /* ---- AES-128。S 盒按小端每 4 个八位组收成一个字。 ---- */
@@ -830,9 +808,9 @@ deRfun tlsExp(): array[long] {
   return expanded;
 }
 
-deRfun tlsState16(): array[long] {
-  static array[long] state = new array[long](16);
-  return state;
+deRfun tlsRoundWords(): array[long] {
+  static array[long] words = new array[long](44);
+  return words;
 }
 
 deRfun tlsSboxInit(): void {
@@ -914,6 +892,15 @@ deRfun tlsAesKey(long keyAt): void {
     expanded[index + 3L] = expanded[index - 13L] ^ b3;
     index = index + 4L;
   }
+  /* Pack the existing schedule once per key. The four lookup tables below
+     already return whole big-endian columns. Keep that representation until
+     the final round rather than scattering and reloading 16 cells per round. */
+  array[long] words = tlsRoundWords();
+  for (long i = 0L; i < 44L; i++) {
+    long j = 4L * i;
+    words[i] = (expanded[j] << 24L) | (expanded[j + 1L] << 16L) | (expanded[j + 2L] << 8L) | expanded[j + 3L];
+  }
+  tlsTeInit();
 }
 
 deRfun tlsTe0(): array[long] {
@@ -962,104 +949,41 @@ deRfun tlsTeInit(): void {
   ready = 1L;
 }
 
-deRfun tlsOct(long word, long shift): long {
-  return (word >> shift) & 255L;
-}
-
-deRfun tlsAesBlock(array[long] input, array[long] output): void {
-  tlsTeInit();
+deRfun tlsAesBlock(array[long] input, long src, array[long] output, long dst): void {
   array[long] box = tlsSbox();
   array[long] expanded = tlsExp();
+  array[long] words = tlsRoundWords();
   array[long] t0 = tlsTe0();
   array[long] t1 = tlsTe1();
   array[long] t2 = tlsTe2();
   array[long] t3 = tlsTe3();
-  array[long] state = tlsState16();
-  long index = 0L;
-  while (index < 16L) {
-    state[index] = input[index] ^ expanded[index];
-    index = index + 1L;
+  long a = ((input[src] << 24L) | (input[src + 1L] << 16L) | (input[src + 2L] << 8L) | input[src + 3L]) ^ words[0L];
+  long b = ((input[src + 4L] << 24L) | (input[src + 5L] << 16L) | (input[src + 6L] << 8L) | input[src + 7L]) ^ words[1L];
+  long c = ((input[src + 8L] << 24L) | (input[src + 9L] << 16L) | (input[src + 10L] << 8L) | input[src + 11L]) ^ words[2L];
+  long d = ((input[src + 12L] << 24L) | (input[src + 13L] << 16L) | (input[src + 14L] << 8L) | input[src + 15L]) ^ words[3L];
+  for (long k = 4L; k < 40L; k += 4L) {
+    long w0 = t0[a >> 24L] ^ t1[(b >> 16L) & 255L] ^ t2[(c >> 8L) & 255L] ^ t3[d & 255L] ^ words[k];
+    long w1 = t0[b >> 24L] ^ t1[(c >> 16L) & 255L] ^ t2[(d >> 8L) & 255L] ^ t3[a & 255L] ^ words[k + 1L];
+    long w2 = t0[c >> 24L] ^ t1[(d >> 16L) & 255L] ^ t2[(a >> 8L) & 255L] ^ t3[b & 255L] ^ words[k + 2L];
+    long w3 = t0[d >> 24L] ^ t1[(a >> 16L) & 255L] ^ t2[(b >> 8L) & 255L] ^ t3[c & 255L] ^ words[k + 3L];
+    a = w0; b = w1; c = w2; d = w3;
   }
-  long round = 1L;
-  while (round <= 9L) {
-    long b0 = state[0L] & 255L;
-    long b1 = state[5L] & 255L;
-    long b2 = state[10L] & 255L;
-    long b3 = state[15L] & 255L;
-    long b4 = state[4L] & 255L;
-    long b5 = state[9L] & 255L;
-    long b6 = state[14L] & 255L;
-    long b7 = state[3L] & 255L;
-    long b8 = state[8L] & 255L;
-    long b9 = state[13L] & 255L;
-    long b10 = state[2L] & 255L;
-    long b11 = state[7L] & 255L;
-    long b12 = state[12L] & 255L;
-    long b13 = state[1L] & 255L;
-    long b14 = state[6L] & 255L;
-    long b15 = state[11L] & 255L;
-    long w0 = t0[b0] ^ t1[b1] ^ t2[b2] ^ t3[b3];
-    long w1 = t0[b4] ^ t1[b5] ^ t2[b6] ^ t3[b7];
-    long w2 = t0[b8] ^ t1[b9] ^ t2[b10] ^ t3[b11];
-    long w3 = t0[b12] ^ t1[b13] ^ t2[b14] ^ t3[b15];
-    long keyAt = round * 16L;
-    state[0L] = tlsOct(w0, 24L) ^ expanded[keyAt];
-    state[1L] = tlsOct(w0, 16L) ^ expanded[keyAt + 1L];
-    state[2L] = tlsOct(w0, 8L) ^ expanded[keyAt + 2L];
-    state[3L] = (w0 & 255L) ^ expanded[keyAt + 3L];
-    state[4L] = tlsOct(w1, 24L) ^ expanded[keyAt + 4L];
-    state[5L] = tlsOct(w1, 16L) ^ expanded[keyAt + 5L];
-    state[6L] = tlsOct(w1, 8L) ^ expanded[keyAt + 6L];
-    state[7L] = (w1 & 255L) ^ expanded[keyAt + 7L];
-    state[8L] = tlsOct(w2, 24L) ^ expanded[keyAt + 8L];
-    state[9L] = tlsOct(w2, 16L) ^ expanded[keyAt + 9L];
-    state[10L] = tlsOct(w2, 8L) ^ expanded[keyAt + 10L];
-    state[11L] = (w2 & 255L) ^ expanded[keyAt + 11L];
-    state[12L] = tlsOct(w3, 24L) ^ expanded[keyAt + 12L];
-    state[13L] = tlsOct(w3, 16L) ^ expanded[keyAt + 13L];
-    state[14L] = tlsOct(w3, 8L) ^ expanded[keyAt + 14L];
-    state[15L] = (w3 & 255L) ^ expanded[keyAt + 15L];
-    round = round + 1L;
-  }
-  index = 0L;
-  while (index < 16L) {
-    state[index] = box[state[index] & 255L];
-    index = index + 1L;
-  }
-  long s1 = state[1L];
-  long s5 = state[5L];
-  long s9 = state[9L];
-  long s13 = state[13L];
-  state[1L] = s5;
-  state[5L] = s9;
-  state[9L] = s13;
-  state[13L] = s1;
-  long s2 = state[2L];
-  long s6 = state[6L];
-  long s10 = state[10L];
-  long s14 = state[14L];
-  state[2L] = s10;
-  state[6L] = s14;
-  state[10L] = s2;
-  state[14L] = s6;
-  long s3 = state[3L];
-  long s7 = state[7L];
-  long s11 = state[11L];
-  long s15 = state[15L];
-  state[3L] = s15;
-  state[7L] = s3;
-  state[11L] = s7;
-  state[15L] = s11;
-  index = 0L;
-  while (index < 16L) {
-    state[index] = (state[index] ^ expanded[160L + index]) & 255L;
-    index = index + 1L;
-  }
-  index = 0L;
-  while (index < 16L) {
-    output[index] = state[index];
-    index = index + 1L;
-  }
+  output[dst] = box[a >> 24L] ^ expanded[160L];
+  output[dst + 1L] = box[(b >> 16L) & 255L] ^ expanded[161L];
+  output[dst + 2L] = box[(c >> 8L) & 255L] ^ expanded[162L];
+  output[dst + 3L] = box[d & 255L] ^ expanded[163L];
+  output[dst + 4L] = box[b >> 24L] ^ expanded[164L];
+  output[dst + 5L] = box[(c >> 16L) & 255L] ^ expanded[165L];
+  output[dst + 6L] = box[(d >> 8L) & 255L] ^ expanded[166L];
+  output[dst + 7L] = box[a & 255L] ^ expanded[167L];
+  output[dst + 8L] = box[c >> 24L] ^ expanded[168L];
+  output[dst + 9L] = box[(d >> 16L) & 255L] ^ expanded[169L];
+  output[dst + 10L] = box[(a >> 8L) & 255L] ^ expanded[170L];
+  output[dst + 11L] = box[b & 255L] ^ expanded[171L];
+  output[dst + 12L] = box[d >> 24L] ^ expanded[172L];
+  output[dst + 13L] = box[(a >> 16L) & 255L] ^ expanded[173L];
+  output[dst + 14L] = box[(b >> 8L) & 255L] ^ expanded[174L];
+  output[dst + 15L] = box[c & 255L] ^ expanded[175L];
 }
 
 deRfun tlsBlock(): array[long] {
@@ -1092,7 +1016,7 @@ deRfun tlsAesMem(long inAt, long outAt): void {
   array[long] input = tlsBlock();
   array[long] output = tlsOut16();
   tlsLoad16(input, inAt);
-  tlsAesBlock(input, output);
+  tlsAesBlock(input, 0L, output, 0L);
   tlsStore16(output, outAt);
 }
 
@@ -1607,89 +1531,46 @@ deRfun tlsGtab8(): void {
     jnz r0, tlsTabB3
     tlsTabEnd:
   }
+  /* The reference table builder produces 16 octets per entry. Compact each
+     row to four little-endian words once, while the key is current. */
+  tlsGpack(unit);
+  tlsGpack(red);
 }
 
-/* 字节表已经按当前 H 建好。从最低字节往回乘，和逐位结果相同。 */
-deRfun tlsGmul(long left, long right, long dest): void {
+deRfun tlsGpack(array[long] table): void {
+  for (long n = 0L; n < 4096L; n += 4L) {
+    table[n] = (table[n] & 255L) | ((table[n + 1L] & 255L) << 8L)
+             | ((table[n + 2L] & 255L) << 16L) | ((table[n + 3L] & 255L) << 24L);
+  }
+}
+
+/* Same byte order and table lookups as the byte-array GHASH. The previous
+   shift moved 120 bytes and XORed two 16-word arrays for each input byte. */
+deRfun tlsGmul(long left, long dest): void {
   array[long] bag = tlsBag();
   array[long] unit = tlsGu();
   array[long] red = tlsGr();
-  tlsGzero(dest);
-  long byteIndex = 15L;
-  long which = 0L;
-  long fallen = 0L;
-  __zap__ {
-    tlsGmulByte:
-    load.64 r4, 70729728
-    lea r2, r4, 448
-    ldi.64 r0, r2
-    place r2, 0
-    lt r3, r0, r2
-    jnz r3, tlsGmulEnd
-    lea r2, r4, 64
-    ldi.64 r3, r2
-    add r3, r3, r0
-    lea r2, r4, 256
-    ldi.64 r1, r2
-    aidx r5, r1, r3
-    ldi.64 r5, r5
-    place r2, 255
-    and r5, r5, r2
-    lea r2, r4, 192
-    ldi.64 r6, r2
-    place r2, 15
-    add r3, r6, r2
-    aidx r3, r1, r3
-    ldi.64 r7, r3
-    place r2, 255
-    and r7, r7, r2
-    aidx r2, r1, r6
-    place r0, 1
-    add r0, r6, r0
-    aidx r3, r1, r0
-    place r0, 120
-    move r0, r3, r2, r0
-    place r0, 0
-    sti.64 r0, r2
-    place r2, 4
-    shl r5, r5, r2
-    shl r7, r7, r2
-    lea r2, r4, 320
-    ldi.64 r3, r2
-    aidx r5, r3, r5
-    lea r2, r4, 384
-    ldi.64 r3, r2
-    aidx r7, r3, r7
-    aidx r6, r1, r6
-    place r2, 16
-    wxor r0, r6, r5, r2
-    wxor r0, r6, r7, r2
-    lea r2, r4, 448
-    ldi.64 r0, r2
-    place r2, 1
-    sub r0, r0, r2
-    lea r2, r4, 448
-    sti.64 r0, r2
-    place r3, 1
-    jnz r3, tlsGmulByte
-    tlsGmulEnd:
+  long a = 0L;
+  long b = 0L;
+  long c = 0L;
+  long d = 0L;
+  for (long i = 15L; i >= 0L; i--) {
+    long which = (bag[left + i] & 255L) << 4L;
+    long fallen = (d >> 24L) << 4L;
+    d = ((d << 8L) & 4294967295L) ^ (c >> 24L) ^ unit[which + 12L] ^ red[fallen + 12L];
+    c = ((c << 8L) & 4294967295L) ^ (b >> 24L) ^ unit[which + 8L] ^ red[fallen + 8L];
+    b = ((b << 8L) & 4294967295L) ^ (a >> 24L) ^ unit[which + 4L] ^ red[fallen + 4L];
+    a = ((a << 8L) & 4294967295L) ^ unit[which] ^ red[fallen];
   }
-}
-
-deRfun tlsBagAes(long inBase, long outBase): void {
-  array[long] bag = tlsBag();
-  array[long] input = tlsBlock();
-  array[long] output = tlsOut16();
-  long index = 0L;
-  while (index < 16L) {
-    input[index] = bag[inBase + index];
-    index = index + 1L;
-  }
-  tlsAesBlock(input, output);
-  index = 0L;
-  while (index < 16L) {
-    bag[outBase + index] = output[index];
-    index = index + 1L;
+  for (long j = 0L; j < 4L; j++) {
+    bag[dest + j] = a & 255L;
+    bag[dest + j + 4L] = b & 255L;
+    bag[dest + j + 8L] = c & 255L;
+    bag[dest + j + 12L] = d & 255L;
+    a = a >> 8L;
+    b = b >> 8L;
+    c = c >> 8L;
+    d = d >> 8L;
   }
 }
 
@@ -1747,30 +1628,7 @@ deRfun tlsGhashBlocks(long address, long count): void {
       jnz r3, tlsGhXor
       tlsGhXorEnd:
     }
-    tlsGmul(96L, 0L, 80L);
-    __zap__ {
-      load.64 r4, 70729728
-      lea r2, r4, 192
-      ldi.64 r1, r2
-      place r0, 0
-      tlsGhCopy:
-      place r2, 16
-      lt r3, r0, r2
-      jz r3, tlsGhCopyEnd
-      place r2, 80
-      add r2, r2, r0
-      aidx r3, r1, r2
-      ldi.64 r5, r3
-      place r2, 16
-      add r2, r2, r0
-      aidx r3, r1, r2
-      sti.64 r5, r3
-      place r2, 1
-      add r0, r0, r2
-      place r3, 1
-      jnz r3, tlsGhCopy
-      tlsGhCopyEnd:
-    }
+    tlsGmul(96L, 16L);
     offset = offset + 16L;
   }
 }
@@ -1809,6 +1667,10 @@ deRfun tlsGuse(): long {
 }
 
 deRfun tlsGcm(long keyAt, long nonceAt, long aadAt, long aadLen, long inAt, long inLen, long outAt, long tagAt, long decrypt): long {
+  if (tcp::interrupted()) { return tcp::Interrupted; }
+  long accelerated = obr::proc::cryptoBuffered(2L + decrypt, keyAt, 16L, aadAt, aadLen, inAt, inLen, outAt, nonceAt, tagAt, obr::proc::home() + tls::TransAt, tls::TransBytes);
+  if (accelerated == 0L) { return 0L; }
+  if (accelerated != -95L) { return tls::FailCrypto; }
   tlsAesKey(keyAt);
   array[long] bag = tlsBag();
   long index = 0L;
@@ -1816,7 +1678,7 @@ deRfun tlsGcm(long keyAt, long nonceAt, long aadAt, long aadLen, long inAt, long
     bag[128L + index] = 0L;
     index = index + 1L;
   }
-  tlsBagAes(128L, 0L);
+  tlsAesBlock(bag, 128L, bag, 0L);
   if (tlsGuse() == 1L) {
     tlsGtab8();
   }
@@ -1829,7 +1691,7 @@ deRfun tlsGcm(long keyAt, long nonceAt, long aadAt, long aadLen, long inAt, long
   bag[45L] = 0L;
   bag[46L] = 0L;
   bag[47L] = 1L;
-  tlsBagAes(32L, 48L);
+  tlsAesBlock(bag, 32L, bag, 48L);
   index = 0L;
   while (index < 16L) {
     bag[16L + index] = 0L;
@@ -1839,24 +1701,36 @@ deRfun tlsGcm(long keyAt, long nonceAt, long aadAt, long aadLen, long inAt, long
     tlsGhashBlocks(aadAt, aadLen);
   }
   if (decrypt == 1L) {
-    tlsGhashBlocks(inAt, inLen);
+    /* Keep signal latency bounded on interpreted CPUs. Only the last slice
+       may contain a partial block. No bytes reach the caller before the
+       entire record has been authenticated. */
+    long checked = 0L;
+    while (checked < inLen) {
+      long span = inLen - checked;
+      if (span > 1024L) { span = 1024L; }
+      if (tcp::interrupted()) { return tcp::Interrupted; }
+      tlsGhashBlocks(inAt + checked * 8L, span);
+      checked += span;
+    }
   }
   long offset = 0L;
   while (offset < inLen) {
+    if (decrypt == 1L && offset % 1024L == 0L && tcp::interrupted()) { return tcp::Interrupted; }
     long wide = bag[44L] * 16777216L + bag[45L] * 65536L + bag[46L] * 256L + bag[47L];
     wide = (wide + 1L) & 4294967295L;
     bag[47L] = wide & 255L;
     bag[46L] = (wide >> 8L) & 255L;
     bag[45L] = (wide >> 16L) & 255L;
     bag[44L] = (wide >> 24L) & 255L;
-    tlsBagAes(32L, 112L);
+    tlsAesBlock(bag, 32L, bag, 112L);
     long take = inLen - offset;
     if (take > 16L) {
       take = 16L;
     }
     long unit = 0L;
     while (unit < take) {
-      tlsPut8(outAt, offset + unit, tlsGet8(inAt, offset + unit) ^ bag[112L + unit]);
+      long at = (offset + unit) * 8L;
+      memory::storeOctet((memory::loadOctet(inAt + at) & 255L) ^ bag[112L + unit], outAt + at);
       unit = unit + 1L;
     }
     offset = offset + take;
@@ -1884,17 +1758,17 @@ deRfun tlsGcm(long keyAt, long nonceAt, long aadAt, long aadLen, long inAt, long
     bag[96L + index] = bag[16L + index] ^ bag[96L + index];
     index = index + 1L;
   }
-  tlsGmul(96L, 0L, 80L);
+  tlsGmul(96L, 80L);
   index = 0L;
+  long mismatch = 0L;
   while (index < 16L) {
     long tag = bag[80L + index] ^ bag[48L + index];
     if (decrypt == 0L) {
       tlsPut8(tagAt, index, tag);
-    } else if (tag != tlsGet8(tagAt, index)) {
-      return tls::FailCrypto;
-    }
+    } else { mismatch = mismatch | (tag ^ tlsGet8(tagAt, index)); }
     index = index + 1L;
   }
+  if (mismatch != 0L) { return tls::FailCrypto; }
   return 0L;
 }
 
@@ -2471,6 +2345,11 @@ deRfun tlsSha(long address, long length, long outAt): long {
 /* ---- HMAC-SHA256、HKDF-Expand-Label。抄本和密钥都在窗口里，不进静态表。 ---- */
 
 deRfun tlsHmac(long home, long keyAt, long keyLen, long msgAt, long msgLen, long outAt): long {
+  if (keyLen > 0L && msgLen >= 0L && msgLen <= 512L) {
+    long accelerated = obr::proc::cryptoBuffered(4L, keyAt, keyLen, 0L, 0L, msgAt, msgLen, outAt, 0L, 0L, home + tls::TransAt, tls::TransBytes);
+    if (accelerated == 0L) { return 0L; }
+    if (accelerated != -95L) { return tls::FailCrypto; }
+  }
   /* 密钥先抄到临时区。调用方的密钥可能就在 inner 缓冲里，就地异或会把原密钥盖掉。 */
   long key = tlsScratch(home, 4000L);
   long klen = keyLen;
@@ -2599,8 +2478,85 @@ deRfun tlsHashTrans(long home, long conn, long destAt): long {
   } else {
     ptr = tlsScratch(home, 0L);
   }
-  if (tlsSha(ptr, len, destAt) != 0L) {
-    return tls::FailCrypto;
+  long accelerated = obr::proc::cryptoBuffered(5L, 0L, 0L, 0L, 0L, ptr, len, destAt, 0L, 0L, home + tls::TransAt, tls::TransBytes);
+  if (accelerated == 0L) { return 0L; }
+  if (accelerated != -95L) { return tls::FailCrypto; }
+  tlsShaInit();
+  array[long] slots = tlsTrSha();
+  long base = conn * 16L;
+  long offset = slots[base + 1L];
+  array[long] state = tlsShaH();
+  long si = 0L;
+  if (slots[base] != 1L || offset < 0L || offset > len || (len == 0L && offset != 0L)) {
+    tlsShaReset();
+    offset = 0L;
+    si = 0L;
+    while (si < 8L) {
+      slots[base + 2L + si] = state[si];
+      si = si + 1L;
+    }
+    slots[base] = 1L;
+    slots[base + 1L] = 0L;
+  } else {
+    si = 0L;
+    while (si < 8L) {
+      state[si] = slots[base + 2L + si];
+      si = si + 1L;
+    }
+  }
+  array[long] block = tlsShaBlock();
+  while (len - offset >= 64L) {
+    long index = 0L;
+    while (index < 64L) {
+      block[index] = tlsGet8(ptr, offset + index);
+      index = index + 1L;
+    }
+    tlsShaRound();
+    offset = offset + 64L;
+  }
+  si = 0L;
+  while (si < 8L) {
+    slots[base + 2L + si] = state[si];
+    si = si + 1L;
+  }
+  slots[base + 1L] = offset;
+  long remaining = len - offset;
+  long index2 = 0L;
+  while (index2 < 64L) {
+    block[index2] = 0L;
+    index2 = index2 + 1L;
+  }
+  index2 = 0L;
+  while (index2 < remaining) {
+    block[index2] = tlsGet8(ptr, offset + index2);
+    index2 = index2 + 1L;
+  }
+  block[remaining] = 128L;
+  if (remaining >= 56L) {
+    tlsShaRound();
+    index2 = 0L;
+    while (index2 < 64L) {
+      block[index2] = 0L;
+      index2 = index2 + 1L;
+    }
+  }
+  long bits = len * 8L;
+  long slot = 63L;
+  long rest = bits;
+  while (slot >= 56L) {
+    block[slot] = rest % 256L;
+    rest = rest / 256L;
+    slot = slot - 1L;
+  }
+  tlsShaRound();
+  index2 = 0L;
+  while (index2 < 8L) {
+    long word = state[index2];
+    tlsPut8(destAt, index2 * 4L, word / 16777216L);
+    tlsPut8(destAt, index2 * 4L + 1L, word / 65536L);
+    tlsPut8(destAt, index2 * 4L + 2L, word / 256L);
+    tlsPut8(destAt, index2 * 4L + 3L, word);
+    index2 = index2 + 1L;
   }
   return 0L;
 }
@@ -2639,9 +2595,8 @@ deRfun tlsWire(long home, long conn, long address, long count, long deadline): l
   while (offset < count) {
     long chunk = count - offset;
     long left = deadline - tlsNow(home);
-    if (left < 0L) {
-      left = 0L;
-    }
+    if (left <= 0L) return -4L;
+    if (tcp::interrupted()) return tcp::Interrupted;
     long sent = tcp::sendTimeout(home, conn, address + offset * 8L, chunk, left);
     if (sent != 0L) {
       return sent;
@@ -3321,7 +3276,10 @@ deRfun tlsConsume(long home, long conn, long deadline): long {
       return code;
     }
     tlsScalarmult(home, tlsKeyAt(home, conn, KPriv), tlsScratch(home, ScPoint), tlsKeyAt(home, conn, KShare));
+    tlsZero(tlsKeyAt(home, conn, KPriv), 32L);
+    if (tlsAllZero(tlsKeyAt(home, conn, KShare)) != 0L) { return tls::FailCrypto; }
     code = tlsDeriveHs(home, conn);
+    tlsZero(tlsKeyAt(home, conn, KShare), 32L);
     if (code != 0L) {
       return code;
     }
@@ -3380,8 +3338,9 @@ deRfun tlsPrepareConn(long home, long conn): long {
   long point = tlsScratch(home, ScPoint);
   tlsZero(point, 32L);
   tlsPut8(point, 0L, 9L);
-  tlsZero(tlsKeyAt(home, conn, KPriv), 32L);
+  if (obr::proc::randomInto(home, tlsKeyAt(home, conn, KRandom), 64L) != 64L) { return tls::FailCrypto; }
   tlsScalarmult(home, tlsKeyAt(home, conn, KPriv), point, tlsKeyAt(home, conn, KPub));
+  if (tlsAllZero(tlsKeyAt(home, conn, KPub)) != 0L) { return tls::FailCrypto; }
   tlsSetW(home, conn, 9L, 1L);
   return 0L;
 }
@@ -3410,12 +3369,12 @@ deRfun tlsHandshakeCore(long home, long conn, string host, long timeoutMs): long
     long point = tlsScratch(home, ScPoint);
     tlsZero(point, 32L);
     tlsPut8(point, 0L, 9L);
-    tlsZero(tlsKeyAt(home, conn, KPriv), 32L);
+    if (obr::proc::randomInto(home, tlsKeyAt(home, conn, KRandom), 64L) != 64L) { return tls::FailCrypto; }
     tlsScalarmult(home, tlsKeyAt(home, conn, KPriv), point, tlsKeyAt(home, conn, KPub));
+    if (tlsAllZero(tlsKeyAt(home, conn, KPub)) != 0L) { return tls::FailCrypto; }
   } else {
     tlsSetW(home, conn, 9L, 0L);
   }
-  tlsFill(tlsKeyAt(home, conn, KRandom), 32L, 424242L + conn);
   tlsStage(home, 2L);
   long bytes = tlsClientHello(home, conn, host);
   if (bytes < 0L) {
@@ -3602,6 +3561,13 @@ deRfun tls::recv(long home, long conn, long dest, long destMax, long timeoutMs):
   return tls::FailRecord;
 }
 
+deRfun tls::idle(long home, long conn): long {
+  if (tlsLive(home, conn) == 0L || tlsW(home, conn, 1L) != 2L) return 0L;
+  if (tlsW(home, conn, 4L) != tlsW(home, conn, 5L)) return 0L;
+  if (tlsW(home, conn, 7L) != tlsW(home, conn, 8L)) return 0L;
+  return 1L;
+}
+
 deRfun tls::shutdown(long home, long conn): long {
   if (tlsLive(home, conn) == 0L) {
     return tls::FailArg;
@@ -3614,12 +3580,17 @@ deRfun tls::shutdown(long home, long conn): long {
     tlsPut8(msg, 1L, 0L);
     code = tlsSeal(home, conn, msg, 2L, 21L, tlsNow(home) + 1000L);
   }
+  tls::abort(home, conn);
+  return code;
+}
+
+deRfun tls::abort(long home, long conn): void {
+  if (tlsLive(home, conn) == 0L) { return; }
   tlsVerifyRelease(home, conn);
   tlsHsFree(home, conn);
   tlsTrFree(home, conn);
   tlsSetW(home, conn, 0L, 0L);
   tlsSetW(home, conn, 1L, 0L);
-  return code;
 }
 
 deRfun tlsEqWords(long home, long address, array[long] words, long count): long {

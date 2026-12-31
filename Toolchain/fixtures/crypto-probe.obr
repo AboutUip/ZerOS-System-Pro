@@ -1,0 +1,41 @@
+#VERSION 2
+#DYN
+import obr.proc.exit;
+import obr.proc.proc;
+import memory;
+import board;
+import obr.sys.os;
+
+deRfun probe(long home): long {
+  long at = obr::proc::bytes(home);
+  if (obr::proc::cryptoOffer(home, at + 1L, 16L, 32L) != -14L) { return 1L; }
+  if (obr::proc::cryptoOffer(home, home - 8L, 16L, 1L) != -14L) { return 2L; }
+  if (obr::proc::cryptoOffer(home, at, 65537L, 1L) != -22L) { return 3L; }
+  if (obr::proc::cryptoOffer(home, at, 16L, 65537L) != -22L) { return 4L; }
+  long end = home + query(1L, 9L, obr::os::core());
+  if (end <= home + 128L) { return 11L; }
+  if (obr::proc::cryptoOffer(home, end - 128L, 17L, 1L) != -14L) { return 12L; }
+  if (obr::proc::cryptoOffer(home, end - 128L, 16L, 17L) != -14L) { return 13L; }
+  memory::repeat(at, 0L, 256L);
+  long key = at;
+  long iv = at + 128L;
+  long tag = at + 256L;
+  long plain = at + 384L;
+  long encrypted = at + 512L;
+  long decrypted = at + 640L;
+  if (obr::proc::cryptoRun(2L, key, 16L, 0L, 0L, plain, 16L, encrypted, iv, tag) != 0L) { return 5L; }
+  if (memory::loadOctet(encrypted) != 3L || memory::loadOctet(tag) != 171L) { return 6L; }
+  memory::repeat(decrypted, 42L, 16L);
+  memory::storeOctet(0L, tag);
+  if (obr::proc::cryptoRun(3L, key, 16L, 0L, 0L, encrypted, 16L, decrypted, iv, tag) != -13L) { return 7L; }
+  if (memory::span(decrypted, 16L, 42L, 42L) != 16L) { return 8L; }
+  memory::storeOctet(171L, tag);
+  if (obr::proc::cryptoRun(3L, key, 16L, 0L, 0L, encrypted, 16L, decrypted, iv, tag) != 0L) { return 9L; }
+  if (memory::compare(plain, decrypted, 16L) != 0L) { return 10L; }
+  return 0L;
+}
+
+deRfun main(): int {
+  obr::exit::once(probe(obr::proc::home()));
+  return 0;
+}

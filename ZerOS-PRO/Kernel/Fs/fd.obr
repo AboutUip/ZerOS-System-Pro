@@ -4,6 +4,7 @@ import fd;
 import vfs;
 import console;
 import ptty;
+import proc;
 import rng;
 import session;
 import memory;
@@ -740,8 +741,9 @@ deRfun fdWaitQueue(long table, long fd, long writing): long {
     return swqEventQueueFor(SwqEventPipe, tableOfd[ofd].pipeId);
   }
   if (tableOfd[ofd].ptyId >= 0L) {
-    /* PTY writes grow their rings and do not block; reads wait per direction. */
+    /* Managed slave writers wait for space released by a master read. */
     if (writing != 0L) {
+      if (tableOfd[ofd].ptyRole == 2L) { return swqEventQueueFor(SwqEventPtyOut, tableOfd[ofd].ptyId); }
       return 0L;
     }
     if (tableOfd[ofd].ptyRole == 1L) {
@@ -1004,6 +1006,11 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
     if (tableOfd[ofd].ptyRole == 1L) {
       return pttyMasterRead(tableOfd[ofd].ptyId, address, count);
     }
+    /* Background tasks must not drain the next prompt's input. Use the
+       fd table's owner check too: kernel tests can read unrelated tables. */
+    long pid = procCurrentPid();
+    if (pid > 0L && procFdTable(pid) == table && procCtty(pid) == tableOfd[ofd].node
+        && procPgid(pid) != pttyGetFg(tableOfd[ofd].ptyId) && procSupervised(pid)) { return -5L; }
     return pttySlaveRead(tableOfd[ofd].ptyId, address, count);
   }
   if (tableOfd[ofd].pipeId != 0L) {

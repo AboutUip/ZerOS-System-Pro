@@ -20,6 +20,7 @@ deRfun options(Vim* v, string args, boolean local): void {
       string value = tail(arg, eq + 1);
       if (name == "ff" || name == "fileformat") {
         if (value != "unix" && value != "dos") { problem(v, "E474: Invalid fileformat"); return; }
+        lineCount(v.doc);
         if (v.doc.mixed || (int)v.doc.crlf != (int)(value == "dos")) { v.doc.crlf = value == "dos"; v.doc.saved = -1; v.doc.convertFormat = true; }
         continue;
       }
@@ -70,6 +71,7 @@ deRfun options(Vim* v, string args, boolean local): void {
       case "ro": case "readonly": flagOption(v, name, v.doc.readonly, on, suffix);
       case "diff": flagOption(v, name, v.opt.diff, on, suffix);
       case "eol": case "endofline":
+        lineCount(v.doc);
         boolean old = v.doc.eol;
         flagOption(v, name, v.doc.eol, on, suffix);
         if ((int)old != (int)v.doc.eol) { v.doc.saved = -1; }
@@ -80,7 +82,7 @@ deRfun options(Vim* v, string args, boolean local): void {
       case "cp": case "compatible":
         if (suffix == 63) { tell(v, "nocompatible"); }
         else if (on) { problem(v, "E474: Vi compatibility mode unavailable"); return; }
-      case "ff": case "fileformat": tell(v, v.doc.crlf ? "fileformat=dos" : "fileformat=unix");
+      case "ff": case "fileformat": lineCount(v.doc); tell(v, v.doc.crlf ? "fileformat=dos" : "fileformat=unix");
       default: problem(v, "E518: Unknown option: " + arg); return;
     }
   }

@@ -98,6 +98,15 @@ deRfun input(Vim* v): boolean {
       v.csi = batch[i]; v.csiParam = 0; v.csiExtra = 0; v.csiSecond = false;
       continue;
     }
+    // 一批连续的普通移动与其计数形式落在相同目标；逐键映射、宏、
+    // 操作符、选择区和已经输入的计数仍逐个送入状态机。
+    if ((b == 106 || b == 107 || b == 104 || b == 108) && v.mode == Normal && v.keys == ""
+        && v.prefix == 0 && v.op == 0 && v.count == 0 && v.recording == 0 && !v.bracketed
+        && length(v.mappings) == 0 && length(v.doc.folds) == 0 && i + 1 < n && batch[i + 1] == b) {
+      int start = i;
+      while (i + 1 < n && batch[i + 1] == b) { i++; }
+      v.count = i - start + 1;
+    }
     inputScalar(v, b >= 128 ? 65533 : b);
   }
   return true;

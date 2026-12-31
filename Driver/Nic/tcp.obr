@@ -10,6 +10,7 @@ import net;
 import nic;
 import memory;
 import obr.sys.os;
+import obr.proc.signal;
 
 const long TcpMss = 1460L;
 const long TcpMaxMss = 65000L;
@@ -92,6 +93,7 @@ const long TcpWTotalDupAcks = 45L;
 const long TcpWLastNow = 46L;
 const long TcpWLocalScale = 47L;
 const long TcpWPeerScale = 48L;
+const long TcpWReceiveBatch = 49L;
 const long TcpWMaxWords = 64L;
 
 /* Fixed home layout: slot table, config words, NIC rx/tx frames, and the
@@ -106,16 +108,16 @@ const long TcpConfigWords = 8L;
 const long TcpConfigMagic = 1234567L;
 const long TcpProbeByte = 3817984L;
 const long TcpTxFrame = 3276800L;
-/* The receive frame area sits in the free gap after the argv/env block;
-   capacity is the IPv4 16-bit total-length bound (65535 + 14-byte Ethernet
-   header), so external frames are no longer truncated to 4200 bytes. */
-const long TcpRxFrame = 5242880L;
+/* Keep even a full IPv4 frame (plus ZNC2 length) beyond the relocated
+   compiler workspace. home+640 KiB is scratch and home+648 KiB holds the
+   live PIE frame pointer. The receive rings start at 1 MiB. */
+const long TcpRxFrame = 7340032L; /* shared with net::BatchAt */
 const long TcpRxMax = 65549L;
 const long TcpDelivery = 262144L;
 const long TcpDeliveryMax = 65536L;
 /* Home layout (bit offsets relative to home): delivery buffer 32 KiB..96 KiB,
    TX frame 400 KiB..464 KiB, slots 464 KiB..466 KiB, config/probe ~466 KiB,
-   RX frame 640 KiB..704 KiB; rings/maps start at 1 MiB and end at ~3.25 MiB
+   RX frame 896 KiB..961 KiB; rings/maps start at 1 MiB and end at ~3.25 MiB
    inside the 8 MiB task window. */
 const long TcpRingBase = 8388608L;
 const long TcpRingStrideBits = TcpMaxWindow * 8L;
@@ -598,7 +600,7 @@ deRfun tcpReadSegment(long frame, long got, long* srcIp, long* dstIp, long* srcP
   }
   long total = tcpGet16(frame, 16L);
   long frag = tcpGet16(frame, 20L);
-  if (total < 40L || total > got || frag % 8192L != 0L || frag / 8192L % 2L != 0L) {
+  if (total < 40L || total > got - 14L || frag % 8192L != 0L || frag / 8192L % 2L != 0L) {
     return -7L;
   }
   if (tcpFinish(tcpSumBytes(frame, 14L, 20L, 0L)) != 0L) {
@@ -1273,18 +1275,27 @@ deRfun tcpSetupCommon(long home, long conn, NetConfig cfg, long localPort, long 
   tcpPut(home, conn, TcpWRxRead, baseSeq);
 }
 
-deRfun tcpPull(long home, long conn, long now, long waitMs): long {
-  long rx = home + TcpRxFrame;
-  long got = nic::recvWait(rx, TcpRxMax, waitMs);
-  if (got == -1L || got == 0L) {
-    return 1L;
-  }
-  if (got == -4L) {
-    return 2L;
-  }
-  if (got < 0L) {
-    return got;
-  }
+deRfun tcp::interruptMask(long mask): long {
+  static long watched = 0L;
+  if (mask >= 0L) { watched = mask; }
+  return watched;
+}
+
+deRfun tcp::interrupted(): boolean {
+  long mask = tcp::interruptMask(-1L);
+  return mask != 0L && (long)(obr::signal::pending() & mask) != 0L;
+}
+
+deRfun tcp::receiveBatch(long home, long conn, long enabled): long {
+  if (tcpLive(home, conn) == 0L || (enabled != 0L && enabled != 1L)) { return -7L; }
+  tcpPut(home, conn, TcpWReceiveBatch, enabled);
+  return 0L;
+}
+
+deRfun tcpReceiveFrame(long home, long conn, long now, long rx, long got): long {
+  /* Reject unrelated traffic before checksumming payloads. tcpReadSegment
+     and tcpAimed still validate the entire candidate before any state change. */
+  if (got < 54L || tcpGet8(rx, 23L) != 6L || tcpGet16(rx, 36L) != tcpGet(home, conn, TcpWLocalPort)) return 2L;
   long srcIp = 0L;
   long dstIp = 0L;
   long srcPort = 0L;
@@ -1529,6 +1540,46 @@ deRfun tcpPull(long home, long conn, long now, long waitMs): long {
   return 0L;
 }
 
+deRfun tcpPull(long home, long conn, long now, long waitMs): long {
+  if (tcpGet(home, conn, TcpWReceiveBatch) == 1L) return tcpPullBatch(home, conn, now, waitMs);
+  long rx = home + TcpRxFrame;
+  long got = nic::recvWait(rx, TcpRxMax, waitMs);
+  if (got <= 0L && tcp::interrupted()) { return tcp::Interrupted; }
+  if (got == -1L || got == 0L) { return 1L; }
+  if (got == -4L) { return 2L; }
+  if (got < 0L) { return got; }
+  return tcpReceiveFrame(home, conn, now, rx, got);
+}
+
+/* ZNC2 帧批次：小端 u64 长度和对应帧逐个相接。一次取出当前已有的
+   帧，不为凑满一批延迟交付。额外 8 字节容纳单个最大 IPv4 帧的长度。 */
+deRfun tcpPullBatch(long home, long conn, long now, long waitMs): long {
+  long rx = home + TcpRxFrame;
+  long bytes = nic::recvBatch(1L, rx, TcpRxMax + 8L, waitMs);
+  if (tcp::interrupted()) { return tcp::Interrupted; }
+  if (bytes == -1L || bytes == 0L) { return 1L; }
+  if (bytes == -4L) { return 2L; }
+  if (bytes < 0L) { return bytes; }
+  if (bytes > TcpRxMax + 8L) { return -5L; }
+  long pos = 0L;
+  long port = tcpGet(home, conn, TcpWLocalPort);
+  long lo = (long)(port & 255L);
+  long hi = port / 256L;
+  while (pos < bytes) {
+    if (bytes - pos < 8L) { return -5L; }
+    long size = memory::load64(rx + pos * 8L);
+    pos += 8L;
+    if (size < 1L || size > bytes - pos) { return -5L; }
+    long frame = rx + pos * 8L;
+    if (size >= 54L && (long)(memory::loadOctet(frame + 37L * 8L) & 255L) == lo && (long)(memory::loadOctet(frame + 36L * 8L) & 255L) == hi) {
+      long result = tcpReceiveFrame(home, conn, now, frame, size);
+      if (result < 0L) { return result; }
+    }
+    pos += size;
+  }
+  return 0L;
+}
+
 deRfun tcpDeliver(long home, long conn, long now): long {
   long avail = tcpReadable(home, conn);
   if (avail > 0L) {
@@ -1622,6 +1673,15 @@ deRfun tcp::stats(long home, long conn, long address): long {
   return 0L;
 }
 
+deRfun tcpEphemeralSerial(): long {
+  static long serial = 0L;
+  serial = serial + 1L;
+  if (serial > 12000L) {
+    serial = 1L;
+  }
+  return serial;
+}
+
 deRfun tcp::connect(long home, NetConfig cfg, long dstIp, long dstPort, long timeoutMs): long {
   if (home <= 0L || cfg.ok == 0L || timeoutMs < 0L || dstPort < 1L || dstPort > 65535L) {
     return -7L;
@@ -1629,6 +1689,7 @@ deRfun tcp::connect(long home, NetConfig cfg, long dstIp, long dstPort, long tim
   if (dstIp < 1L || dstIp > 4294967294L) {
     return -7L;
   }
+  long deadline = tcpRawNow(home) + timeoutMs;
   long ready = net::ready(home, cfg);
   if (ready != net::StatusOk) {
     return 0L - ready;
@@ -1641,7 +1702,9 @@ deRfun tcp::connect(long home, NetConfig cfg, long dstIp, long dstPort, long tim
     hop = cfg.gateway;
   }
   long mac = 0L;
-  long resolved = net::arpResolve(home, cfg, hop, timeoutMs, &mac);
+  long arpBudget = deadline - tcpRawNow(home);
+  if (arpBudget <= 0L) return -4L;
+  long resolved = net::arpResolve(home, cfg, hop, arpBudget, &mac);
   if (resolved != net::StatusOk) {
     return 0L - resolved;
   }
@@ -1650,14 +1713,23 @@ deRfun tcp::connect(long home, NetConfig cfg, long dstIp, long dstPort, long tim
     return -7L;
   }
   tcpEnsureConfig(home);
-  long iss = 4096L + dstPort;
-  long localPort = 49152L + conn;
+  /* Radio mode shares the host station IP/MAC, and every command runs in a
+     fresh process.  Fixed local port 49152 + fixed ISS made consecutive
+     connections reuse the same 4-tuple/sequence and hit server TIME_WAIT
+     challenge ACKs.  Vary both; keep ports below common host ephemeral ranges
+     (Windows/macOS 49152+, Linux 32768+) to avoid colliding with host sockets. */
+  long serial = tcpEphemeralSerial();
+  long stamp = tcpRawNow(home) % 1000003L;
+  long mix = (stamp * 48271L + serial * 104729L + dstPort * 7919L) % 1000000007L;
+  long localPort = 20000L + (mix % 12000L);
+  long iss = tcpMod32(mix * 2654435L + (dstIp % 65521L) * 1009L + conn * 69069L);
   tcpClear(home, conn);
   long localMss = tcpOpt(home, 1L);
   long cap = tcpOpt(home, 0L);
   long rto = tcpOpt(home, 2L);
   tcpPut(home, conn, TcpWLive, 1L);
   tcpPut(home, conn, TcpWState, TcpSynSent);
+  tcpPut(home, conn, TcpWReceiveBatch, net::receiveBatch(-1L));
   tcpPut(home, conn, TcpWLocalPort, localPort);
   tcpPut(home, conn, TcpWPeerIp, dstIp);
   tcpPut(home, conn, TcpWPeerPort, dstPort);
@@ -1682,7 +1754,10 @@ deRfun tcp::connect(long home, NetConfig cfg, long dstIp, long dstPort, long tim
   tcpPut(home, conn, TcpWRto, rto);
   tcpPut(home, conn, TcpWBaseRto, rto);
   long now = tcpClock(home, conn);
-  long deadline = now + timeoutMs;
+  if (now >= deadline) {
+    tcpClear(home, conn);
+    return -4L;
+  }
   tcpPut(home, conn, TcpWRtoDeadline, now + rto);
   long sent = tcpEmitFullEx(home, conn, iss, 0L, TcpSyn, 0L, 0L, tcpRawWin(home, conn), localMss, synScale);
   if (sent != 0L) {
@@ -1852,7 +1927,8 @@ deRfun tcp::recv(long home, long conn, long timeoutMs): long {
     if (now >= deadline) {
       return -4L;
     }
-    long pull = tcpPull(home, conn, now, tcpWaitMs(home, conn, deadline, now));
+    long wait = tcpWaitMs(home, conn, deadline, now);
+    long pull = tcpPull(home, conn, now, wait);
     if (pull == -5L) {
       return -5L;
     }
@@ -1865,6 +1941,42 @@ deRfun tcp::recv(long home, long conn, long timeoutMs): long {
     }
   }
   return -4L;
+}
+
+deRfun tcp::idle(long home, long conn, long poll): long {
+  if (tcpLive(home, conn) == 0L) return 0L;
+  long rx = home + TcpRxFrame;
+  long budget = 16L;
+  /* A busy station can deliver unrelated traffic on every non-blocking poll.
+     Sample a bounded snapshot of the queue, not 'until the radio goes quiet'.
+     The final iteration still checks socket state and pending data/ACKs. */
+  long batch = tcpGet(home, conn, TcpWReceiveBatch);
+  if (batch == 1L) budget = 3L;
+  while (budget > 0L) {
+    if (tcpGet(home, conn, TcpWState) != TcpEstablished || tcpReadable(home, conn) != 0L || tcpGet(home, conn, TcpWRxOoo) != 0L) return 0L;
+    /* There is no background timer while the caller is idle. */
+    if (tcpGet(home, conn, TcpWAckPending) == 1L && tcpSendAck(home, conn, tcpClock(home, conn)) != 0L) return 0L;
+    if (poll == 0L || (batch == 1L && budget == 1L)) return 1L;
+    if (batch == 1L) {
+      long pulled = tcpPullBatch(home, conn, tcpClock(home, conn), 0L);
+      if (pulled == 1L) return 1L;
+      if (pulled < 0L) return 0L;
+      budget = budget - 1L;
+      continue;
+    }
+    long got = nic::recvWait(rx, TcpRxMax, 0L);
+    if (got == -1L || got == -4L || got == 0L) return 1L;
+    if (got < 0L) return 0L;
+    if (tcpReceiveFrame(home, conn, tcpClock(home, conn), rx, got) < 0L) return 0L;
+    budget = budget - 1L;
+  }
+  return 0L;
+}
+
+deRfun tcp::abort(long home, long conn): void {
+  if (tcpLive(home, conn) == 0L) { return; }
+  tcpRst(home, conn);
+  tcpClear(home, conn);
 }
 
 deRfun tcp::close(long home, long conn): long {

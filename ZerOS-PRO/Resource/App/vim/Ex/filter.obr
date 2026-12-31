@@ -50,7 +50,7 @@ deRfun shellFilter(Vim* v, string command, int a, int b, boolean input, boolean 
   }
   if (inFd >= 0L) { obr::proc::close(h, inFd); }
   if (outFd >= 0L && obr::proc::close(h, outFd) != 0L) { result = -1L; }
-  if (v.grid) { memory::repeat(v.shadow, 255L, (long)v.rows * v.cols * 16L); }
+  if (v.grid) { v.frameNumber++; memory::repeat(v.shadow, 255L, (long)v.rows * v.cols * 16L); }
   if (result != 0L) { problem(v, "Shell returned " + number((int)result)); return; }
   Document* data = readDoc(v, dir + "/out", false);
   if (data == null) { return; }

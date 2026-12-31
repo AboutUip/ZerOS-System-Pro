@@ -19,6 +19,10 @@ struct NetConfig {
 }
 
 namespace net {
+/* Sequential client only. The receive workspace is shared with TCP. */
+const long BatchAt = 7340032L;
+const long BatchBytes = 65557L;
+deRfun receiveBatch(long enabled): long;
 const long WireVirtual = 0L;
 const long WireLoopback = 1L;
 const long WireUdp = 2L;
@@ -77,10 +81,12 @@ deRfun ping(long home, NetConfig cfg, long targetIp, long count, long timeoutMs)
 
 /* 发一个 UDP 数据报。payload 是位地址，length 是八位组数（<=65507，IPv4 协议上限）。
    超过单帧 1472 字节时按标准 IPv4 分片（首片 1472，后续 1480，最后一片可短），
-   UDP 校验和覆盖整个数据报。返回 0 成功；4 ARP 超时；5 不支持/过长；7 参数不合法。 */
+   UDP 校验和覆盖整个数据报。目的地址按本机前缀选下一跳：同网段直接 ARP 目的，
+   跨网段只有配置了有效网关时才 ARP 网关，以太网目的为网关 MAC、IPv4 目的仍为
+   dstIp；网关缺失返回 7。返回 0 成功；4 ARP 超时；5 不支持/过长；7 参数不合法。 */
 deRfun udpSend(long home, NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length): long;
 
-/* 同上，但 ARP 解析与发送共用 timeoutMs 的绝对预算；0 成功，4 解析超时。 */
+/* 同上，但下一跳 ARP 解析与发送共用 timeoutMs 的绝对预算；0 成功，4 解析超时。 */
 deRfun udpSendTimeout(long home, NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length, long timeoutMs): long;
 
 /* 收一个目的端口为 port 的 UDP 数据报。payload 复制到 home + UdpPayloadAt，返回长度；
@@ -89,6 +95,8 @@ deRfun udpSendTimeout(long home, NetConfig cfg, long dstIp, long srcPort, long d
    其它负状态与 nic 相同。可接受 DF-only 或分片；校验和字段为 0 视为未计算，
    非零时在完整重组后核对，失败丢弃。 */
 deRfun udpRecv(long home, NetConfig cfg, long port, long timeoutMs): long;
+/* Sequential query: discard unrelated datagrams and optionally batch RX. */
+deRfun udpReply(long home, NetConfig cfg, long port, long timeoutMs, long peer, long peerPort): long;
 
 /* 作为同一虚拟段上的对端，处理当前队列里的一帧（UDP 回显为单帧请求）。
    0 没有帧，或这帧不该由本机回答。1 已回 ARP reply。2 已回 ICMP echo reply。

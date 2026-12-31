@@ -1,1499 +1,540 @@
-/* POSIX ps。用法：
-   ps [-h] [--help] [-a] [-A] [-d] [-e] [-ef] [-f] [-l] [-g list] [-G list]
-      [-n path] [-o format] [-p list] [-s list] [-t list] [-u list] [-U list]
-      [aux] [--]
-   没有操作数。单独一项 -- 结束旗标。单独的 - 是多余操作数。
-   一项一个参数。只额外认 -ef 这一种粘写，等价于 -e -f；别的粘写不认。
-   旗标本身不认等号赋值；-o 的值里可以用 name=HEADER。值是下一项，下标 0 是程序名。
-   aux 是 BSD 写法，按 -A -f 收下：x 在本系统没有单独效果（默认就列全部），
-   u 的用户导向附加栏没有实现，用户仍由 -f 的 UID 栏表示。
-   有效用户来自 obr.proc.id。任务快照的 12 个字以内核 park.obr 的 parkTask 为准：
-   0 pid、1 ppid、2 状态、3 核心、4 uid、5 gid、6 euid、7 egid、8 控制终端、
-   9 未写（恒 0）、10 未写（恒 0）、11 名字长度；名字从 +768 起，最多 32 个八位组。
-   备份里的旧 task.obr 曾把 8/9/10 写成 mm.origin/mm.length/rank，那套偏移已过期，
-   不能拿来当 TTY/NI。若真遇到那种快照（字 9 大于 0），只把 mm.length 当 VSZ
-   （按位折成 KiB），TTY 印 -；当前 parkTask 的字 9 恒 0，所以 VSZ 仍是 -。
-   命令名是启动路径的最后一段。没有用户名数据库，用户和组只印数字。
-   快照没有 pgid，PGID 印这个任务自己的 pid，并在这里说明是替代值。
-   -g 用这个替代的进程组号。-s 对上沿父任务走出来的会话首领。
-   -a 和 -d 排除会话首领；快照把无终端写成 11，因此不再按 tty 二次过滤。
-   没写选择项时只留和调用者有效用户相同的任务。
-   -a、-A、-d、-e、-ef、-g、-G、-p、-s、-t、-u、-U、aux 里写了任何一个，
-   就不用这组缺省，多项是或。
-   -f 印 UID PID PPID %CPU TIME TTY CMD。
-   -l 印 S UID PID PPID NI VSZ CMD。
-   -o 盖过 -f 和 -l，严格按用户给的顺序和表头输出。认这 15 个名字：
-   args comm etime group nice pcpu pgid pid ppid rgroup ruser time tty user vsz。
-   多个 -o 按出现顺序拼。等号后面直到该参数结束是表头。
-   选择列表和 -o 列数按需在堆里增长，没有固定 16 项上限；格式非法仍写 invalid format。
-   表头和数据共用一套列定义：数字列右对齐，文本列左对齐，列间恰好一个空格。
-   每套格式的列号和列宽在 show 开头一次算好，表头和数据行共用同一份数组，
-   数据循环不再重新算列。最后一列不右补齐，行尾不补空格；输出先攒在 print 缓冲，由 finish 一次 flush，
-   不在每行单独写盘，避免命令还没退出就卡在控制台写出上。
-   固定列宽：PID/PPID/UID/RUSER/GID/PGID 5，RGROUP 6，TTY 3，TIME 5，
-   ELAPSED 7，NI 3，%CPU 4，VSZ 6，S 1；CMD 16（非最后一列时截到 16；
-   最后一列不补齐，保留完整名字）。行输出缓冲按实际列宽与表头动态增长，不再固定 240 字节。
-   -o 的表头比固定列宽更长时，这一列的列宽按表头长度放大，数据行跟着同一宽度对齐。
-   -n 只核对路径在不在，不读内容。长于 8192 写 ps: namelist too long。
-   打不开写 ps: 路径: cannot access。
-   还做不到，不要当成已经完成（这些字段在快照里没有真实来源，不编造）：
-   TIME 固定 0:00，%CPU 和 ELAPSED 固定 -；启动时间、累计处理器时间都没有。
-   VSZ 在当前 parkTask 下是 -（字 9 清零）；旧 task.obr 的字 9 若大于 0，
-   按 mm.length/8192 印 KiB。NI 固定 0，字 10 没有写。
-   TTY 取字 8（0 起）。11 是这块控制台，印 tty；别的非负值印 pts。
-   旧 task.obr 的字 8 是 mm.origin，不冒充 TTY，整列印 -。
-   args 与 comm 同值，因为快照只留可执行文件名，没有完整命令行。
-   命令名没有时快照自己写成 init，这里不再印问号。
-   -t 仍是这块控制台：列表非空就选全部任务。
-   -h 与 --help 把用法写到标准输出后退出 0。
-   不认识的旗标写 ps: invalid option。缺参数写 ps: option requires an argument。
-   多余操作数写 ps: too many arguments。 */
+/* POSIX ps，加上 procps-ng 的 UNIX、BSD 和长选项。选择项取并集，先筛选再排序。
+   映像名、参数和同一行的统计都来自服务 174。完整兼容范围见 Documents/ProcessTools.md。 */
+#VERSION 2
 #DYN
-import obr.sys.print;
-import obr.sys.oct;
+import procview;
 import obr.proc.proc;
-import obr.env.args;
+import obr.proc.exit;
+import obr.sys.print;
 import obr.text.text;
-import obr.text.num;
-import memory;
+import obr.text.width;
+import obr.term.termio;
 
-deRfun u8(long addr): long {
-  long value = memory::loadOctet(addr);
-  if (value < 0L) {
-    value = value + 256L;
-  }
-  return value;
+struct Ps {
+  list[string] selectors;
+  list[string] values;
+  list[long] numbers;
+  list[string] keys;
+  list[string] headers;
+  list[long] widths;
+  list[string] sortKeys;
+  string bsdFormat;
+  string preload;
+  string threadKey;
+  long threads;
+  long forest;
+  long page;
+  long wide;
+  boolean all;
+  boolean ttyOnly;
+  boolean nonleaders;
+  boolean invert;
+  boolean running;
+  boolean bsd;
+  boolean anyUser;
+  boolean noTty;
+  boolean thisTty;
+  boolean quick;
+  boolean full;
+  boolean extra;
+  boolean detailed;
+  boolean jobs;
+  boolean noFlags;
+  boolean scheduler;
+  boolean processor;
+  boolean numeric;
+  boolean shortName;
+  boolean cumulative;
+  boolean suppress;
+  boolean repeat;
+  boolean custom;
+  boolean showHead;
+  boolean label;
+  boolean context;
 }
 
-deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
-  *outCap = oldCap;
-  if (need < 0L) {
-    return 0L;
+deRfun psUsage(long home): void {
+  obr::print::text(home, "Usage: ps [options]\n\n");
+  obr::print::text(home, "Selection: -A, -e all; -a terminals except session leaders; -d except leaders\n");
+  obr::print::text(home, "  -p, --pid LIST   --ppid LIST   -q, --quick-pid LIST   -C COMMANDS\n");
+  obr::print::text(home, "  -u, --user LIST  -U, --User LIST  -g, --group LIST  -G, --Group LIST\n");
+  obr::print::text(home, "  -s, --sid LIST   -t, --tty LIST   -N, --deselect   -r running  -n NAMELIST\n");
+  obr::print::text(home, "Output: -f full  -F extra full  -j jobs  -l long  -H hierarchy  --forest\n");
+  obr::print::text(home, "  -L, -T, -m threads  -P processor  -y omit flags  -c scheduler\n");
+  obr::print::text(home, "  -o, --format FORMAT  -O FORMAT  --sort [+|-]KEY,...  -w, -ww wide\n");
+  obr::print::text(home, "  --no-headers  --headers  --cols N  --rows N  --cumulative\n");
+  obr::print::text(home, "  -D FORMAT (lstart)  --signames  -M, Z labels  --context\n");
+  obr::print::text(home, "BSD: ax, aux, axf, u, j, l, v, s, H, T, p, t, U, o, k, h, n, c, r, S\n");
+  obr::print::text(home, "Fields: ps L. Override with FIELD[:WIDTH][=HEADER]; empty headers hide the heading.\n");
+  obr::print::text(home, "  -h, --help  -V, --version\n");
+}
+
+/* 负列宽左对齐。内部格式也使用相同列目录，允许标题单独覆盖。 */
+deRfun psCatalog(): string {
+  return "pid:5:PID ppid:5:PPID tgid:5:TGID pgid:5:PGID pgrp:5:PGRP sid:5:SID sess:5:SESS session:5:SESS tpgid:5:TPGID tid:5:TID lwp:5:LWP spid:5:SPID nlwp:4:NLWP thcount:4:THCNT "
+    + "uid:5:UID euid:5:EUID ruid:5:RUID gid:5:GID egid:5:EGID rgid:5:RGID user:-8:USER uname:-8:USER euser:-8:EUSER ruser:-8:RUSER group:-8:GROUP egroup:-8:EGROUP rgroup:-8:RGROUP "
+    + "comm:-15:COMMAND ucmd:-15:CMD ucomm:-15:COMMAND fname:-8:COMMAND args:-27:COMMAND command:-27:COMMAND cmd:-27:CMD exe:-27:EXE tty:-8:TT tt:-8:TT tname:-8:TTY "
+    + "state:-1:S s:-1:S stat:-4:STAT nice:3:NI ni:3:NI pri:3:PRI priority:3:PRI opri:3:PRI psr:3:PSR cpuid:3:CPU lastcpu:3:CPU pcpu:4:%CPU %cpu:4:%CPU c:2:C cp:3:CP pmem:4:%MEM %mem:4:%MEM "
+    + "time:8:TIME cputime:8:TIME times:5:TIME cputimes:5:TIME bsdtime:6:TIME etime:11:ELAPSED etimes:7:ELAPSED stime:5:STIME start:8:STARTED start_time:5:START lstart:24:STARTED bsdstart:5:START "
+    + "vsz:6:VSZ vsize:6:VSZ rss:5:RSS rssize:5:RSS rsz:5:RSZ sz:5:SZ size:5:SIZE wchan:-6:WCHAN nwchan:6:WCHAN flags:1:F f:1:F flag:1:F addr:-4:ADDR class:-3:CLS cls:-3:CLS policy:-3:POL sched:3:SCH "
+    + "pending:16:PENDING sig:16:PENDING sig_pend:16:PENDING blocked:16:BLOCKED sigmask:16:BLOCKED sig_block:16:BLOCKED ignored:16:IGNORED sigignore:16:IGNORED sig_ignore:16:IGNORED caught:16:CAUGHT sigcatch:16:CAUGHT sig_catch:16:CAUGHT "
+    + "maj_flt:6:MAJFL min_flt:6:MINFL trs:5:TRS drs:5:DRS stackp:16:STACKP esp:16:ESP eip:16:EIP timeout:5:TMOUT alarm:5:ALARM label:-31:LABEL context:-31:CONTEXT";
+}
+deRfun psSep(char c): boolean { return c == ',' || c == ' ' || c == '\t'; }
+deRfun psList(long home): void {
+  string all = psCatalog();
+  int i = 0;
+  while (i < length(all)) {
+    int start = i;
+    while (i < length(all) && all[i] != ':') { i = i + 1; }
+    string name = all.sub(start, i - start);
+    i = i + 1;
+    while (i < length(all) && all[i] != ':') { i = i + 1; }
+    i = i + 1;
+    start = i;
+    while (i < length(all) && all[i] != ' ') { i = i + 1; }
+    obr::print::text(home, name + "\t" + all.sub(start, i - start) + "\n");
+    i = i + 1;
   }
-  if (need <= oldCap) {
-    return ptr;
-  }
-  long next = oldCap;
-  if (next < 1024L) {
-    next = 1024L;
-  }
-  while (next < need) {
-    if (next > 1152921504606846975L / 2L) {
-      next = need;
-      break;
+}
+
+deRfun psColumn(Ps* p, string key, long explicitWidth, string head, boolean override, boolean sorting, boolean reverse): boolean {
+  static string catalog = "";
+  if (length(catalog) == 0) { catalog = psCatalog(); }
+  int i = 0;
+  while (i < length(catalog)) {
+    int begin = i;
+    while (i < length(catalog) && catalog[i] != ':') { i = i + 1; }
+    boolean match = i - begin == length(key);
+    int j = 0;
+    while (match && j < length(key)) {
+      if (catalog[begin + j] != key[j]) { match = false; }
+      j = j + 1;
     }
-    next = next * 2L;
+    if (!match) {
+      while (i < length(catalog) && catalog[i] != ' ') { i = i + 1; }
+      i = i + 1;
+      continue;
+    }
+    if (sorting) {
+      if (reverse) { p.sortKeys.push("-" + key); } else { p.sortKeys.push(key); }
+      return true;
+    }
+    i = i + 1;
+    boolean left = catalog[i] == '-';
+    if (left) { i = i + 1; }
+    begin = i;
+    while (i < length(catalog) && catalog[i] != ':') { i = i + 1; }
+    long width = pvDecimal(catalog.sub(begin, i - begin));
+    if (explicitWidth > 0L) { width = explicitWidth; }
+    i = i + 1;
+    begin = i;
+    while (i < length(catalog) && catalog[i] != ' ') { i = i + 1; }
+    if (!override) { head = catalog.sub(begin, i - begin); }
+    if (length(head) > 0) { p.showHead = true; }
+    long headCells = obr::width::text(head);
+    if (headCells > width) { width = headCells; }
+    p.keys.push(key);
+    p.headers.push(head);
+    p.widths.push(left ? -width : width);
+    return true;
   }
-  if (next < need) {
-    next = need;
+  return false;
+}
+
+deRfun psDescriptor(char c): string {
+  if (c == 'C') { return "pcpu"; }
+  if (c == 'G') { return "group"; }
+  if (c == 'P') { return "ppid"; }
+  if (c == 'U') { return "user"; }
+  if (c == 'a') { return "args"; }
+  if (c == 'c') { return "comm"; }
+  if (c == 'g') { return "rgroup"; }
+  if (c == 'n') { return "nice"; }
+  if (c == 'p') { return "pid"; }
+  if (c == 'r') { return "pgid"; }
+  if (c == 't') { return "etime"; }
+  if (c == 'u') { return "ruser"; }
+  if (c == 'x') { return "time"; }
+  if (c == 'y') { return "tname"; }
+  if (c == 'z') { return "vsz"; }
+  return "";
+}
+deRfun psFormat(Ps* p, string text, boolean sorting): boolean {
+  int i = 0;
+  int n = length(text);
+  boolean need = true;
+  while (i < n) {
+    if (psSep(text[i])) {
+      if (text[i] == ',') { if (need) { return false; } need = true; }
+      i = i + 1;
+      continue;
+    }
+    boolean reverse = false;
+    if (!sorting && text[i] == '%' && i + 1 < n && text[i + 1] != 'm' && !(text[i + 1] == 'c' && i + 3 < n && text.sub(i, 4) == "%cpu")) {
+      string descriptor = psDescriptor(text[i + 1]);
+      if (descriptor == "" || !psColumn(p, descriptor, 0L, "", false, false, false)) { return false; }
+      i = i + 2; need = false; continue;
+    }
+    if (sorting && (text[i] == '-' || text[i] == '+')) { reverse = text[i] == '-'; i = i + 1; }
+    int start = i;
+    while (i < n && !psSep(text[i]) && text[i] != '=' && text[i] != ':') { i = i + 1; }
+    if (i == start) { return false; }
+    string key = text.sub(start, i - start);
+    long width = 0L;
+    if (!sorting && i < n && text[i] == ':') {
+      i = i + 1;
+      start = i;
+      while (i < n && !psSep(text[i]) && text[i] != '=') { i = i + 1; }
+      width = pvDecimal(text.sub(start, i - start));
+      if (width < 1L || width > obr::proc::ioOctets()) { return false; }
+    }
+    string header = "";
+    boolean override = !sorting && i < n && text[i] == '=';
+    if (override) {
+      i = i + 1;
+      start = i;
+      while (i < n && text[i] != ',') { i = i + 1; }
+      if (i > start) { header = text.sub(start, i - start); }
+    }
+    if (i < n && !psSep(text[i])) { return false; }
+    if (!psColumn(p, key, width, header, override, sorting, reverse)) { return false; }
+    need = false;
   }
-  if (next > 1152921504606846975L) {
-    return 0L;
+  return !need;
+}
+
+deRfun psDefaults(Ps* p): boolean {
+  if (p.custom) { return true; }
+  string cols = "";
+  if (p.context) { cols = "pid,context,args"; }
+  else if (p.preload != "") { cols = "pid," + p.preload + ",s,tname,time,comm"; }
+  else if (p.bsdFormat == "u") { cols = "user,pid,pcpu,pmem,vsz,rss,tname,stat,bsdstart,bsdtime,args"; }
+  else if (p.bsdFormat == "j") { cols = "ppid,pid,pgid,sid,tname,tpgid,stat,uid,bsdtime,args"; }
+  else if (p.bsdFormat == "l") { cols = "f,uid,pid,ppid,priority,ni,vsz,rss,wchan,stat,tname,bsdtime,args"; }
+  else if (p.bsdFormat == "s") { cols = "uid,pid,pending,blocked,ignored,caught,stat,tname,bsdtime,args"; }
+  else if (p.bsdFormat == "v") { cols = "pid,tname,stat,bsdtime,maj_flt,trs,drs,rss,pmem,args"; }
+  else if (p.bsdFormat == "X") { cols = "pid,stackp,esp,eip,timeout,alarm,stat,tname,bsdtime,args"; }
+  else if (p.bsd && !p.full && !p.detailed && !p.jobs) { cols = "pid,tname,stat,bsdtime,args"; }
+  else {
+    if (p.detailed) { cols = p.noFlags ? "s," : "f,s,"; }
+    if (p.full) { cols = cols + "user=UID,"; }
+    else if (p.detailed) { cols = cols + "uid,"; }
+    cols = cols + "pid";
+    if (p.full || p.detailed) { cols = cols + ",ppid"; }
+    if (p.threadKey != "") { cols = cols + "," + p.threadKey; }
+    if (p.jobs) { cols = cols + ",pgid,sid"; }
+    if (p.full || p.detailed || p.scheduler) {
+      if (p.scheduler) { cols = cols + ",cls,pri"; } else { cols = cols + ",c"; }
+      if (p.threadKey == "lwp") { cols = cols + ",nlwp"; }
+    }
+    if (p.detailed) {
+      if (!p.scheduler) { cols = cols + ",opri,ni"; }
+      if (p.noFlags) { cols = cols + ",rss,sz,wchan"; } else { cols = cols + ",addr,sz:2,wchan"; }
+    }
+    if (p.extra) { if (!p.detailed) { cols = cols + ",sz"; } cols = cols + ",rss"; }
+    if (p.processor || p.extra) { cols = cols + ",psr"; }
+    if (p.full) { cols = cols + ",stime"; }
+    cols = cols + ",tname,time,";
+    if (p.full) { cols = cols + "cmd"; } else { cols = cols + "ucmd"; }
   }
-  long block = obr::proc::alloc(home, next * 8L);
-  if (block == 0L || block < home) {
-    return 0L;
+  if (p.label) { cols = "label," + cols; }
+  return psFormat(p, cols, false);
+}
+
+deRfun psSelect(Ps* p, View* v, string flag, string text): boolean {
+  int i = 0;
+  int n = length(text);
+  boolean need = true;
+  while (i < n) {
+    if (psSep(text[i])) {
+      if (text[i] == ',') { if (need) { return false; } need = true; }
+      i = i + 1;
+      continue;
+    }
+    int start = i;
+    while (i < n && !psSep(text[i])) { i = i + 1; }
+    string item = text.sub(start, i - start);
+    long id = pvDecimal(item);
+    string kind = flag;
+    if (kind == "-u" || kind == "-U") { id = pvLookup(v.users, item); }
+    if (kind == "-g" && id < 0L) { kind = "--group"; }
+    if (kind == "-G" || kind == "--group") { id = pvLookup(v.groups, item); }
+    if (kind != "-C" && kind != "-t" && id < 0L) { return false; }
+    if ((kind == "-p" || kind == "-q") && id == 0L) { return false; }
+    p.selectors.push(kind);
+    p.values.push(item);
+    p.numbers.push(id);
+    need = false;
   }
-  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
-    if (oldUsed <= 1024L) {
-      long copyIndex = 0L;
-      while (copyIndex < oldUsed) {
-        memory::storeOctet(u8(ptr + copyIndex * 8L), block + copyIndex * 8L);
-        copyIndex = copyIndex + 1L;
+  return !need;
+}
+deRfun psArgument(Ps* p, View* v, string flag, string value): boolean {
+  if (flag == "-D") { v.dateFormat = value; return length(value) > 0; }
+  if (flag == "-o" || flag == "--format") { p.custom = true; return psFormat(p, value, false); }
+  if (flag == "-O") { p.preload = value; return length(value) > 0; }
+  if (flag == "--sort") { return psFormat(p, value, true); }
+  if (flag == "--cols" || flag == "--columns" || flag == "--width" || flag == "--lines" || flag == "--rows") {
+    long number = pvDecimal(value);
+    if (number < 1L || number > obr::proc::ioOctets()) { return false; }
+    if (flag == "--rows" || flag == "--lines") { p.page = number; } else { v.width = number; }
+    return true;
+  }
+  if (flag == "-n") {
+    if (obr::text::span(value) > 8192L || obr::text::put(obr::proc::path(v.home), value) != 0L) { return false; }
+    return obr::proc::stat(v.home) == 0L;
+  }
+  if (flag == "--pid") { flag = "-p"; }
+  if (flag == "--quick-pid") { flag = "-q"; }
+  if (flag == "--sid") { flag = "-s"; }
+  if (flag == "--tty") { flag = "-t"; }
+  if (flag == "--user") { flag = "-u"; }
+  if (flag == "--User") { flag = "-U"; }
+  if (flag == "--Group") { flag = "-G"; }
+  if (flag == "--command") { flag = "-C"; }
+  if (flag == "-q") { p.quick = true; }
+  if (flag == "-p" || flag == "-q" || flag == "--ppid" || flag == "-g" || flag == "-G" || flag == "--group" || flag == "-s" || flag == "-t" || flag == "-C" || flag == "-u" || flag == "-U") {
+    return psSelect(p, v, flag, value);
+  }
+  return false;
+}
+deRfun psNeeds(string flag): boolean {
+  if (flag == "-D") { return true; }
+  return flag == "-p" || flag == "-q" || flag == "-g" || flag == "-G" || flag == "-s" || flag == "-t" || flag == "-C" || flag == "-u" || flag == "-U" || flag == "-o" || flag == "-O" || flag == "-n" || flag == "--sort";
+}
+deRfun psFlag(Ps* p, string flag): boolean {
+  if (flag == "-e" || flag == "-A" || flag == "--everyone") { p.all = true; }
+  else if (flag == "-a") { p.ttyOnly = true; }
+  else if (flag == "-d") { p.nonleaders = true; }
+  else if (flag == "-N" || flag == "--deselect") { p.invert = true; }
+  else if (flag == "-r" || flag == "r") { p.running = true; }
+  else if (flag == "-f") { p.full = true; }
+  else if (flag == "-F") { p.full = true; p.extra = true; }
+  else if (flag == "-l") { p.detailed = true; }
+  else if (flag == "-j") { p.jobs = true; }
+  else if (flag == "-y") { p.noFlags = true; }
+  else if (flag == "-c") { p.scheduler = true; }
+  else if (flag == "-P") { p.processor = true; }
+  else if (flag == "-M" || flag == "-Z" || flag == "Z") { p.label = true; }
+  else if (flag == "--context") { p.context = true; }
+  else if (flag == "-H") { p.forest = -1L; }
+  else if (flag == "--forest" || flag == "f") { p.forest = 1L; }
+  else if (flag == "-L" || flag == "-T" || flag == "H") {
+    p.threads = 1L;
+    if (flag != "H") { p.threadKey = flag == "-L" ? "lwp" : "spid"; }
+  }
+  else if (flag == "-m" || flag == "m") { p.threads = 2L; }
+  else if (flag == "--no-headers" || flag == "--no-heading" || flag == "h") { p.suppress = true; }
+  else if (flag == "--headers") { p.repeat = true; }
+  else if (flag == "--cumulative" || flag == "S") { p.cumulative = true; }
+  else if (flag == "-w" || flag == "w") { p.wide = p.wide + 1L; }
+  else if (flag == "c") { p.shortName = true; }
+  else if (flag == "n") { p.numeric = true; }
+  else if (flag == "a") { p.anyUser = true; }
+  else if (flag == "x") { p.noTty = true; }
+  else if (flag == "T") { p.thisTty = true; }
+  else if (flag == "u" || flag == "v" || flag == "j" || flag == "l" || flag == "s" || flag == "X") { p.bsdFormat = flag; }
+  else { return false; }
+  return true;
+}
+
+/* 返回 0 继续，1 参数错误，2 已输出帮助。 */
+deRfun psParse(Ps* p, View* v, array[string] args): int {
+  p.selectors = new list[string](); p.values = new list[string](); p.numbers = new list[long]();
+  p.keys = new list[string](); p.headers = new list[string](); p.widths = new list[long](); p.sortKeys = new list[string]();
+  p.bsdFormat = ""; p.threadKey = ""; p.preload = "";
+  p.page = pvDecimal(pvEnv("LINES"));
+  v.width = pvDecimal(pvEnv("COLUMNS"));
+  if (obr::proc::gridInfo(v.home) == 0L) {
+    if (p.page < 1L) { p.page = obr::proc::slot(v.home, 192L); }
+    if (v.width < 1L) {
+      long cols = obr::proc::slot(v.home, 128L);
+      try { if (obr::termio::isTerminal(1L)?) { v.width = cols; } } catch (fail noTty) { v.width = 0L; }
+    }
+  }
+  if (p.page < 2L) { p.page = 24L; }
+  int index = 1;
+  while (index < length(args)) {
+    string item = args[index];
+    index = index + 1;
+    int n = length(item);
+    if (n == 0 || item == "-") { return 1; }
+    if (item == "--") { if (index != length(args)) { return 1; } break; }
+    if (item == "-h" && length(args) > 2) { p.suppress = true; continue; }
+    if (item == "--help" || item == "-h" || (n >= 7 && item.sub(0, 7) == "--help=")) { psUsage(v.home); return 2; }
+    if (item == "--version" || item == "-V" || item == "V") { obr::print::text(v.home, "ps (ZerOS) 1.0\n"); return 2; }
+    if (item == "L") { psList(v.home); return 2; }
+    if (item == "--signames") { v.signames = true; continue; }
+    if (n > 2 && item[0] == '-' && item[1] == '-') {
+      if (psFlag(p, item)) { continue; }
+      int sep = 2;
+      while (sep < n && item[sep] != '=') { sep = sep + 1; }
+      string flag = item.sub(0, sep);
+      string value = "";
+      if (sep < n) { value = item.sub(sep + 1, n - sep - 1); }
+      else if (index < length(args)) { value = args[index]; index = index + 1; }
+      if (!psArgument(p, v, flag, value)) { return 1; }
+      continue;
+    }
+    long ch = (long)item[0];
+    if (ch >= 48L && ch <= 57L) { if (!psSelect(p, v, "-p", item)) { return 1; } continue; }
+    if (ch == 43L && n > 1) { if (!psSelect(p, v, "-s", item.sub(1, n - 1))) { return 1; } continue; }
+    if (ch == 45L && n > 1 && (long)item[1] >= 48L && (long)item[1] <= 57L) {
+      if (!psSelect(p, v, "pgid", item.sub(1, n - 1))) { return 1; } continue;
+    }
+    boolean bsd = item[0] != '-' || item == "-aux" || item == "-ax" || item == "-x" || item == "-axu" || item == "-ux";
+    int pos = item[0] == '-' ? 1 : 0;
+    if (bsd) { p.bsd = true; }
+    while (pos < n) {
+      string flag = item.sub(pos, 1);
+      pos = pos + 1;
+      if (!bsd) { flag = "-" + flag; }
+      else if (flag == "k") { flag = "--sort"; }
+      else if (flag == "U") { flag = "-u"; }
+      else if (flag == "t" && pos == n && index == length(args)) { flag = "T"; }
+      else if (flag == "p" || flag == "q" || flag == "t" || flag == "o" || flag == "O") { flag = "-" + flag; }
+      if (psNeeds(flag)) {
+        string value = "";
+        if (pos < n) { value = item.sub(pos, n - pos); }
+        else if (index < length(args)) { value = args[index]; index = index + 1; }
+        if (!psArgument(p, v, flag, value)) { return 1; }
+        break;
       }
-    } else {
-      memory::move(block, ptr, oldUsed);
+      if (!psFlag(p, flag)) { return 1; }
     }
   }
-  if (ptr != 0L && ptr >= home && oldCap > 0L) {
-    obr::proc::free(home, ptr, oldCap * 8L);
+  if (!p.custom && !p.full && !p.detailed && !p.jobs && p.bsdFormat == "" && p.preload == "") {
+    string format = pvEnv("PS_FORMAT");
+    if (length(format) > 0) { p.custom = true; if (!psFormat(p, format, false)) { return 1; } }
   }
-  *outCap = next;
-  return block;
-}
-
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
-    index = index + 1L;
+  if (p.wide == 1L && v.width > 0L && v.width < 132L) { v.width = 132L; }
+  if (p.wide > 1L) { v.width = 0L; }
+  if (p.quick && (length(p.sortKeys) > 0 || p.forest != 0L || p.invert || p.all || p.nonleaders || p.ttyOnly)) { return 1; }
+  if (p.quick) {
+    int k = 0;
+    while (k < length(p.selectors)) { if (p.selectors[k] != "-q") { return 1; } k = k + 1; }
   }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
-
-deRfun writeSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > obr::proc::ioOctets()) {
-      chunk = obr::proc::ioOctets();
-    }
-    long index = 0L;
-    while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
-
-deRfun note(long home, string prefix, long addr, long count, string suffix): void {
-  writeErr(home, prefix);
-  writeSpan(home, addr, count);
-  writeErr(home, suffix);
-}
-
-deRfun finish(long home, long code): int {
-  obr::print::flush(home);
-  obr::proc::exit(home, code);
+  if (p.custom && p.preload != "") { return 1; }
+  if (!psDefaults(p)) { return 1; }
   return 0;
 }
 
-/* 长度字在 path()，八位组从 +64 起、隔 8 位。 */
-deRfun plant(long home, long addr, long count): void {
-  *(long*)(obr::proc::path(home)) = count;
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+deRfun psWanted(Ps* p, View* v, long row): boolean {
+  long pid = pvWord(row, 0L);
+  boolean terminal = pvWord(row, 8L) >= 0L;
+  boolean leader = pid == pvWord(row, 13L);
+  boolean mine = pvWord(row, 6L) == pvSys(v, 13L);
+  boolean same = terminal && v.self != 0L && pvWord(row, 8L) == pvWord(v.self, 8L) && pvWord(row, 10L) == pvWord(v.self, 10L);
+  boolean yes = p.all || (p.nonleaders && !leader) || (p.ttyOnly && terminal && !leader) || (p.thisTty && same);
+  if (p.anyUser || p.noTty) { yes = yes || ((p.anyUser || mine) && (terminal || p.noTty)); }
+  else if (!p.all && !p.nonleaders && !p.ttyOnly && !p.thisTty && length(p.selectors) == 0) { yes = mine && (p.bsd ? terminal : same); }
+  int i = 0;
+  while (!yes && i < length(p.selectors)) {
+    string key = p.selectors[i];
+    long id = p.numbers[i];
+    if (key == "-p" || key == "-q") { yes = pid == id; }
+    else if (key == "--ppid") { yes = pvWord(row, 1L) == id; }
+    else if (key == "pgid") { yes = pvWord(row, 12L) == id; }
+    else if (key == "-g" || key == "-s") { yes = pvWord(row, 13L) == id; }
+    else if (key == "-U") { yes = pvWord(row, 4L) == id; }
+    else if (key == "-u") { yes = pvWord(row, 6L) == id; }
+    else if (key == "-G") { yes = pvWord(row, 5L) == id; }
+    else if (key == "--group") { yes = pvWord(row, 7L) == id; }
+    else if (key == "-C") { yes = pvCommand(row) == p.values[i]; }
+    else if (key == "-t") { yes = pvTtyMatches(row, p.values[i]); }
+    i = i + 1;
+  }
+  if (p.invert) { yes = !yes; }
+  return yes && (!p.running || pvState(row) == 82L);
 }
 
-deRfun same(long addr, long len, string text): long {
-  int raw = length(text);
-  long count = raw;
-  if (count != len) {
-    return 0L;
-  }
-  long index = 0L;
-  while (index < count) {
-    long bit = text[index];
-    if (u8(addr + index * 8L) != bit) {
-      return 0L;
+deRfun psRow(Ps* p, View* v, long row, boolean child): void {
+  int col = 0;
+  while (col < length(p.keys)) {
+    string key = p.keys[col];
+    long width = p.widths[col];
+    boolean right = width > 0L;
+    if (width < 0L) { width = -width; }
+    boolean last = col + 1 == length(p.keys);
+    if (col > 0) { pvByte(v, 32L); }
+    long before = v.used;
+    if (row == 0L) { pvText(v, p.headers[col]); }
+    else {
+      if (p.numeric && (key == "user" || key == "euser" || key == "uname")) { key = "uid"; right = true; }
+      if (p.numeric && key == "ruser") { key = "ruid"; right = true; }
+      if (p.numeric && key == "wchan") { key = "nwchan"; }
+      if (p.numeric && (key == "group" || key == "egroup")) { key = "gid"; right = true; }
+      if (p.numeric && key == "rgroup") { key = "rgid"; right = true; }
+      if (p.shortName && (key == "args" || key == "cmd" || key == "command")) { key = "comm"; }
+      if (child && (key == "pid" || key == "ppid" || key == "tname" || key == "args" || key == "ucmd" || key == "cmd" || key == "comm")) { pvByte(v, 45L); }
+      else { pvField(v, row, key, p.cumulative); }
     }
-    index = index + 1L;
+    pvAlign(v, before, width, right, last);
+    col = col + 1;
   }
-  return 1L;
+  pvFinishLine(v);
 }
 
-/* 列号 id（不是快照字下标）：1 pid  2 ppid  3 user  4 ruser  5 group
-   6 rgroup  7 comm  8 args  9 tty  10 time  11 etime  12 nice  13 pcpu
-   14 pgid  15 vsz。16 只给 -l 的状态列。 */
-deRfun colId(long addr, long len): long {
-  if (same(addr, len, "pid") == 1L) {
-    return 1L;
+deRfun psOutput(Ps* p, View* v): int {
+  if (!pvTake(v, p.threads == 1L ? 2L : 1L, null, p.cumulative)) { pvError(v.home, "ps: cannot read process list"); return 1; }
+  View threads;
+  if (p.threads == 2L && (!pvInit(&threads) || !pvTake(&threads, 2L, null, p.cumulative))) { return 1; }
+  long kept = 0L;
+  long i = 0L;
+  while (i < v.rows) {
+    long row = pvRow(v, i);
+    if (psWanted(p, v, row)) { pvSet(v, kept, row); kept = kept + 1L; }
+    i = i + 1L;
   }
-  if (same(addr, len, "ppid") == 1L) {
-    return 2L;
-  }
-  if (same(addr, len, "user") == 1L) {
-    return 3L;
-  }
-  if (same(addr, len, "ruser") == 1L) {
-    return 4L;
-  }
-  if (same(addr, len, "group") == 1L) {
-    return 5L;
-  }
-  if (same(addr, len, "rgroup") == 1L) {
-    return 6L;
-  }
-  if (same(addr, len, "comm") == 1L) {
-    return 7L;
-  }
-  if (same(addr, len, "args") == 1L) {
-    return 8L;
-  }
-  if (same(addr, len, "tty") == 1L) {
-    return 9L;
-  }
-  if (same(addr, len, "time") == 1L) {
-    return 10L;
-  }
-  if (same(addr, len, "etime") == 1L) {
-    return 11L;
-  }
-  if (same(addr, len, "nice") == 1L) {
-    return 12L;
-  }
-  if (same(addr, len, "pcpu") == 1L) {
-    return 13L;
-  }
-  if (same(addr, len, "pgid") == 1L) {
-    return 14L;
-  }
-  if (same(addr, len, "vsz") == 1L) {
-    return 15L;
-  }
-  return 0L;
-}
-
-/* 选项块不能放在 home 开头那段系统调用窗口里：服务 32 写 +128..+320，
-   服务 33 写 +320，服务 4 写 +128..+640，旧的 obr.sys::invoke 和 statAt/access
-   还把 +0..+1472 清零，读写和 print 落盘又占 +131072。列数和列号一旦被这些
-   协议字盖掉，useCol 会取到 0，paintField 末尾就把每一栏都画成状态字母，
-   画面成为一串 S 和 R。这里单独分配一块控制块：
-   0 有选择项  1 全部  2 去掉会话首领  3 -f  4 -l  5 列数
-   6 列号数组指针  7 容量  8 表头地址数组指针  9 容量  10 表头长度数组指针  11 容量
-   12 行动态缓冲指针  13 字节容量  14 数字倒序暂存指针
-   20 起六组选择列表，每组 3 字：个数、数组指针、容量（pid/euid/uid/gid/pgid/session）。
-   格式模式和选择模式由 ready 通过 out 参数交给 main 和 show，不放 static，
-   也不靠这块内存；show 在画表头前把列号/宽度一次抄进数组，表头和数据行
-   共用同一份。 */
-/* reset 为 1 时强制丢掉上一次执行留下的 static 地址。用户态 static 在同一
-   核心换程序时不清，而 guestReset 会把堆指针退回 home+16MB；不重置就会让
-   新的 box/base 分配和旧选项块重叠。ready 第一次调用传 1。 */
-deRfun optBase(long home, long reset): long {
-  static long base = 0L;
-  if (reset == 1L) {
-    base = 0L;
-  }
-  if (base < home) {
-    base = obr::proc::alloc(home, 16384L);
-  }
-  return base;
-}
-
-deRfun optGet(long home, long slot): long {
-  return (*(long*)(optBase(home, 0L) + slot * 64L));
-}
-
-deRfun optSet(long home, long slot, long value): void {
-  *(long*)(optBase(home, 0L) + slot * 64L) = value;
-}
-
-deRfun optZero(long home): void {
-  long slot = 0L;
-  while (slot < 139L) {
-    optSet(home, slot, 0L);
-    slot = slot + 1L;
-  }
-}
-
-deRfun ensureLongArray(long home, long ptrSlot, long capSlot, long used, long need): long {
-  long cap = optGet(home, capSlot);
-  if (need <= cap) {
-    return 1L;
-  }
-  long ptr = optGet(home, ptrSlot);
-  long nextCap = cap * 8L;
-  long grown = growBytes(home, ptr, cap * 8L, used * 8L, need * 8L, &nextCap);
-  if (grown == 0L) {
-    return 0L;
-  }
-  optSet(home, ptrSlot, grown);
-  optSet(home, capSlot, nextCap / 8L);
-  return 1L;
-}
-
-deRfun pushCol(long home, long id, long header, long headerLen): long {
-  long count = optGet(home, 5L);
-  if (ensureLongArray(home, 6L, 7L, count, count + 1L) == 0L) {
-    return 0L;
-  }
-  if (ensureLongArray(home, 8L, 9L, count, count + 1L) == 0L) {
-    return 0L;
-  }
-  if (ensureLongArray(home, 10L, 11L, count, count + 1L) == 0L) {
-    return 0L;
-  }
-  *(long*)(optGet(home, 6L) + count * 64L) = id;
-  *(long*)(optGet(home, 8L) + count * 64L) = header;
-  *(long*)(optGet(home, 10L) + count * 64L) = headerLen;
-  optSet(home, 5L, count + 1L);
-  return 1L;
-}
-
-deRfun listBase(long listId): long {
-  return 20L + listId * 3L;
-}
-
-deRfun pushId(long home, long listId, long value): long {
-  long base = listBase(listId);
-  long count = optGet(home, base);
-  if (ensureLongArray(home, base + 1L, base + 2L, count, count + 1L) == 0L) {
-    return 0L;
-  }
-  *(long*)(optGet(home, base + 1L) + count * 64L) = value;
-  optSet(home, base, count + 1L);
-  return 1L;
-}
-
-/* 放得进有符号 64 位的十进制，至少一位，不要正负号。成功时写进 *out。 */
-deRfun readDec(long addr, long len, long* out): long {
-  if (len < 1L) {
-    return 0L;
-  }
-  long value = 0L;
-  long index = 0L;
-  while (index < len) {
-    long bit = u8(addr + index * 8L);
-    if (bit < 48L || bit > 57L) {
-      return 0L;
-    }
-    long digit = bit - 48L;
-    if (value > 922337203685477580L) {
-      return 0L;
-    }
-    if (value == 922337203685477580L && digit > 7L) {
-      return 0L;
-    }
-    value = value * 10L + digit;
-    index = index + 1L;
-  }
-  *out = value;
-  return 1L;
-}
-
-/* 逗号、空格、制表符是分隔。等号把本参数余下的字节整段当成表头。
-   need 为 1 表示还欠一个名字。saw 是已经收下的名字个数。成功返回 1。 */
-deRfun feed(long home, long addr, long len, long* need, long* saw): long {
-  long index = 0L;
-  while (index < len) {
-    long bit = u8(addr + index * 8L);
-    if (bit == 61L) {
-      return 0L;
-    }
-    if (bit == 44L) {
-      if (*need == 1L) {
-        return 0L;
-      }
-      *need = 1L;
-      index = index + 1L;
-    } else if (bit == 32L || bit == 9L) {
-      index = index + 1L;
-    } else {
-      long start = index;
-      long stop = 0L;
-      while (index < len && stop == 0L) {
-        bit = u8(addr + index * 8L);
-        if (bit == 61L) {
-          long name = index - start;
-          long id = colId(addr + start * 8L, name);
-          if (name < 1L || id == 0L) {
-            return 0L;
-          }
-          if (pushCol(home, id, addr + (index + 1L) * 8L, len - index - 1L) == 0L) {
-            return 0L;
-          }
-          *saw = *saw + 1L;
-          *need = 0L;
-          return 1L;
+  v.rows = kept;
+  if (p.quick) {
+    long at = 0L;
+    int pick = 0;
+    while (pick < length(p.numbers)) {
+      i = at;
+      while (i < kept) {
+        long row = pvRow(v, i);
+        if (pvWord(row, 0L) == p.numbers[pick]) {
+          pvSet(v, i, pvRow(v, at)); pvSet(v, at, row); at = at + 1L;
         }
-        if (bit == 44L || bit == 32L || bit == 9L) {
-          stop = 1L;
-        } else {
-          index = index + 1L;
-        }
+        i = i + 1L;
       }
-      long nameLen = index - start;
-      long id = colId(addr + start * 8L, nameLen);
-      if (nameLen < 1L || id == 0L) {
-        return 0L;
-      }
-      if (pushCol(home, id, 0L, 0L) == 0L) {
-        return 0L;
-      }
-      *saw = *saw + 1L;
-      *need = 0L;
+      pick = pick + 1;
     }
-  }
-  return 1L;
-}
-
-/* mode 0 是进程号、会话或组号，写进 countSlot。mode 1 是用户号，非数字是登录名。
-   mode 2 是终端名，这台机器只有一块控制台，列表非空就把全部任务选上。失败时已经写了诊断。 */
-deRfun scanList(long home, long addr, long len, long mode, long listId): long {
-  long index = 0L;
-  long need = 1L;
-  long tokens = 0L;
-  while (index < len) {
-    long bit = u8(addr + index * 8L);
-    if (bit == 44L) {
-      if (need == 1L) {
-        writeErr(home, "ps: invalid list\n");
-        return 1L;
-      }
-      need = 1L;
-      index = index + 1L;
-    } else if (bit == 32L || bit == 9L) {
-      index = index + 1L;
-    } else {
-      long start = index;
-      while (index < len) {
-        bit = u8(addr + index * 8L);
-        if (bit == 44L || bit == 32L || bit == 9L) {
-          break;
-        }
-        index = index + 1L;
-      }
-      long nameLen = index - start;
-      if (nameLen < 1L) {
-        writeErr(home, "ps: invalid list\n");
-        return 1L;
-      }
-      if (mode == 2L) {
-        optSet(home, 1L, 1L);
-      } else {
-        long value = 0L;
-        if (readDec(addr + start * 8L, nameLen, &value) == 0L) {
-          if (mode == 1L) {
-            note(home, "ps: ", addr + start * 8L, nameLen, ": no such user\n");
-          } else {
-            writeErr(home, "ps: invalid list\n");
-          }
-          return 1L;
-        }
-        if (pushId(home, listId, value) == 0L) {
-          writeErr(home, "ps: invalid list\n");
-          return 1L;
-        }
-      }
-      tokens = tokens + 1L;
-      need = 0L;
-    }
-  }
-  if (tokens < 1L || need == 1L) {
-    writeErr(home, "ps: invalid list\n");
-    return 1L;
-  }
-  return 0L;
-}
-
-/* 103 g，71 G，110 n，111 o，112 p，116 t，117 u，85 U。 */
-deRfun takes(long bit): long {
-  if (bit == 103L || bit == 71L || bit == 110L || bit == 111L) {
-    return 1L;
-  }
-  if (bit == 112L || bit == 116L || bit == 117L || bit == 85L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-/* 语法和 -n 的 stat 都在这里做完。返回 1 表示诊断已经写过。返回 0 表示可以印表。 */
-deRfun psAt(array[string] args, int index): string {
-  try {
-    return obr::args::at(args, index);
-  } catch (fail missed) {
-    return "";
-  }
-}
-
-deRfun psHelp(long home): long {
-  obr::print::text(home, "usage: ps [-h] [--help] [-a] [-A] [-d] [-e] [-ef] [-f] [-l] [-g list] [-G list] [-n path] [-o format] [-p list] [-s list] [-t list] [-u list] [-U list] [aux] [--]\n");
-  obr::print::flush(home);
-  obr::proc::exit(home, 0L);
-  return 2L;
-}
-
-deRfun psPack(long home, string text, long* addr, long* count): long {
-  long room = obr::text::span(text);
-  if (room < 0L || room > 8192L) {
-    return 0L;
-  }
-  long cap = room + 1L;
-  long buf = obr::proc::alloc(home, cap * 8L);
-  if (buf == 0L) {
-    return 0L;
-  }
-  long n = obr::text::encode(buf, cap, text);
-  if (n < 0L) {
-    return 0L;
-  }
-  *addr = buf;
-  *count = n;
-  return 1L;
-}
-
-deRfun psTakeSessions(long home, string text): long {
-  int n = length(text);
-  int index = 0;
-  int tokens = 0;
-  int need = 1;
-  while (index < n) {
-    long ch = (long)text[index];
-    if (ch == 44L) {
-      if (need == 1) {
-        return 1L;
-      }
-      need = 1;
-      index = index + 1;
-    } else if (ch == 32L || ch == 9L) {
-      index = index + 1;
-    } else {
-      int start = index;
-      while (index < n) {
-        ch = (long)text[index];
-        if (ch == 44L || ch == 32L || ch == 9L) {
-          break;
-        }
-        index = index + 1;
-      }
-      int nameLen = index - start;
-      if (nameLen < 1) {
-        return 1L;
-      }
-      if ((long)text[start] < 48L || (long)text[start] > 57L) {
-        return 1L;
-      }
-      long value = 0L;
-      try {
-        value = obr::num::parse(text.sub(start, nameLen));
-      } catch (fail missed) {
-        return 1L;
-      }
-      if (pushId(home, 5L, value) == 0L) {
-        return 1L;
-      }
-      tokens = tokens + 1;
-      need = 0;
-    }
-  }
-  if (tokens < 1 || need == 1) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun psGroup(long pid): long {
-  return pid;
-}
-
-deRfun psSid(long pid, long base, long rows): long {
-  return sidOf(base, rows, pid);
-}
-
-deRfun callerEuid(long home): long {
-  if (obr::proc::ident(home) != 0L) {
-    return 0L;
-  }
-  return obr::proc::slot(home, 256L);
-}
-
-deRfun ready(long home, array[string] args, long* fmtOut, long* selOut): long {
-  if (optBase(home, 1L) == 0L) {
-    writeErr(home, "ps: cannot read process list\n");
-    return 1L;
-  }
-  optZero(home);
-  int count = length(args);
-  int index = 1;
-  int ended = 0;
-  long sawO = 0L;
-  long need = 1L;
-  long saw = 0L;
-  long sawN = 0L;
-  long nameAt = 0L;
-  long nameLen = 0L;
-  long fmt = 0L;
-  long allPick = 0L;
-  long leaderPick = 0L;
-  long listPick = 0L;
-  while (index < count && ended == 0) {
-    string item = psAt(args, index);
-    if (obr::text::same(item, "--") == 1L) {
-      index = index + 1;
-      ended = 1;
-    } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
-      return psHelp(home);
-    } else if (obr::text::same(item, "-a") == 1L || obr::text::same(item, "-d") == 1L) {
-      optSet(home, 0L, 1L);
-      optSet(home, 2L, 1L);
-      leaderPick = 1L;
-      index = index + 1;
-    } else if (obr::text::same(item, "-A") == 1L || obr::text::same(item, "-e") == 1L) {
-      optSet(home, 0L, 1L);
-      optSet(home, 1L, 1L);
-      allPick = 1L;
-      index = index + 1;
-    } else if (obr::text::same(item, "-ef") == 1L) {
-      /* 事实标准的粘写只认这一种：-ef 就是 -e -f。 */
-      optSet(home, 0L, 1L);
-      optSet(home, 1L, 1L);
-      optSet(home, 3L, 1L);
-      allPick = 1L;
-      if (fmt != 3L) {
-        fmt = 1L;
-      }
-      index = index + 1;
-    } else if (obr::text::same(item, "aux") == 1L) {
-      /* BSD 的 aux：本系统默认列全部任务，x 不再额外开门；
-         u 的面向用户栏没有实现，用 -f 的 UID 栏代替。 */
-      optSet(home, 0L, 1L);
-      optSet(home, 1L, 1L);
-      optSet(home, 3L, 1L);
-      allPick = 1L;
-      if (fmt != 3L) {
-        fmt = 1L;
-      }
-      index = index + 1;
-    } else if (obr::text::same(item, "-f") == 1L) {
-      optSet(home, 3L, 1L);
-      if (fmt != 3L) {
-        fmt = 1L;
-      }
-      index = index + 1;
-    } else if (obr::text::same(item, "-l") == 1L) {
-      optSet(home, 4L, 1L);
-      if (fmt == 0L) {
-        fmt = 2L;
-      }
-      index = index + 1;
-    } else if (obr::text::same(item, "-o") == 1L || obr::text::same(item, "-n") == 1L || obr::text::same(item, "-g") == 1L || obr::text::same(item, "-G") == 1L || obr::text::same(item, "-p") == 1L || obr::text::same(item, "-s") == 1L || obr::text::same(item, "-t") == 1L || obr::text::same(item, "-u") == 1L || obr::text::same(item, "-U") == 1L) {
-      string flag = item;
-      index = index + 1;
-      if (index >= count) {
-        writeErr(home, "ps: option requires an argument\n");
-        return 1L;
-      }
-      string value = psAt(args, index);
-      if (obr::text::same(flag, "-s") == 1L) {
-        optSet(home, 0L, 1L);
-        listPick = 1L;
-        if (psTakeSessions(home, value) != 0L) {
-          writeErr(home, "ps: invalid list\n");
-          return 1L;
-        }
-      } else {
-        long addr = 0L;
-        long span = 0L;
-        long room = obr::text::span(value);
-        if (room > 8192L) {
-          if (obr::text::same(flag, "-n") == 1L) {
-            writeErr(home, "ps: namelist too long\n");
-          } else {
-            writeErr(home, "ps: invalid list\n");
-          }
-          return 1L;
-        }
-        if (psPack(home, value, &addr, &span) == 0L) {
-          writeErr(home, "ps: cannot read process list\n");
-          return 1L;
-        }
-        if (obr::text::same(flag, "-o") == 1L) {
-          sawO = 1L;
-          fmt = 3L;
-          if (feed(home, addr, span, &need, &saw) == 0L) {
-            writeErr(home, "ps: invalid format\n");
-            return 1L;
-          }
-        } else if (obr::text::same(flag, "-n") == 1L) {
-          sawN = 1L;
-          nameAt = addr;
-          nameLen = span;
-        } else if (obr::text::same(flag, "-u") == 1L) {
-          optSet(home, 0L, 1L);
-          listPick = 1L;
-          if (scanList(home, addr, span, 1L, 1L) != 0L) {
-            return 1L;
-          }
-        } else if (obr::text::same(flag, "-U") == 1L) {
-          optSet(home, 0L, 1L);
-          listPick = 1L;
-          if (scanList(home, addr, span, 1L, 2L) != 0L) {
-            return 1L;
-          }
-        } else if (obr::text::same(flag, "-t") == 1L) {
-          optSet(home, 0L, 1L);
-          if (scanList(home, addr, span, 2L, 0L) != 0L) {
-            return 1L;
-          }
-          allPick = 1L;
-        } else if (obr::text::same(flag, "-p") == 1L) {
-          optSet(home, 0L, 1L);
-          listPick = 1L;
-          if (scanList(home, addr, span, 0L, 0L) != 0L) {
-            return 1L;
-          }
-        } else if (obr::text::same(flag, "-g") == 1L) {
-          optSet(home, 0L, 1L);
-          listPick = 1L;
-          if (scanList(home, addr, span, 0L, 4L) != 0L) {
-            return 1L;
-          }
-        } else {
-          optSet(home, 0L, 1L);
-          listPick = 1L;
-          if (scanList(home, addr, span, 0L, 3L) != 0L) {
-            return 1L;
-          }
-        }
-      }
-      index = index + 1;
-    } else if (length(item) >= 2 && item[0] == '-') {
-      writeErr(home, "ps: invalid option\n");
-      return 1L;
-    } else {
-      ended = 1;
-    }
-  }
-  if (sawO == 1L && (saw < 1L || need == 1L)) {
-    writeErr(home, "ps: invalid format\n");
-    return 1L;
-  }
-  if (index < count) {
-    writeErr(home, "ps: too many arguments\n");
-    return 1L;
-  }
-  if (sawN == 1L) {
-    if (nameLen > 8192L) {
-      writeErr(home, "ps: namelist too long\n");
-      return 1L;
-    }
-    plant(home, nameAt, nameLen);
-    if (obr::proc::stat(home) != 0L) {
-      note(home, "ps: ", nameAt, nameLen, ": cannot access\n");
-      return 1L;
-    }
-  }
-  *fmtOut = fmt;
-  if (allPick == 1L) {
-    *selOut = 1L;
-  } else if (listPick == 1L) {
-    *selOut = 3L;
-  } else if (leaderPick == 1L) {
-    *selOut = 2L;
-  } else {
-    *selOut = 0L;
-  }
-  return 0L;
-}
-
-deRfun lineBuf(long home): long {
-  return optGet(home, 12L);
-}
-
-deRfun lineEnsure(long home, long* at, long extra): long {
-  long need = *at + extra;
-  long cap = optGet(home, 13L);
-  if (need <= cap) {
-    return 1L;
-  }
-  long nextCap = cap;
-  long grown = growBytes(home, optGet(home, 12L), cap, *at, need, &nextCap);
-  if (grown == 0L) {
-    writeErr(home, "ps: out of memory\n");
-    return 0L;
-  }
-  optSet(home, 12L, grown);
-  optSet(home, 13L, nextCap);
-  return 1L;
-}
-
-deRfun lineSpace(long home, long* at, long count): void {
-  if (count < 1L) {
-    return;
-  }
-  if (lineEnsure(home, at, count) == 0L) {
-    return;
-  }
-  long line = lineBuf(home);
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(32L, line + (*at) * 8L);
-    *at = *at + 1L;
-    index = index + 1L;
-  }
-}
-
-deRfun linePut(long home, long* at, long addr, long count): void {
-  if (count < 1L) {
-    return;
-  }
-  if (lineEnsure(home, at, count) == 0L) {
-    return;
-  }
-  long line = lineBuf(home);
-  if (count > 64L) {
-    memory::move(line + (*at) * 8L, addr, count);
-    *at = *at + count;
-    return;
-  }
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(addr + index * 8L), line + (*at) * 8L);
-    *at = *at + 1L;
-    index = index + 1L;
-  }
-}
-
-deRfun lineText(long home, long* at, string text, long width, long right): void {
-  int raw = length(text);
-  long count = raw;
-  long pad = 0L;
-  if (width > count) {
-    pad = width - count;
-  }
-  if (right == 1L) {
-    lineSpace(home, at, pad);
-  }
-  if (lineEnsure(home, at, count) != 0L) {
-    long line = lineBuf(home);
-    long index = 0L;
-    while (index < count) {
-      memory::storeOctet(text[index], line + (*at) * 8L);
-      *at = *at + 1L;
-      index = index + 1L;
-    }
-  }
-  if (right == 0L) {
-    lineSpace(home, at, pad);
-  }
-  lineSpace(home, at, 1L);
-}
-
-deRfun lineCell(long home, long* at, long addr, long len, long width, long right): void {
-  long pad = 0L;
-  if (width > len) {
-    pad = width - len;
-  }
-  if (right == 1L) {
-    lineSpace(home, at, pad);
-  }
-  linePut(home, at, addr, len);
-  if (right == 0L) {
-    lineSpace(home, at, pad);
-  }
-  lineSpace(home, at, 1L);
-}
-
-deRfun lineNum(long home, long* at, long value, long width): void {
-  if (value < 0L) {
-    value = 0L;
-  }
-  long rev = optGet(home, 14L);
-  if (rev == 0L) {
-    rev = obr::proc::alloc(home, 32L * 8L);
-    if (rev == 0L) {
-      return;
-    }
-    optSet(home, 14L, rev);
-  }
-  long count = 0L;
-  if (value == 0L) {
-    memory::storeOctet(48L, rev);
-    count = 1L;
-  } else {
-    while (value > 0L && count < 20L) {
-      memory::storeOctet(48L + (value % 10L), rev + count * 8L);
-      value = value / 10L;
-      count = count + 1L;
-    }
-  }
-  long pad = 0L;
-  if (width > count) {
-    pad = width - count;
-  }
-  lineSpace(home, at, pad);
-  if (lineEnsure(home, at, count) == 0L) {
-    return;
-  }
-  long line = lineBuf(home);
-  while (count > 0L) {
-    count = count - 1L;
-    memory::storeOctet(u8(rev + count * 8L), line + (*at) * 8L);
-    *at = *at + 1L;
-  }
-  lineSpace(home, at, 1L);
-}
-
-/* 只把行放进 print 缓冲，由 finish 统一 flush。一行一次写盘会让壳桥在命令
-   还没退出时等控制台，输出路径一忙就看起来像死循环。 */
-deRfun lineFlush(long home, long count): void {
-  if (count < 1L) {
-    return;
-  }
-  obr::print::out(home, lineBuf(home), count);
-}
-
-/* 最后一列不右补齐；这里只把最后一个分隔空格换成换行，不读行缓冲、不再循环。 */
-deRfun lineBreak(long home, long at): void {
-  if (at < 1L) {
-    return;
-  }
-  memory::storeOctet(10L, lineBuf(home) + (at - 1L) * 8L);
-  lineFlush(home, at);
-}
-
-deRfun colWidth(long id): long {
-  if (id == 7L || id == 8L) {
-    return 16L;
-  }
-  if (id == 1L || id == 2L || id == 3L || id == 4L || id == 5L || id == 14L) {
-    return 5L;
-  }
-  if (id == 6L) {
-    return 6L;
-  }
-  if (id == 9L) {
-    return 3L;
-  }
-  if (id == 10L) {
-    return 5L;
-  }
-  if (id == 11L) {
-    return 7L;
-  }
-  if (id == 12L) {
-    return 3L;
-  }
-  if (id == 13L) {
-    return 4L;
-  }
-  if (id == 15L) {
-    return 6L;
-  }
-  if (id == 16L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun colRight(long id): long {
-  if (id == 7L || id == 8L || id == 9L || id == 16L) {
-    return 0L;
-  }
-  return 1L;
-}
-
-deRfun useCount(long home, long mode): long {
-  if (mode == 3L) {
-    long count = optGet(home, 5L);
-    if (count < 1L) {
-      return 4L;
-    }
-    return count;
-  }
-  if (mode == 1L || mode == 2L) {
-    return 7L;
-  }
-  return 4L;
-}
-
-deRfun useCol(long home, long mode, long index): long {
-  if (mode == 3L && optGet(home, 5L) >= 1L) {
-    return (*(long*)(optGet(home, 6L) + index * 64L));
-  }
-  if (mode == 1L) {
-    if (index == 0L) {
-      return 3L;
-    }
-    if (index == 1L) {
-      return 1L;
-    }
-    if (index == 2L) {
-      return 2L;
-    }
-    if (index == 3L) {
-      return 13L;
-    }
-    if (index == 4L) {
-      return 10L;
-    }
-    if (index == 5L) {
-      return 9L;
-    }
-    return 7L;
-  }
-  if (mode == 2L) {
-    if (index == 0L) {
-      return 16L;
-    }
-    if (index == 1L) {
-      return 3L;
-    }
-    if (index == 2L) {
-      return 1L;
-    }
-    if (index == 3L) {
-      return 2L;
-    }
-    if (index == 4L) {
-      return 12L;
-    }
-    if (index == 5L) {
-      return 15L;
-    }
-    return 7L;
-  }
-  if (index == 0L) {
-    return 1L;
-  }
-  if (index == 1L) {
-    return 9L;
-  }
-  if (index == 2L) {
-    return 10L;
-  }
-  return 7L;
-}
-
-/* 表头和数据共用同一列宽。显式 -o 的表头比固定列宽更长时，整列按表头加宽。 */
-deRfun useWidth(long home, long mode, long index, long id): long {
-  long width = colWidth(id);
-  if (mode == 3L) {
-    long headerLen = (*(long*)(optGet(home, 10L) + index * 64L));
-    if (headerLen > width) {
-      width = headerLen;
-    }
-  }
-  return width;
-}
-
-deRfun paintHead(long home, long* at, long index, long id, long width, long header, long headerLen): void {
-  if (header != 0L) {
-    lineCell(home, at, header, headerLen, width, colRight(id));
-    return;
-  }
-  if (id == 1L) {
-    lineText(home, at, "PID", width, 1L);
-    return;
-  }
-  if (id == 2L) {
-    lineText(home, at, "PPID", width, 1L);
-    return;
-  }
-  if (id == 3L) {
-    lineText(home, at, "UID", width, 1L);
-    return;
-  }
-  if (id == 4L) {
-    lineText(home, at, "RUSER", width, 1L);
-    return;
-  }
-  if (id == 5L) {
-    lineText(home, at, "GID", width, 1L);
-    return;
-  }
-  if (id == 6L) {
-    lineText(home, at, "RGROUP", width, 1L);
-    return;
-  }
-  if (id == 7L || id == 8L) {
-    lineText(home, at, "CMD", width, 0L);
-    return;
-  }
-  if (id == 9L) {
-    lineText(home, at, "TTY", width, 0L);
-    return;
-  }
-  if (id == 10L) {
-    lineText(home, at, "TIME", width, 1L);
-    return;
-  }
-  if (id == 11L) {
-    lineText(home, at, "ELAPSED", width, 1L);
-    return;
-  }
-  if (id == 12L) {
-    lineText(home, at, "NI", width, 1L);
-    return;
-  }
-  if (id == 13L) {
-    lineText(home, at, "%CPU", width, 1L);
-    return;
-  }
-  if (id == 14L) {
-    lineText(home, at, "PGID", width, 1L);
-    return;
-  }
-  if (id == 15L) {
-    lineText(home, at, "VSZ", width, 1L);
-    return;
-  }
-  if (id == 16L) {
-    lineText(home, at, "S", width, 0L);
-    return;
-  }
-  lineText(home, at, "-", width, 0L);
-}
-
-/* 每份快照 1280 位：12 个字，名字从 +768 起。 */
-deRfun snap(long base, long row, long word): long {
-  return (*(long*)(base + row * 1280L + word * 64L));
-}
-
-deRfun snapName(long base, long row): long {
-  return base + row * 1280L + 768L;
-}
-
-deRfun listed(long home, long listId, long value): long {
-  long base = listBase(listId);
-  long count = optGet(home, base);
-  if (count < 0L) {
-    return 0L;
-  }
-  long ptr = optGet(home, base + 1L);
-  long index = 0L;
-  while (index < count) {
-    if ((*(long*)(ptr + index * 64L)) == value) {
-      return 1L;
-    }
-    index = index + 1L;
-  }
-  return 0L;
-}
-
-/* 父任务为 0 的那一个是会话首领。链断了就停在当前这个 pid。 */
-deRfun sidOf(long base, long rows, long pid): long {
-  long guard = 0L;
-  long current = pid;
-  while (guard <= rows) {
-    long row = 0L;
-    long found = 0L;
-    long parent = 0L;
-    while (row < rows) {
-      if (snap(base, row, 0L) == current) {
-        parent = snap(base, row, 1L);
-        found = 1L;
-      }
-      row = row + 1L;
-    }
-    if (found == 0L || parent == 0L || parent == current) {
-      return current;
-    }
-    current = parent;
-    guard = guard + 1L;
-  }
-  return current;
-}
-
-deRfun wanted(long home, long base, long rows, long row, long mine, long mode): long {
-  long pid = snap(base, row, 0L);
-  long uid = snap(base, row, 4L);
-  long gid = snap(base, row, 5L);
-  long euid = snap(base, row, 6L);
-  if (mode == 0L) {
-    if (euid == mine) {
-      return 1L;
-    }
-    return 0L;
-  }
-  if (mode == 1L) {
-    return 1L;
-  }
-  if (optGet(home, 2L) == 1L && pid != psSid(pid, base, rows)) {
-    return 1L;
-  }
-  if (listed(home, 0L, pid) == 1L) {
-    return 1L;
-  }
-  if (listed(home, 1L, euid) == 1L) {
-    return 1L;
-  }
-  if (listed(home, 2L, uid) == 1L) {
-    return 1L;
-  }
-  if (listed(home, 3L, gid) == 1L) {
-    return 1L;
-  }
-  if (listed(home, 4L, psGroup(pid)) == 1L) {
-    return 1L;
-  }
-  if (listed(home, 5L, psSid(pid, base, rows)) == 1L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun paintState(long home, long* at, long state, long width): void {
-  if (state == 1L || state == 2L) {
-    lineText(home, at, "R", width, 0L);
-    return;
-  }
-  if (state == 3L) {
-    lineText(home, at, "S", width, 0L);
-    return;
-  }
-  if (state == 4L) {
-    lineText(home, at, "T", width, 0L);
-    return;
-  }
-  if (state == 5L) {
-    lineText(home, at, "Z", width, 0L);
-    return;
-  }
-  lineText(home, at, "?", width, 0L);
-}
-
-/* 列号与 parkTask 的 12 个字对齐：0 pid、1 ppid、6 euid、4 uid、7 egid、
-   5 gid、11 名字长度、8 控制终端。9 和 10 在 parkTask 里恒为 0：VSZ 印 -，
-   NI 印 0。旧 task.obr 的字 9 是 mm.length，只在大于 0 时拿来印 VSZ。 */
-deRfun paintField(long home, long* at, long id, long base, long row, long width): void {
-  if (id == 1L) {
-    lineNum(home, at, snap(base, row, 0L), width);
-    return;
-  }
-  if (id == 2L) {
-    lineNum(home, at, snap(base, row, 1L), width);
-    return;
-  }
-  if (id == 3L) {
-    lineNum(home, at, snap(base, row, 6L), width);
-    return;
-  }
-  if (id == 4L) {
-    lineNum(home, at, snap(base, row, 4L), width);
-    return;
-  }
-  if (id == 5L) {
-    lineNum(home, at, snap(base, row, 7L), width);
-    return;
-  }
-  if (id == 6L) {
-    lineNum(home, at, snap(base, row, 5L), width);
-    return;
-  }
-  if (id == 7L || id == 8L) {
-    long nameLen = snap(base, row, 11L);
-    if (nameLen < 1L) {
-      lineText(home, at, "?", width, 0L);
-      return;
-    }
-    if (nameLen > 32L) {
-      nameLen = 32L;
-    }
-    if (width > 0L && nameLen > width) {
-      nameLen = width;
-    }
-    lineCell(home, at, snapName(base, row), nameLen, width, 0L);
-    return;
-  }
-  if (id == 9L) {
-    long node = snap(base, row, 8L);
-    if (snap(base, row, 9L) > 0L || node > 4096L) {
-      /* 旧 task.obr 的字 8 是 mm.origin，不是控制终端；VFS 节点号不超过 512。 */
-      lineText(home, at, "-", width, 0L);
-      return;
-    }
-    if (node == 11L || node < 0L) {
-      lineText(home, at, "tty", width, 0L);
-      return;
-    }
-    lineText(home, at, "pts", width, 0L);
-    return;
-  }
-  if (id == 10L) {
-    lineText(home, at, "0:00", width, 1L);
-    return;
-  }
-  if (id == 11L || id == 13L) {
-    lineText(home, at, "-", width, 1L);
-    return;
-  }
-  if (id == 12L) {
-    lineNum(home, at, 0L, width);
-    return;
-  }
-  if (id == 14L) {
-    lineNum(home, at, psGroup(snap(base, row, 0L)), width);
-    return;
-  }
-  if (id == 15L) {
-    long bits = snap(base, row, 9L);
-    if (bits > 0L) {
-      /* 旧 task.obr 的字 9 是 mm.length，按位折成 KiB。 */
-      lineNum(home, at, bits / 8192L, width);
-      return;
-    }
-    lineText(home, at, "-", width, 1L);
-    return;
-  }
-  if (id == 16L) {
-    paintState(home, at, snap(base, row, 2L), width);
-    return;
-  }
-  /* 列号不明时留 -，不再把状态字铺到每一栏。 */
-  lineText(home, at, "-", width, 0L);
-}
-
-deRfun takeTasks(long home, long* basePtr): long {
-  long index = 0L;
-  long count = 0L;
-  long base = 0L;
-  long capBytes = 0L;
-  while (1L) {
-    long status = obr::proc::task(home, index);
-    if (status == 2L) {
-      *basePtr = base;
-      return count;
-    }
-    if (status != 0L) {
-      *basePtr = base;
-      return -1L;
-    }
-    long needBytes = (count + 1L) * 160L;
-    if (needBytes > capBytes) {
-      long nextCap = capBytes;
-      long grown = growBytes(home, base, capBytes, count * 160L, needBytes, &nextCap);
-      if (grown == 0L) {
-        writeErr(home, "ps: out of memory\n");
-        *basePtr = base;
-        return -1L;
-      }
-      base = grown;
-      capBytes = nextCap;
-    }
-    long row = base + count * 1280L;
-    long word = 0L;
-    while (word < 12L) {
-      *(long*)(row + word * 64L) = (*(long*)(obr::proc::bytes(home) + word * 64L));
-      word = word + 1L;
-    }
-    long nameLen = (*(long*)(row + 11L * 64L));
-    if (nameLen > 32L) {
-      nameLen = 32L;
-    }
-    *(long*)(row + 11L * 64L) = nameLen;
-    long step = 0L;
-    while (step < nameLen) {
-      obr::oct::put(row + 768L + step * 8L, 0L, u8(obr::proc::bytes(home) + 768L + step * 8L));
-      step = step + 1L;
-    }
-    long next = obr::proc::slot(home, 320L);
-    count = count + 1L;
-    if (next <= index) {
-      *basePtr = base;
-      return count;
-    }
-    index = next;
-  }
-}
-
-/* 在已经抄好的快照里找这个 pid。找不到说明进程在两次读取之间退出了。 */
-deRfun rowOf(long base, long rows, long pid): long {
-  long row = 0L;
-  long end = rows;
-  while (row < end) {
-    if (snap(base, row, 0L) == pid) {
-      return row;
-    }
-    row = row + 1L;
-  }
-  return -1L;
-}
-
-deRfun show(long home, long mine, long fmt, long sel): long {
-  long base = 0L;
-  long rows = takeTasks(home, &base);
-  if (rows < 0L) {
-    writeErr(home, "ps: cannot read process list\n");
-    return 1L;
-  }
-  long at = 0L;
-  long columns = useCount(home, fmt);
-  /* 列号、宽度、表头在一次填好，表头和数据行都只读这份数组。
-     这样即使 optBase 在表头之后被写掉，数据行也不会退回默认列。 */
-  array[long] ids = new array[long]((int)columns);
-  array[long] widths = new array[long]((int)columns);
-  if (ids == null || widths == null) {
-    writeErr(home, "ps: cannot read process list\n");
-    return 1L;
-  }
-  long index = 0L;
-  while (index < columns) {
-    long id = useCol(home, fmt, index);
-    long width = useWidth(home, fmt, index, id);
-    long header = 0L;
-    long headerLen = 0L;
-    if (fmt == 3L) {
-      long placed = (*(long*)(optGet(home, 8L) + index * 64L));
-      long placedLen = (*(long*)(optGet(home, 10L) + index * 64L));
-      if (placed >= home && placedLen >= 0L) {
-        header = placed;
-        headerLen = placedLen;
+  } else { pvSort(v, p.sortKeys, p.cumulative); }
+  if (p.forest != 0L) { pvTree(v, p.forest); }
+  boolean head = p.showHead && !p.suppress;
+  if (head) { psRow(p, v, 0L, false); }
+  i = 0L;
+  while (i < kept) {
+    if (i > 0L && head && p.repeat && i % (p.page - 1L) == 0L) { psRow(p, v, 0L, false); }
+    long row = pvRow(v, i);
+    psRow(p, v, row, false);
+    if (p.threads == 2L) {
+      long j = 0L;
+      while (j < threads.rows) {
+        long thread = pvRow(&threads, j);
+        if (pvWord(thread, 34L) == pvWord(row, 34L)) { psRow(p, v, thread, true); }
+        j = j + 1L;
       }
     }
-    if (index + 1L == columns && colRight(id) == 0L) {
-      width = 0L;
-    }
-    ids[index] = id;
-    widths[index] = width;
-    paintHead(home, &at, index, id, width, header, headerLen);
-    index = index + 1L;
+    i = i + 1L;
   }
-  /* 最后一列不右补齐；lineBreak 只把最后的分隔符换成换行。 */
-  if (at > 0L) {
-    lineBreak(home, at);
-  }
-  /* 行数据留在刚返回的字节区里当场印。抄进堆再读，下一次缺页会停在内存线程上。
-     选择仍然用 takeTasks 抄好的行（-p/-u/-g/-s/-a/-d 都靠 wanted），
-     打印用刚返回的 live 快照，两边 pid 对上才印。 */
-  long cursor = 0L;
-  long seen = 0L;
-  while (1L) {
-    long status = obr::proc::task(home, cursor);
-    if (status == 2L) {
-      break;
-    }
-    if (status != 0L) {
-      break;
-    }
-    long live = obr::proc::bytes(home);
-    long pid = *(long*)live;
-    /* 下一行的序号在 home+320。后面的输出会把这块参数区写掉，必须先抄出来。 */
-    long next = obr::proc::slot(home, 320L);
-    long row = rowOf(base, rows, pid);
-    if (row >= 0L && wanted(home, base, rows, row, mine, sel) == 1L) {
-      at = 0L;
-      index = 0L;
-      while (index < columns) {
-        paintLive(home, &at, ids[index], live, widths[index]);
-        index = index + 1L;
-      }
-      if (at > 0L) {
-        lineBreak(home, at);
-      }
-    }
-    seen = seen + 1L;
-    if (next <= cursor) {
-      break;
-    }
-    cursor = next;
-  }
-  return 0L;
-}
-
-/* 服务 33 刚写好的 12 个字：0 pid，6 euid，8 终端，11 名字长度，名字从 +768 起。 */
-deRfun paintLive(long home, long* at, long id, long live, long width): void {
-  if (id == 1L) {
-    lineNum(home, at, *(long*)live, width);
-    return;
-  }
-  if (id == 10L) {
-    lineText(home, at, "0:00", width, 1L);
-    return;
-  }
-  if (id == 7L || id == 8L) {
-    long nameLen = *(long*)(live + 704L);
-    if (nameLen < 1L) {
-      lineText(home, at, "?", width, 0L);
-      return;
-    }
-    if (nameLen > 32L) {
-      nameLen = 32L;
-    }
-    if (width > 0L && nameLen > width) {
-      nameLen = width;
-    }
-    lineCell(home, at, live + 768L, nameLen, width, 0L);
-    return;
-  }
-  paintField(home, at, id, live, 0L, width);
+  if (kept == 0L || v.error != 0L) { return 1; }
+  return 0;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
-  long fmt = 0L;
-  long sel = 0L;
-  long gate = ready(home, args, &fmt, &sel);
-  if (gate == 2L) {
-    return 0;
+  View view;
+  Ps p;
+  int code = 1;
+  if (pvInit(&view)) {
+    int gate = psParse(&p, &view, args);
+    if (gate == 0) { code = psOutput(&p, &view); }
+    else if (gate == 2) { code = 0; }
+    else { pvError(view.home, "ps: invalid option, list or format; try 'ps --help'"); }
   }
-  if (gate != 0L) {
-    return finish(home, 1L);
-  }
-  return finish(home, show(home, callerEuid(home), fmt, sel));
+  if (obr::print::flush(view.home) != 0L) { code = 1; }
+  obr::exit::once((long)code);
+  return code;
 }

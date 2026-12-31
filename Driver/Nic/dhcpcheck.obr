@@ -357,6 +357,14 @@ deRfun nic::recv(long address, long capacity): long {
   return count;
 }
 
+deRfun nic::recvBatch(long queue, long address, long capacity, long waitMs): long {
+  if (capacity <= 8L) return -4L;
+  long size = nic::recv(address + 64L, capacity - 8L);
+  if (size <= 0L) return size;
+  memory::store64(size, address);
+  return size + 8L;
+}
+
 deRfun nic::recvWait(long address, long capacity, long waitMs): long {
   return nic::recv(address, capacity);
 }

@@ -953,6 +953,11 @@
       "exit": 0
     },
     {
+      "name": "wget",
+      "command": "wget --help",
+      "exit": 0
+    },
+    {
       "name": "what",
       "command": "what /temp/test/what.txt",
       "exit": 0

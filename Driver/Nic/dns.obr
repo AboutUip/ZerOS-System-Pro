@@ -19,6 +19,10 @@ import net;
 import memory;
 import obr.sys.os;
 
+/* Cap each DNS server attempt so a silent DHCP resolver cannot consume most
+   of a large caller deadline (e.g. curl's 600 s default open budget). */
+const long DnsStageCapMs = 2000L;
+
 deRfun dnsNow(long home): long {
   long status = obr::os::svc(30L);
   if (status != 0L) {
@@ -329,7 +333,7 @@ private deRfun dnsAsk(long home, NetConfig cfg, long dst, string name, long time
   if (left < 0L) {
     left = 0L;
   }
-  long got = net::udpRecv(home, cfg, dns::ClientPort, left);
+  long got = net::udpReply(home, cfg, dns::ClientPort, left, dst, dns::Port);
   if (got < 0L) {
     return -4L;
   }
@@ -340,7 +344,7 @@ private deRfun dnsAsk(long home, NetConfig cfg, long dst, string name, long time
 }
 
 /* 同 dnsAsk，但把“有合法应答却没有 A 记录”和超时/坏报文分开。 */
-private deRfun dnsAskEx(long home, NetConfig cfg, long dst, string name, long timeoutMs, long* ip): long {
+private deRfun dnsAskEx(long home, NetConfig cfg, long dst, string name, long timeoutMs, long size, long* ip): long {
   if (dst <= 0L || dst >= 4294967295L) {
     return -4L;
   }
@@ -350,10 +354,6 @@ private deRfun dnsAskEx(long home, NetConfig cfg, long dst, string name, long ti
   }
   long deadline = dnsNow(home) + budget;
   long buffer = home + dns::QueryAt;
-  long size = dns::encode(buffer, name, dns::QueryId);
-  if (size < 0L) {
-    return size;
-  }
   long sent = net::udpSendTimeout(home, cfg, dst, dns::ClientPort, dns::Port, buffer, size, budget);
   if (sent != net::StatusOk) {
     return -4L;
@@ -362,7 +362,7 @@ private deRfun dnsAskEx(long home, NetConfig cfg, long dst, string name, long ti
   if (left < 0L) {
     left = 0L;
   }
-  long got = net::udpRecv(home, cfg, dns::ClientPort, left);
+  long got = net::udpReply(home, cfg, dns::ClientPort, left, dst, dns::Port);
   if (got < 0L) {
     return -4L;
   }
@@ -383,17 +383,20 @@ deRfun dns::resolveServer(long home, NetConfig cfg, long server, string name, lo
   if (server <= 0L || server >= 4294967295L) {
     return -7L;
   }
-  if (dns::encode(home + dns::QueryAt, name, dns::QueryId) < 0L) {
+  long size = dns::encode(home + dns::QueryAt, name, dns::QueryId);
+  if (size < 0L) {
     return -7L;
   }
-  return dnsAskEx(home, cfg, server, name, timeoutMs, ip);
+  return dnsAskEx(home, cfg, server, name, timeoutMs, size, ip);
 }
 
 deRfun dns::resolveEx(long home, NetConfig cfg, long server, string name, long timeoutMs, long* ip): long {
   if (home < 0L || home % 8L != 0L || cfg.ok == 0L || timeoutMs < 0L) {
     return -7L;
   }
-  if (dns::encode(home + dns::QueryAt, name, dns::QueryId) < 0L) {
+  /* The query lies outside both RX workspaces. Reuse it across fallback servers. */
+  long size = dns::encode(home + dns::QueryAt, name, dns::QueryId);
+  if (size < 0L) {
     return -7L;
   }
   long deadline = dnsNow(home) + timeoutMs;
@@ -412,22 +415,9 @@ deRfun dns::resolveEx(long home, NetConfig cfg, long server, string name, long t
     } else {
       dst = dns::Public;
     }
-    if (dst <= 0L || dst >= 4294967295L) {
+    if (dst <= 0L || dst >= 4294967295L || (net::receiveBatch(-1L) == 1L && ((stage > 0L && dst == server) || (stage == 2L && dst == cfg.gateway)))) {
       stage = stage + 1L;
       continue;
-    }
-    if (stage == 2L) {
-      long cache = home + net::NeighborCache;
-      long hop = 0L;
-      if (memory::load64(cache) == 1L && memory::load64(cache + 64L) == cfg.gateway) {
-        hop = memory::load64(cache + 128L);
-      }
-      if (hop > 0L) {
-        memory::store64(1L, cache);
-        memory::store64(dns::Public, cache + 64L);
-        memory::store64(hop, cache + 128L);
-        memory::store64(net::NeighborFromFrame, cache + 192L);
-      }
     }
     long left = deadline - dnsNow(home);
     if (left < 0L) {
@@ -437,7 +427,21 @@ deRfun dns::resolveEx(long home, NetConfig cfg, long server, string name, long t
     if (stage < 2L) {
       budget = (left + 1L) / 2L;
     }
-    long got = dnsAskEx(home, cfg, dst, name, budget, ip);
+    if (budget > DnsStageCapMs) {
+      budget = DnsStageCapMs;
+    }
+    // A dropped UDP reply should not cost the whole two-second stage or
+    // force a public fallback. Retry the same configured resolver once,
+    // sharing its original absolute deadline. Never retry a valid no-A reply.
+    long stageEnd = dnsNow(home) + budget;
+    if (stageEnd > deadline) stageEnd = deadline;
+    long attempt = budget;
+    if (net::receiveBatch(-1L) == 1L && budget >= 800L) attempt = 350L;
+    long got = dnsAskEx(home, cfg, dst, name, attempt, size, ip);
+    if (got == -4L && attempt < budget) {
+      long remaining = stageEnd - dnsNow(home);
+      if (remaining > 0L) got = dnsAskEx(home, cfg, dst, name, remaining, size, ip);
+    }
     if (got > 0L) {
       return 1L;
     }
@@ -476,25 +480,18 @@ deRfun dns::resolve(long home, NetConfig cfg, string name, long timeoutMs, long*
   if (firstWait > firstLeft) {
     firstWait = firstLeft;
   }
+  if (firstWait > DnsStageCapMs) {
+    firstWait = DnsStageCapMs;
+  }
   if (dnsAsk(home, cfg, cfg.gateway, name, firstWait, ip) > 0L) {
     return 1L;
-  }
-  /* 网关没给 A 记录。若 ARP 已经记下网关的 MAC，就用它当 8.8.8.8 的下一跳。
-     这只改邻居缓存里的目的，udpSend 仍用本机 MAC 当以太网源。 */
-  long cache = home + net::NeighborCache;
-  long hop = 0L;
-  if (memory::load64(cache) == 1L && memory::load64(cache + 64L) == cfg.gateway) {
-    hop = memory::load64(cache + 128L);
-  }
-  if (hop > 0L) {
-    memory::store64(1L, cache);
-    memory::store64(dns::Public, cache + 64L);
-    memory::store64(hop, cache + 128L);
-    memory::store64(net::NeighborFromFrame, cache + 192L);
   }
   long secondWait = deadline - dnsNow(home);
   if (secondWait < 0L) {
     secondWait = 0L;
+  }
+  if (secondWait > DnsStageCapMs) {
+    secondWait = DnsStageCapMs;
   }
   if (dnsAsk(home, cfg, dns::Public, name, secondWait, ip) > 0L) {
     return 2L;

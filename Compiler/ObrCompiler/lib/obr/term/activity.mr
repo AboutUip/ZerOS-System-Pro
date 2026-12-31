@@ -1,0 +1,10 @@
+#VERSION 2
+namespace obr {
+namespace activity {
+/* 备用屏前台拥有者。frames 为位地址，逐帧逐格存储标量和属性两个 long。
+   count、width 各 1..32，periodMs 为 30..5000。调用时复制；同屏再次启动会替换。
+   stop 恢复底层格子。成功返回 0，失败返回负数。 */
+deRfun start(long row, long col, long frames, long count, long width, long periodMs): long;
+deRfun stop(): long;
+}
+}

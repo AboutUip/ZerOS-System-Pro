@@ -514,6 +514,41 @@ export namespace ZerOS {
         }
       }
 
+      /**
+       * ZNC2 SMALL 按协议保留队头大帧，以便调用方加缓冲重试。客机协议栈的固定
+       * 小缓冲（ARP/DHCP/ping）只会忽略 -4 继续等，保留会让队头永久堵住并空转。
+       * 这里用完整帧上限把队头取出来丢掉，把同批多取的后续帧放回 pending。
+       */
+      async function discardOversizedHead(
+        current: SessionRoot.Hardware.Nic.NicWireSession,
+        queue: number,
+      ): Promise<number> {
+        try {
+          const fullLimit = 8 + FrameMax;
+          const drained = queue === 1
+            ? await current.receive(fullLimit)
+            : await current.receiveQueue(queue, fullLimit);
+          if (drained.status === WireStatus.Ok && drained.frames !== null && drained.frames.length > 0) {
+            const pending = pendingFor(queue);
+            for (let index = 1; index < drained.frames.length; index += 1) {
+              const extra = drained.frames[index];
+              if (extra !== undefined) {
+                const copy = new Uint8Array(extra.length);
+                copy.set(extra);
+                pending.push(copy);
+              }
+            }
+            return NicStatusTooLong;
+          }
+          if (drained.status === WireStatus.Again) {
+            return NicStatusTooLong;
+          }
+          return mapWireStatus(drained.status);
+        } catch (error: unknown) {
+          return errorStatus(error);
+        }
+      }
+
       /** 从指定队列取出一帧原始以太网报文。没有帧时状态是空。 */
       export async function receiveFrameQueue(
         queue: number,
@@ -537,7 +572,7 @@ export namespace ZerOS {
           const queued = pending.shift();
           if (queued !== undefined) {
             if (queued.length > capacity) {
-              pending.unshift(queued);
+              /* Drop the oversized head so the next frame can make progress. */
               return { status: NicStatusTooLong, bytes: empty() };
             }
             return { status: NicStatusOk, bytes: queued };
@@ -549,7 +584,8 @@ export namespace ZerOS {
             return { status: NicStatusEmpty, bytes: empty() };
           }
           if (reply.status === WireStatus.Small) {
-            return { status: NicStatusTooLong, bytes: empty() };
+            const status = await discardOversizedHead(current, queue);
+            return { status, bytes: empty() };
           }
           if (reply.status !== WireStatus.Ok || reply.frames === null || reply.frames.length === 0) {
             return { status: mapWireStatus(reply.status), bytes: empty() };
@@ -558,8 +594,6 @@ export namespace ZerOS {
           if (first === undefined) {
             return { status: NicStatusEmpty, bytes: empty() };
           }
-          const bytes = new Uint8Array(first.length);
-          bytes.set(first);
           for (let index = 1; index < reply.frames.length; index += 1) {
             const extra = reply.frames[index];
             if (extra !== undefined) {
@@ -568,10 +602,11 @@ export namespace ZerOS {
               pending.push(copy);
             }
           }
-          if (bytes.length > capacity) {
-            pending.unshift(bytes);
+          if (first.length > capacity) {
             return { status: NicStatusTooLong, bytes: empty() };
           }
+          const bytes = new Uint8Array(first.length);
+          bytes.set(first);
           return { status: NicStatusOk, bytes };
         } catch (error: unknown) {
           return { status: errorStatus(error), bytes: empty() };
@@ -610,6 +645,9 @@ export namespace ZerOS {
             const need = 8 + frame.length;
             if (total + need > limit || BigInt(total + need) > ZNC2BatchBytes) {
               if (chosen.length === 0) {
+                /* Drop a frame that cannot fit the batch limit; keeping it at
+                   the head would make every later small-limit call fail. */
+                pending.shift();
                 return { status: NicStatusTooLong, bytes: empty() };
               }
               break;
@@ -631,7 +669,8 @@ export namespace ZerOS {
             return { status: NicStatusEmpty, bytes: empty() };
           }
           if (reply.status === WireStatus.Small) {
-            return { status: NicStatusTooLong, bytes: empty() };
+            const status = await discardOversizedHead(current, queue);
+            return { status, bytes: empty() };
           }
           if (reply.status !== WireStatus.Ok || reply.batch === null || reply.batch.length === 0) {
             return { status: mapWireStatus(reply.status), bytes: empty() };

@@ -5,7 +5,7 @@ import memory;
 import obr.proc.proc;
 import obr.text.text;
 
-const long PageSize = 65536L;
+const long PageSize = 262144L;
 const int DecodedSlots = 512;
 deRfun pageAddress(ref long element): long { return (long)&element; }
 deRfun releaseSource(Document* d): void {
@@ -32,11 +32,79 @@ deRfun originalByte(Document* d, long at): long {
   if (!pageAt(d, at)) { return -1L; }
   return memory::loadOctet(d.pageBits + (at - d.pageAt) * 8L) & 255L;
 }
-/* 每个 64 KiB 页保存累计换行数。即使一整页没有换行也保留该页，
-   定位时先二分页面，再用 scan 找页内边界；不会为每个字节分配标量。 */
+/* 只索引已读的连续前缀。originalRows 记录已结束的行，直到 EOF 才计入
+   没有换行的末行。跨页标量和 CRLF 不能在页界被误判为截断或 Unix 换行。 */
+deRfun indexPage(Document* d): boolean {
+  long at = d.indexedBytes;
+  int previous = d.originalRows + 1;
+  if (d.readFailed || !pageAt(d, at)) { return false; }
+  long n = d.pageLen;
+  long bits = d.pageBits;
+  boolean eof = at + n == d.originalBytes;
+  long need = d.utf8State + 8L * 64L;
+  if (memory::load64(need) != 0L || memory::span(bits, n, 0L, 127L) != n) {
+    if (memory::scanv(bits, n, d.utf8State, 0L) != 0L || (eof && memory::load64(need) != 0L)) {
+      d.readFailed = true; return false;
+    }
+  }
+  long hits = 0L;
+  if (d.originalRows == 0) {
+    long scan = memory::scan(bits, n, 6L, 266L);
+    if (scan < 0L) { d.readFailed = true; return false; }
+    hits = scan / 4294967296L;
+    long after = scan % 4294967296L;
+    if (after > 0L) {
+      d.originalDos = after == 1L ? d.previousCR : memory::loadOctet(bits + (after - 2L) * 8L) == 13L;
+      d.crlf = d.originalDos;
+      d.cachedLine = 1;
+      d.cachedOffset = at + after;
+    }
+  } else { hits = memory::scan(bits, n, 0L, 0L); }
+  long rows = d.originalRows + hits;
+  if (hits < 0L || rows >= 2147483647L) { d.readFailed = true; return false; }
+  d.indexedBytes = at + n;
+  d.originalRows = (int)rows;
+  d.blocks.push(d.originalRows);
+  long end = memory::loadOctet(bits + (n - 1L) * 8L);
+  d.previousCR = end == 13L;
+  if (eof) {
+    d.originalEnd = end == 10L;
+    d.eol = d.originalEnd;
+    if (!d.originalEnd) { d.originalRows++; }
+  }
+  // 未扫描的尾部始终接在最后一个源片段上。前方的局部修改不需要知道
+  // 尾部总行数；新找到的行只扩展此片段，原有行号和历史记录都不变。
+  int lastPiece = length(d.pieces) - 1;
+  if (lastPiece >= 0) {
+    Piece p = d.pieces[lastPiece];
+    int growth = d.originalRows + (eof ? 0 : 1) - previous;
+    if (p.added || p.start + p.count != previous || growth < 0 || (long)p.end + growth > 2147483647L) {
+      d.readFailed = true; return false;
+    }
+    p.count += growth; p.end += growth; d.pieces[lastPiece] = p;
+  }
+  return true;
+}
+/* 视口与局部移动只需知道目标行是否存在。-1 表示需要精确总行数。 */
+deRfun indexedRows(Document* d, int through): int {
+  int n = length(d.pieces);
+  if (d.file == 0L) { return n > 0 ? d.pieces[n - 1].end : length(d.lines); }
+  int count = n > 0 ? d.pieces[n - 1].end : d.originalRows + (d.indexedBytes < d.originalBytes ? 1 : 0);
+  while (d.indexedBytes < d.originalBytes && (through < 0 || through >= count)) {
+    if (!indexPage(d)) { break; }
+    count = n > 0 ? d.pieces[n - 1].end : d.originalRows + (d.indexedBytes < d.originalBytes ? 1 : 0);
+  }
+  return count;
+}
+deRfun lineCount(Document* d): int { return indexedRows(d, -1); }
+
+/* 按页二分，再用 scan 的第 N 个分隔符模式一次定位页内边界。 */
 deRfun originalOffset(Document* d, int row): long {
-  if (row <= 0) { return d.bom ? 3L : 0L; }
-  if (row >= d.originalRows) { return d.originalBytes; }
+  if (row <= 0) { return d.originalBom ? 3L : 0L; }
+  if (d.readFailed) { return -1L; }
+  while (row > d.originalRows && d.indexedBytes < d.originalBytes) { if (!indexPage(d)) { return -1L; } }
+  if (d.readFailed) { return -1L; }
+  if (row >= d.originalRows && d.indexedBytes == d.originalBytes) { return d.originalBytes; }
   if (row == d.cachedLine) { return d.cachedOffset; }
   int left = 0; int right = length(d.blocks) - 1;
   while (left < right) {
@@ -51,83 +119,167 @@ deRfun originalOffset(Document* d, int row): long {
     start = d.cachedOffset - offset; previous = d.cachedLine;
   }
   long wanted = row - previous;
-  long lo = start + 1L; long hi = d.pageLen;
+  long found = 0L;
   if (wanted == 1L) {
-    long run = memory::span(d.pageBits + start * 8L, hi - start, 11L, 255L);
-    if (run >= 0L && start + run < hi && originalByte(d, offset + start + run) == 10L) { hi = start + run + 1L; lo = hi; }
+    long run = memory::span(d.pageBits + start * 8L, d.pageLen - start, 11L, 255L);
+    if (run >= 0L && start + run < d.pageLen && memory::loadOctet(d.pageBits + (start + run) * 8L) == 10L) { found = run + 1L; }
+    // 制表符也会终止 span。连续读取短行时，避免为每个制表符重扫整页。
+    if (found == 0L && d.pageLen - start > 256L) {
+      found = memory::scan(d.pageBits + start * 8L, 256L, 6L, 266L) % 4294967296L;
+    }
   }
-  while (lo < hi) {
-    long mid = (lo + hi) / 2L;
-    long hits = memory::scan(d.pageBits + (lo - 1L) * 8L, mid - lo + 1L, 0L, 0L);
-    if (hits >= wanted) { hi = mid; }
-    else { wanted -= hits; lo = mid + 1L; }
+  if (found == 0L) {
+    found = memory::scan(d.pageBits + start * 8L, d.pageLen - start, 6L, wanted * 256L + 10L) % 4294967296L;
+    if (found <= 0L) { d.readFailed = true; return -1L; }
   }
-  d.cachedOffset = offset + lo;
+  d.cachedOffset = offset + start + found;
   d.cachedLine = row;
   return d.cachedOffset;
 }
 deRfun indexLarge(Document* d, long home, long fd): boolean {
   d.file = fd; d.home = home; d.originalBytes = d.size;
-  d.page = new array[long](PageSize / 8L);
+  long capacity = d.size < PageSize ? d.size : PageSize;
+  d.page = new array[long]((capacity + 7L) / 8L);
   d.pageBits = pageAddress(d.page[0]);
   d.blocks = new list[int]();
+  // scanv 要求状态按 64 位对齐，前一次字符串分配可能只留下 32 位对齐。
+  d.utf8State = (storage(13L * 64L) + 63L) / 64L * 64L;
+  memory::repeat(d.utf8State, 0L, 12L * 8L);
   d.decodedRows = new array[int](DecodedSlots);
+  d.previewWidths = new array[int](DecodedSlots);
   d.decoded = new array[string](DecodedSlots);
-  long rows = 0L;
-  for (long p = 0L; p < d.size; p += PageSize) {
-    if (!pageAt(d, p)) { return false; }
-    if (p == 0L) { d.bom = originalByte(d, 0L) == 239L && originalByte(d, 1L) == 187L && originalByte(d, 2L) == 191L; }
-    rows += memory::scan(d.pageBits, d.pageLen, 0L, 0L);
-    if (rows >= 2147483647L || rows < 0L) { return false; }
-    d.blocks.push((int)rows);
-  }
-  d.eol = originalByte(d, d.size - 1L) == 10L;
-  d.originalEnd = d.eol;
-  d.originalRows = (int)rows + (d.eol ? 0 : 1);
-  if (rows > 0L) { d.crlf = originalByte(d, originalOffset(d, 1) - 2L) == 13L; }
-  d.originalDos = d.crlf;
-  return !d.readFailed;
+  if (!indexPage(d)) { return false; }
+  d.originalBom = originalByte(d, 0L) == 239L && originalByte(d, 1L) == 187L && originalByte(d, 2L) == 191L;
+  d.bom = d.originalBom;
+  return true;
 }
-deRfun sourceLine(Document* d, int row): string {
+/* Obr string 的首字为长度，其后每个标量占 32 位。只在新分配的私有区构造，
+   验证结束才交给字符串使用者。spread 的属性输出按块复用，不随行长度增长。
+   长 ASCII 区段直接展开，遇到高位字节仍由标准解码器严格检查。 */
+deRfun decodeRow(Document* d, long buf, long size, int width): string {
+  if (size == 0L) { return ""; }
+  static long attrs = (storage(4097L * 64L) + 63L) / 64L * 64L;
+  long data = storage(64L + size * 32L);
+  long dest = data + 64L;
+  long used = 0L;
+  int visible = 0;
+  long i = 0L;
+  // 超长行只保留非 ASCII 与制表位的位置。普通单宽区间用加法求列，
+  // 例外太密时保持逐标量语义，避免生成第二份全文索引。
+  boolean measure = width == 0 && size >= 8192L;
+  boolean singleWord = true;
+  list[int] wide;
+  if (measure) { wide = new list[int](); }
+  while (i < size) {
+    long cp = memory::loadOctet(buf + i * 8L) & 255L;
+    if (cp < 128L) {
+      long n = size - i;
+      if (n > 4096L) { n = 4096L; }
+      if (width > 0 && n > (long)(width - visible)) { n = width - visible; }
+      long run = memory::span(buf + i * 8L, n, 0L, 127L);
+      if (run <= 0L || memory::spread(dest + used * 32L, attrs, buf + i * 8L, 0L, run) != run) {
+        d.readFailed = true; return "[read error]";
+      }
+      if (measure) {
+        long source = buf + i * 8L;
+        if (memory::scan(source, run, 5L, 9L) != 0L) { measure = false; }
+        if (singleWord && memory::span(source, run, 97L, 122L) != run && memory::span(source, run, 65L, 90L) != run
+            && memory::span(source, run, 48L, 57L) != run) { singleWord = false; }
+      }
+      used += run; i += run; visible += (int)run;
+    } else {
+      if (width > 0 && i + 4L > size) { return undefined; }
+      i = obr::text::next(buf, size, i, &cp);
+      if (i < 0L) { d.readFailed = true; return "[invalid UTF-8]"; }
+      memory::store32(cp, dest + used * 32L);
+      if (measure) { if (length(wide) >= 512) { measure = false; } else { wide.push((int)used); } }
+      used++;
+      if (width > 0 && cellWidth((int)cp, 0, d.tabstop) > 0) { visible++; }
+    }
+    if (width > 0 && visible == width) { break; }
+  }
+  if (width > 0 && visible < width) { return undefined; }
+  string result;
+  memory::store64(used, data);
+  memory::store64(data, (long)&result);
+  if (measure) { d.measured = result; d.wideAt = wide; d.singleWord = singleWord; }
+  return result;
+}
+/* width>0 仅供显示。缓存明确区分前缀和整行；编辑、正则、恢复和保存
+   都要求 width=0，绝不把显示用的前缀当作行尾。 */
+deRfun sourceLine(Document* d, int row, int width): string {
   if (d.file == 0L) { return d.lines[row]; }
+  if (width > 0) { width = high(256, width); }
   int slot = row % DecodedSlots;
-  if (d.decodedRows[slot] == row + 1) { return d.decoded[slot]; }
+  if (d.decodedRows[slot] == row + 1 && (d.previewWidths[slot] == 0 || (width > 0 && width <= d.previewWidths[slot]))) { return d.decoded[slot]; }
+  if (d.readFailed) { return "[read error]"; }
   long start = originalOffset(d, row);
-  long stop = originalOffset(d, row + 1);
-  if (stop > start && originalByte(d, stop - 1L) == 10L) {
+  long cap = (long)width * 4L + 4L;
+  while (row >= d.originalRows && d.indexedBytes < d.originalBytes && (width == 0 || d.indexedBytes - start <= cap)) {
+    if (!indexPage(d)) { return "[read error]"; }
+  }
+  boolean incomplete = row >= d.originalRows && d.indexedBytes < d.originalBytes;
+  long stop = incomplete ? d.indexedBytes : originalOffset(d, row + 1);
+  if (!incomplete && stop > start && originalByte(d, stop - 1L) == 10L) {
     stop--;
     if (stop > start && originalByte(d, stop - 1L) == 13L) { stop--; }
   }
   if (start < 0L || stop < start || d.readFailed) { d.readFailed = true; return "[read error]"; }
+  if (width > 0 && stop - start > cap) { stop = start + cap; }
+  else { width = 0; }
   long size = stop - start;
-  long at = start;
-  long buf = obr::proc::bytes(d.home);
-  /* 超长行可以跨任意多个页。只为该次解码临时申请连续字节，和分页来源分开。 */
-  array[long] extended;
-  if (size > obr::proc::ioOctets()) {
-    if (size > 2147483647L) { d.readFailed = true; return "[line too long]"; }
-    /* 与 page 和解码器共用 Obr 堆。不能把服务 2 的另一套 bump 区间交给解码器，
-       解码时分配的标量数组可能覆盖尚未消费的字节。 */
-    extended = new array[long]((size + 7L) / 8L);
-    buf = pageAddress(extended[0]);
+  if (size > 2147483647L) { d.readFailed = true; return "[line too long]"; }
+  long buf = d.pageBits + (start - d.pageAt) * 8L;
+  if (start < d.pageAt || stop > d.pageAt + d.pageLen) {
+    // 仅跨页的行需要拼接。工作区与系统调用窗分开，避免冲掉待写的字节。
+    static array[long] joined = new array[long](256);
+    if (size > (long)length(joined) * 8L) { joined = new array[long]((size + 7L) / 8L); }
+    buf = pageAddress(joined[0]);
+    long at = start;
+    while (at < stop) {
+      if (!pageAt(d, at)) { d.readFailed = true; return "[read error]"; }
+      long n = d.pageAt + d.pageLen - at;
+      if (n > stop - at) { n = stop - at; }
+      memory::move(buf + (at - start) * 8L, d.pageBits + (at - d.pageAt) * 8L, n);
+      at += n;
+    }
   }
-  while (at < stop) {
-    if (!pageAt(d, at)) { d.readFailed = true; break; }
-    long n = d.pageAt + d.pageLen - at;
-    if (n > stop - at) { n = stop - at; }
-    memory::move(buf + (at - start) * 8L, d.pageBits + (at - d.pageAt) * 8L, n);
-    at += n;
-  }
-  long ok = 0L;
-  string s = d.readFailed ? "" : obr::text::decode(buf, size, &ok);
-  if (d.readFailed) { return "[read error]"; }
-  if (ok == 0L) { d.readFailed = true; return "[invalid UTF-8]"; }
+  string s = decodeRow(d, buf, size, width);
+  if (d.readFailed) { return s; }
+  // 若零宽字符过多导致预取不足，则退回整行。
+  string absent = undefined;
+  if (s == absent) { return sourceLine(d, row, 0); }
   d.decodedRows[slot] = row + 1;
+  d.previewWidths[slot] = width;
   d.decoded[slot] = s;
   return s;
 }
 deRfun copyOriginal(Document* d, long fd, long offset, long begin, long end): boolean {
   if (begin < 0L || end < begin || end > d.originalBytes) { return false; }
+  // 写入会使 NAS 预读失效。跨多个页的连续原文按预读窗口整批搬运，
+  // 避免每次只消费其中一页。读写分别检查短传输，维护源描述符位置。
+  if (end - begin >= PageSize * 4L) {
+    static array[long] buffer = new array[long](PageSize / 2L);
+    long data = pageAddress(buffer[0]);
+    if (begin != d.pageAt + d.pageLen && obr::proc::seek(d.home, d.file, begin, 0L) != begin) { d.readFailed = true; return false; }
+    d.pageAt = begin; d.pageLen = 0L;
+    while (begin < end) {
+      long want = end - begin;
+      if (want > PageSize * 4L) { want = PageSize * 4L; }
+      if (obr::proc::readInto(d.home, d.file, begin, data, want) != 0L) { d.readFailed = true; return false; }
+      long got = obr::proc::slot(d.home, 320L);
+      if (got < 1L || got > want) { d.readFailed = true; return false; }
+      begin += got; d.pageAt = begin;
+      long sent = 0L;
+      while (sent < got) {
+        if (obr::proc::writeFrom(d.home, fd, offset, data + sent * 8L, got - sent) != 0L) { return false; }
+        long wrote = obr::proc::slot(d.home, 320L);
+        if (wrote < 1L || wrote > got - sent) { return false; }
+        sent += wrote; offset += wrote;
+      }
+    }
+    return true;
+  }
   while (begin < end) {
     if (!pageAt(d, begin)) { return false; }
     long n = d.pageAt + d.pageLen - begin;
@@ -139,11 +291,6 @@ deRfun copyOriginal(Document* d, long fd, long offset, long begin, long end): bo
   }
   return true;
 }
-deRfun lineCount(Document* d): int {
-  int n = length(d.pieces);
-  if (n > 0) { return d.pieces[n - 1].end; }
-  return d.file == 0L ? length(d.lines) : d.originalRows;
-}
 deRfun findPiece(Document* d, int row): int {
   int lo = 0; int hi = length(d.pieces);
   while (lo < hi) {
@@ -152,12 +299,13 @@ deRfun findPiece(Document* d, int row): int {
   }
   return lo;
 }
-deRfun rowAt(Document* d, int row): string {
-  if (length(d.pieces) == 0) { return sourceLine(d, row); }
+deRfun screenRow(Document* d, int row, int width): string {
+  if (length(d.pieces) == 0) { return sourceLine(d, row, width); }
   Piece p = d.pieces[findPiece(d, row)];
   int i = p.start + row - p.end + p.count;
-  return p.added ? d.added[i] : sourceLine(d, i);
+  return p.added ? d.added[i] : sourceLine(d, i, width);
 }
+deRfun rowAt(Document* d, int row): string { return screenRow(d, row, 0); }
 deRfun originalSpan(Document* d, int row, out int first): int {
   first = row;
   if (length(d.pieces) == 0) { return d.originalRows - row; }
@@ -183,9 +331,11 @@ deRfun splitPiece(Document* d, int row): int {
 }
 deRfun editRows(Document* d, int row, boolean remove, boolean insert, string value): void {
   list[Piece] pieces = d.pieces;
+  // 修改或删除最后一个已知行前，先确定它的边界。插入只需知道插入点。
+  int known = indexedRows(d, remove ? row + 1 : row);
   if (length(pieces) == 0) {
     Piece initial;
-    initial.count = lineCount(d); initial.end = initial.count; pieces.push(initial);
+    initial.count = known; initial.end = known; pieces.push(initial);
   }
   int i = splitPiece(d, row);
   if (remove) { splitPiece(d, row + 1); }

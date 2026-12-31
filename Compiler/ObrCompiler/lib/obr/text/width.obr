@@ -88,6 +88,9 @@ deRfun obr::width::scalar(long cp): long {
   if (cp >= 55296L && cp <= 57343L) { return 0L; }
   if (cp < 32L || (cp >= 127L && cp < 160L)) { return 0L; }
   if (cp < 127L) { return 1L; }
+  // These unified ideograph ranges are entirely wide, with no zero-width
+  // exceptions. Common IME input need not expand either Unicode table.
+  if ((cp >= 0x3400L && cp <= 0x4dbfL) || (cp >= 0x4e00L && cp <= 0x9fffL)) { return 2L; }
   if (widthContains(widthZeroTable(), WidthZeroCount, cp) == 1L) { return 0L; }
   if (widthContains(widthWideTable(), WidthWideCount, cp) == 1L) { return 2L; }
   return 1L;

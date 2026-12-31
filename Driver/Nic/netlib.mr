@@ -188,7 +188,7 @@ deRfun parseIp(string text, long* ip): long;
 deRfun resolve(string host, long timeoutMs, long* ip): long;
 
 /* 为后续 HTTP/HTTPS 请求追加一个请求头（名字为 HTTP token，值可见 ASCII，
-   不允许 CR/LF；总队列上限 2048 字节）。成功返回 0；非法或放不下返回
+   不允许 CR/LF；总队列上限 65536 字节）。成功返回 0；非法或放不下返回
    ErrArg/ErrTooLarge。请求发出时队列自动清空。 */
 deRfun header(string name, string value): long;
 
@@ -321,8 +321,12 @@ deRfun httpsClose(long handle): long;
 /* Additive API version.  Existing ABI 1 exports and struct layouts are
    frozen; new features use these new symbols only. */
 const long ApiVersion = 2L;
+/* End of the reserved network/driver prefix, rounded up to a 512 KiB
+   boundary. Long-running legacy PIE clients pass it to obr::arena::init. */
+const long WorkspaceBytes = 4718592L;
 const long ErrVerify = -13L;
 const long ErrNotFound = -14L;
+const long ErrInterrupted = -15L;
 
 /* Per-process HTTP client options (process is single-threaded):
    HttpOptVerifyTls (long, default 1): verify TLS certificate chain/hostname.
@@ -334,10 +338,26 @@ const long HttpOptVerifyTls = 1L;
 const long HttpOptProxy = 2L;
 const long HttpOptProxyAuth = 3L;
 const long HttpOptCaBundle = 4L;
+/* Optional for sequential clients: set before start() to include station and
+   DHCP. Also batches ARP, DNS and active TCP, including SYN/ACK, TLS and HTTP.
+   The signal mask is opt-in; the caller owns signal handling. */
+const long HttpOptReceiveBatch = 5L;
+const long HttpOptInterruptMask = 6L;
+/* Opt in to sequential HTTP/1.1 reuse with httpOpenEx. Read to EOF,
+   then httpClose to return the connection. httpAbort always discards it.
+   Default 0; setting 0 releases the idle connection. No automatic replay. */
+const long HttpOptKeepAlive = 7L;
 
 deRfun apiVersion(): long;
 deRfun setOption(long option, long value): long;
 deRfun setTextOption(long option, string value): long;
+
+/* Prepare a verified direct connection without sending HTTP bytes. Requires
+   HttpOptKeepAlive. Supply the same headers and origin as for the next request;
+   they remain queued. Returns 0 or a negative error. No credentials are sent. */
+deRfun httpPreconnect(string url, string keyName, string keyValue, long timeoutMs): long;
+/* 1 if the current response used a warm transport, 0 if freshly connected. */
+deRfun httpReused(long handle): long;
 
 /* Generic streaming request over http:// or https://.  method is a valid
    HTTP method token (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS/etc.).
@@ -374,7 +394,6 @@ deRfun httpHeaderValue(long handle, long index, long buffer, long capacity): lon
    ErrNotFound if absent, ErrTooLarge if buffer too small. */
 deRfun httpHeaderGet(long handle, string name, long buffer, long capacity): long;
 
-/* Abort/close a streaming request handle (equivalent to httpClose for new
-   handles; closes TCP/TLS and frees the handle). */
+/* Release a streaming request without waiting for TLS/TCP peer shutdown. */
 deRfun httpAbort(long handle): long;
 }

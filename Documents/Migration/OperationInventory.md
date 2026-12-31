@@ -9,21 +9,21 @@
 | 类别 | 数量 |
 | --- | ---: |
 | withdrawn protocols | 21 |
-| new registered operations | 248 |
+| new registered operations | 265 |
 | legacy SyscallNo entries | 92 |
-| legacy kernel services | 63 |
+| legacy kernel services | 70 |
 | legacy unimplemented service call sites | 17 |
 | boot/fault paths | 12 |
-| active library/driver files | 569 |
+| active library/driver files | 577 |
 | legacy userland copies | 62 |
 | platform devices | 1 |
-| protocol endpoints | 20 |
-| commands | 199 |
-| command option literals | 1528 |
-| build targets | 227 |
-| build source files | 387 |
+| protocol endpoints | 21 |
+| commands | 200 |
+| command option literals | 1627 |
+| build targets | 229 |
+| build source files | 403 |
 
-处置分布：new-operation=109，guest-combination=908，explicit-cancel=39；missingCapabilities=0。
+处置分布：new-operation=110，guest-combination=924，explicit-cancel=39；missingCapabilities=0。
 
 ## 已撤销旧协议（explicit-cancel + productSignoff）
 
@@ -56,7 +56,7 @@
 | 分类 | 数量 |
 | --- | ---: |
 | cpu-instruction | 56 |
-| device-operation | 108 |
+| device-operation | 125 |
 | draw-compute | 10 |
 | status | 18 |
 | system-call | 56 |
@@ -191,21 +191,21 @@
 | 34 | new-operation | `ZKABI2.KABIOperation.list` | 身份、任务快照、批量目录项。；读目录项、批量目录项。 |
 | 35 | guest-combination | `ZKABI2.KABIOperation.terminal`, `ZKABI2.KABIOperation.audit` | 提示符、命令开始事件。 |
 | 36 | guest-combination | `ZKABI2.KABIOperation.audit`, `ZKABI2.KABIOperation.terminal` | 提示符、命令开始事件。 |
-| 41 | guest-combination | `ZNC2.NCOperation.link` | 网卡客核的五个服务号，逻辑在 `nicGuest`。 |
-| 42 | guest-combination | `ZNC2.NCOperation.tx` | 网卡客核的五个服务号，逻辑在 `nicGuest`。 |
-| 43 | guest-combination | `ZNC2.NCOperation.rx` | 网卡客核的五个服务号，逻辑在 `nicGuest`。 |
-| 44 | guest-combination | `ZNC2.NCOperation.stats` | 网卡客核的五个服务号，逻辑在 `nicGuest`。 |
-| 45 | guest-combination | `ZNC2.NCOperation.txQueue` | 网卡客核的五个服务号，逻辑在 `nicGuest`。 |
+| 41 | guest-combination | `ZNC2.NCOperation.link` | 网卡服务，经 `nicGuest` 检查调用者窗口。服务 43 的长等待经 `parkNicReceive` 挂起接收线程，使用单调钟绝对截止时间。 |
+| 42 | guest-combination | `ZNC2.NCOperation.tx` | 网卡服务，经 `nicGuest` 检查调用者窗口。服务 43 的长等待经 `parkNicReceive` 挂起接收线程，使用单调钟绝对截止时间。 |
+| 43 | guest-combination | `ZNC2.NCOperation.rx` | 网卡服务，经 `nicGuest` 检查调用者窗口。服务 43 的长等待经 `parkNicReceive` 挂起接收线程，使用单调钟绝对截止时间。 |
+| 44 | guest-combination | `ZNC2.NCOperation.stats` | 网卡服务，经 `nicGuest` 检查调用者窗口。服务 43 的长等待经 `parkNicReceive` 挂起接收线程，使用单调钟绝对截止时间。 |
+| 45 | guest-combination | `ZNC2.NCOperation.txQueue` | 网卡服务，经 `nicGuest` 检查调用者窗口。服务 43 的长等待经 `parkNicReceive` 挂起接收线程，使用单调钟绝对截止时间。 |
 | 46 | guest-combination | `ZKABI2.KABIOperation.spawn`, `ZKABI2.KABIOperation.bindlib`, `ZKABI2.KABIOperation.device` | 驱动管理旧入口：按调用者路径装入并派生 flat 驱动（`drvSpawnFlat`），返回 pid/core/origin；兼容保留。 |
 | 55 | guest-combination | `ZKABI2.KABIOperation.signal`, `ZKABI2.KABIOperation.spawn`, `ZVHP2.VHPOperation.revoke` | 驱动管理旧入口：按路径重启驱动（`drvRestartDriver`），撤销旧 pid 的 DeviceBus/InputHub 资源后重新派生。 |
 | 56 | guest-combination | `ZKABI2.KABIOperation.spawn`, `ZKABI2.KABIOperation.signal`, `ZKABI2.KABIOperation.enumerate`, `ZVHP2.VHPOperation.enumerate` | 驱动管理旧入口：`drvManage` 加载、停止、列出、查询/回滚当前驱动，保留旧 op 1..12 语义。 |
 | 57 | guest-combination | `ZKABI2.KABIOperation.device`, `ZKABI2.KABIOperation.spawn` | 驱动管理旧入口：按驱动路径分槽的 handover 读写/清除（`drvHandover`），并镜像默认槽兼容旧读取。 |
 | 65 | guest-combination | `ZKABI2.KABIOperation.limits`, `ZKABI2.KABIOperation.map` | 取得本进程窗口起点。 |
-| 73 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。 |
-| 74 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。 |
-| 75 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。 |
-| 76 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。 |
-| 77 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起；退出时自动恢复终端模式与主屏。 |
+| 73 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起、7 终端所有者设置光标亮暗间隔（+192，100 至 5000 毫秒，0 为常亮）；退出时自动恢复终端模式与主屏。 |
+| 74 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起、7 终端所有者设置光标亮暗间隔（+192，100 至 5000 毫秒，0 为常亮）；退出时自动恢复终端模式与主屏。 |
+| 75 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起、7 终端所有者设置光标亮暗间隔（+192，100 至 5000 毫秒，0 为常亮）；退出时自动恢复终端模式与主屏。 |
+| 76 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起、7 终端所有者设置光标亮暗间隔（+192，100 至 5000 毫秒，0 为常亮）；退出时自动恢复终端模式与主屏。 |
+| 77 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台控制台格子：查询几何与光标、读行片段、写行片段、定位光标、滚屏。读写每格两个 64 位字（Unicode 标量、属性），按行尾裁剪，+384 返回实际格数。光标操作 0 查询、1/3 定位显示、2 定位隐藏。滚屏操作 0/1 上下滚、2 清屏、3 进入独占备用屏、4 恢复主屏、5 终端所有者设置配色和光标、6 全屏子作业交回屏幕并挂起、7 终端所有者设置光标亮暗间隔（+192，100 至 5000 毫秒，0 为常亮）；退出时自动恢复终端模式与主屏。 |
 | 78 | new-operation | `ZKABI2.KABIOperation.read` | 直接读入用户缓冲、从用户缓冲直接写出，不经过固定共享窗。 |
 | 79 | new-operation | `ZKABI2.KABIOperation.write` | 直接读入用户缓冲、从用户缓冲直接写出，不经过固定共享窗。 |
 | 87 | guest-combination | `ZKABI2.KABIOperation.identity`, `ZKABI2.KABIOperation.audit` | 受凭证约束的身份切换、查询父进程号。 |
@@ -224,7 +224,14 @@
 | 170 | guest-combination | `ZVHP2.VHPOperation.enumerate`, `ZVHP2.VHPOperation.describe`, `ZVHP2.VHPOperation.bind`, `ZVHP2.VHPOperation.revoke`, `ZXD2.XDOperation.poll`, `ZXD2.XDOperation.wait` | DeviceBus v1：通用槽表查询、mailbox 认领/释放/当前绑定与 H2G/G2H 环收发。 |
 | 171 | guest-combination | `ZKP2.KPOperation.read`, `ZKP2.KPOperation.snapshot`, `ZPP2.PPOperation.read`, `ZPP2.PPOperation.snapshot` | InputHub：按 mailbox claim 接入输入端点，校验并排队 ZKP2/ZPP2 帧，控制旧输入环抑制/回退。 |
 | 172 | guest-combination | `ZKABI2.KABIOperation.terminal` | 前台 TTY 交互回显。+128 用户缓冲位地址、+192 字节数；返回已接收字节数或负错误码。照常排版和回滚，提示符、候选和编辑回显不进入命令输出捕获环。 |
-| 173 | guest-combination | `ZKABI2.KABIOperation.spawn`, `ZKABI2.KABIOperation.terminal`, `ZKABI2.KABIOperation.signal` | 控制终端所属进程建立作业。复用 17 的路径、参数、环境和描述符；+128 组号（0 新建，非零限同会话直接子组），+256 后台标志；+192 返回 pid。首个时间片前完成入组和前台切换。服务 21 等待前台作业停止时向所属壳报告 -4，不收割。 |
+| 173 | guest-combination | `ZKABI2.KABIOperation.spawn`, `ZKABI2.KABIOperation.terminal`, `ZKABI2.KABIOperation.signal` | 控制台所属壳或控制 PTY 的前台进程建立作业。复用 17 的路径、参数、环境和描述符；+128 组号（0 新建，非零限同会话直接子组），+256 后台标志；+192 返回 pid。首个时间片前完成入组和对应终端的前台切换。服务 21 等待前台作业停止时向所属壳报告 -4，不收割。 |
+| 174 | guest-combination | `ZKABI2.KABIOperation.enumerate`, `ZKABI2.KABIOperation.usage`, `ZKABI2.KABIOperation.clock` | 进程观察接口 v1：+128 选择系统、进程或线程，+192 槽游标，+320 下一游标；记录从 +131072 开始。 |
+| 175 | guest-combination | `ZKABI2.KABIOperation.spawn`, `ZKABI2.KABIOperation.terminal`, `ZKABI2.KABIOperation.pipe` | 受管派生。+128/+192/+256 分别为 stdin/stdout/stderr。+320 位 0 表示调用者创建的 PTY 从端，位 1 表示保护指定文件。程序路径和参数同 17，+131072 为带长度和尾零的工作目录。保护开启时 +262144 起 32 KiB 存放 64 位数量和 1–8 个按 8 字节对齐的绝对计数路径，子进程继承文件访问限制。返回 pid 或负 errno。详见 [obr.proc.job](../../../Compiler/ObrCompiler/lib/obr/proc/job.md)。 |
+| 176 | guest-combination | `ZKABI2.KABIOperation.device`, `ZCR1.CryptoOperation.aesGcmOpen`, `ZCR1.CryptoOperation.aesGcmSeal`, `ZCR1.CryptoOperation.ecdsaP256Sha256`, `ZCR1.CryptoOperation.ecdsaP256Sha384`, `ZCR1.CryptoOperation.ecdsaP256Sha512`, `ZCR1.CryptoOperation.ecdsaP384Sha256`, `ZCR1.CryptoOperation.ecdsaP384Sha384`, `ZCR1.CryptoOperation.ecdsaP384Sha512`, `ZCR1.CryptoOperation.hmacSha256`, `ZCR1.CryptoOperation.rsaPkcs1Sha256`, `ZCR1.CryptoOperation.rsaPkcs1Sha384`, `ZCR1.CryptoOperation.rsaPkcs1Sha512`, `ZCR1.CryptoOperation.rsaPssSha256`, `ZCR1.CryptoOperation.rsaPssSha384`, `ZCR1.CryptoOperation.rsaPssSha512`, `ZCR1.CryptoOperation.sha256`, `ZCR1.CryptoOperation.x25519` | ZCR1 可选密码设备。+128 为调用者帧位地址，+192/+256 为输入字节数和输出容量。校验完整缓冲区与设备标识后才交给扩展口。 |
+| 177 | guest-combination | `ZKABI2.KABIOperation.read`, `ZKABI2.KABIOperation.terminal` | 尝试读、写。+128 为 fd，+192 为用户字节地址，+256 为字节数。返回实际字节数或负 errno，暂不可用直接返回 -11。 |
+| 178 | guest-combination | `ZKABI2.KABIOperation.write`, `ZKABI2.KABIOperation.terminal` | 尝试读、写。+128 为 fd，+192 为用户字节地址，+256 为字节数。返回实际字节数或负 errno，暂不可用直接返回 -11。 |
+| 179 | guest-combination | `ZKABI2.KABIOperation.wait`, `ZKABI2.KABIOperation.signal`, `ZKABI2.KABIOperation.clock` | 受管进程轮询。+128 为直接子 pid，+256 为 1 时对仍存活的目标发 SIGKILL，为 2 时另交由内核在退出时自动收割。成功收割返回 pid，+192 为退出码；活着返回 0。+320 返回单调毫秒，+384 返回调用者未清除的 pending 位。目标 0 只取时钟、信号。+256 为 3 时单独查询该子进程 cwd，UTF-8 写入 +131072 并返回字节数，不收割。 |
+| 180 | guest-combination | `ZKABI2.KABIOperation.map`, `ZKABI2.KABIOperation.limits` | PIE 进程首次分配前划分内存。+128 保留前缀字节数（至少 2 MiB），+192 临时分配区字节数，均须 64 字节对齐。返回 +128 分配区起点、+192 堆指针单元、+256 静态区位地址、+320 静态区字节数。中间保留普通堆；重复划分返回 -16。 |
 
 ## 引导/故障路径
 
@@ -245,10 +252,10 @@
 
 ## 库、设备、命令选项与消费者
 
-- 活动库/驱动文件：569 个（含 `Compiler/ObrCompiler/lib/obr` 与 `Driver` 的 `.mr/.obr`，全部 guest-combination）。
+- 活动库/驱动文件：577 个（含 `Compiler/ObrCompiler/lib/obr` 与 `Driver` 的 `.mr/.obr`，全部 guest-combination）。
 - legacy userland 副本：62 个，全部不在构建目标源集合中。
-- 平台设备：1 个（来自 `MachineSpec.json`）；协议端点：20 个。
-- 命令：199 个（全部绑定 `ztrace-corpus.json`），选项字面量：1528 个，逐项列于 JSON。
+- 平台设备：1 个（来自 `MachineSpec.json`）；协议端点：21 个。
+- 命令：200 个（全部绑定 `ztrace-corpus.json`），选项字面量：1627 个，逐项列于 JSON。
 
 | 协议 | 登记消费者 | 源码 ID 引用 | 构建源消费者 |
 | --- | ---: | ---: | ---: |
@@ -257,13 +264,13 @@
 | `ZCP3` | 1 | 76 | 1 |
 | `ZGP2` | 1 | 22 | 2 |
 | `ZDP2` | 1 | 8 | 0 |
-| `ZKP2` | 2 | 25 | 4 |
-| `ZPP2` | 2 | 26 | 4 |
+| `ZKP2` | 2 | 24 | 4 |
+| `ZPP2` | 2 | 25 | 4 |
 | `ZXP2` | 1 | 6 | 0 |
-| `ZXD2` | 1 | 37 | 4 |
+| `ZXD2` | 1 | 38 | 4 |
 | `ZSP2` | 1 | 6 | 0 |
 | `ZNP2` | 1 | 20 | 2 |
-| `ZNC2` | 1 | 28 | 0 |
+| `ZNC2` | 1 | 30 | 1 |
 | `ZBAR2` | 1 | 46 | 1 |
 | `ZIRQ2` | 1 | 44 | 0 |
 | `ZDMA2` | 1 | 28 | 1 |
@@ -272,6 +279,7 @@
 | `ZKABI2` | 2 | 2 | 0 |
 | `ZPMM2` | 1 | 4 | 0 |
 | `ZCLK2` | 1 | 10 | 0 |
+| `ZCR1` | 1 | 7 | 0 |
 
 构建守卫：旧协议 ID 命中=0，legacy userland 副本进入构建=0；旧服务调用点（显式取消）17 处单列于 JSON 并由 `i2-toolchain-scan` 持续追踪。
 
