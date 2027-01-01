@@ -1,0 +1,10 @@
+# Protocol and source inventories hash exact file bytes on every platform.
+* text=auto eol=lf
+
+# Preserve binary assets and the original wire bytes of certificate fixtures.
+*.png binary
+*.ttf binary
+*.otf binary
+*.pem -text
+*.key -text
+ZerOS-PRO/Resource/TimeZone/zoneinfo/** binary

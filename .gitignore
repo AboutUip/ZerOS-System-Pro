@@ -9,8 +9,7 @@
 Toolchain/node_modules/
 Toolchain/Dist/
 
-# Compiler host products. obrc writes an extensionless program. -zap also writes a .zap
-# sibling, -shared writes a .zdll.
+# Compiler host products, generated executables and shared libraries.
 Compiler/**/build/
 # Local cmake -B build-lib. Same generated tree as build/, different directory name.
 Compiler/**/build-lib/
@@ -57,14 +56,14 @@ Compiler/ObrCompiler/tools/golden/
 Toolchain/Zap/
 
 # Guest tree of the reference NAS. None of it is source.
-# obrc writes /kernel, /os, and /bin. provision.mjs copies Resource/Font into /font
-# and marks those copies read-only. It seeds /boot/display and /boot/debug
-# only when the file is missing. Those two stay writable.
-# Wiping this directory and compiling again recreates it.
-# Kernel sources stay under ZerOS-PRO/Kernel/.
-# Userspace sources stay under ZerOS-PRO/System/.
-# Font sources stay under ZerOS-PRO/Resource/.
+# This tree also contains accounts, private records and user files.
+# Rebuilding guest programs cannot recover that data.
 ZerOS-PRO/Hardware/Nas/Root/
+
+# Protect private volume state and local dictionaries in other workspaces too.
+.zeros-private.json*
+**/.ime/indexes/
+*.dict.yaml
 
 # Rust NIC build products
 ZerOS-PRO/Hardware/Nic/Server/target/
