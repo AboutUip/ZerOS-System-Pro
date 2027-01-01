@@ -1,0 +1,49 @@
+import obr.mem.arena;
+import obr.proc.job;
+import obr.text.text;
+import memory;
+import keystore;
+
+deRfun main(): int {
+  ObrArena arena;
+  if (obr::arena::init(&arena, 24L) != 0L) { return 1; }
+  long first = obr::arena::take(&arena, 1L);
+  if (first <= 0L || obr::arena::remaining(&arena) != 16L) { return 2; }
+  memory::storeOctet(43L, first);
+  obr::arena::checkpoint(&arena);
+  long second = obr::arena::take(&arena, 16L);
+  if (second != first + 8L || obr::arena::take(&arena, 1L) != 0L) { return 3; }
+  memory::storeOctet(89L, second + 15L);
+  obr::arena::reset(&arena);
+  if (memory::loadOctet(second + 15L) != 0L || memory::loadOctet(first) != 43L) { return 4; }
+  if (obr::arena::finish(&arena) != 0L || obr::arena::finish(&arena) != 0L) { return 5; }
+
+  obr::job::Job job;
+  obr::job::init(&job);
+  array[string] argv = new array[string](1);
+  argv[0] = "/synthetic-child";
+  array[string] protected = new array[string](1);
+  protected[0] = "/synthetic-secret";
+  if (obr::job::protect(&job, protected)) { return 6; }
+  if (obr::job::protect(&job, null)) { return 6; }
+  obr::job::start(&job, argv[0], argv, "", 10L);
+  if (job.pid != 0L || job.master != -1L || job.code != 125L) { return 7; }
+  obr::job::run(&job, argv[0], argv, "", 10L);
+  if (job.pid != 0L || job.master != -1L || job.code != 125L) { return 7; }
+  obr::job::init(&job);
+  obr::job::start(&job, argv[0], argv, "", 10L);
+  if (job.pid != 42L || job.master != 8L || length(job.output) != 0) { return 8; }
+  obr::job::exchange(&job, "ok\n", 10L);
+  if (obr::text::same(job.output, "中") == 0L) { return 9; }
+  obr::job::stop(&job);
+  if (job.pid != 0L || job.master != -1L || job.slave != -1L || job.code != 19L) { return 10; }
+  string output = "sentinel";
+  if (piKeyLoad("/synthetic-secret", "Authorization", &output) >= 0L || output != ""
+      || piKeySave("/synthetic-secret", "Authorization", "synthetic") >= 0L
+      || piKeyRemove("/synthetic-secret", "Authorization") >= 0L) { return 11; }
+  output = "sentinel";
+  if (piKeyLoad("https://synthetic.invalid", "Authorization", &output) >= 0L || output != ""
+      || piKeySave("https://synthetic.invalid", "Authorization", "synthetic") >= 0L
+      || piKeyRemove("https://synthetic.invalid", "Authorization") >= 0L) { return 12; }
+  return 0;
+}

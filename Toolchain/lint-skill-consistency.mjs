@@ -33,7 +33,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Source, tokenize } from "../Compiler/ObrLanguageTools/src/scan.js";
-import { parseDiagnostic } from "../Compiler/ObrLanguageTools/src/compiler.js";
+import { parseJsonDiagnostics } from "../Compiler/ObrLanguageTools/src/compiler.js";
 import { directives, intrinsics, keywordDocs } from "../Compiler/ObrLanguageTools/src/builtins.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -86,11 +86,12 @@ function checkPlugin(ruleText) {
   for (const name of ["sizeof", "alignof", "offsetof"]) {
     if (!intrinsics.some(s => s.name === name)) flag("缺漏", `内建函数没有补全：${name}`);
   }
-  if (parseDiagnostic("other.obr:2: 错误\n没有位置", file, lines).length) {
+  if (parseJsonDiagnostics({ diagnostics: [{ file: 'other.obr', line: 2, message: '错误' },
+    { file, message: '没有位置' }] }, file, lines).length) {
     flag("多余", "无位置或属于其他文件的错误不应画线");
   }
   for (const message of frontend.matchAll(/\bfail\(\s*"([^"\n]+)"/g)) {
-    const result = parseDiagnostic(`${file}:3: ${message[1]}`, file, lines);
+    const result = parseJsonDiagnostics({ diagnostics: [{ file, line: 3, message: message[1] }] }, file, lines);
     if (result.length !== 1 || result[0].line !== 2 || result[0].message !== message[1].trim()) {
       flag("缺漏", `插件未正确转交编译器诊断：${message[1]}`);
     }
@@ -283,9 +284,9 @@ const FACTS = [
   {
     id: "span-ctor-address",
     kind: "compiler",
-    desc: "span[T](地址, 个数) 构造：地址来源必须是指针或整数位址（编译器管，regress 钉入）",
-    governs: /构造 `span\[T\]\(地址, 个数\)`[^。；]*必须是指针或整数位址/,
-    evidence: [/构造 `span\[T\]\(地址, 个数\)`[^。；]*必须是指针或整数位址/],
+    desc: "span[T] 构造使用指针或整数字节地址以及整数个数",
+    governs: /构造 `span\[T\]\(地址, 个数\)`/,
+    evidence: [/构造 `span\[T\]\(地址, 个数\)`[^。；]*必须是指针或整数字节地址[^。；]*个数是整数/],
   },
   /* M-C：out/ref 形参（多返回值）。标记面自 M-C 起收 out/ref 独立词；
      下列事实共用宽 governs（同 layout-builtin 先例），evidence 按各自事实取证。 */
@@ -339,11 +340,11 @@ const FACTS = [
     evidence: [/`out span\[byte\]` 可用/, /整值写回/],
   },
   {
-    id: "out-window-slots",
+    id: "out-service-boundary",
     kind: "compiler",
-    desc: "窗口槽登记表：服务号→+128..+320 槽用途，新增服务必须登记（现存约定不动）",
+    desc: "out/ref 语言 ABI 与按 ZKABI2 规范登记的进程请求分离",
     governs: /(?<![:.\w])(?:out|ref)\b/,
-    evidence: [/新增服务必须登记/, /fd@/],
+    evidence: [/进程服务不使用固定窗口槽/, /ZKABI2 的队列提交字节寻址的请求和结果/, /ZKABI2\.md\)登记，不属于 out\/ref 的语言 ABI/],
   },
   {
     id: "out-ref-param-only",
@@ -396,9 +397,9 @@ const FACTS = [
   {
     id: "volatile-peephole",
     kind: "compiler",
-    desc: "Peephole 对 volatile 面全关（合并/删读/转发/折叠四个危险优化屏蔽；无重排器，不可重排已成立）",
+    desc: "volatile 访问必须保留次数及顺序",
     governs: /\bvolatile\b/,
-    evidence: [/四个危险优化/, /全部屏蔽/, /没有重排器/],
+    evidence: [/volatile 是语义：逐条保留访问/, /不合并、不转发、不重排/],
   },
   {
     id: "volatile-dual-track",
@@ -417,9 +418,9 @@ const FACTS = [
   {
     id: "atomic-align",
     kind: "compiler",
-    desc: "原子常量位址必须 64 位对齐，非对齐编译拒绝",
+    desc: "原子操作的常量地址必须按 8 字节对齐",
     governs: /\batomic\b/,
-    evidence: [/常量位址必须 64 位对齐/],
+    evidence: [/常量地址必须按 8 字节对齐/],
   },
   {
     id: "atomic-order",
@@ -432,16 +433,16 @@ const FACTS = [
   {
     id: "fence-semantics",
     kind: "compiler",
-    desc: "memory::fence = release+acquire 全屏障一档，运行时下限轻量 svc（不加 CPU 指令）",
+    desc: "memory::fence 使用 ZCP3 fence 指令",
     governs: /memory::fence/,
-    evidence: [/release\+acquire 全屏障/, /只有一档/, /轻量 svc/],
+    evidence: [/`memory::fence\(\)` 由 ZCP3 指令执行/],
   },
   {
     id: "atomic-fence-runtime",
     kind: "compiler",
-    desc: "运行时余量：cas/fetchAdd 信箱服务、fence svc、acquire/release 动作落地前调用是停机桩（imported 约定）",
-    governs: /停机桩|运行时余量/,
-    evidence: [/都是运行时余量/, /编译成停机桩/],
+    desc: "cas、fetchAdd 和栅栏均由指令执行，原子更新返回旧值",
+    governs: /\bcas\b|\bfetchAdd\b/,
+    evidence: [/`cas`、`fetchAdd` 和 `memory::fence\(\)` 由 ZCP3 指令执行/, /`cas` \/ `fetchAdd` 返回旧值/],
   },
   {
     id: "boundary-table",

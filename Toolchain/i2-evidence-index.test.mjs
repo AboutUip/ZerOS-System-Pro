@@ -13,7 +13,6 @@ import { fileURLToPath } from "node:url";
 import {
   I2_EVIDENCE_INDEX_SCHEMA,
   buildEvidenceIndex,
-  defaultEvidenceRoot,
   parseSha256Sums,
   readEvidenceManifest,
   sha256FileSync,
@@ -148,7 +147,7 @@ function makeEvidenceDir(root, name, options = {}) {
 {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i2-index-"));
   try {
-    const root = path.join(temp, "ZAP-Rewrite");
+    const root = path.join(temp, "evidence");
     fs.mkdirSync(root, { recursive: true });
     makeEvidenceDir(root, "20261219-good-summary", {
       summary: {
@@ -216,7 +215,7 @@ function makeEvidenceDir(root, name, options = {}) {
 {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i2-fail-"));
   try {
-    const root = path.join(temp, "ZAP-Rewrite");
+    const root = path.join(temp, "evidence");
     fs.mkdirSync(root, { recursive: true });
 
     // Empty root is an error.
@@ -325,10 +324,15 @@ function makeEvidenceDir(root, name, options = {}) {
 {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i2-cli-"));
   try {
-    assert.equal(defaultEvidenceRoot({}, repo), path.resolve(repo, "dev", "Debug", "ZAP-Rewrite"));
-    assert.equal(defaultEvidenceRoot({ ZEROS_DEV_ROOT: temp }, repo), path.resolve(temp, "Debug", "ZAP-Rewrite"));
+    assert.throws(() => buildEvidenceIndex(), /--evidence-root=<dir> is required/);
+    const missingRoot = spawnSync(process.execPath, [script], { cwd: repo, encoding: "utf8" });
+    assert.equal(missingRoot.status, 2);
+    assert.match(missingRoot.stderr, /--evidence-root=<dir> is required/);
+    const retiredRoot = spawnSync(process.execPath, [script, `--dev-root=${temp}`], { cwd: repo, encoding: "utf8" });
+    assert.equal(retiredRoot.status, 2);
+    assert.match(retiredRoot.stderr, /--dev-root is retired/);
 
-    const root = path.join(temp, "ZAP-Rewrite");
+    const root = path.join(temp, "evidence");
     fs.mkdirSync(root, { recursive: true });
     makeEvidenceDir(root, "20261219-cli-valid", { audit: { ok: true, item: "cli-fixture" }, files: { "cli.log": "ok\n" } });
     const outPath = path.join(temp, "out", "evidence-index.json");

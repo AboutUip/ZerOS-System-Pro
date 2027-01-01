@@ -1,0 +1,118 @@
+/* Exercise real console ownership and session invalidation. Only process
+   attributes, PTY identity, backing allocation and the display are isolated. */
+import console;
+import conline;
+import devicebus;
+import devicegrid;
+import terminals;
+import session;
+import proc;
+import termtheme;
+import termface;
+import monocell;
+import machine;
+import memory;
+import ptty;
+import swaitq;
+import park;
+import arena;
+
+deRfun procCapacity(): long { return 128L; }
+/* The numeric pid, sid, tty, and route deliberately remain stable when the
+   process incarnation or effective identity changes. */
+const long GenerationAt = 88750256L;
+deRfun procGeneration(long pid): long { return pid == 80L ? memory::load64(GenerationAt) : 1L; }
+deRfun procUid(long pid): long { return 65534L; }
+deRfun procEuid(long pid): long { return procUid(pid) - memory::load64(GenerationAt + 8L); }
+deRfun procGid(long pid): long { return 65534L; }
+deRfun procEgid(long pid): long { return procGid(pid) - memory::load64(GenerationAt + 16L); }
+/* No user streams in this isolated display fixture. */
+deRfun sessionOwnerGone(long owner): void {}
+deRfun procState(long pid): long { return pid > 0L ? 1L : 0L; }
+deRfun procPgid(long pid): long { return pid; }
+deRfun procGroupFirst(long group): long { return group == 81L ? 81L : 0L; }
+deRfun procGroupNext(long pid): long { return 0L; }
+deRfun procSid(long pid): long { return pid; }
+deRfun procSetSid(long pid): long { return pid; }
+deRfun procCtty(long pid): long { return 11L; }
+deRfun procSetCtty(long pid, long node): long { return 0L; }
+deRfun procIsRestrictedDriver(long pid): long { return 0L; }
+deRfun pttyCreatedBy(long id, long pid): boolean { return id == 3L && pid == 80L; }
+deRfun pttyController(long id): long { return 80L; }
+deRfun pttyGetFg(long id): long { return 81L; }
+deRfun pttyEvents(long id, long role): long { return 2L; }
+deRfun swqEventWake(long which, long id, long count): long { return 0L; }
+deRfun parkDeviceChanged(): void {}
+deRfun kernelArenaAlign(long bytes): long { return (bytes + 7L) / 8L * 8L; }
+deRfun kernelArenaAlloc(long needBytes): long {
+  static var[long] used = 0L;
+  long start = MachineConsoleArenaOriginBytes + used;
+  used += kernelArenaAlign(needBytes);
+  return used <= 250000L ? start : 0L;
+}
+deRfun kernelArenaFree(long base, long bytesIn): void {}
+deRfun termSync(): void {}
+deRfun termCols(): long { return 12L; }
+deRfun termRows(): long { return 4L; }
+deRfun termCellWidth(): long { return 8L; }
+deRfun termRowHeight(): long { return 16L; }
+deRfun termBackground(long style): long { return 0L; }
+deRfun termSurface(long active): void {}
+deRfun termRun(long cell, long count, long col, long row, long style): void {}
+deRfun termCaret(long col, long row, boolean inside, boolean visible, long cells, long attrs): void {}
+deRfun monoColumns(long scalar): long { return 1L; }
+
+const long Result = 88750064L;
+deRfun main(): int {
+  memory::store64(1L, GenerationAt);
+  if (consoleInit() != 0L || conlineCheck() != 0L) { return 1; }
+  if (terminalAttach(80L, 0L) != 0L || terminalAttach(87L, 1L) != 0L) { return 2; }
+  terminalInherit(81L, 80L);
+  if (deviceChannelOpen(81L, 8L, 1L) != -13L) { return 3; }
+  long active = deviceChannelOpen(80L, 8L, 1L);
+  long background = deviceChannelOpen(87L, 8L, 1L);
+  if (active < 0L || background < 0L) { return 4; }
+  if (deviceChannelRead(80L, background, Result, 24L) != -9L
+      || deviceChannelReady(87L, active, 5L) != -9L || deviceChannelClose(87L, active) != -9L) { return 17; }
+  if (deviceChannelOpen(87L, 4L, 1L) != -13L || deviceChannelOpen(87L, 7L, 3L) != -13L) { return 18; }
+  if (deviceChannelRead(87L, background, Result, 24L) != 24L || memory::load64((Result + 8L)) != 0L) { return 5; }
+  long display = deviceChannelOpen(80L, 7L, 3L);
+  if (display < 0L || consoleScreenOwner() != 80L || consoleWrite(65L) != -13L) { return 6; }
+  if (deviceChannelRead(80L, display, Result, 48L) != 48L) { return 7; }
+  if (terminalSelect(80L, 1L) != 0L || deviceChannelReady(87L, background, 5L) != 1L) { return 8; }
+  if (deviceChannelReady(80L, display, 5L) != 4L) { return 9; }
+  if (terminalSelect(87L, 0L) != 0L) { return 10; }
+  if (deviceChannelRead(80L, active, Result, 24L) != 24L || memory::load64(Result) != 3L) { return 11; }
+  if (consoleScreenOwner() != 0L || consoleWrite(65L) != 0L || consoleRead() != 65L) { return 12; }
+  deviceChannelPtyChanged(3L);
+  if (deviceChannelRead(80L, active, Result, 24L) != 24L || memory::load64((Result + 16L)) != 2L) { return 13; }
+  long raw = deviceChannelOpen(80L, 4L, 1L);
+  long grid = deviceChannelOpen(80L, 7L, 3L);
+  if (raw < 0L || grid < 0L || !terminalOwns(80L)) { return 19; }
+  memory::store64(2L, GenerationAt);
+  if (terminalOwns(80L) || terminalSelect(80L, 1L) != -13L) { return 20; }
+  if (deviceChannelOpen(80L, 8L, 1L) != -13L || deviceChannelOpen(80L, 4L, 1L) != -13L
+      || deviceChannelOpen(80L, 7L, 3L) != -13L || deviceChannelOpen(80L, 5L, 3L) != -13L) { return 21; }
+  if (deviceChannelRead(80L, active, Result, 24L) != -9L || deviceChannelRead(80L, grid, Result, 48L) != -9L
+      || deviceChannelRead(80L, raw, Result, 128L) != -9L || deviceChannelCurrent(80L, active, 4L, 3L)) { return 22; }
+  deviceBusRevokePid(80L);
+  terminalExec(80L);
+  if (deviceChannelReady(80L, active, 5L) != -9L || deviceChannelOpen(80L, 8L, 1L) != -13L) { return 14; }
+  if (terminalOf(81L) >= 0L || consoleVisible(-1L) != 1L) { return 15; }
+  if (terminalAttach(80L, 0L) != 0L || !terminalOwns(80L)) { return 23; }
+  long replacement = deviceChannelOpen(80L, 8L, 1L);
+  if (replacement <= active || deviceChannelRead(80L, active, Result, 24L) != -9L
+      || deviceChannelRead(80L, raw, Result, 128L) != -9L || terminalOf(81L) >= 0L) { return 24; }
+  memory::store64(1L, GenerationAt + 8L);
+  if (terminalOwns(80L) || deviceChannelReady(80L, replacement, 5L) != 4L) { return 25; }
+  memory::store64(0L, GenerationAt + 8L);
+  memory::store64(1L, GenerationAt + 16L);
+  if (terminalOwns(80L) || deviceChannelOpen(80L, 8L, 1L) != -13L) { return 26; }
+  memory::store64(0L, GenerationAt + 16L);
+  terminalExit(80L);
+  deviceBusRevokePid(80L);
+  terminalExit(87L);
+  deviceBusRevokePid(87L);
+  if (deviceChannelRead(87L, background, Result, 24L) != -9L || consoleOwnerAt(1L) > 0L) { return 16; }
+  return 0;
+}

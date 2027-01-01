@@ -1,8 +1,10 @@
+import { canvasCrop, captureCompositedCrop, installTerminalObservation, isTraceClosed, waitForTerminal } from "./i1-terminal-observe.mjs";
+import { probePort, probePorts, isolatedViteArguments } from "./i1-vite.mjs";
 /**
  * I1 input-to-first-correct-glyph latency probe (headed real product page).
  *
- * Boots the current worktree's real page on fixed Vite preview port 5181 and a
- * single NAS instance on 8765, clean temporary Chrome profile, status-only
+ * Boots the current worktree's real page on fixed Vite preview port 15181 and a
+ * single NAS instance on 18765, clean temporary Chrome profile, closed host
  * trace (boot/debug=0), and a headed Chrome window at <=2K.  Characters are
  * fed one at a time as continuous input (no Enter, no synthetic DOM events).
  * The display canvas 2D paint methods are wrapped on the page only for this
@@ -21,6 +23,7 @@
  * Usage:
  *   node Toolchain/i1-input-latency-probe.mjs --out=<dir> [options]
  */
+import { isolatedGuestRoot, nasArguments, prepareEvidenceDirectory, requireBuiltGuest, requireTerminalGuest } from "./i1-guest-root.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -33,8 +36,8 @@ import { summarizeSamples } from "./i1-bench-lib.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 
-export const I1_INPUT_PROBE_SCHEMA = "zeros.zap-rewrite.i1-input-latency-probe/1";
-export const I1_INPUT_FIXED_PORTS = Object.freeze({ preview: 5181, nas: 8765, forbiddenPreview: 5173 });
+export const I1_INPUT_PROBE_SCHEMA = "zeros.performance.i1-input-latency-probe/1";
+export const I1_INPUT_FIXED_PORTS = probePorts();
 export const I1_INPUT_GATES = Object.freeze({
   continuousEventsMin: 1000,
   glyphP95Ms: 33,
@@ -42,15 +45,13 @@ export const I1_INPUT_GATES = Object.freeze({
   glyphMaxMs: 1000,
 });
 
-const BUILD_ID = "2026-12-22-w52-i1-input-v2";
+const BUILD_ID = "i1-input-latency-probe";
 const MAX_WIDTH = 2560;
 const MAX_HEIGHT = 1600;
-const DEBUG_PORT_DEFAULT = 9421;
+const DEBUG_PORT_DEFAULT = probePort("debug", 19421);
 const PROBE_TIMEOUT_MS = 4000;
 const TERM_EDGE = 6;
 const TERM_TOP = 4;
-const PROMPT_INPUT_ROW = 0;
-const PROMPT_INPUT_COL = 'root@zeros:/# '.length;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -180,14 +181,14 @@ export function usage() {
     "  --width=<n>          Canvas/display width in [640, 2560] (default 2560)",
     "  --height=<n>         Canvas/display height in [480, 1600] (default 1440)",
     "  --chars=<letters>    Unique lowercase characters to calibrate/cycle (default abcdefghij)",
-    "  --debug-port=<n>     CDP port (default 9421; fixed preview/NAS ports are 5181/8765)",
+    "  --debug-port=<n>     CDP port (default 19421; fixed preview/NAS ports are 15181/18765)",
     "",
-    "Fixed ports 5181 (Vite preview) and 8765 (single NAS instance) are enforced; 5173 is forbidden.",
+    "Fixed ports 15181 (Vite preview) and 18765 (single NAS instance) are enforced; 5173 is forbidden.",
   ].join("\n");
 }
 
 function variantPaths(root) {
-  const nasRoot = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root");
+  const nasRoot = isolatedGuestRoot(root);
   return {
     root,
     nasServer: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
@@ -255,7 +256,7 @@ async function waitHttp(url, timeoutMs) {
   while (Date.now() < end) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(1200) });
-      if (response.status > 0) return response.status;
+      if (new URL(url).pathname === "/fs" ? response.status === 426 : response.ok) return response.status;
     } catch {
       /* wait */
     }
@@ -361,12 +362,6 @@ function detectHostInfo(chromePath) {
   };
 }
 
-function gitValue(root, args) {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", timeout: 15000, windowsHide: true });
-  if (result.status !== 0) return null;
-  return cleanText(result.stdout).trim();
-}
-
 function kernelInfo(root) {
   const file = variantPaths(root).kernel;
   if (!fs.existsSync(file)) return null;
@@ -375,8 +370,6 @@ function kernelInfo(root) {
   if (data.length >= 4) {
     const magic = data.subarray(0, 4).toString("latin1");
     if (magic === "ZBIN") format = "ZBIN";
-    else if (magic.startsWith("ZNB")) format = magic;
-    else if (magic === "ZPB1") format = "ZPB1";
   }
   return { path: file, bytes: data.length, sha256: sha256(data), format };
 }
@@ -448,7 +441,7 @@ function probeInstallExpression() {
       paints: 0,
       lastPaintAt: null,
       paintMethods: {},
-      keydowns: [],
+      keydowns: 0,
       lastKeydown: null,
       mode: 'idle',
       pendingChar: null,
@@ -537,8 +530,7 @@ function probeInstallExpression() {
         repeat: event.repeat,
       };
       probe.lastKeydown = record;
-      probe.keydowns.push(record);
-      if (probe.keydowns.length > 8000) probe.keydowns.splice(0, 2000);
+      probe.keydowns += 1;
     }, true);
 
     probe.setCell = (crop) => {
@@ -605,7 +597,7 @@ function probeInstallExpression() {
       paints: probe.paints,
       lastPaintAt: probe.lastPaintAt,
       paintMethods: probe.paintMethods,
-      keydowns: probe.keydowns.length,
+      keydowns: probe.keydowns,
       expectedChars: [...probe.expected.keys()],
       expectedMeta: Object.fromEntries([...probe.expectedMeta.entries()]),
       errors: probe.errors,
@@ -663,17 +655,9 @@ function terminalGeometry(width, height) {
 }
 
 function cellPositionAt(geometry, position) {
-  const firstRowCells = geometry.cols - PROMPT_INPUT_COL;
-  let row;
-  let col;
-  if (position < firstRowCells) {
-    row = PROMPT_INPUT_ROW;
-    col = PROMPT_INPUT_COL + position;
-  } else {
-    const rest = position - firstRowCells;
-    row = PROMPT_INPUT_ROW + 1 + Math.floor(rest / geometry.cols);
-    col = rest % geometry.cols;
-  }
+  const offset = geometry.promptRow * geometry.cols + geometry.inputCol + position;
+  const row = Math.floor(offset / geometry.cols);
+  const col = offset % geometry.cols;
   return {
     row,
     col,
@@ -756,36 +740,44 @@ function consoleErrorsFrom(events) {
       const entry = event.params.entry;
       const text = cleanText(entry.text ?? "");
       const url = cleanText(entry.url ?? "");
-      /* Optional external shell bridge (ws://127.0.0.1:8773/session) is not
-         started by this fixed-port display/input probe; its reconnect warning
-         is recorded separately and does not affect display/input paths. */
-      if (entry.source === "network" && /127\.0\.0\.1:8773\/session/.test(text)) {
-        errors.push({ source: "optional-shell-bridge", text, url, ignored: true });
-      } else {
-        errors.push({ source: entry.source ?? "log", text, url, ignored: false });
-      }
+      errors.push({ source: entry.source ?? "log", text, url });
     }
   }
   return errors;
 }
 
+// Protocol counters may be decimal strings from the product's JSON-safe snapshot.
+function counter(value) {
+  if (typeof value === "string" && /^\d+$/.test(value)) value = Number(value);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+export function inputDiagnosticEvidence(before, after) {
+  const readbacks = snapshot => snapshot?.accel?.protocol?.usage?.readbacksBytes;
+  const copies = snapshot => snapshot?.accel?.protocol?.usage?.copiesBytes;
+  const delta = select => {
+    const start = counter(select(before)), end = counter(select(after));
+    return start !== null && end !== null && end >= start ? end - start : null;
+  };
+  const inputRingsClean = [before, after].every(snapshot => ["keyboard", "pointer"].every(ring =>
+    ["overflow", "overflowCount", "invalid"].every(field => counter(snapshot?.input?.ring?.[ring]?.[field]) === 0)));
+  return { delta, inputRingsClean, protocolReadbacksBytes: delta(readbacks), protocolCopiesBytes: delta(copies) };
+}
+
 async function runProbe(options) {
   const outDir = options.out;
-  fs.rmSync(outDir, { recursive: true, force: true });
-  fs.mkdirSync(outDir, { recursive: true });
+  prepareEvidenceDirectory(outDir);
   const logDir = path.join(outDir, "process-logs");
   fs.mkdirSync(logDir, { recursive: true });
   const paths = variantPaths(options.root);
+  await requireBuiltGuest(options.root, paths.nasRoot);
+  requireTerminalGuest(paths.nasRoot);
   if (!fs.existsSync(paths.nasServer)) throw new Error(`NAS server not found: ${paths.nasServer}`);
   if (!fs.existsSync(paths.viteCli)) throw new Error(`Vite CLI not found: ${paths.viteCli}`);
 
   const chars = Array.from(options.chars);
   const geometry = terminalGeometry(options.width, options.height);
   const totalPositions = chars.length + options.warmup + options.events;
-  const capacity = geometry.rows * geometry.cols - (PROMPT_INPUT_ROW * geometry.cols + PROMPT_INPUT_COL);
-  if (totalPositions + 2 > capacity) {
-    throw new Error(`workload does not fit visible terminal: positions=${totalPositions} capacity=${capacity}`);
-  }
 
   const report = {
     schema: I1_INPUT_PROBE_SCHEMA,
@@ -808,11 +800,7 @@ async function runProbe(options) {
     geometry,
     provenance: {
       root: options.root,
-      gitHead: gitValue(options.root, ["rev-parse", "HEAD"]),
-      dirty: (() => {
-        const status = gitValue(options.root, ["status", "--porcelain"]);
-        return status === null ? null : status.length > 0;
-      })(),
+      guestRoot: paths.nasRoot,
       toolSha256: sha256File(fileURLToPath(import.meta.url)),
       toolPath: fileURLToPath(import.meta.url),
       kernel: kernelInfo(options.root),
@@ -862,10 +850,10 @@ async function runProbe(options) {
     fs.writeFileSync(paths.displayFlag, writtenDisplay);
     profile = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i1-input-"));
 
-    startLoggedProcess("nas", process.execPath, [paths.nasServer], options.root, logs, processes);
+    startLoggedProcess("nas", process.execPath, nasArguments(paths.nasServer, paths.nasRoot, I1_INPUT_FIXED_PORTS.nas), options.root, logs, processes);
     await waitHttp(`http://127.0.0.1:${I1_INPUT_FIXED_PORTS.nas}/fs`, 30000);
-    startLoggedProcess("vite", process.execPath, [paths.viteCli, "--port", String(I1_INPUT_FIXED_PORTS.preview), "--strictPort"], path.join(options.root, "Toolchain"), logs, processes);
-    await waitHttp(`http://localhost:${I1_INPUT_FIXED_PORTS.preview}/`, 120000);
+    startLoggedProcess("vite", process.execPath, isolatedViteArguments(paths.viteCli, I1_INPUT_FIXED_PORTS), path.join(options.root, "Toolchain"), logs, processes);
+    await waitHttp(`http://127.0.0.1:${I1_INPUT_FIXED_PORTS.preview}/`, 120000);
 
     const chromeArgs = [
       `--remote-debugging-port=${options.debugPort}`,
@@ -918,21 +906,13 @@ async function runProbe(options) {
       deviceScaleFactor: 1,
       mobile: false,
     });
-    await cdp.send("Page.navigate", { url: `http://localhost:${I1_INPUT_FIXED_PORTS.preview}/?g3r=1` });
-
-    let marks = [];
-    for (let attempt = 0; attempt < 900; attempt += 1) {
-      try {
-        marks = JSON.parse((await cdp.evaluate("JSON.stringify(globalThis.__zerosBoot ?? [])")) || "[]");
-      } catch {
-        marks = [];
-      }
-      if (marks.some((mark) => mark && (mark.Name === "prompt" || mark.Name === "term-up"))) break;
-      await sleep(200);
-    }
-    if (!marks.some((mark) => mark && (mark.Name === "prompt" || mark.Name === "term-up"))) {
-      throw new Error(`page did not reach prompt mark; marks=${marks.map((m) => m?.Name).slice(-10).join(",")}`);
-    }
+    await installTerminalObservation(cdp);
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${I1_INPUT_FIXED_PORTS.preview}/?g3r=1` });
+    const terminal = await waitForTerminal(cdp);
+    Object.assign(geometry, { rows: terminal.rows, cols: terminal.cols, promptRow: terminal.promptRow, inputCol: terminal.inputCol });
+    const capacity = geometry.rows * geometry.cols - (geometry.promptRow * geometry.cols + geometry.inputCol);
+    if (totalPositions + 2 > capacity) throw new Error(`workload does not fit visible terminal: positions=${totalPositions} capacity=${capacity}`);
+    const marks = await cdp.evaluate("globalThis.__zerosBoot ?? []");
     await sleep(1200);
     await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 100, y: 100, button: "left", clickCount: 1 });
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 100, y: 100, button: "left", clickCount: 1 });
@@ -965,6 +945,10 @@ async function runProbe(options) {
 
     let dispatched = 0;
     const expectedHashes = new Map();
+    const expectedCompositorHashes = new Map();
+    const evidenceDir = path.join(outDir, "compositor-calibration");
+    fs.mkdirSync(evidenceDir);
+    const pageEpoch = await cdp.evaluate("performance.timeOrigin");
 
     /* Calibrate exact expected cell pixels for every character, sequentially
        at the real first cells of the interactive line. */
@@ -986,6 +970,11 @@ async function runProbe(options) {
         throw new Error(`calibration crop length ${glyphBytes.length} != ${cell.w * cell.h * 4}`);
       }
       const glyphHash = sha256(glyphBytes);
+      const crop = await canvasCrop(cdp, cell);
+      const composition = await captureCompositedCrop(cdp, crop);
+      const compositorFile = `compositor-calibration/glyph-${index}.png.base64`;
+      fs.writeFileSync(path.join(outDir, compositorFile), `${composition.image.toString("base64")}\n`);
+      expectedCompositorHashes.set(char, composition.sha256);
       await cdp.evaluate(setExpectedExpression(char, base64));
       expectedHashes.set(char, glyphHash);
       report.calibration.push({
@@ -996,6 +985,8 @@ async function runProbe(options) {
         glyphBufferBytes: glyphBytes.length,
         glyphBufferSha256: glyphHash,
         glyphBufferBase64: base64,
+        compositorFile,
+        compositorSha256: composition.sha256,
         brightPixels: wait.brightPixels,
         keydownAt: wait.lastKeydown?.at ?? null,
         keydownTs: wait.lastKeydown?.ts ?? null,
@@ -1004,6 +995,9 @@ async function runProbe(options) {
 
     const runEvent = async (phase, index, position, char) => {
       const cell = cellPositionAt(geometry, position);
+      const crop = await canvasCrop(cdp, cell);
+      const expectedComposition = expectedCompositorHashes.get(char);
+      const beforeComposition = await captureCompositedCrop(cdp, crop);
       await cdp.evaluate(setCellExpression(cell));
       await cdp.evaluate(`window.__i1InputProbe.armExpected(${JSON.stringify(char)})`);
       await sendKeyBurst(cdp, char);
@@ -1038,12 +1032,23 @@ async function runProbe(options) {
       if (!Number.isFinite(latencyFromEventTsMs) || latencyFromEventTsMs <= 0) {
         return { ...base, status: "invalid", message: `invalid event timestamp latency ${String(latencyFromEventTsMs)}` };
       }
+      let composition = null;
+      if (beforeComposition.sha256 !== expectedComposition) {
+        const deadline = pageEpoch + keydown.at + PROBE_TIMEOUT_MS;
+        while (performance.timeOrigin + performance.now() < deadline) {
+          const candidate = await captureCompositedCrop(cdp, crop);
+          if (candidate.sha256 === expectedComposition) { composition = candidate; break; }
+        }
+      }
       return {
         ...base,
         status: "ok",
         latencyMs,
         latencyFromEventTsMs,
         keyToQueueMs,
+        compositedAtEpochMs: composition?.end ?? null,
+        compositorLatencyUpperBoundMs: composition ? composition.end - (pageEpoch + keydown.at) : null,
+        compositorSha256: composition?.sha256 ?? null,
       };
     };
 
@@ -1077,6 +1082,8 @@ async function runProbe(options) {
     }
 
     const pageSnapshot = JSON.parse(await cdp.evaluate("JSON.stringify(window.__i1InputProbe.snapshot())"));
+    const gridText = await cdp.evaluate("globalThis.__i1Terminal?.text(0)");
+    const expectedInput = chars.join("") + report.warmup.map(sample => sample.char).join("") + events.map(sample => sample.char).join("");
     const diagnosticsAfter = JSON.parse(await cdp.evaluate("(async()=>JSON.stringify(await globalThis.__zerosG3R.diagnostics()))()"));
     const traceAfter = JSON.parse(await cdp.evaluate("JSON.stringify(globalThis.__zerosG3R.status())"));
     const faultsAfter = await cdp.evaluate("globalThis.__zerosG3R.faultCount()");
@@ -1085,44 +1092,34 @@ async function runProbe(options) {
 
     const thresholds = evaluateThresholds(events, I1_INPUT_GATES);
     const allConsoleErrors = consoleErrorsFrom(cdp.events);
-    const ignoredConsoleErrors = allConsoleErrors.filter((item) => item.ignored === true);
-    const realConsoleErrors = allConsoleErrors.filter((item) => item.ignored !== true);
-    const traceOk = traceAfter && traceAfter.Records === 0 && traceAfter.Dropped === 0
-      && traceAfter.Overwritten === 0 && traceAfter.Rejected === 0
-      && traceAfter.Prompts === traceBefore?.Prompts;
-    const delta = (after, before) => Number(after ?? 0) - Number(before ?? 0);
+    const { delta, inputRingsClean, protocolReadbacksBytes, protocolCopiesBytes } = inputDiagnosticEvidence(diagnosticsBefore, diagnosticsAfter);
     const diagnosticsReadbackDelta = {
-      transferReadbackOps: delta(diagnosticsAfter?.accel?.transfer?.readbackOps, diagnosticsBefore?.accel?.transfer?.readbackOps),
-      transferReadbackBytes: delta(diagnosticsAfter?.accel?.transfer?.readbackBytes, diagnosticsBefore?.accel?.transfer?.readbackBytes),
-      protocolReadbacksBytes: delta(diagnosticsAfter?.accel?.protocol?.usage?.readbacksBytes, diagnosticsBefore?.accel?.protocol?.usage?.readbacksBytes),
-      protocolCopiesBytes: delta(diagnosticsAfter?.accel?.protocol?.usage?.copiesBytes, diagnosticsBefore?.accel?.protocol?.usage?.copiesBytes),
-      protocolAllocatedBytesDelta: delta(diagnosticsAfter?.accel?.protocol?.usage?.allocatedBytes, diagnosticsBefore?.accel?.protocol?.usage?.allocatedBytes),
-      drawCommands: delta(diagnosticsAfter?.accel?.protocol?.counters?.drawCommands, diagnosticsBefore?.accel?.protocol?.counters?.drawCommands),
-      batches: delta(diagnosticsAfter?.accel?.protocol?.counters?.batches, diagnosticsBefore?.accel?.protocol?.counters?.batches),
-      submitCount: delta(diagnosticsAfter?.accel?.resource?.submitCount, diagnosticsBefore?.accel?.resource?.submitCount),
-      batchesHandled: delta(diagnosticsAfter?.worker?.batchesHandled, diagnosticsBefore?.worker?.batchesHandled),
-      framesPosted: delta(diagnosticsAfter?.worker?.framesPosted, diagnosticsBefore?.worker?.framesPosted),
-      presentsAccepted: delta(diagnosticsAfter?.worker?.presentsAccepted, diagnosticsBefore?.worker?.presentsAccepted),
+      transferReadbackOps: delta(snapshot => snapshot?.accel?.transfer?.readbackOps),
+      transferReadbackBytes: delta(snapshot => snapshot?.accel?.transfer?.readbackBytes),
+      protocolReadbacksBytes,
+      protocolCopiesBytes,
+      protocolAllocatedBytesDelta: delta(snapshot => snapshot?.accel?.protocol?.usage?.allocatedBytes),
+      drawCommands: delta(snapshot => snapshot?.accel?.protocol?.counters?.drawCommands),
+      batches: delta(snapshot => snapshot?.accel?.protocol?.counters?.batches),
+      submitCount: delta(snapshot => snapshot?.accel?.resource?.submitCount),
+      batchesHandled: delta(snapshot => snapshot?.worker?.batchesHandled),
+      framesPosted: delta(snapshot => snapshot?.worker?.framesPosted),
+      presentsAccepted: delta(snapshot => snapshot?.worker?.presentsAccepted),
     };
-    const ringStats = diagnosticsAfter?.input?.ring ?? null;
-    const ringBad = ringStats
-      ? Object.entries(ringStats).filter(([, value]) => {
-        const overflow = Number(value?.overflow ?? 0);
-        const overflowCount = Number(value?.overflowCount ?? 0);
-        const invalid = Number(value?.invalid ?? 0);
-        return overflow !== 0 || overflowCount !== 0 || invalid !== 0;
-      }).map(([key]) => key)
-      : ["missing"];
     const checks = {
       eventsAtLeast1000: events.length >= I1_INPUT_GATES.continuousEventsMin,
       allGlyphsMatchedExpected: events.every((sample) => sample.status === "ok" && sample.matchedExpected === true),
       thresholdsPassed: thresholds.ok,
-      noConsoleErrors: realConsoleErrors.length === 0,
-      traceOffRecordsZero: traceOk,
+      noConsoleErrors: allConsoleErrors.length === 0,
+      traceClosed: isTraceClosed(traceBefore) && isTraceClosed(traceAfter),
+      terminalGridMatchesInput: typeof gridText === "string" && gridText.replaceAll("\n", "").endsWith(expectedInput),
+      inputScriptComplete: Array.isArray(pageSnapshot?.errors) && pageSnapshot.errors.length === 0
+        && Number.isInteger(pageSnapshot.keydowns) && pageSnapshot.keydowns >= totalPositions,
       noFaults: faultsBefore === 0 && faultsAfter === 0,
-      inputRingsClean: ringBad.length === 0,
+      inputRingsClean,
       activeDisplayMatchesTarget: Number(displayAfter?.width) === options.width && Number(displayAfter?.height) === options.height,
-      onlySmallCropReadback: pageSnapshot.crop && pageSnapshot.crop.w * pageSnapshot.crop.h <= 4096,
+      onlySmallCropReadback: Number.isInteger(pageSnapshot?.crop?.w) && Number.isInteger(pageSnapshot?.crop?.h)
+        && pageSnapshot.crop.w > 0 && pageSnapshot.crop.h > 0 && pageSnapshot.crop.w * pageSnapshot.crop.h <= 4096,
       productProtocolReadbacksZero: diagnosticsReadbackDelta.protocolReadbacksBytes === 0,
       productProtocolCopiesZero: diagnosticsReadbackDelta.protocolCopiesBytes === 0,
       environmentStable: report.environment.cpuModel === hostAfter.cpuModel && report.environment.totalMemBytes === hostAfter.totalMemBytes,
@@ -1133,7 +1130,12 @@ async function runProbe(options) {
     const preCleanupChecks = Object.entries(checks)
       .filter(([key]) => !key.endsWith("Restored") && key !== "profileRemoved")
       .every(([, value]) => value === true);
-    report.ok = preCleanupChecks && thresholds.ok;
+    report.canvasDiagnosticOk = preCleanupChecks && thresholds.ok;
+    const compositorThresholds = evaluateThresholds(events.map(sample => ({
+      status: sample.status, latencyMs: sample.compositorLatencyUpperBoundMs,
+    })), I1_INPUT_GATES);
+    report.visiblePresentation = { basis: "chromium-compositor-surface-wall-upper-bound", physicalDisplayMeasured: false,
+      measured: compositorThresholds.validCount === events.length, thresholds: compositorThresholds };
     report.checks = checks;
     report.summary = thresholds.summary;
     report.thresholds = thresholds;
@@ -1148,7 +1150,6 @@ async function runProbe(options) {
       faultsBefore,
       faultsAfter,
       consoleErrors: allConsoleErrors,
-      ignoredOptionalShellBridgeErrors: ignoredConsoleErrors.length,
       hostAfter,
     };
     report.diagnostics = {
@@ -1158,16 +1159,18 @@ async function runProbe(options) {
       readbackNote: "Only a small explicit glyph-cell crop (getImageData) is read by the probe for pixel acceptance; product GPU protocol readbacks/copies must stay zero and no full-frame readback is performed.",
     };
     report.inputEvents = {
-      keydownListenerCount: pageSnapshot.keydowns,
+      keydownListenerCount: pageSnapshot?.keydowns ?? null,
       dispatchedKeyEvents: dispatched,
       calibrationKeydowns: chars.length,
       warmupKeydowns: options.warmup,
       scoredGlyphKeydowns: events.length,
     };
     report.provenance.browserForeground = true;
-    if (!report.ok && report.error === null) {
-      report.error = thresholds.ok ? "one or more input probe checks failed" : thresholds.failed.join("; ");
-    }
+    report.ok = report.canvasDiagnosticOk && compositorThresholds.ok;
+    report.error = report.ok ? null : [
+      ...thresholds.failed, ...compositorThresholds.failed,
+      ...Object.keys(checks).filter(key => !key.endsWith("Restored") && key !== "profileRemoved" && checks[key] !== true),
+    ].join("; ");
   } catch (error) {
     failure = error;
     report.error = error instanceof Error ? error.stack ?? error.message : String(error);
@@ -1210,20 +1213,17 @@ async function runProbe(options) {
     report.checks.displayFlagRestored = displayRestored;
     report.checks.profileRemoved = profileRemoved;
     report.finishedAt = new Date().toISOString();
-    if (failure !== null) report.ok = false;
-    if (!debugRestored || !displayRestored || !profileRemoved) report.ok = false;
-    if (report.ok && failure === null) {
-      if (!Object.entries(report.checks).every(([, value]) => value === true)) report.ok = false;
-    }
+    report.canvasDiagnosticOk = report.canvasDiagnosticOk === true && failure === null
+      && debugRestored && displayRestored && profileRemoved;
+    report.ok = report.ok && report.canvasDiagnosticOk;
     for (const [name, text] of Object.entries(logs)) {
       fs.writeFileSync(path.join(logDir, `${name}.log`), cleanText(text), "utf8");
     }
     writeJson(path.join(outDir, "report.json"), report);
     writeJson(path.join(outDir, "source-state.json"), {
-      schema: "zeros.zap-rewrite.w52-i1-input-source-state/1",
+      schema: "zeros.performance.i1-input-source-state/1",
       generatedAt: new Date().toISOString(),
-      gitHead: report.provenance.gitHead,
-      dirty: report.provenance.dirty,
+      guestRoot: paths.nasRoot,
       files: {
         "Toolchain/i1-input-latency-probe.mjs": fileInfo(fileURLToPath(import.meta.url)),
         "Toolchain/i1-bench-lib.mjs": fileInfo(path.join(here, "i1-bench-lib.mjs")),
@@ -1232,14 +1232,25 @@ async function runProbe(options) {
         "ZerOS-PRO/Hardware/Keyboard/Structure/KeyboardLayout.ts": fileInfo(path.join(options.root, "ZerOS-PRO", "Hardware", "Keyboard", "Structure", "KeyboardLayout.ts")),
         "ZerOS-PRO/Kernel/Fs/termtheme.mr": fileInfo(path.join(options.root, "ZerOS-PRO", "Kernel", "Fs", "termtheme.mr")),
         "ZerOS-PRO/Kernel/Fs/termface.obr": fileInfo(path.join(options.root, "ZerOS-PRO", "Kernel", "Fs", "termface.obr")),
-        "ZerOS-PRO/Hardware/Nas/Root/kernel/start": fileInfo(paths.kernel),
-        "ZerOS-PRO/Hardware/Nas/Root/os/sh": fileInfo(paths.osSh),
+        "guest:/kernel/start": fileInfo(paths.kernel),
+        "guest:/os/sh": fileInfo(paths.osSh),
       },
     });
     fs.writeFileSync(path.join(outDir, "notes.md"), buildNotes(report), "utf8");
+    writeJson(path.join(outDir, "summary.json"), {
+      schema: "zeros.performance.i1-input-latency-summary/1",
+      ok: report.ok,
+      canvasDiagnosticOk: report.canvasDiagnosticOk,
+      visiblePresentation: report.visiblePresentation ?? { measured: false },
+      samples: report.samples.length,
+      statistics: report.summary,
+      error: report.error,
+    });
     const count = writeSha256Sums(outDir);
     process.stdout.write(`${JSON.stringify({
       ok: report.ok,
+      canvasDiagnosticOk: report.canvasDiagnosticOk,
+      visiblePresentation: report.visiblePresentation ?? { measured: false },
       error: report.error,
       outDir,
       summary: report.summary,
@@ -1263,11 +1274,12 @@ function buildNotes(report) {
   lines.push(`- ok: **${report.ok}**${report.error ? ` — ${String(report.error).split(/\r?\n/)[0]}` : ""}`);
   lines.push(`- root: \`${report.options.root}\``);
   lines.push(`- canvas/display: ${report.options.width}x${report.options.height}; fixed ports preview=${report.fixedPorts.preview}, nas=${report.fixedPorts.nas}, forbidden=${report.fixedPorts.forbiddenPreview}`);
-  lines.push(`- gitHead: ${report.provenance.gitHead} dirty=${report.provenance.dirty}; kernel: ${report.provenance.kernel?.format} ${report.provenance.kernel?.sha256} (${report.provenance.kernel?.bytes} B)`);
+  lines.push(`- guest root: \`${report.provenance.guestRoot}\`; kernel: ${report.provenance.kernel?.format} ${report.provenance.kernel?.sha256} (${report.provenance.kernel?.bytes} B)`);
   lines.push(`- flags before/after: debug ${JSON.stringify(report.provenance.debugBefore?.hex)} -> ${report.provenance.debugRestored}, display ${JSON.stringify(report.provenance.displayBefore?.hex)} -> ${report.provenance.displayRestored} (written ${report.provenance.displayWrittenHex}); profileRemoved=${report.provenance.profileRemoved}`);
   lines.push("");
   lines.push("## Method");
-  lines.push("- Real headed Chrome, clean temporary profile, single NAS on 8765, preview on 5181, status-only trace (boot/debug=0), 2K canvas/display.");
+  lines.push("- Backing-canvas latency is separate from the Chromium compositor crop upper bound. Physical scanout is unmeasured.");
+  lines.push("- Real headed Chrome, clean temporary profile, single NAS on 18765, preview on 15181, host trace closed (boot/debug=0), 2K canvas/display.");
   lines.push("- The display canvas 2D paint methods (drawImage/putImageData/fillRect/clearRect) are wrapped on the page only for this probe; every observed paint is compared against the calibrated glyph cell pixels via a small cell crop (no rAF as proof, no full-frame readback).");
   lines.push("- Characters are sent sequentially across the real terminal grid (12x30 px cells at 2560x1440) as rawKeyDown/char/keyUp; calibration captures each character's exact glyph cell bytes, scored events require pixel-exact equality at the next cell and continue immediately without Enter.");
   lines.push("- Latency = first paint timestamp where the cell crop exactly matches the expected glyph minus the page keydown event handler timestamp; event.timeStamp deltas and key-to-handler times are reported separately.");
@@ -1286,7 +1298,6 @@ function buildNotes(report) {
   lines.push(`- geometry: ${JSON.stringify(report.geometry)}`);
   lines.push(`- checks: ${JSON.stringify(report.checks)}`);
   if (report.diagnostics?.deltas) lines.push(`- diagnostics deltas: ${JSON.stringify(report.diagnostics.deltas)}`);
-  lines.push("- Old baseline comparison (A0 old record, only 10 glyph samples at 640x480, not a substitute for this 1000-event gate): p50=15.94 ms, p95=52.055 ms, max=52.055 ms.");
   lines.push("");
   lines.push("## Files");
   lines.push("- `report.json`: full raw samples, calibration glyph buffers/hashes, setup, diagnostics, environment, checks");

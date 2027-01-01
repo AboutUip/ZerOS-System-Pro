@@ -14,8 +14,8 @@ try {
   const installRoot = path.join(temp, "install");
   const stage1 = makeReleaseStage(path.join(temp, "stage1"), "1.0.0", { tag: "one" });
   const stage2 = makeReleaseStage(path.join(temp, "stage2"), "1.0.1", { tag: "two" });
-  const tree1 = (await import("./release-check.mjs")).buildManifest(stage1, "1.0.0").treeSha256;
-  const tree2 = (await import("./release-check.mjs")).buildManifest(stage2, "1.0.1").treeSha256;
+  const tree1 = JSON.parse(fs.readFileSync(path.join(stage1, "RELEASE-MANIFEST.json"), "utf8")).treeSha256;
+  const tree2 = JSON.parse(fs.readFileSync(path.join(stage2, "RELEASE-MANIFEST.json"), "utf8")).treeSha256;
   assert.notEqual(tree1, tree2);
 
   const one = install(stage1, installRoot, "1.0.0");

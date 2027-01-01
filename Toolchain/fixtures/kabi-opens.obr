@@ -1,0 +1,193 @@
+import opens;
+import kabi;
+import proc;
+import fd;
+import cpu;
+import vfs;
+import memory;
+import clk;
+import obr.text.text;
+
+const long OpensOutput = 200000L;
+const long OpensInput = 100000L;
+
+deRfun checkOpens(long pid, long cursor, long room, long expected, long length): boolean {
+  long used = -1L;
+  kabiStore(OpensOutput, 9123L);
+  kabiStore(OpensOutput + room, 6712L);
+  long status = opensPage(pid, cursor, room, OpensOutput, &used);
+  if (status != expected || used != length || kabiLoad(OpensOutput + room) != 6712L) { return false; }
+  return status == 0L || room < 8L || kabiLoad(OpensOutput) == 9123L;
+}
+
+deRfun main(): int {
+  if (cpuInit() != 0L || vfsInit() != 0L || fdTableAlloc() != 0L || procAlloc(0L) != 1L) { return 1; }
+  long pid = procAlloc(1L);
+  if (pid < 2L || procSetCurrent(pid) != 0L || procBindCore(pid, threadCore(threadPrimary(pid))) != 0L) { return 2; }
+  long table = procFdTable(pid);
+  fdBeginBinding(table);
+  long hidden = procAlloc(pid);
+  if (hidden <= pid || procSetUidForced(hidden, 101L, 101L) != 0L) { return 3; }
+  long r = 0L; long w = 0L;
+  if (fdPipe(procFdTable(hidden), &r, &w) != 0L) { return 4; }
+  if (!checkOpens(pid, 0L, 0L, 11L, 16L) || !checkOpens(pid, 0L, 16L, 0L, 16L)
+      || kabiLoad(OpensOutput) != 0L || kabiLoad(OpensOutput + 8L) != 1L) { return 5; }
+  if (!checkOpens(hidden, 0L, 128L, 3L, 0L)) { return 6; }
+  if (fdPipe(table, &r, &w) != 0L || r < 0L || w <= r) { return 7; }
+  if (!checkOpens(pid, 0L, 7L, 11L, 64L) || !checkOpens(pid, 0L, 63L, 11L, 64L)) { return 8; }
+  if (!checkOpens(pid, 0L, 64L, 0L, 64L)) { return 9; }
+  long cursor = kabiLoad(OpensOutput);
+  if (cursor <= 0L || kabiLoad(OpensOutput + 8L) != 0L || kabiLoad(OpensOutput + 16L) != pid
+      || kabiLoad(OpensOutput + 24L) != r) { return 10; }
+  for (long i = 32L; i < 64L; i += 8L) { if (kabiLoad(OpensOutput + i) != 0L) { return 11; } }
+  if (!checkOpens(1L, cursor, 64L, 9L, 0L)) { return 12; }
+  if (!checkOpens(pid, cursor, 40L, 11L, 64L) || !checkOpens(pid, cursor, 64L, 0L, 64L)) { return 13; }
+  if (kabiLoad(OpensOutput) != 0L || kabiLoad(OpensOutput + 8L) != 1L || kabiLoad(OpensOutput + 24L) != w) { return 14; }
+  if (!checkOpens(pid, cursor, 64L, 9L, 0L)) { return 15; }
+
+  if (!checkOpens(pid, 0L, 64L, 0L, 64L)) { return 16; }
+  cursor = kabiLoad(OpensOutput);
+  long old = fdHandle(table, w);
+  if (fdClose(table, w) != 0L || fdDup2(table, r, w) != w || fdHandle(table, w) == old) { return 17; }
+  if (!checkOpens(pid, cursor, 128L, 9L, 0L)) { return 18; }
+  if (!checkOpens(pid, 0L, 112L, 0L, 112L) || kabiLoad(OpensOutput + 72L) != w) { return 19; }
+
+  long child = procAlloc(pid);
+  long childTable = procFdTable(child);
+  if (child <= hidden || fdPipe(childTable, &r, &w) != 0L) { return 20; }
+  if (!checkOpens(pid, 0L, 112L, 0L, 112L)) { return 21; }
+  cursor = kabiLoad(OpensOutput);
+  if (cursor == 0L || procExecSetIds(child, 2048L, 0L, 0L) != 0L) { return 22; }
+  if (!checkOpens(pid, cursor, 112L, 9L, 0L) || !checkOpens(child, 0L, 112L, 3L, 0L)) { return 23; }
+  if (!checkOpens(pid, 0L, 112L, 0L, 112L) || kabiLoad(OpensOutput) != 0L) { return 24; }
+  if (!checkOpens(pid, 0L, 64L, 0L, 64L)) { return 25; }
+  cursor = kabiLoad(OpensOutput);
+  opensForget(pid); opensForget(pid);
+  if (!checkOpens(pid, cursor, 64L, 9L, 0L)) { return 26; }
+
+  long peer = procAlloc(pid);
+  if (peer < 1L || fdPipe(procFdTable(peer), &r, &w) != 0L) { return 39; }
+  long generation = procGeneration(peer);
+  if (!checkOpens(pid, 0L, 112L, 0L, 112L)) { return 40; }
+  cursor = kabiLoad(OpensOutput);
+  if (cursor == 0L || procExit(peer, 0L) != 0L || procWaitFor(pid, peer) != peer) { return 41; }
+  long replacement = procAlloc(pid);
+  if (replacement != peer || procGeneration(replacement) == generation || fdPipe(procFdTable(replacement), &r, &w) != 0L) { return 42; }
+  if (!checkOpens(pid, cursor, 112L, 9L, 0L)) { return 43; }
+  if (procSetCaps(replacement, 1L, 1L) != 0L || !checkOpens(pid, 0L, 112L, 0L, 112L)
+      || kabiLoad(OpensOutput) != 0L) { return 44; }
+  procSupervise(replacement);
+  if (procSetCaps(replacement, 0L, 0L) != 0L || !checkOpens(pid, 0L, 112L, 0L, 112L)
+      || kabiLoad(OpensOutput) != 0L) { return 45; }
+  if (!checkOpens(pid, 0L, 64L, 0L, 64L)) { return 46; }
+  cursor = kabiLoad(OpensOutput);
+  if (procSetProgramToken(pid, procNextProgToken(), procCore(pid)) != 0L
+      || !checkOpens(pid, cursor, 64L, 9L, 0L)) { return 47; }
+
+  long ofd = ofdAlloc(0L, 0L, 0L);
+  if (ofd < 0L || obr::text::put(OpensInput, "/remote") != 0L) { return 48; }
+  fdNasSet(ofd, 77L); fdNasSetCounted(ofd, OpensInput);
+  long remote = fdTakeSlot(table, ofd);
+  if (remote < 0L || !checkOpens(pid, 0L, 256L, 0L, 167L)) { return 49; }
+  if (kabiLoad(OpensOutput + 120L) != remote || kabiLoad(OpensOutput + 128L) != 7L
+      || kabiLoad(OpensOutput + 136L) != 4321L || kabiLoad(OpensOutput + 144L) != 1L
+      || vfsCountedText(OpensOutput + 152L) != "/remote") { return 50; }
+  if (!checkOpens(pid, 0L, 112L, 0L, 112L)) { return 51; }
+  cursor = kabiLoad(OpensOutput);
+  fdNasRenamePaths("/remote", "/renamed");
+  if (!checkOpens(pid, cursor, 256L, 9L, 0L)) { return 52; }
+  fdNasUnlinkPath("/renamed");
+  if (!checkOpens(pid, 0L, 256L, 0L, 160L) || kabiLoad(OpensOutput + 152L) != 0L
+      || kabiLoad(OpensOutput + 136L) != 4321L) { return 53; }
+  fdNasSet(ofd, 88L);
+  if (!checkOpens(pid, 0L, 256L, 14L, 0L)) { return 54; }
+  fdNasSet(ofd, 0L);
+  if (fdClose(table, remote) != 0L) { return 55; }
+  long directory = ofdAlloc(0L, 0L, 0L);
+  if (directory < 0L || obr::text::put(OpensInput, "/folder") != 0L) { return 65; }
+  fdNasSetCounted(directory, OpensInput);
+  long dir = fdTakeSlot(table, directory);
+  if (dir < 0L) { return 66; }
+  fdNasDirectory(table, dir, 7L, 54L);
+  if (!checkOpens(pid, 0L, 256L, 0L, 167L) || kabiLoad(OpensOutput + 128L) != 7L
+      || kabiLoad(OpensOutput + 136L) != 54L || kabiLoad(OpensOutput + 144L) != 2L) { return 67; }
+  fdNasDirectory(table, dir, 7L, 55L);
+  if (!checkOpens(pid, 0L, 256L, 9L, 0L) || fdClose(table, dir) != 0L) { return 68; }
+
+  string name = "/open-files-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQRSTUVWXYZ-中文";
+  long bytes = obr::text::encode(OpensInput, 512L, name);
+  if (bytes <= 48L) { return 27; }
+  memory::storeOctet(0L, OpensInput + bytes);
+  long node = vfsCreateUser(0L, OpensInput, 420L, 0L, 0L, 0L);
+  if (node < 0L) { return 28; }
+  long first = fdOpenNode(table, node, 0L);
+  if (first < 0L) { return 29; }
+  for (long i = 1L; i < 40L; i++) { if (fdDup(table, first) < 0L) { return 30; } }
+  if (!checkOpens(pid, 0L, 112L, 0L, 112L)) { return 31; }
+  cursor = kabiLoad(OpensOutput);
+  long row = 48L + bytes;
+  if (cursor == 0L || !checkOpens(pid, cursor, 15L + row, 11L, 16L + row)) { return 32; }
+  if (!checkOpens(pid, cursor, 65536L, 0L, 16L + 40L * row) || kabiLoad(OpensOutput) != 0L) { return 33; }
+  for (long i = 0L; i < 40L; i++) {
+    long at = OpensOutput + 16L + i * row;
+    if (kabiLoad(at) != pid || kabiLoad(at + 8L) != first + i || kabiLoad(at + 16L) != 1L
+        || kabiLoad(at + 24L) != vfsObject(node) || kabiLoad(at + 32L) != 1L || kabiLoad(at + 40L) != bytes
+        || memory::compare(at + 48L, OpensInput, bytes) != 0L) { return 34; }
+  }
+  /* A revoked managed file rule must invalidate the continuation. Hidden
+     entries no longer consume page bytes, even if 40 aliases remain open. */
+  if (!checkOpens(pid, 0L, 112L, 0L, 112L)) { return 56; }
+  cursor = kabiLoad(OpensOutput);
+  long previous = procFileRuleBegin(pid);
+  kabiStore(OpensInput - 8L, bytes);
+  if (previous < 0L || procFileRuleAppend(pid, OpensInput - 8L, 1L, vfsObject(node), node) != 0L) { return 57; }
+  if (!checkOpens(pid, cursor, 512L, 9L, 0L) || !checkOpens(pid, 0L, 112L, 0L, 112L)
+      || kabiLoad(OpensOutput) != 0L || kabiLoad(OpensOutput + 8L) != 1L) { return 58; }
+  procFileRuleRestore(pid, previous);
+  if (!checkOpens(pid, 0L, 64L, 0L, 64L)) { return 59; }
+  cursor = kabiLoad(OpensOutput);
+  if (procSetCaps(pid, 1L, 1L) != 0L || !checkOpens(pid, cursor, 64L, 9L, 0L)
+      || procSetCaps(pid, 0L, 0L) != 0L) { return 60; }
+
+  /* Header plus all rows exceed 64 KiB; the client offers a larger vector. */
+  long fit = (65536L - 112L) / row;
+  for (long i = 40L; i < fit + 2L; i++) { if (fdDup(table, first) < 0L) { return 61; } }
+  if (!checkOpens(pid, 0L, 70000L, 0L, 112L + row * fit)) { return 62; }
+  cursor = kabiLoad(OpensOutput);
+  if (cursor == 0L || !checkOpens(pid, cursor, 70000L, 0L, 16L + row * 2L)
+      || kabiLoad(OpensOutput) != 0L || kabiLoad(OpensOutput + 24L) != first + fit) { return 63; }
+  if (fdCloseFrom(table, first + 1L) != 0L) { return 64; }
+  if (!checkOpens(pid, 0L, 64L, 0L, 64L)) { return 69; }
+  long oldCursor = kabiLoad(OpensOutput);
+  if (!checkOpens(pid, oldCursor, 64L, 0L, 64L)) { return 70; }
+  long newCursor = kabiLoad(OpensOutput);
+  if (oldCursor == newCursor || newCursor == 0L || !checkOpens(pid, oldCursor, 64L, 9L, 0L)
+      || !checkOpens(pid, newCursor, 16L + row, 0L, 16L + row)) { return 71; }
+  /* Exhaust only this supervisor's isolated arena. A failed continuation
+     publishes nothing and retires its token. A fresh scan must recover. */
+  if (!checkOpens(pid, 0L, 64L, 0L, 64L)) { return 72; }
+  cursor = kabiLoad(OpensOutput);
+  long held = 0L;
+  while (true) {
+    long block = kabiAlloc(8192L);
+    if (block == 0L) { break; }
+    kabiStore(block, held); held = block;
+  }
+  if (!checkOpens(pid, cursor, 64L, 6L, 0L)) { return 73; }
+  while (held != 0L) {
+    long next = kabiLoad(held);
+    kabiFree(held, 8192L);
+    held = next;
+  }
+  if (!checkOpens(pid, cursor, 64L, 9L, 0L) || !checkOpens(pid, 0L, 512L, 0L, 112L + row)) { return 74; }
+  if (!checkOpens(pid, 0L, 64L, 0L, 64L)) { return 35; }
+  cursor = kabiLoad(OpensOutput);
+  long clock = (long)ClkMmio::BarBase + (long)ClkReg::CountLo;
+  memory::store64(31000000000L, clock);
+  if (!checkOpens(pid, cursor, 64L, 9L, 0L)) { return 36; }
+  if (!checkOpens(pid, 0L, 64L, 0L, 64L)) { return 37; }
+  cursor = kabiLoad(OpensOutput);
+  if (procRestrictDriver(pid) != 0L || !checkOpens(pid, cursor, 64L, 9L, 0L)
+      || !checkOpens(pid, 0L, 64L, 3L, 0L)) { return 38; }
+  return 0;
+}

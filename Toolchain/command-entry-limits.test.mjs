@@ -5,10 +5,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { compile, repo } from "./zcp3-migration-fixture.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
 const ls = read("ZerOS-PRO/Resource/Bin/ls.obr");
@@ -26,16 +24,15 @@ assert.ok(!ls.includes("65536L * 256L"), "ls recursive child pool is not a fixed
 /* Dynamic page maps, dynamic operand lists and dynamically grown index table. */
 assert.ok(ls.includes("const long LsMapSlots = 512L;"));
 assert.ok(ls.includes("deRfun mapBlockAlloc(): long"));
-assert.ok(ls.includes("deRfun mapBlock(long root, long index, long allocBits): long"));
+assert.ok(ls.includes("deRfun mapBlock(long root, long index, long allocBytes): long"));
 assert.ok(ls.includes("long block = mapBlock(base, chunk, LsEntryChunk * LsEntryStride)"));
-assert.ok(ls.includes("long block = mapBlock(opt + LsNameTable, pool, LsNamePoolBits + 64L)"));
+assert.ok(ls.includes("long block = mapBlock(opt + LsNameTable, pool, LsNamePoolBytes + 8L)"));
 assert.ok(ls.includes("list[long] dirAts = new list[long]();"));
 assert.ok(ls.includes("list[long] dirLens = new list[long]();"));
-assert.ok(ls.includes("path = obr::proc::alloc(home, n * 8L);"));
-assert.ok(ls.includes("deRfun orderEntries(long home, long opt, long base, long n): long"));
-assert.ok(ls.includes("long block = obr::proc::alloc(home, nextCap * 64L);"));
-assert.ok(ls.includes("memory::move(next, pool, at / 8L);"));
-assert.ok(ls.includes("一层的项数和操作数个数按实际需要动态分配"));
+assert.ok(ls.includes("path = obr::mem::alloc(n);"));
+assert.ok(ls.includes("deRfun orderEntries(long opt, long base, long n): long"));
+assert.ok(ls.includes("long block = obr::mem::alloc(nextCap * 8L);"));
+assert.ok(ls.includes("memory::move(next, pool, at);"));
 
 /* tree already allocates per-level arrays from the actual entry list. */
 assert.ok(tree.includes("list[string] found = new list[string]();"));
@@ -44,6 +41,9 @@ assert.ok(tree.includes("int capacity = total < 1 ? 1 : total;"));
 assert.ok(tree.includes("array[string] names = new array[string](capacity);"));
 assert.ok(!tree.includes("stored >= 256"), "tree no longer stops at 256 entries");
 assert.ok(!tree.includes("too many entries"), "tree no longer reports a 256-entry cap");
-assert.ok(tree.includes("不再停在 256"));
 
-console.log("command-entry-limits: ls dynamic entry/operand/index tables; tree per-level dynamic arrays");
+const stdout = path.join(repo, "Compiler/ObrCompiler/lib/obr/sys/stdout.obr");
+for (const source of [ls, tree]) {
+  assert.equal(compile(source, [stdout]).bytes.toString("ascii", 0, 4), "ZBIN");
+}
+console.log("command-entry-limits: compiled ls and tree as ZBIN; checked dynamic directory, operand and sort storage");

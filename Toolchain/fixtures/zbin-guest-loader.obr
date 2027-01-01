@@ -1,0 +1,200 @@
+#VERSION 2
+import memory;
+import machine;
+import imagecheck;
+import loader;
+import charge;
+import systemloader;
+import dynbind;
+import proc;
+import vfs;
+import kabi;
+import kabimodule;
+import entry;
+import loader_test_nas;
+
+const long Control = MachineImageStageOriginBytes - 1048576L;
+deRfun procIsRestrictedDriver(long pid): long { return memory::load64(Control + 112L); }
+deRfun procCapsEffective(long pid): long { return 0L; }
+deRfun kabiLoad(long address): long { return memory::load64(address); }
+deRfun kabiStore(long address, long value): void { memory::store64(value, address); }
+deRfun kabiAlloc(long size): long { return Control + 800000L; }
+deRfun kabiFree(long address, long size): void { }
+deRfun kabiExpired(long sq): boolean { return memory::load64(Control + 120L) != 0L; }
+deRfun vfsNormalizePid(long pid, long address, long dest): long {
+  if (pid != 7L) { return -13L; }
+  long n = 0L;
+  while (n < VfsPathMax && memory::loadOctet((address + n)) != 0L) { n++; }
+  memory::store64(0L, dest - 8L);
+  memory::store64(n, dest);
+  memory::move(dest + 8L, address, n + 1L);
+  return n;
+}
+deRfun vfsGuardPath(long counted, long pathByte, long pid, long caps, long want, long* nas, long* node): long {
+  if (pid != 7L || caps != 0L || want != 4L || counted + 8L != pathByte) { return -13L; }
+  if (memory::load64(Control + 128L) == memory::loadOctet(counted + 13L)) { return -13L; }
+  *nas = 1L;
+  *node = -1L;
+  return 0L;
+}
+deRfun obr::nas::statxAt(long path, long* kind, long* size, long* mode, long* uid, long* gid,
+    long* dev, long* ino, long* nlink, long ctxBytes, long ctxCap, long* ctxLen): long {
+  for (long i = 1L; i <= memory::load64(Control + 64L); i++) {
+    long file = Control + i * 8192L;
+    long n = memory::load64(file);
+    if (n == memory::load64(path) && memory::compare(file + 8L, path + 8L, n) == 0L) {
+      long record = file + 7696L;
+      *kind = 1L; *nlink = 1L; *size = memory::load64(file + 72L);
+      *mode = memory::load64(record + 32L); *uid = memory::load64(record + 40L); *gid = memory::load64(record + 48L);
+      *ino = memory::load64(record) + memory::load64(Control + 136L);
+      return 0L;
+    }
+  }
+  return 2L;
+}
+deRfun procCoreHome(long core): long { return memory::load64(Control); }
+deRfun procCoreSpan(long core): long { return memory::load64(Control + 8L); }
+deRfun procBound(long core, long origin, long span): void {
+  memory::store64(origin, Control);
+  memory::store64(span, Control + 8L);
+}
+deRfun procUnbound(long core): void { procBound(core, 0L, 0L); }
+deRfun obr::nas::ready(): long { return 1L; }
+deRfun obr::nas::stat64(string path, long* kind, long* size): long { return -1L; }
+deRfun obr::nas::stat(string path, long* kind, long* size): long { return -1L; }
+deRfun obr::nas::open(string path, long mode, long* handle): long { return -1L; }
+deRfun obr::nas::openAt(long path, long mode, long* handle): long {
+  for (long i = 1L; i <= memory::load64(Control + 64L); i = i + 1L) {
+    long file = Control + i * 8192L;
+    long len = memory::load64(file);
+    if (len > 0L && len == memory::load64(path) && memory::compare(file + 8L, path + 8L, len) == 0L) {
+      *handle = file;
+      memory::store64(memory::load64(file + 64L) + 1L, file + 64L);
+      return 0L;
+    }
+  }
+  return 2L;
+}
+deRfun obr::nas::read(long handle, long offset, long dest, long count, long* got): long {
+  long left = memory::load64(handle + 72L) - offset;
+  if (left < count) { count = left; }
+  long data = memory::load64(handle + 80L);
+  if (memory::load64(handle + 72L) < 8192L && count > 101L) { count = 101L; }
+  if (count > 0L) { memory::move(dest, data + offset, count); }
+  *got = count;
+  return 0L;
+}
+deRfun obr::nas::statfd(long handle, long* object, long* kind, long* size, long* modifiedNs,
+    long* mode, long* uid, long* gid): long {
+  long counter = handle + 7680L;
+  long n = memory::load64(counter);
+  memory::store64(n + 1L, counter);
+  long record = counter + 16L + n * 64L;
+  *object = memory::load64(record);
+  *kind = memory::load64(record + 8L);
+  *size = memory::load64(record + 16L);
+  *modifiedNs = memory::load64(record + 24L);
+  *mode = memory::load64(record + 32L);
+  *uid = memory::load64(record + 40L);
+  *gid = memory::load64(record + 48L);
+  return memory::load64(record + 56L);
+}
+deRfun obr::nas::close(long handle): long {
+  long counter = handle + 7688L;
+  memory::store64(memory::load64(counter) + 1L, counter);
+  return 0L;
+}
+
+deRfun main(): int {
+  long bytes = 0L;
+  long result = 0L;
+  long path = Control + 8192L;
+  long available = chargeAvailable();
+  long held = memory::load64(Control + 104L);
+  if (held != 0L && loaderWindowAlloc(held) == 0L) { return 12; }
+  long mode = memory::load64(Control + 56L);
+  long op = memory::load64(Control + 16L);
+  if (op == 98L) {
+    /* Fill the live pool with independent small reservations, then check
+       fragmentation, atomic rejection, reuse and exact release. */
+    long limit = loaderWindowCapacity();
+    long first = MachineTaskPoolUsableOriginBytes;
+    long unit = MachineTaskWindowQuantumBytes;
+    if (limit != MachineTaskWindowCapacity || loaderWindowFree(first + limit * unit, unit) != -22L
+        || loaderWindowFree(first - unit, unit) != -22L || loaderWindowAlloc(limit * unit + 1L) != 0L) { return 40; }
+    for (long i = 0L; i < limit; i++) {
+      if (loaderWindowAlloc(1L) != first + i * unit) { return 31; }
+    }
+    if (loaderWindowUsedQuanta() != limit || loaderWindowAlloc(1L) != 0L) { return 32; }
+    for (long i = 0L; i < limit; i += 2L) {
+      if (loaderWindowFree(first + i * unit, unit) != 0L) { return 33; }
+    }
+    if (loaderWindowAlloc(unit + 1L) != 0L || loaderWindowUsedQuanta() != limit / 2L) { return 34; }
+    if (loaderWindowFree(first + unit, unit) != 0L) { return 35; }
+    if (loaderWindowAlloc(3L * unit) != first || loaderWindowFree(first, 3L * unit) != 0L) { return 36; }
+    for (long i = 3L; i < limit; i += 2L) {
+      if (loaderWindowFree(first + i * unit, unit) != 0L) { return 37; }
+    }
+    if (loaderWindowUsedQuanta() != 0L) { return 38; }
+    if (chargeAvailable() != available) { return 39; }
+    memory::store64(limit, Control + 24L);
+    return 0;
+  }
+  if (op == 99L) {
+    if (imagecheckValidAt(MachineRamBytes - 3L, 4L, ImagecheckRoleExec) != -8L) { return 21; }
+    if (imagecheckValidAt(-1L, 64L, ImagecheckRoleExec) != -8L) { return 22; }
+    if (loaderValidate(MachineRamBytes - 1L, 64L, ImagecheckRoleExec) != -8L) { return 23; }
+    if (loaderInstall(3L, MachineRamBytes - 7L, &bytes) != -14L || bytes != 0L) { return 24; }
+    if (loaderInstallTrusted(3L, -1L, &bytes) != -14L || bytes != 0L) { return 25; }
+    if (loaderPrepareAt(3L, 64L, MachineRamBytes - 8L, 9L) != -22L) { return 26; }
+    if (loaderPrepareAt(3L, 64L, 9223372036854775800L, 8L) != -22L) { return 27; }
+    if (loaderWindowAlloc(9223372036854775807L) != 0L) { return 28; }
+    if (loaderWindowFree(MachineTaskPoolUsableOriginBytes + 1L, 4096L) != -22L) { return 29; }
+    if (loaderWindowUsedQuanta() != 0L) { return 30; }
+    return 0;
+  }
+  if (op == 42L || op == 43L) {
+    long sq = Control + 256L;
+    long buf = Control + 512L;
+    long used = 0L;
+    long rc = kabiModule(3L, 7L, op, sq, kabiLoad(sq), kabiLoad(sq + 8L), buf, &used);
+    memory::store64(rc, Control + 24L);
+    memory::store64(used, Control + 32L);
+    memory::store64(kabiLoad(buf), Control + 40L);
+    return 0;
+  }
+  if (mode != 0L) {
+    if (loaderInstall(3L, path, &bytes) != 0L) { return 10; }
+    if (loaderWindowFree(procCoreHome(3L), procCoreSpan(3L)) != 0L) { return 11; }
+    procBound(3L, 123456L, 65536L);
+    if (mode == 2L) { memory::store64(7L, memory::load64(path + 80L) + 104L); }
+  }
+  dynbindKept(1L, 17L);
+  if (memory::load64(Control + 16L) == 0L) {
+    result = loaderReadAt(path, loaderImageAt(), &bytes);
+    if (result == 0L) { result = systemInstallStaged(3L, procCoreHome(3L), bytes); }
+    if (result != 0L) { bytes = 0L; }
+  } else if (memory::load64(Control + 16L) == 3L) {
+    if (memory::load64(Control + 72L) != 0L) {
+      result = loaderInstallDriverVersion(3L, path, memory::load64(Control + 80L),
+          memory::load64(Control + 88L), memory::load64(Control + 96L), &bytes);
+    } else {
+      result = loaderInstallDriver(3L, path, &bytes);
+    }
+  } else if (op == 4L) {
+    result = loaderInstallTrusted(3L, path, &bytes);
+  } else {
+    result = loaderInstall(3L, path, &bytes);
+  }
+  memory::store64(result, Control + 24L);
+  memory::store64(bytes, Control + 32L);
+  memory::store64(loaderWindowUsedQuanta(), Control + 40L);
+  memory::store64(dynbindKept(0L, 0L), Control + 48L);
+  if (result == 0L && memory::load64(Control + 16L) != 0L) {
+    if (loaderWindowFree(procCoreHome(3L), procCoreSpan(3L)) != 0L) { return 13; }
+  }
+  if (held != 0L && loaderWindowFree(MachineTaskPoolUsableOriginBytes, held) != 0L) { return 14; }
+  if (loaderWindowUsedQuanta() != 0L) { return 15; }
+  if (chargeAvailable() != available) { return 40; }
+  return 0;
+}

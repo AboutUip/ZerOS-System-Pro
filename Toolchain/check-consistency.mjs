@@ -29,54 +29,38 @@ function mentions(text, id) {
   return new RegExp(`(?:^|[^A-Z0-9])${id}(?:[^A-Z0-9]|$)`).test(text);
 }
 
-/** 服务表第一格里出现过的编号。正文里的数字不算。 */
-function documentedServices(text) {
-  const found = new Set();
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("|")) {
-      continue;
-    }
-    const cell = trimmed.split("|")[1] ?? "";
-    for (const match of cell.matchAll(/\d+/g)) {
-      found.add(Number(match[0]));
-    }
+export function operationErrors(schema, registry, index, handlers) {
+  const errors = [];
+  const rows = schema.tables.find(t => t.name === 'KABIOperation')?.rows ?? [];
+  const codes = new Map();
+  const names = new Set();
+  for (const { code, name, contract } of rows) {
+    if (!Number.isSafeInteger(code) || code < 1 || codes.has(code) || names.has(name)) errors.push(`duplicate or invalid operation ${code}/${name}`);
+    names.add(name);
+    codes.set(code, name);
+    if (!registry.split(/\r?\n/).includes(`|<a id="n${code}"></a>${code}|\`${name}\`|${contract}|`)) errors.push(`registry mismatch ${code}/${name}`);
+    if (!index.split(/\r?\n/).includes(`- [${name} \u00b7 ${code}](./KABIOperationRegistry.md#n${code})`)) errors.push(`index mismatch ${code}/${name}`);
   }
-  return found;
+  if (rows.length !== (registry.match(/<a id="n\d+">/g) ?? []).length || rows.length !== (index.match(/Registry\.md#n\d+\)/g) ?? []).length) errors.push('operation table length mismatch');
+  const covered = new Set();
+  const code = handlers.replace(/\/\*[^]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  for (const [, n] of code.matchAll(/\bop\s*==\s*(\d+)L/g)) covered.add(Number(n));
+  for (const [, a, b] of code.matchAll(/\bop\s*>=\s*(\d+)L\s*&&\s*op\s*<=\s*(\d+)L/g)) {
+    if (+b < +a || +b - +a > rows.length) { errors.push(`invalid operation range ${a}..${b}`); continue; }
+    for (let n = +a; n <= +b; n++) covered.add(n);
+  }
+  for (const n of [1, 4, 5, 6, 7, 8]) if (!codes.has(n)) errors.push(`missing required operation ${n}`);
+  for (const [n, name] of codes) if (!covered.has(n)) errors.push(`missing kernel operation ${n}/${name}`);
+  for (const n of covered) if (!codes.has(n)) errors.push(`unregistered kernel operation ${n}`);
+  return errors;
 }
 
-/** 分发单元里实际派发的服务号。范围写成 service >= a && service <= b。 */
-function implementedServices(text) {
-  const found = new Set();
-  for (const match of text.matchAll(/service == (\d+)L/g)) {
-    found.add(Number(match[1]));
-  }
-  for (const match of text.matchAll(/service >= (\d+)L && service <= (\d+)L/g)) {
-    const low = Number(match[1]);
-    const high = Number(match[2]);
-    for (let number = low; number <= high; number += 1) {
-      found.add(number);
-    }
-  }
-  return found;
-}
-
-function checkKernelServices() {
-  const docs = readText("ZerOS-PRO/Kernel/Docs/README.md");
-  const start = ["Init/start.obr", "Sys/dispatch.obr", "Exec/guestsvc.obr", "Fs/conline.obr", "Drv/nicguest.obr"]
-    .map(file => readText(`ZerOS-PRO/Kernel/${file}`)).join("\n");
-  const documented = documentedServices(docs);
-  const services = implementedServices(start);
-  for (const match of start.matchAll(/const long ConlineNo = (\d+)L/g)) services.add(Number(match[1]));
-  if (!services.has(16) || !services.has(7) || !services.has(8)) fail("内核用户门或标准流分发缺失");
-  const missing = [...services].filter((number) => !documented.has(number)).sort((left, right) => left - right);
-  if (missing.length > 0) {
-    fail(`内核服务表缺 ${missing.join(", ")}`);
-  }
-  const undocumented = [...documented].filter((number) => !services.has(number)).sort((left, right) => left - right);
-  if (undocumented.length > 0) {
-    fail(`内核服务表多出未实现服务号 ${undocumented.join(", ")}`);
-  }
+function checkKernelOperations() {
+  const cpu = 'Documents/Protocol/PhysicalHardware/Cpu/';
+  const dispatch = readText('ZerOS-PRO/Kernel/Sys/dispatch.obr');
+  if (!dispatch.includes('obr::os::request(core)') || !dispatch.includes('kabiDispatch(core, pid, sq)')) fail('missing ZKABI2 request dispatch');
+  operationErrors(JSON.parse(readText(cpu + 'ZKABI2.schema.json')), readText(cpu + 'KABIOperationRegistry.md'),
+    readText(cpu + 'KABIOperationIndex.md'), readText('ZerOS-PRO/Kernel/Sys/kabi.obr')).forEach(fail);
 }
 
 function protocolBodies() {
@@ -161,7 +145,8 @@ function checkProtocols() {
 function checkCompilerOutput() {
   const cmake = readText("Compiler/ObrCompiler/CMakeLists.txt");
   const vite = readText("Toolchain/vite.config.ts");
-  if (!vite.includes('path.resolve(repoRoot, "Compiler/ObrCompiler", fileName)')) {
+  const plan = readText("Toolchain/Build/Plan.mjs");
+  if (!vite.includes('resolveObrc(repoRoot)') || !plan.includes('path.join("Compiler", "ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc")')) {
     fail("vite.config.ts 不再从 Compiler/ObrCompiler 读取 obrc");
   }
   const configs = ["", "_DEBUG", "_RELEASE", "_RELWITHDEBINFO", "_MINSIZEREL"];
@@ -204,10 +189,16 @@ function checkExamples() {
   }
 }
 
+// A drive specification starts at a token boundary. A prompt escape such
+// as backslash-h followed by ':' is part of the preceding token.
+export function drivePathPattern() {
+  return /(?:^|[^A-Za-z/\\])([A-Za-z]:[\\/][^\s"'`)\]}]*)/g;
+}
+
 function checkDrivePaths() {
   const roots = ["ZerOS-PRO", "Compiler", "Toolchain", "Documents", "Driver", ".github"];
   const extensions = new Set([".ts", ".tsx", ".mjs", ".js", ".cjs", ".cpp", ".hpp", ".h", ".obr", ".mr", ".md", ".yml", ".yaml"]);
-  const driveRe = /(?:^|[^A-Za-z])([A-Za-z]:[\\/][^\s"'`)\]}]*)/g;
+  const driveRe = drivePathPattern();
   const walk = (current) => {
     for (const name of readdirSync(current)) {
       const full = path.join(current, name);
@@ -261,7 +252,7 @@ if (invokedDirectly) {
   checkCompilerOutput();
   checkExamples();
   checkDrivePaths();
-  checkKernelServices();
+  checkKernelOperations();
 
   if (failures.length > 0) {
     for (const message of failures) {

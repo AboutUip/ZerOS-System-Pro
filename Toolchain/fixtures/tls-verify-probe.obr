@@ -1,0 +1,72 @@
+import net;
+import networkspace;
+import nic;
+import tcp;
+import tls;
+import x509;
+import memory;
+
+const long ProbeAt = 805306368L;
+const long Text1 = ProbeAt + 1024L;
+const long Text2 = ProbeAt + 3072L;
+const long RecvAt = ProbeAt + 16384L;
+
+deRfun put(long index, long value): void {
+  memory::store64(value, ProbeAt + index * 8L);
+}
+
+deRfun textAt(long base, long count): string {
+  string out = "";
+  long index = 0L;
+  while (index < count) {
+    long value = memory::loadOctet(base + index) & 255L;
+    out = out + (char)value;
+    index = index + 1L;
+  }
+  return out;
+}
+
+deRfun main(): long {
+  long connectTimeout = memory::load64(ProbeAt + 1L * 8L);
+  long verify = memory::load64(ProbeAt + 2L * 8L);
+  long hostLen = memory::load64(ProbeAt + 3L * 8L);
+  long caLen = memory::load64(ProbeAt + 4L * 8L);
+  long ioTimeout = memory::load64(ProbeAt + 5L * 8L);
+  string host = textAt(Text1, hostLen);
+  string caPath = textAt(Text2, caLen);
+  NetConfig cfg;
+  cfg.ok = 1L;
+  cfg.mac = 2199023255553L;
+  cfg.ip = 167772162L;
+  cfg.prefix = 24L;
+  cfg.gateway = 167772161L;
+  cfg.wire = net::WireVirtual;
+  cfg.host = 0L;
+  cfg.port = 0L;
+  cfg.wireText = "";
+  cfg.dhcp = 0L;
+  cfg.dns = 167772211L;
+  put(10L, net::ready(cfg));
+  long workspace = network::workspace();
+  long conn = tcp::connect(cfg, 167772161L, 443L, connectTimeout);
+  put(11L, conn);
+  if (conn >= 0L) {
+    long status = tls::handshakeEx(workspace, conn, host, ioTimeout, verify, caPath);
+    put(12L, status);
+    if (status == 0L) {
+      long data = ProbeAt + 8192L;
+      memory::storeOctet(112L, data);
+      memory::storeOctet(105L, data + 1L);
+      memory::storeOctet(110L, data + 2L);
+      memory::storeOctet(103L, data + 3L);
+      long sent = tls::sendTimeout(workspace, conn, data, 4L, ioTimeout);
+      put(13L, sent);
+      if (sent == 0L) {
+        long got = tls::recv(workspace, conn, RecvAt, 64L, ioTimeout);
+        put(14L, got);
+      }
+    }
+    tcp::closeTimeout(conn, 0L);
+  }
+  return 0L;
+}

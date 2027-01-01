@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import {
   NasFrameKindQueue,
@@ -14,26 +14,7 @@ import {
   encodeRemoteSubmit,
 } from "../ZerOS-PRO/Hardware/Motherboard/Slot/Expansion/zxd2-wire.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const work = fs.mkdtempSync(path.join(here, ".nas-large-read-"));
-const root = path.join(work, "Root");
 const fileBytes = 536870912;
-const filePath = path.join(root, "tmp/big512.bin");
-fs.mkdirSync(path.dirname(filePath), { recursive: true });
-const fd = fs.openSync(filePath, "w+");
-try {
-  const head = Buffer.alloc(4);
-  head.writeUInt32LE(0x12345678, 0);
-  fs.writeSync(fd, head, 0, head.length, 0);
-  fs.ftruncateSync(fd, fileBytes);
-  const tail = Buffer.alloc(4);
-  tail.writeUInt32LE(0x9abcdef0, 0);
-  fs.writeSync(fd, tail, 0, tail.length, fileBytes - tail.length);
-} finally {
-  fs.closeSync(fd);
-}
-assert.equal(fs.statSync(filePath).size, fileBytes);
-
 let tag = 0;
 let socket;
 let started;
@@ -44,8 +25,30 @@ const word = (value) => {
   return bytes;
 };
 const asBuffer = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+const pathBytes = Buffer.from("/tmp/big512.bin");
+const countedPath = Buffer.concat([word(pathBytes.length), pathBytes]);
 
+const scratch = path.resolve(process.env.NAS_TEST_WORK || os.tmpdir());
+fs.mkdirSync(scratch, { recursive: true });
+const work = fs.mkdtempSync(path.join(scratch, "nas-large-read-"));
 try {
+  const root = path.join(work, "Root");
+  const filePath = path.join(root, "tmp/big512.bin");
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const fd = fs.openSync(filePath, "wx+");
+  try {
+    const head = Buffer.alloc(4);
+    head.writeUInt32LE(0x12345678, 0);
+    fs.writeSync(fd, head, 0, head.length, 0);
+    fs.ftruncateSync(fd, fileBytes);
+    const tail = Buffer.alloc(4);
+    tail.writeUInt32LE(0x9abcdef0, 0);
+    fs.writeSync(fd, tail, 0, tail.length, fileBytes - tail.length);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.equal(fs.statSync(filePath).size, fileBytes);
+
   started = await startServer(root, 0);
   /* Node 内置 WebSocket 在 128 MiB 处断连；ws 可配置上限，覆盖 NAS 的 512 MiB 线协议。 */
   socket = new WebSocket(`ws://127.0.0.1:${started.port}/fs`, {
@@ -113,10 +116,16 @@ try {
       submissionTag += 1;
       return call(op, inputs, outputs, submissionTag);
     };
-    const opened = await submit(1, [Buffer.concat([word(0), Buffer.from("/tmp/big512.bin")])], [8]);
+    const opened = await submit(1, [word(1), countedPath], [8]);
     assert.equal(opened.cq.status, 0n);
     assert.equal(opened.result.length, 8);
     const handle = opened.result.readBigUInt64LE(0);
+    const held = await submit(22, [word(handle)], [56]);
+    assert.equal(held.cq.status, 0n);
+    assert.equal(held.cq.used, 56n);
+    assert.ok(held.result.readBigUInt64LE(0) > 0n);
+    assert.equal(held.result.readBigUInt64LE(8), 1n);
+    assert.equal(held.result.readBigUInt64LE(16), BigInt(fileBytes));
     const before = Date.now();
     const read = await submit(2, [Buffer.concat([word(handle), word(0), word(fileBytes)])], [fileBytes]);
     assert.equal(read.cq.status, 0n);
@@ -129,8 +138,9 @@ try {
     assert.equal(closed.cq.status, 0n);
     assert.equal(closed.result.length, 0);
 
-    const stat = await submit(6, [Buffer.from("/tmp/big512.bin")], [48]);
+    const stat = await submit(6, [countedPath], [48]);
     assert.equal(stat.cq.status, 0n);
+    assert.equal(stat.cq.used, 48n);
     assert.equal(stat.result.readBigUInt64LE(0), 1n);
     assert.equal(stat.result.readBigUInt64LE(8), BigInt(fileBytes));
     return elapsed;
@@ -140,12 +150,15 @@ try {
   const secondElapsed = await runBoot();
   console.log(`nas-large-read: two boot cycles with reused SQ tags passed; 512 MiB content and follow-up stat ok (${firstElapsed} ms, ${secondElapsed} ms)`);
 } finally {
-  if (socket !== undefined && socket.readyState !== WebSocket.CLOSED) {
-    const closed = new Promise((resolve) => socket.once("close", resolve));
-    socket.close();
-    await closed;
+  try {
+    if (socket !== undefined && socket.readyState !== WebSocket.CLOSED) {
+      const closed = new Promise((resolve) => socket.once("close", resolve));
+      socket.close();
+      await closed;
+    }
+    await started?.close();
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 });
   }
-  await started?.close();
-  fs.rmSync(work, { recursive: true, force: true });
 }
 assert.equal(fs.existsSync(work), false);

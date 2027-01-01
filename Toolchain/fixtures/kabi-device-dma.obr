@@ -1,0 +1,11 @@
+/* Both descriptors use a valid ring. Only the data mapping is invalid. */
+import dmafault;
+import dmadir;
+
+deRfun main(): int {
+  if (dmafaultPost() != (long)DmafaultResult::Posted) { return 1; }
+  if (dmafaultTake() != (long)DmafaultResult::Fault) { return 2; }
+  if (dmadirPost() != (long)DmadirResult::Posted) { return 3; }
+  if (dmadirTake() != (long)DmadirResult::Direction) { return 4; }
+  return 0;
+}

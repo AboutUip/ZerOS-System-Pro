@@ -1,21 +1,18 @@
 /**
  * Driver host bus: DeviceBus v1 shared-page layout, dynamic hotplug/generation,
- * H2G/G2H atomic mailboxes, default virtual keyboard/pointer delivery alongside
- * the legacy ZKP2/ZPP2 input rings, and multi-path shared-page mapping checks.
+ * H2G/G2H atomic mailboxes, default virtual keyboard/pointer delivery, and
+ * shared-page access checks.
  */
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
 const { outputFiles } = await build({
   stdin: {
     contents: `export { ZerOS as Layout } from "./Config/InputWireLayout";
       export { ZerOS as Page } from "./Host/InputRingPage";
-      export { ZerOS as Publisher } from "./Host/InputWirePublisher";
       export { ZerOS as BusLayout } from "../DeviceBus/Config/DeviceBusLayout";
       export { ZerOS as Bus } from "../DeviceBus/Host/DeviceBusPage";
       export { ZerOS as VirtualInput } from "../DeviceBus/Host/DefaultVirtualInput";
@@ -35,7 +32,6 @@ const { outputFiles } = await build({
 const module = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 const L = module.Layout.Hardware.Input;
 const Page = module.Page.Hardware.Input;
-const { InputWirePublisher } = module.Publisher.Hardware.Input;
 const BL = module.BusLayout.Hardware.DeviceBus;
 const Bus = module.Bus.Hardware.DeviceBus;
 const VirtualInput = module.VirtualInput.Hardware.DeviceBus;
@@ -48,11 +44,11 @@ const ApBoot = module.ApBootLayout.Hardware.Machine.ApBootLayout;
 /* ========================================================================== */
 /* 1. Layout contract                                                         */
 /* ========================================================================== */
-assert.equal(L.InputRingBaseBit, 676000000, "legacy input ring base unchanged");
+assert.equal(L.InputRingBaseBit, 676000000);
 assert.equal(L.InputKeyboardBaseBit, 676000000);
 assert.equal(L.InputPointerBaseBit, 701500032);
 assert.equal(L.InputPointerEndBit, 704646784);
-assert.equal(L.InputRingEndBit, 704646784, "legacy input ring end unchanged");
+assert.equal(L.InputRingEndBit, 704646784);
 assert.equal(L.DeviceBusBaseBit, 704646784, "DeviceBus directly follows the input rings");
 assert.equal(L.DeviceBusBaseBits, 704646784);
 assert.equal(L.DeviceBusBitLength, 2097152, "DeviceBus is 256 KiB");
@@ -331,26 +327,12 @@ function pointerFrame(sequence, wheelY) {
   assert.equal(Bus.deviceBusHeader().hotplugSeq, seqBefore, "default ensure idempotent");
   assert.equal(Bus.deviceBusSlot(5).generation, 3n);
 
-  Page.initializeInputRings();
-  const oldKb = new InputWirePublisher("keyboard");
-  const oldPtr = new InputWirePublisher("pointer");
   const kb1 = keyboardFrame(1, Keyboard.Zkp2Action.KeyDown, 0x04);
   const kb2 = keyboardFrame(2, Keyboard.Zkp2Action.TextCommit, 0, "你好");
   const ptr1 = pointerFrame(1, -512n);
 
-  /* Same host frame goes to the legacy ring and the dynamic H2G mailbox. */
-  assert.equal(oldKb.push(kb1), true);
   assert.equal(VirtualInput.publishVirtualKeyboardFrame(kb1), true);
-  assert.equal(oldPtr.push(ptr1), true);
   assert.equal(VirtualInput.publishVirtualPointerFrame(ptr1), true);
-
-  const kh = L.InputHeaderOffset;
-  assert.equal(Page.inputRingHeaderLoad(L.InputKeyboardBaseOffsetBytes + kh.Producer), 1n, "legacy keyboard ring still publishes");
-  assert.equal(Page.inputRingHeaderLoad(L.InputPointerBaseOffsetBytes + kh.Producer), 1n, "legacy pointer ring still publishes");
-  const oldDesc = Page.inputRingData().getBigUint64(L.InputKeyboardDescOffsetBytes, true);
-  const oldLen = Number(oldDesc >> 32n);
-  const oldBytes = Page.inputRingReadSpan(BigInt(L.InputKeyboardArenaBaseBit + Number(oldDesc & 0xffffffffn) * 8), oldLen);
-  assert.deepEqual([...oldBytes], [...kb1], "legacy keyboard arena frame unchanged");
 
   let ring0 = Bus.deviceBusRingState(0, "h2g");
   assert.equal(ring0.generation, Bus.deviceBusSlot(0).generation);
@@ -386,15 +368,13 @@ function pointerFrame(sequence, wheelY) {
   assert.equal(VirtualInput.publishVirtualPointerFrame(new Uint8Array(95)), false);
   assert.equal(Bus.deviceBusRingState(0, "h2g").producer, prodBefore);
 
-  /* Removing a default virtual device stops mailbox delivery; legacy ring continues. */
+  /* Removing a device stops mailbox delivery until its class is restored. */
   const removedKb = Seats.removeExpansionDeviceSlot(0);
   assert.equal(removedKb.ok, true);
   assert.equal(Bus.deviceBusRingState(0, "h2g").producer, 0n);
   const kb3 = keyboardFrame(3, Keyboard.Zkp2Action.KeyUp, 0x04);
   assert.equal(VirtualInput.publishVirtualKeyboardFrame(kb3), false, "no delivery while removed");
   assert.equal(Bus.deviceBusRingState(0, "h2g").producer, 0n);
-  assert.equal(oldKb.push(kb3), true, "legacy fallback ring still works while device removed");
-  assert.equal(Page.inputRingHeaderLoad(L.InputKeyboardBaseOffsetBytes + kh.Producer), 2n);
   const foreign = Seats.registerExpansionDeviceSlot(0, { className: "other.device", protocol: "X" });
   assert.equal(foreign.ok, true);
   assert.equal(VirtualInput.publishVirtualKeyboardFrame(kb3), false, "no delivery to replaced class");
@@ -568,21 +548,6 @@ function pointerFrame(sequence, wheelY) {
   assert.equal(Page.inputRingReadWide(emptySlotBase + 192, 8), 0n);
   assert.equal(Page.inputRingReadWide(L.DeviceBusEndBit, 8), null);
 
-  /* All CPU host paths reference the expanded shared page end (legacy ring path intact). */
-  const read = (relative) => fs.readFileSync(path.join(repo, relative), "utf8");
-  const cpuRuntime = read("ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
-  const nativeCore = read("ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts");
-  const cpuSeat = read("ZerOS-PRO/Hardware/Motherboard/Seat/CpuSeat.ts");
-  const boardDispatch = read("ZerOS-PRO/Hardware/Motherboard/Host/BoardDispatch.ts");
-  const boardRuntime = read("ZerOS-PRO/Hardware/Motherboard/Bootstrap/BoardRuntime.ts");
-  const expansionSeat = read("ZerOS-PRO/Hardware/Motherboard/Seat/ExpansionSeat.ts");
-  assert.ok(cpuRuntime.includes("SharedPageEndBit") && cpuRuntime.includes("SharedPageBaseBit"));
-  assert.ok(nativeCore.includes("SharedPageEndBit") && nativeCore.includes("SharedPageBaseBit"));
-  assert.ok(cpuSeat.includes("inputRingContainsBit") && cpuSeat.includes("inputRingBuffer"));
-  assert.ok(boardDispatch.includes("publishVirtualKeyboardFrame") && boardDispatch.includes("publishVirtualPointerFrame"));
-  assert.ok(boardDispatch.includes("flushVirtualInputFrames"));
-  assert.ok(boardRuntime.includes("bootDeviceBus"));
-  assert.ok(expansionSeat.includes("bootDeviceBus"));
 }
 
 /* ========================================================================== */
@@ -669,19 +634,15 @@ function pointerFrame(sequence, wheelY) {
   const ptrPublishStats = stats(ptrPublish);
   const ptrVisibleStats = stats(ptrVisible);
 
-  /* Legacy publisher + DeviceBus mirror, same path as BoardDispatch receive. */
-  const oldKb = new InputWirePublisher("keyboard");
-  const oldPtr = new InputWirePublisher("pointer");
+  /* Paired keyboard and pointer publication through separate DeviceBus slots. */
   const dualPublish = [];
   for (let i = 0; i < 600; i += 1) {
     const t0 = now();
-    oldKb.push(kbBench);
-    VirtualInput.publishVirtualKeyboardFrame(kbBench);
-    oldPtr.push(ptrBench);
-    VirtualInput.publishVirtualPointerFrame(ptrBench);
+    assert.equal(VirtualInput.publishVirtualKeyboardFrame(kbBench), true);
+    assert.equal(VirtualInput.publishVirtualPointerFrame(ptrBench), true);
     const t1 = now();
-    Bus.deviceBusGuestReceive(0, 4096);
-    Bus.deviceBusGuestReceive(1, 4096);
+    assert.equal(Bus.deviceBusGuestReceive(0, 4096).count, kbBench.length);
+    assert.equal(Bus.deviceBusGuestReceive(1, 4096).count, ptrBench.length);
     if (i >= 80) {
       dualPublish.push(t1 - t0);
     }
@@ -721,9 +682,8 @@ function pointerFrame(sequence, wheelY) {
   }
   const hotplugStats = stats(hotplugSamples);
 
-  /* Fallback switch: remove default device -> legacy ring still accepts;
-     restore default -> mailbox delivery resumes. */
-  const fallbackSamples = [];
+  /* Remove default device, verify rejection, and restore mailbox delivery. */
+  const restoreSamples = [];
   for (let i = 0; i < 650; i += 1) {
     const t0 = now();
     const removed = Seats.removeExpansionDeviceSlot(0);
@@ -732,9 +692,6 @@ function pointerFrame(sequence, wheelY) {
     }
     if (VirtualInput.publishVirtualKeyboardFrame(kbBench) !== false) {
       throw new Error("fallback benchmark expected mailbox rejection while removed");
-    }
-    if (!oldKb.push(kbBench)) {
-      throw new Error("legacy fallback ring push failed");
     }
     const restored = Seats.replaceExpansionDeviceSlot(0, VirtualInput.DefaultVirtualKeyboardDescriptor);
     if (!restored.ok) {
@@ -749,10 +706,10 @@ function pointerFrame(sequence, wheelY) {
     }
     const t1 = now();
     if (i >= 80) {
-      fallbackSamples.push(t1 - t0);
+      restoreSamples.push(t1 - t0);
     }
   }
-  const fallbackStats = stats(fallbackSamples);
+  const restoreStats = stats(restoreSamples);
 
   /* Bus restart (rebind page + header init + default virtual slots) on fresh SAB. */
   const restartSamples = [];
@@ -782,28 +739,23 @@ function pointerFrame(sequence, wheelY) {
   /* Restore the original page for any later diagnostics. */
   assert.equal(Bus.bindDeviceBusBuffer(pageBuffer), true);
 
-  /* Host-side default input path is synchronous, allocation-light and has no
-     timer/dwell in the hot path; p99 budget is 1 ms for mailbox visibility and
-     dual legacy+DeviceBus publish. Hotplug/fallback/restart are budgeted <5 ms
-     to absorb shared-VM GC/scheduler tail pauses; typical p99 is well below
-     1 ms in the printed evidence. Kernel/driver integrated E2E (claim/recv ->
-     inputHub 171 -> consolePoll) must be measured on the merged tree. */
+  /* Host publisher / mailbox visibility: 1 ms p99. Control transitions: 5 ms p99. */
   assert.ok(kbPublishStats.p99Ms <= 1, `keyboard publish p99 ${kbPublishStats.p99Ms} ms > 1 ms`);
   assert.ok(kbVisibleStats.p99Ms <= 1, `keyboard mailbox visibility p99 ${kbVisibleStats.p99Ms} ms > 1 ms`);
   assert.ok(ptrPublishStats.p99Ms <= 1, `pointer publish p99 ${ptrPublishStats.p99Ms} ms > 1 ms`);
   assert.ok(ptrVisibleStats.p99Ms <= 1, `pointer mailbox visibility p99 ${ptrVisibleStats.p99Ms} ms > 1 ms`);
-  assert.ok(dualPublishStats.p99Ms <= 1, `legacy+DeviceBus dual publish p99 ${dualPublishStats.p99Ms} ms > 1 ms`);
+  assert.ok(dualPublishStats.p99Ms <= 1, `keyboard+pointer publish p99 ${dualPublishStats.p99Ms} ms > 1 ms`);
   assert.ok(hotplugStats.p99Ms <= 5, `hotplug cycle p99 ${hotplugStats.p99Ms} ms > 5 ms`);
-  assert.ok(fallbackStats.p99Ms <= 5, `fallback switch cycle p99 ${fallbackStats.p99Ms} ms > 5 ms`);
+  assert.ok(restoreStats.p99Ms <= 5, `default device restore p99 ${restoreStats.p99Ms} ms > 5 ms`);
   assert.ok(restartStats.p99Ms <= 5, `bus restart p99 ${restartStats.p99Ms} ms > 5 ms`);
   console.log("driver-host-bus perf " + JSON.stringify({
     keyboardPublish: kbPublishStats,
     keyboardMailboxVisible: kbVisibleStats,
     pointerPublish: ptrPublishStats,
     pointerMailboxVisible: ptrVisibleStats,
-    dualLegacyAndDeviceBusPublish: dualPublishStats,
+    pairedKeyboardPointerPublish: dualPublishStats,
     hotplugInsertUpdateRemove: hotplugStats,
-    fallbackSwitchCycle: fallbackStats,
+    defaultDeviceRestore: restoreStats,
     busRestartInitDefaults: restartStats,
   }));
 }

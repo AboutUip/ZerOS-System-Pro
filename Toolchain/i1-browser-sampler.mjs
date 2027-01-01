@@ -1,23 +1,15 @@
+import { installTerminalObservation, waitForTerminal, typeTerminalCommand, isTraceClosed } from "./i1-terminal-observe.mjs";
+import { probePort, probePorts, isolatedViteArguments } from "./i1-vite.mjs";
 /**
- * I1 fixed-environment browser sampler (old/new alternating command probes).
+ * I1 fixed-environment browser sampler (independent command probes).
  *
  * Drives the real product page in a foreground headed Chrome through CDP with
- * real keyboard events on fixed ports (Vite preview 5181, single NAS 8765),
- * clean temporary browser profiles, status-only trace (boot/debug=0), and
+ * real keyboard events on fixed ports (Vite preview 15181, single NAS 18765),
+ * clean temporary browser profiles, closed host trace (boot/debug=0), and
  * records submit-to-prompt timings from the page Enter keydown timestamp to the
- * guest prompt status update. The sealed old 1.0.0 release copy and the current
- * worktree are launched in the order produced by i1-bench-runner's alternation
- * plan. Raw samples are written as a standard run.json bundle and verified /
- * reported by Toolchain/i1-bench-runner.mjs.
- *
- * This sampler supports the command workloads listed in I1_BROWSER_WORKLOADS
- * plus the 1 MiB cp phase workloads (`storage-cp-1mib-data` and
- * `storage-cp-1mib-e2e`). For phase workloads the new product page attaches the
- * trace-independent PerfProbe page in trace-off mode (status-only ZTrace stays
- * at Records=0), clears it before every sample, and derives syscall/service
- * phase durations from SvcEnter/SvcLeave marks. The old sealed release has no
- * per-service PerfProbe marks, so old phase samples are recorded honestly as
- * unsupported/missing with the e2e time retained separately, never zero-filled.
+ * shell prompt observed in the terminal grid. The current guest runs independent sessions.
+ * Copy workloads collect trace-independent PerfProbe service marks and keep
+ * submit-to-prompt time separately from the two copy phases.
  * Unsupported workloads are rejected rather than synthesized. Missing/timeout/
  * crash samples are recorded as non-ok status objects and never filled/dropped.
  */
@@ -27,6 +19,9 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isolatedGuestRoot, nasArguments, prepareEvidenceDirectory, requireBuiltGuest, requireTerminalGuest } from "./i1-guest-root.mjs";
+import { COMMAND_FIXTURE_LOAD, createCommandFixtures } from "./i1-command-fixtures.mjs";
+import { protocolById } from "../Compiler/Debugger/Tools/protocol-constants.generated.mjs";
 import { environmentFingerprint, summarizeSamples } from "./i1-bench-lib.mjs";
 import {
   I1_RUNNER_SAMPLES_SCHEMA,
@@ -38,8 +33,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const runnerScript = path.join(here, "i1-bench-runner.mjs");
 
-export const I1_SAMPLER_METADATA_SCHEMA = "zeros.zap-rewrite.i1-browser-sampler/1";
-export const I1_SAMPLER_FIXED_PORTS = Object.freeze({ preview: 5181, nas: 8765, forbiddenPreview: 5173 });
+export const I1_SAMPLER_METADATA_SCHEMA = "zeros.performance.i1-browser-sampler/1";
+export const I1_SAMPLER_FIXED_PORTS = probePorts();
 
 export const I1_BROWSER_WORKLOADS = Object.freeze({
   "cmd-wc-1mib": Object.freeze({
@@ -103,11 +98,11 @@ export const I1_BROWSER_WORKLOADS = Object.freeze({
 
 const FIXTURE_FILES = ["mid-1m.txt", "big.txt", "cat-short.txt", "small.txt"];
 const FIXTURE_DIRECTORY = "many";
-const SCRATCH_BASE_BITS = 542607360;
-const CAP_OUT = 6144;
-const ERR_COUNT_BITS = SCRATCH_BASE_BITS + 49216;
-const ERR_RING_BITS = SCRATCH_BASE_BITS + 49280;
-const CAP_ERR = 2032;
+export const COPY_OPERATIONS = Object.freeze(Object.fromEntries(
+  protocolById("ZKABI2").tables.find(({ name }) => name === "KABIOperation").rows
+    .filter(({ name }) => ["open", "close", "read", "write", "pread", "pwrite", "flush", "exit", "wait", "stat"].includes(name))
+    .map(({ name, code }) => [name, code]),
+));
 
 function sha256(data) {
   return crypto.createHash("sha256").update(data).digest("hex");
@@ -145,10 +140,8 @@ function parseArgs(argv) {
     "--workloads",
     "--workload",
     "--out",
-    "--old-root",
-    "--new-root",
+    "--root",
     "--chrome",
-    "--first",
     "--rounds",
     "--limit-runs",
     "--generated-at",
@@ -157,10 +150,8 @@ function parseArgs(argv) {
   const options = {
     workloads: "cmd-wc-1mib",
     out: null,
-    oldRoot: process.env.ZEROS_I1_OLD_ROOT ?? null,
-    newRoot: repo,
+    root: repo,
     chrome: findChromeExecutable(),
-    first: "old",
     rounds: undefined,
     limitRuns: null,
     generatedAt: undefined,
@@ -190,10 +181,8 @@ function parseArgs(argv) {
     }
     if (flag === "--workloads" || flag === "--workload") options.workloads = value;
     else if (flag === "--out") options.out = path.resolve(value);
-    else if (flag === "--old-root") options.oldRoot = path.resolve(value);
-    else if (flag === "--new-root") options.newRoot = path.resolve(value);
+    else if (flag === "--root") options.root = path.resolve(value);
     else if (flag === "--chrome") options.chrome = path.resolve(value);
-    else if (flag === "--first") options.first = value;
     else if (flag === "--rounds") options.rounds = Number(value);
     else if (flag === "--limit-runs") options.limitRuns = Number(value);
     else if (flag === "--generated-at") options.generatedAt = value;
@@ -201,14 +190,11 @@ function parseArgs(argv) {
   }
   if (!options.help) {
     if (options.out === null) throw new Error("--out=<dir> is required");
-    if (options.first !== "old" && options.first !== "new") throw new Error("--first must be old or new");
     if (options.rounds !== undefined && (!Number.isSafeInteger(options.rounds) || options.rounds < 1)) throw new Error("--rounds must be a positive integer");
     if (options.limitRuns !== null && (!Number.isSafeInteger(options.limitRuns) || options.limitRuns < 1)) throw new Error("--limit-runs must be a positive integer");
     if (!Number.isFinite(options.keyDelay) || options.keyDelay < 0) throw new Error("--key-delay must be >= 0");
-    if (options.oldRoot !== null) options.oldRoot = path.resolve(options.oldRoot);
     if (options.chrome !== null) options.chrome = path.resolve(options.chrome);
     if (!options.planOnly) {
-      if (options.oldRoot === null) throw new Error("--old-root=<dir> (or ZEROS_I1_OLD_ROOT) is required for sampling");
       if (options.chrome === null || !fs.existsSync(options.chrome)) throw new Error("chrome executable not found; pass --chrome=<path> or set ZEROS_I1_CHROME");
     }
   }
@@ -223,10 +209,8 @@ export function usage() {
     "Options:",
     "  --workloads=<id[,id]>   Supported command workloads (default cmd-wc-1mib)",
     "  --out=<dir>             Evidence directory for raw run.json / plan / reports",
-    "  --old-root=<dir>        Sealed old release root (or ZEROS_I1_OLD_ROOT)",
-    "  --new-root=<dir>        New product worktree (default current worktree)",
+    "  --root=<dir>        Product worktree (default current worktree)",
     "  --chrome=<path>         Chrome executable (or ZEROS_I1_CHROME; auto-detected when unset)",
-    "  --first=old|new         First variant in alternation (default old)",
     "  --rounds=<n>            Override rounds (must be >= hotRoundsMin=5)",
     "  --key-delay=<ms>        Per-key CDP delay (default 15)",
     "  --generated-at=<iso>    Fixed generatedAt timestamp",
@@ -236,25 +220,25 @@ export function usage() {
     "",
     `Supported workloads: ${Object.keys(I1_BROWSER_WORKLOADS).join(", ")}`,
     "",
-    "Phase workloads: storage-cp-1mib-data and storage-cp-1mib-e2e attach PerfProbe only",
-    "in the new worktree; old release phase values are recorded as unsupported/missing.",
+    "Copy-phase workloads attach the product PerfProbe; set ZEROS_GUEST_ROOT to a disposable built root.",
   ].join("\n");
 }
 
 function variantPaths(root) {
+  const nasRoot = isolatedGuestRoot(root);
   return {
     root,
     nasServer: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
-    nasRoot: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root"),
+    nasRoot,
     viteCli: path.join(root, "Toolchain", "node_modules", "vite", "bin", "vite.js"),
-    debugFlag: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root", "boot", "debug"),
-    displayFlag: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root", "boot", "display"),
-    tempRoot: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root", "temp"),
+    debugFlag: path.join(nasRoot, "boot", "debug"),
+    displayFlag: path.join(nasRoot, "boot", "display"),
+    tempRoot: path.join(nasRoot, "temp"),
   };
 }
 
-function kernelInfo(root) {
-  const file = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root", "kernel", "start");
+function kernelInfo(nasRoot) {
+  const file = path.join(nasRoot, "kernel", "start");
   const bytes = fs.readFileSync(file);
   return {
     path: file,
@@ -289,31 +273,28 @@ function fixtureManifest(rootDir) {
   return files;
 }
 
-function prepareFixtures(options, created) {
-  const oldPaths = variantPaths(options.oldRoot);
-  const newPaths = variantPaths(options.newRoot);
-  const source = path.join(oldPaths.tempRoot, "test");
-  const destination = path.join(newPaths.tempRoot, "test");
-  if (!fs.existsSync(source)) throw new Error(`fixture source directory not found: ${source}`);
-  const sourceManifest = fixtureManifest(source);
-  if (fs.existsSync(destination)) {
-    const existingManifest = fixtureManifest(destination);
-    if (JSON.stringify(existingManifest) !== JSON.stringify(sourceManifest)) {
-      throw new Error(`existing ${destination} does not match fixture source ${source}; refusing to overwrite`);
-    }
-  } else {
-    fs.mkdirSync(destination, { recursive: true });
+function prepareFixtures(paths, created) {
+  const destination = path.join(paths.tempRoot, "test");
+  if (!fs.existsSync(destination)) {
+    createCommandFixtures(destination);
     created.push({ type: "dir", path: destination });
-    for (const name of FIXTURE_FILES) {
-      fs.copyFileSync(path.join(source, name), path.join(destination, name));
-    }
-    fs.cpSync(path.join(source, FIXTURE_DIRECTORY), path.join(destination, FIXTURE_DIRECTORY), { recursive: true });
   }
-  const destinationManifest = fixtureManifest(destination);
-  if (JSON.stringify(destinationManifest) !== JSON.stringify(sourceManifest)) {
-    throw new Error("fixture copy verification mismatch");
+  const manifest = fixtureManifest(destination);
+  if (manifest["mid-1m.txt"].bytes !== COMMAND_FIXTURE_LOAD.midBytes
+    || manifest["big.txt"].bytes !== COMMAND_FIXTURE_LOAD.bigBytes
+    || manifest.many.entries !== COMMAND_FIXTURE_LOAD.manyEntries) {
+    throw new Error(`command fixtures do not match benchmark loads: ${destination}`);
   }
-  return { source, destination, manifest: sourceManifest };
+  const mid = fs.readFileSync(path.join(destination, "mid-1m.txt"), "utf8").replace(/\r/g, "");
+  return {
+    destination,
+    manifest,
+    expected: {
+      head: mid.split("\n").slice(0, 10).join("\n"),
+      cat: fs.readFileSync(path.join(destination, "cat-short.txt"), "utf8").replace(/\r/g, "").replace(/\n$/, ""),
+      ls: fs.readdirSync(path.join(destination, FIXTURE_DIRECTORY)).sort(),
+    },
+  };
 }
 
 function detectChromeVersion(chromePath) {
@@ -368,12 +349,6 @@ function detectHostInfo(chromePath) {
   };
 }
 
-function gitValue(root, args) {
-  const out = spawnSync("git", args, { cwd: root, encoding: "utf8", timeout: 15000, windowsHide: true });
-  if (out.status !== 0) return null;
-  return (out.stdout ?? "").trim();
-}
-
 function readFlagFile(file) {
   return fs.existsSync(file) ? fs.readFileSync(file) : null;
 }
@@ -383,6 +358,7 @@ function writeFlagFile(file, bytes) {
     fs.rmSync(file, { force: true });
     return;
   }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, bytes);
 }
 
@@ -409,7 +385,7 @@ async function waitHttp(url, timeoutMs) {
   while (Date.now() < end) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(1500) });
-      if (response.status > 0) return response.status;
+      if (new URL(url).pathname === "/fs" ? response.status === 426 : response.ok) return response.status;
     } catch {
       /* retry until timeout */
     }
@@ -442,7 +418,7 @@ function keyInfo(character) {
   return null;
 }
 
-function pageInstallExpression() {
+export function pageInstallExpression() {
   return `(async () => {
     const urls = performance.getEntriesByType('resource').map((e) => e.name);
     const traceUrl = urls.find((u) => u.includes('/Diagnostics/Host/TracePage.ts'));
@@ -453,6 +429,7 @@ function pageInstallExpression() {
     const traceMod = await import(traceUrl);
     const boardMod = await import(boardUrl);
     const traceStatus = traceMod.ZerOS.Hardware.Diagnostics.traceStatus;
+    const terminal = globalThis.__i1Terminal;
     const page = boardMod.ZerOS.Hardware.Motherboard.Motherboard;
     let phaseProbeApi = null;
     let phaseProbeTimer = null;
@@ -462,50 +439,6 @@ function pageInstallExpression() {
         ? mod.ZerOS.Hardware.Diagnostics
         : null;
     }
-    const ScratchBaseBits = ${SCRATCH_BASE_BITS};
-    const CapOut = ${CAP_OUT};
-    const ErrCountBits = ${ERR_COUNT_BITS};
-    const ErrRingBits = ${ERR_RING_BITS};
-    const CapErr = ${CAP_ERR};
-    async function readWord(bitAddress) {
-      const bytes = await page.ReadKernel(bitAddress, 8);
-      let value = 0n;
-      for (let i = 0; i < bytes.length && i < 8; i += 1) value |= BigInt(bytes[i] ?? 0) << BigInt(i * 8);
-      return value;
-    }
-    async function readCapture(origin, capacity, before, after) {
-      const count = after - before;
-      if (count <= 0n) return new Uint8Array(0);
-      const take = count > BigInt(capacity) ? BigInt(capacity) : count;
-      const start = Number((after - take) % BigInt(capacity));
-      const length = Number(take);
-      const first = Math.min(length, capacity - start);
-      const head = await page.ReadKernel(origin + start * 8, first);
-      if (first === length) return head;
-      const tail = await page.ReadKernel(origin, length - first);
-      const bytes = new Uint8Array(length);
-      bytes.set(head, 0);
-      bytes.set(tail, first);
-      return bytes;
-    }
-    function plainText(bytes) {
-      return new TextDecoder('utf-8', { fatal: false }).decode(bytes)
-        .replace(/\\u001b\\[[0-9;?]*[A-Za-z]/g, '')
-        .replace(/\\u001b./g, '')
-        .replace(/\\r/g, '')
-        .replace(/\\u0000/g, '');
-    }
-    function visibleText(bytes, command) {
-      let text = plainText(bytes);
-      if (text.startsWith(command)) text = text.slice(command.length);
-      if (text.startsWith('\\n')) text = text.slice(1);
-      const prompt = text.lastIndexOf('\\u250c\\u2500\\u2500(');
-      if (prompt >= 0) text = text.slice(0, prompt);
-      const line = text.lastIndexOf('\\n');
-      const tail = line >= 0 ? text.slice(line + 1) : text;
-      if (/^\\(.*\\)\\[.*\\]#\\s*$/.test(tail)) text = line >= 0 ? text.slice(0, line) : '';
-      return text.replace(/\\n$/, '');
-    }
     window.__lastKeydownAt = null;
     if (!window.__i1KeyHook) {
       window.__i1KeyHook = (e) => { window.__lastKeydownAt = performance.now(); };
@@ -513,48 +446,31 @@ function pageInstallExpression() {
     }
     window.__i1Bench = {
       traceStatus,
-      async snapshotCounts() {
-        return { out: String(await readWord(ScratchBaseBits)), err: String(await readWord(ErrCountBits)) };
-      },
-      async readResult(beforeOut, beforeErr, command) {
-        let out = await readWord(ScratchBaseBits);
-        let err = await readWord(ErrCountBits);
-        for (let t = 0; t < 12; t += 1) {
-          await new Promise((r) => setTimeout(r, 20));
-          const nextOut = await readWord(ScratchBaseBits);
-          const nextErr = await readWord(ErrCountBits);
-          if (nextOut === out && nextErr === err) break;
-          out = nextOut;
-          err = nextErr;
-        }
-        const outBytes = await readCapture(ScratchBaseBits + 64, CapOut, BigInt(beforeOut), out);
-        const errBytes = await readCapture(ErrRingBits, CapErr, BigInt(beforeErr), err);
-        return {
-          stdout: visibleText(outBytes, command),
-          stderr: plainText(errBytes),
-          outCount: String(out),
-          errCount: String(err),
-          status: traceStatus(),
-        };
+      snapshotCounts: () => terminal.counts(),
+      readResult: () => {
+        const result = terminal.result();
+        return { stdout: result.text, stderr: '', terminalMerged: true, outTruncated: result.truncated };
       },
       prepareTiming() {
-        window.__benchEnter = { at: null };
+        const timing = { at: null };
+        window.__benchEnter = timing;
         if (!window.__enterHook) {
           window.__enterHook = (e) => {
             if (e.key === 'Enter' && window.__benchEnter && window.__benchEnter.at === null) {
               window.__benchEnter.at = performance.now();
+              window.__benchEnter.perfMicros = phaseProbeApi?.perfNowMicros() ?? null;
             }
           };
           window.addEventListener('keydown', window.__enterHook, true);
         }
-        const beforePrompts = traceStatus().Prompts;
+        const beforePrompts = terminal.status().Prompts;
         window.__waitPrompt = null;
         (async () => {
-          const st = () => traceStatus();
-          while (st().Prompts <= beforePrompts) {
+          const st = () => terminal.status();
+          while (window.__benchEnter === timing && st().Prompts <= beforePrompts) {
             await new Promise((r) => setTimeout(r, 0));
           }
-          window.__waitPrompt = { at: performance.now(), prompts: st().Prompts, status: st().Status };
+          if (window.__benchEnter === timing) window.__waitPrompt = { at: st().ObservedAt, prompts: st().Prompts, status: st().Status };
         })();
       },
       enterAt() { return window.__benchEnter ? window.__benchEnter.at : null; },
@@ -577,7 +493,7 @@ function pageInstallExpression() {
           if (!supported) {
             return {
               attached: false,
-              reason: 'old release PerfProbe lacks trace-independent cross-worker calibration and per-service phase access',
+              reason: 'PerfProbe lacks trace-independent cross-worker calibration and per-service phase access',
               capabilities,
               trace: traceStatus(),
             };
@@ -612,16 +528,16 @@ function pageInstallExpression() {
         const limit = options && Number.isFinite(options.limit) ? Math.trunc(options.limit) : 16384;
         const snap = phaseProbeApi.perfProbeSnapshot(limit);
         const entries = Array.isArray(snap.Entries) ? snap.Entries : [];
-        let startAt = null;
-        for (const entry of entries) {
-          if (entry.Kind === 11) { startAt = entry.At; break; }
-        }
-        const keepKinds = new Set([11, 12, 13, 16, 17, 21, 35, 36, 37, 38, 39]);
-        const keepSvcIds = new Set([4, 5, 6, 7, 8, 21, 28, 78, 79]);
+        const startAt = window.__benchEnter?.perfMicros ?? null;
+        const endAt = startAt !== null && window.__waitPrompt !== null
+          ? startAt + Math.ceil((window.__waitPrompt.at - window.__benchEnter.at) * 1000) : null;
+        const keepKinds = new Set([16, 17]);
+        const keepSvcIds = new Set(${JSON.stringify(Object.values(COPY_OPERATIONS))});
         const filtered = [];
         for (const entry of entries) {
           if (!keepKinds.has(entry.Kind)) continue;
-          if (startAt !== null && entry.Kind !== 11 && entry.At < startAt) continue;
+          if (startAt !== null && entry.At < startAt) continue;
+          if (endAt !== null && entry.At > endAt) continue;
           if (entry.Kind === 16 || entry.Kind === 17) {
             const svc = Number(entry.Id) & 0xffff;
             if (!keepSvcIds.has(svc)) continue;
@@ -652,6 +568,7 @@ function pageInstallExpression() {
           pageBytes: snap.PageBytes,
           audit: snap.Audit === true,
           clock: snap.Clock,
+          commandWindow: startAt === null || endAt === null ? null : { startAt, endAt, basis: 'page-enter-to-terminal-prompt' },
           clockCalibration: snap.ClockCalibration,
           trace: traceStatus(),
           totalEntries: entries.length,
@@ -708,20 +625,17 @@ function compactServiceCall(call) {
 
 /**
  * Derive trace-off 1 MiB cp phase durations from compact PerfProbe records.
- * Primary data phase = sum of service 78 (readInto) + service 79 (writeFrom)
- * SvcEnter->SvcLeave durations in the command window. Non-data phase = service
- * 5 open durations + explicit service 6 close durations (if any) + the window
- * from service 28 (exit, where deferred fd close/NAS sync happens) SvcEnter to
- * service 21 (wait/reap) SvcLeave. Missing/overflowed marks fail closed and
- * never zero-fill.
+ * Time paired ZKABI2 operations in the command window. Deferred close is
+ * included in the exit-to-reap interval; explicit flush and close must finish
+ * before that interval. Missing or overwritten marks fail closed.
  */
 export function deriveCpPhase(probe, e2eMs = null) {
   const base = { e2eMs: Number.isFinite(e2eMs) ? e2eMs : null };
   const formulas = {
-    data: "sum of paired service 78 readInto + service 79 writeFrom SvcEnter->SvcLeave durations inside the command window",
-    dataWindow: "first service 78 SvcEnter -> last service 79 SvcLeave (may include destination open because cp opens destination after reading source)",
-    nonData: "service 5 openTotalMs (source+destination opens) + explicit service 6 close durations (0 calls in directFast cp) + exitCloseReapMs (wait service 21 SvcLeave - exit service 28 SvcEnter; covers deferred fd close, NAS file.sync flush, exit teardown and reap wakeup/reply)",
-    flush: "cp has no separate fsync syscall; NAS store close calls file.sync() for write handles before file.close(). Kernel defers single-source cp closes to exit service 28 fdTableFree, so close includes flush inside exitCloseReapMs. Legacy PerfProbeKind.Flush marks the first writeFrom(79) end and is NOT treated as fsync.",
+    data: "sum of paired ZKABI2 read/pread and write/pwrite durations",
+    dataWindow: "first read enter to last write leave, including any intervening operations",
+    nonData: "open + explicit flush + explicit close + exit enter to parent wait leave",
+    flush: "ZKABI2 flush is timed separately when called. A deferred NAS sync/close is included in exit-to-reap, without counting it again.",
   };
   if (!probe || probe.available !== true) {
     return { ...base, ok: false, reason: probe?.reason ?? "phase-probe-unavailable", formulas };
@@ -750,21 +664,23 @@ export function deriveCpPhase(probe, e2eMs = null) {
     return { ...base, ok: false, reason: "empty-probe-snapshot", formulas };
   }
   const entries = records.slice().sort((left, right) => (Number(left.At) - Number(right.At)) || (Number(left.Seq) - Number(right.Seq)));
-  const commandStart = entries.find((entry) => entry.Kind === 11 || entry.KindName === "command-start") ?? null;
-  if (commandStart === null) {
-    return { ...base, ok: false, reason: "missing-command-start-mark", formulas };
+  const commandStart = entries.find((entry) => entry.Kind === 11 || entry.KindName === "command-start");
+  const commandStartAt = probe.commandWindow?.startAt ?? commandStart?.At;
+  const commandEndAt = probe.commandWindow?.endAt ?? Infinity;
+  if (!Number.isFinite(commandStartAt) || commandEndAt <= commandStartAt) {
+    return { ...base, ok: false, reason: "missing-command-window", formulas };
   }
-  const commandStartAt = Number(commandStart.At);
-  const windowEntries = entries.filter((entry) => Number(entry.At) >= commandStartAt);
+  const windowEntries = entries.filter((entry) => Number(entry.At) >= commandStartAt && Number(entry.At) <= commandEndAt);
   const pending = new Map();
   const callsById = new Map();
-  const unpairedEnters = [];
+  const enters = [];
   let unmatchedLeaves = 0;
   for (const entry of windowEntries) {
     const isEnter = entry.Kind === 16 || entry.KindName === "svc-enter";
     const isLeave = entry.Kind === 17 || entry.KindName === "svc-leave";
     if (!isEnter && !isLeave) continue;
     const service = Number(entry.Id) & 0xffff;
+    if (!Object.values(COPY_OPERATIONS).includes(service)) continue;
     const core = Number(entry.Core);
     const key = `${String(core)}:${String(service)}`;
     if (isEnter) {
@@ -775,7 +691,7 @@ export function deriveCpPhase(probe, e2eMs = null) {
         pending.set(key, queue);
       }
       queue.push(record);
-      unpairedEnters.push(record);
+      enters.push(record);
       continue;
     }
     const queue = pending.get(key);
@@ -804,23 +720,21 @@ export function deriveCpPhase(probe, e2eMs = null) {
   }
   const callsOf = (service) => callsById.get(service) ?? [];
 
-  const readsAll = callsOf(78);
-  const writesAll = callsOf(79);
+  const readsAll = [...callsOf(COPY_OPERATIONS.read), ...callsOf(COPY_OPERATIONS.pread)].sort((a, b) => a.enterAt - b.enterAt);
+  const writesAll = [...callsOf(COPY_OPERATIONS.write), ...callsOf(COPY_OPERATIONS.pwrite)].sort((a, b) => a.enterAt - b.enterAt);
   const cpCores = new Set();
   for (const call of [...readsAll, ...writesAll]) cpCores.add(call.core);
-  for (const enter of unpairedEnters) {
-    if (enter.service === 28) cpCores.add(enter.core);
-  }
   const inCpCores = (call) => cpCores.size === 0 || cpCores.has(call.core);
   const reads = readsAll.filter(inCpCores);
   const writes = writesAll.filter(inCpCores);
-  const opens = callsOf(5).filter(inCpCores);
-  const closes = callsOf(6).filter(inCpCores);
-  const stats = callsOf(4).filter(inCpCores);
-  const exits = unpairedEnters
-    .filter((enter) => enter.service === 28 && (cpCores.size === 0 || cpCores.has(enter.core)))
+  const opens = callsOf(COPY_OPERATIONS.open).filter(inCpCores);
+  const closes = callsOf(COPY_OPERATIONS.close).filter(inCpCores);
+  const flushes = callsOf(COPY_OPERATIONS.flush).filter(inCpCores);
+  const stats = callsOf(COPY_OPERATIONS.stat).filter(inCpCores);
+  const exits = enters
+    .filter((enter) => enter.service === COPY_OPERATIONS.exit && inCpCores(enter))
     .sort((left, right) => left.enterAt - right.enterAt);
-  const waits = callsOf(21).slice().sort((left, right) => (left.enterAt - right.enterAt) || (left.leaveAt - right.leaveAt));
+  const waits = callsOf(COPY_OPERATIONS.wait);
   let waitCall = null;
   for (const call of waits) {
     if (waitCall === null || call.leaveAt > waitCall.leaveAt) waitCall = call;
@@ -830,7 +744,7 @@ export function deriveCpPhase(probe, e2eMs = null) {
   const writeMs = sumDurations(writes);
   const dataPhaseMs = readMs !== null && writeMs !== null ? readMs + writeMs : null;
   const firstReadEnterAt = reads.length > 0 ? reads[0].enterAt : null;
-  const lastWriteLeaveAt = writes.length > 0 ? writes[writes.length - 1].leaveAt : null;
+  const lastWriteLeaveAt = writes.length > 0 ? Math.max(...writes.map((call) => call.leaveAt)) : null;
   const readEnterToLastWriteLeaveMs = firstReadEnterAt !== null && lastWriteLeaveAt !== null
     ? (lastWriteLeaveAt - firstReadEnterAt) / 1000
     : null;
@@ -840,6 +754,7 @@ export function deriveCpPhase(probe, e2eMs = null) {
   const openSourceMs = firstReadEnterAt === null ? null : sumDurations(opensBeforeRead);
   const openDestMs = firstReadEnterAt === null ? null : sumDurations(opensAfterRead);
   const explicitCloseMs = sumDurations(closes);
+  const explicitFlushMs = sumDurations(flushes);
   const exitEnterAt = exits.length > 0 ? exits[exits.length - 1].enterAt : null;
   const waitEnterAt = waitCall !== null ? waitCall.enterAt : null;
   const waitLeaveAt = waitCall !== null ? waitCall.leaveAt : null;
@@ -847,22 +762,25 @@ export function deriveCpPhase(probe, e2eMs = null) {
   const exitCloseReapMs = exitEnterAt !== null && waitLeaveAt !== null && waitLeaveAt >= exitEnterAt
     ? (waitLeaveAt - exitEnterAt) / 1000
     : null;
-  const explicitClosePart = explicitCloseMs === null ? 0 : explicitCloseMs;
+  const explicitFinalizeMs = (explicitCloseMs ?? 0) + (explicitFlushMs ?? 0);
   const nonDataPhaseMs = openTotalMs !== null && exitCloseReapMs !== null
-    ? openTotalMs + explicitClosePart + exitCloseReapMs
+    ? openTotalMs + explicitFinalizeMs + exitCloseReapMs
     : null;
   const openDestPlusCloseReapMs = openDestMs !== null && exitCloseReapMs !== null
-    ? openDestMs + explicitClosePart + exitCloseReapMs
+    ? openDestMs + explicitFinalizeMs + exitCloseReapMs
     : null;
   const dataOk = dataPhaseMs !== null && dataPhaseMs > 0 && reads.length > 0 && writes.length > 0;
-  const nonDataOk = nonDataPhaseMs !== null && nonDataPhaseMs > 0 && opens.length > 0;
+  const nonDataOk = nonDataPhaseMs !== null && nonDataPhaseMs > 0 && opens.length >= 2;
   const reasons = [];
-  if (!dataOk) reasons.push(dataPhaseMs === null ? "missing-read-or-write-service-78/79" : "non-positive-data-phase");
+  if (!dataOk) reasons.push(dataPhaseMs === null ? "missing-ZKABI2-read-or-write" : "non-positive-data-phase");
   if (!nonDataOk) reasons.push(nonDataPhaseMs === null ? "missing-open-or-exit/wait-close-reap-marks" : "non-positive-non-data-phase");
+  const pendingCalls = [...pending.values()].flat();
+  if (unmatchedLeaves > 0 || pendingCalls.some((enter) => enter.service !== COPY_OPERATIONS.exit)) reasons.push("unmatched-operation-marks");
+  if (exitEnterAt !== null && [...opens, ...closes, ...flushes].some((call) => call.leaveAt > exitEnterAt)) reasons.push("operation-overlaps-exit-to-reap");
   const promptEntry = entries.find((entry) => entry.Kind === 21 || entry.KindName === "prompt") ?? null;
   return {
     ...base,
-    ok: dataOk && nonDataOk,
+    ok: reasons.length === 0,
     dataOk,
     nonDataOk,
     reason: reasons.length === 0 ? null : reasons.join("; "),
@@ -878,6 +796,8 @@ export function deriveCpPhase(probe, e2eMs = null) {
     openCount: opens.length,
     explicitCloseMs,
     explicitCloseCalls: closes.length,
+    explicitFlushMs,
+    explicitFlushCalls: flushes.length,
     exitCloseReapMs,
     waitServiceMs,
     waitEnterAt,
@@ -885,16 +805,17 @@ export function deriveCpPhase(probe, e2eMs = null) {
     exitEnterAt,
     openDestPlusCloseReapMs,
     nonDataPhaseMs,
-    service78Calls: reads.map(compactServiceCall),
-    service79Calls: writes.map(compactServiceCall),
-    service5Calls: opens.map(compactServiceCall),
-    service6Calls: closes.map(compactServiceCall),
-    service21Calls: waits.map(compactServiceCall),
-    service4Count: stats.length,
-    service28Enters: exits.map((enter) => ({ core: enter.core, enterAt: enter.enterAt })),
-    service28LeaveCount: callsOf(28).length,
+    readCalls: reads.map(compactServiceCall),
+    writeCalls: writes.map(compactServiceCall),
+    openCalls: opens.map(compactServiceCall),
+    closeCalls: closes.map(compactServiceCall),
+    flushCalls: flushes.map(compactServiceCall),
+    waitCalls: waits.map(compactServiceCall),
+    statCount: stats.length,
+    exitEnters: exits.map((enter) => ({ core: enter.core, enterAt: enter.enterAt })),
+    exitLeaveCount: callsOf(COPY_OPERATIONS.exit).length,
     unmatchedLeaves,
-    unpairedEnters: unpairedEnters.length,
+    unpairedEnters: pendingCalls.length,
     commandStartAt,
     promptAt: promptEntry !== null ? Number(promptEntry.At) : null,
     probeCounts: {
@@ -1013,24 +934,27 @@ function killProcessTree(pid) {
 }
 
 async function launchVariantSession(options, variant, runIndex, outDir, rootStates) {
-  const paths = variantPaths(variant === "old" ? options.oldRoot : options.newRoot);
+  const paths = variantPaths(options.root);
   if (!fs.existsSync(paths.nasServer)) throw new Error(`NAS server not found: ${paths.nasServer}`);
   if (!fs.existsSync(paths.viteCli)) throw new Error(`Vite CLI not found: ${paths.viteCli}`);
   if (await isPortOpen(I1_SAMPLER_FIXED_PORTS.preview)) throw new Error(`preview port ${I1_SAMPLER_FIXED_PORTS.preview} is already in use`);
   if (await isPortOpen(I1_SAMPLER_FIXED_PORTS.nas)) throw new Error(`NAS port ${I1_SAMPLER_FIXED_PORTS.nas} is already in use`);
   const logs = {};
   const processes = [];
+  const debugPort = probePort("debug", 19421);
+  if ([I1_SAMPLER_FIXED_PORTS.preview, I1_SAMPLER_FIXED_PORTS.nas].includes(debugPort) || await isPortOpen(debugPort)) {
+    throw new Error(`CDP debug port ${debugPort} is unavailable`);
+  }
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), `zeros-i1-${variant}-`));
-  const debugPort = 9400 + (runIndex % 40);
   let ws = null;
   let failure = null;
   try {
     const logDir = path.join(outDir, "process-logs");
     fs.mkdirSync(logDir, { recursive: true });
-    startLoggedProcess("nas", process.execPath, [paths.nasServer], variant === "old" ? options.oldRoot : options.newRoot, logs, logDir, processes);
+    startLoggedProcess("nas", process.execPath, nasArguments(paths.nasServer, paths.nasRoot, I1_SAMPLER_FIXED_PORTS.nas), options.root, logs, logDir, processes);
     await waitHttp(`http://127.0.0.1:${I1_SAMPLER_FIXED_PORTS.nas}/fs`, 30000);
-    startLoggedProcess("vite", process.execPath, [paths.viteCli, "--port", String(I1_SAMPLER_FIXED_PORTS.preview), "--strictPort"], path.join(variant === "old" ? options.oldRoot : options.newRoot, "Toolchain"), logs, logDir, processes);
-    await waitHttp(`http://localhost:${I1_SAMPLER_FIXED_PORTS.preview}/`, 90000);
+    startLoggedProcess("vite", process.execPath, isolatedViteArguments(paths.viteCli, I1_SAMPLER_FIXED_PORTS), path.join(options.root, "Toolchain"), logs, logDir, processes);
+    await waitHttp(`http://127.0.0.1:${I1_SAMPLER_FIXED_PORTS.preview}/`, 90000);
     const browser = startLoggedProcess("chrome", options.chrome, [
       `--remote-debugging-port=${debugPort}`,
       `--user-data-dir=${profile}`,
@@ -1043,8 +967,8 @@ async function launchVariantSession(options, variant, runIndex, outDir, rootStat
       "--disable-renderer-backgrounding",
       "--disable-backgrounding-occluded-windows",
       "--disable-features=CalculateNativeWinOcclusion",
-      `http://localhost:${I1_SAMPLER_FIXED_PORTS.preview}/`,
-    ], variant === "old" ? options.oldRoot : options.newRoot, logs, logDir, processes);
+      "about:blank",
+    ], options.root, logs, logDir, processes);
     let target = null;
     for (let attempt = 0; attempt < 300 && target === null; attempt += 1) {
       try {
@@ -1066,19 +990,10 @@ async function launchVariantSession(options, variant, runIndex, outDir, rootStat
     await cdp.send("Page.enable");
     await cdp.send("Page.bringToFront");
     await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-    let marks = [];
-    for (let attempt = 0; attempt < 600; attempt += 1) {
-      try {
-        marks = JSON.parse((await cdp.evaluate("JSON.stringify(globalThis.__zerosBoot ?? [])")) || "[]");
-      } catch {
-        marks = [];
-      }
-      if (marks.some((mark) => mark && (mark.Name === "prompt" || mark.Name === "term-up"))) break;
-      await sleep(200);
-    }
-    if (!marks.some((mark) => mark && (mark.Name === "prompt" || mark.Name === "term-up"))) {
-      throw new Error(`${variant} page did not reach prompt mark`);
-    }
+    await installTerminalObservation(cdp);
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${I1_SAMPLER_FIXED_PORTS.preview}/?g3r=1` });
+    await waitForTerminal(cdp);
+    const marks = await cdp.evaluate("globalThis.__zerosBoot ?? []");
     await sleep(1200);
     await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 100, y: 100, button: "left", clickCount: 1 });
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 100, y: 100, button: "left", clickCount: 1 });
@@ -1141,8 +1056,8 @@ async function closeVariantSession(session, outDir) {
 async function runCommandSample(session, definition, command, options, meta) {
   const phaseWorkload = typeof definition.phaseProbe === "string";
   const phaseAttached = phaseWorkload && session.phaseProbe !== null && session.phaseProbe !== undefined && session.phaseProbe.attached === true;
-  const beforePromptsRaw = await session.cdp.evaluate("window.__i1Bench.traceStatus()");
-  const beforePrompts = beforePromptsRaw.Prompts;
+  const beforePromptsRaw = await session.cdp.evaluate("globalThis.__i1Terminal.status()");
+  const beforePrompts = beforePromptsRaw?.Prompts ?? null;
   const beforeCountsRaw = await session.cdp.evaluate("(async()=>JSON.stringify(await window.__i1Bench.snapshotCounts()))()");
   const beforeCounts = JSON.parse(beforeCountsRaw);
   await session.cdp.evaluate("window.__i1Bench.prepareTiming()");
@@ -1150,7 +1065,7 @@ async function runCommandSample(session, definition, command, options, meta) {
     await session.cdp.evaluate("window.__i1Bench.phaseProbeClear()");
   }
   const typeStart = performance.now();
-  await session.cdp.typeText(command, options.keyDelay);
+  await typeTerminalCommand(session.cdp, command, options.keyDelay, definition.timeoutMs ?? 60000);
   await sleep(120);
   const hostEnterBefore = performance.now();
   await session.cdp.pressEnter();
@@ -1172,7 +1087,7 @@ async function runCommandSample(session, definition, command, options, meta) {
       status: "timeout",
       message: `timeout waiting for prompt after ${String(timeoutMs)}ms`,
       typedMs: hostEnterBefore - typeStart,
-      ...(phaseWorkload ? { executionStatus: "timeout", e2eMs: null, phaseUnsupported: meta.variant === "old" && !phaseAttached } : {}),
+      ...(phaseWorkload ? { executionStatus: "timeout", e2eMs: null } : {}),
     };
   }
   const enterAt = await session.cdp.evaluate("window.__i1Bench.enterAt()");
@@ -1181,7 +1096,7 @@ async function runCommandSample(session, definition, command, options, meta) {
     return {
       status: "invalid",
       message: `invalid submit-to-prompt timing enterAt=${String(enterAt)} promptAt=${String(wait.at)}`,
-      ...(phaseWorkload ? { executionStatus: "invalid", e2eMs: null, phaseUnsupported: meta.variant === "old" && !phaseAttached } : {}),
+      ...(phaseWorkload ? { executionStatus: "invalid", e2eMs: null } : {}),
     };
   }
   let phaseProbeSnapshot = null;
@@ -1202,20 +1117,14 @@ async function runCommandSample(session, definition, command, options, meta) {
     cpPhase = {
       ok: false,
       e2eMs: submitToPromptMs,
-      reason: meta.variant === "old"
-        ? "old-release-does-not-expose-per-service-phase-probe"
-        : `phase-probe-unavailable: ${session.phaseProbe?.reason ?? "not-attached"}`,
-      phaseUnsupported: meta.variant === "old",
+      reason: `phase-probe-unavailable: ${session.phaseProbe?.reason ?? "not-attached"}`,
     };
   }
-  let phaseTrace = null;
-  if (phaseWorkload && !phaseAttached) {
-    phaseTrace = await session.cdp.evaluate("window.__i1Bench.traceStatus()");
-  }
+  const traceAfter = await session.cdp.evaluate("window.__i1Bench.traceStatus()").catch(() => null);
+  const traceOffClean = isTraceClosed(traceAfter);
   let stdout = null;
   let stderr = null;
   let resultSha256 = null;
-  let statusAfter = null;
   let captureMissing = false;
   if (meta.includeOutput === true) {
     const output = JSON.parse(await session.cdp.evaluate(
@@ -1224,9 +1133,9 @@ async function runCommandSample(session, definition, command, options, meta) {
     stdout = String(output.stdout ?? "").replace(/\r/g, "");
     stderr = String(output.stderr ?? "").replace(/\r/g, "");
     if (typeof meta.verifyCaptureFile === "string") {
-      /* Verification captures stdout through a real shell redirect so old
-         systems whose kernel shellcap ring drops multi-byte print output still
-         produce the same observable result evidence as the new system. */
+      stderr = String(output.stdout ?? "").replace(/\r/g, "");
+      if (output.outTruncated === true) captureMissing = true;
+      /* Read the complete redirected output independently of the capture ring. */
       if (fs.existsSync(meta.verifyCaptureFile)) {
         const raw = fs.readFileSync(meta.verifyCaptureFile);
         stdout = raw.toString("utf8").replace(/\r/g, "").replace(/\n$/, "");
@@ -1237,22 +1146,17 @@ async function runCommandSample(session, definition, command, options, meta) {
       }
     }
     resultSha256 = sha256(Buffer.from(`${stdout}\n--ERR--\n${stderr}`, "utf8"));
-    statusAfter = await session.cdp.evaluate("window.__i1Bench.traceStatus()");
   }
   const exitCode = Number.isFinite(wait.status) ? wait.status : null;
-  const executionStatus = captureMissing ? "invalid" : "ok";
+  const executionStatus = captureMissing || !traceOffClean ? "invalid" : "ok";
   let status = executionStatus;
   let value = submitToPromptMs;
   let message = captureMissing ? `missing verification capture file ${String(meta.verifyCaptureFile)}` : undefined;
-  let phaseUnsupported = false;
   if (phaseWorkload) {
-    phaseUnsupported = meta.variant === "old" && !phaseAttached;
     if (!phaseAttached) {
       status = "missing";
       value = null;
-      message = meta.variant === "old"
-        ? "old release does not expose separate PerfProbe per-service phase marks; cp phase unsupported (e2eSubmitToPromptMs retained in e2eMs)"
-        : `phase probe unavailable: ${session.phaseProbe?.reason ?? "not-attached"}`;
+      message = `phase probe unavailable: ${session.phaseProbe?.reason ?? "not-attached"}`;
     } else if (captureMissing) {
       status = "invalid";
       value = null;
@@ -1268,6 +1172,11 @@ async function runCommandSample(session, definition, command, options, meta) {
       }
     }
   }
+  if (!traceOffClean) {
+    status = "invalid";
+    value = null;
+    message = "missing or non-closed host trace status";
+  }
   const sample = {
     status,
     ...(message === undefined ? {} : { message }),
@@ -1277,10 +1186,11 @@ async function runCommandSample(session, definition, command, options, meta) {
     variant: meta.variant,
     slot: meta.slot,
     command,
+    observationBasis: "terminal-grid-wall",
+    outputBasis: meta.verifyCaptureFile ? "redirected-stdout-and-terminal-remainder" : null,
     exitCode,
     ...(phaseWorkload ? {
       executionStatus,
-      ...(phaseUnsupported ? { phaseUnsupported: true } : {}),
       e2eMs: submitToPromptMs,
       submitToPromptMs,
       cpPhase,
@@ -1295,14 +1205,11 @@ async function runCommandSample(session, definition, command, options, meta) {
     }),
     promptsBefore: beforePrompts,
     promptsAfter: wait.prompts,
-    eventComplete: wait.prompts > beforePrompts,
-    ...(statusAfter !== null
-      ? { traceRecords: statusAfter.Records, traceDropped: statusAfter.Dropped, traceStatus: statusAfter }
-      : phaseProbeSnapshot !== null && phaseProbeSnapshot.trace !== undefined
-        ? { traceRecords: phaseProbeSnapshot.trace.Records, traceDropped: phaseProbeSnapshot.trace.Dropped, traceStatus: phaseProbeSnapshot.trace }
-        : phaseTrace !== null
-          ? { traceRecords: phaseTrace.Records, traceDropped: phaseTrace.Dropped, traceStatus: phaseTrace }
-          : {}),
+    eventComplete: Number.isInteger(beforePrompts) && Number.isInteger(wait.prompts) && wait.prompts > beforePrompts,
+    traceRecords: traceAfter?.Records ?? null,
+    traceDropped: traceAfter?.Dropped ?? null,
+    traceStatus: traceAfter,
+    traceOffClean,
     typedMs: hostEnterBefore - typeStart,
     hostDetectMs: hostDetectedAt - hostEnterAfter,
     at: new Date().toISOString(),
@@ -1333,7 +1240,7 @@ async function runVariantRun(options, variant, planRun, definition, runIndex, ou
     }
     const warmup = [];
     const scored = [];
-    const rootPaths = variantPaths(variant === "old" ? options.oldRoot : options.newRoot);
+    const rootPaths = variantPaths(options.root);
     const fixtureDir = path.join(rootPaths.tempRoot, "test");
     const verifyCaptureName = ".i1-verify-out";
     const verifyCaptureFile = path.join(fixtureDir, verifyCaptureName);
@@ -1406,6 +1313,7 @@ async function runVariantRun(options, variant, planRun, definition, runIndex, ou
       label: planRun.label,
       workLoadId: definition.id,
       round: {
+        round: planRun.round,
         label: planRun.label,
         variant,
         warmup,
@@ -1427,83 +1335,36 @@ async function runVariantRun(options, variant, planRun, definition, runIndex, ou
   }
 }
 
-function correctnessForWorkload(workloadId, results) {
+function correctnessForWorkload(workloadId, results, expected) {
   const definition = I1_BROWSER_WORKLOADS[workloadId];
-  const phaseWorkload = typeof definition.phaseProbe === "string";
-  const persistenceApplicable = definition.persistence !== undefined;
-  const variants = {};
-  let allOk = true;
-  let allZeroExit = true;
-  let eventCompleteness = true;
-  let writePersistence = persistenceApplicable ? true : null;
-  for (const variant of ["old", "new"]) {
-    const variantResults = results.filter((item) => item.variant === variant);
-    const verification = variantResults[0]?.verification ?? null;
-    const samples = variantResults.flatMap((item) => [...item.round.warmup, ...item.round.scored]);
-    const executionSampleOk = samples.every((sample) =>
-      sample.status === "ok" || (phaseWorkload && sample.phaseUnsupported === true && sample.executionStatus === "ok"));
-    const phaseSupported = variantResults.length > 0 && samples.length > 0 &&
-      samples.every((sample) => sample.status === "ok") &&
-      (verification === null || verification.status === "ok");
-    const eventOk = samples.every((sample) => {
-      const executed = sample.status === "ok" || (phaseWorkload && sample.phaseUnsupported === true && sample.executionStatus === "ok");
-      return !executed || sample.eventComplete === true;
-    });
-    const exitZero = samples.every((sample) => {
-      const executed = sample.status === "ok" || (phaseWorkload && sample.phaseUnsupported === true && sample.executionStatus === "ok");
-      return !executed || sample.exitCode === 0;
-    });
-    const persistence = persistenceApplicable
-      ? variantResults.length > 0 && variantResults.every((item) => item.verification.writePersistence === true)
-      : null;
-    const verificationExecutionOk = verification !== null && (
-      verification.status === "ok" ||
-      (phaseWorkload && variant === "old" && verification.phaseUnsupported === true && verification.executionStatus === "ok")
-    );
-    const verificationOk = verificationExecutionOk &&
-      (definition.expectedStdout === undefined || verification.stdout === definition.expectedStdout);
-    const resultSha256 = verification !== null && typeof verification.resultSha256 === "string" ? verification.resultSha256 : null;
-    const variantOk = verificationOk && executionSampleOk && eventOk && exitZero &&
-      (persistenceApplicable ? persistence === true : true);
-    variants[variant] = {
-      ok: variantOk,
-      exitCode: exitZero ? 0 : 1,
-      resultSha256,
-      verificationStdout: verification?.stdout ?? null,
-      verificationStderr: verification?.stderr ?? null,
-      samples: samples.length,
-      failedSamples: samples.filter((sample) => sample.status !== "ok").length,
-      phaseUnsupportedSamples: samples.filter((sample) => sample.phaseUnsupported === true).length,
-      phaseSupported,
-      writePersistence: persistence,
-    };
-    allOk = allOk && variantOk;
-    allZeroExit = allZeroExit && exitZero;
-    eventCompleteness = eventCompleteness && eventOk;
-    if (persistenceApplicable) writePersistence = writePersistence === true && persistence === true;
-  }
-  const hashes = [variants.old.resultSha256, variants.new.resultSha256].filter((value) => typeof value === "string");
-  const hashMatch = hashes.length === 2 && hashes[0] === hashes[1];
-  if (!hashMatch) allOk = false;
+  const samples = results.flatMap((item) => [...item.round.warmup, ...item.round.scored]);
+  const verifications = results.map((item) => item.verification);
+  const allRecords = [...samples, ...verifications];
+  const exitZero = allRecords.length > 0 && allRecords.every((record) => record.exitCode === 0);
+  const eventCompleteness = allRecords.length > 0 && allRecords.every((record) => record.eventComplete === true);
+  const resultSha256 = verifications[0]?.resultSha256;
+  const outputOk = (stdout) => {
+    const program = definition.command.split(" ", 1)[0];
+    if (program === "ls") {
+      const names = stdout?.trim().split(/\s+/).sort();
+      return names?.length === expected.ls.length && names.every((name, index) => name === expected.ls[index]);
+    }
+    if (program === "file") return stdout === "/temp/test/big.txt: ASCII text";
+    if (program === "cp") return stdout === "";
+    return stdout === (definition.expectedStdout ?? expected[program]);
+  };
+  const outputMatches = typeof resultSha256 === "string" && verifications.every((record) => record.resultSha256 === resultSha256
+    && record.stderr === "" && outputOk(record.stdout));
+  const writePersistence = definition.persistence === undefined ? null : verifications.every((record) => record.writePersistence === true);
   return {
-    ok: allOk,
-    exitCode: allZeroExit ? 0 : 1,
-    ...(hashMatch ? { resultSha256: hashes[0] } : {}),
-    ...(persistenceApplicable ? { writePersistence } : {}),
+    ok: samples.length > 0 && exitZero && eventCompleteness && outputMatches && writePersistence !== false
+      && allRecords.every((record) => record.status === "ok"),
+    exitCode: exitZero ? 0 : 1,
     eventCompleteness,
-    variants,
-    ...(phaseWorkload ? {
-      phaseSupport: {
-        old: variants.old?.phaseSupported === true,
-        new: variants.new?.phaseSupported === true,
-        oldUnsupportedReason: variants.old?.phaseSupported === true
-          ? null
-          : "old release does not expose per-service PerfProbe SvcEnter/SvcLeave phase marks",
-      },
-    } : {}),
+    ...(resultSha256 == null ? {} : { resultSha256 }),
+    ...(writePersistence === null ? {} : { writePersistence }),
     unmeasuredFields: ["droppedFrameRate"],
-    droppedFrameRateNote: "command workloads do not capture frame-presentation drop counters; field omitted instead of fabricating 0",
-    ...(hashMatch ? {} : { mismatch: true }),
+    droppedFrameRateNote: "Command workloads do not measure frame-presentation drops; no zero is fabricated.",
   };
 }
 
@@ -1511,18 +1372,6 @@ function statsOfNumbers(values) {
   const numbers = values.filter((value) => typeof value === "number" && Number.isFinite(value));
   if (numbers.length === 0) return null;
   return summarizeSamples(numbers);
-}
-
-function scoredSamplesFor(results, variant) {
-  return results
-    .filter((item) => item.variant === variant)
-    .flatMap((item) => item.round.scored);
-}
-
-function allSamplesFor(results, variant) {
-  return results
-    .filter((item) => item.variant === variant)
-    .flatMap((item) => [...item.round.warmup, ...item.round.scored]);
 }
 
 function buildPhaseReport(workloadIds, resultsByWorkload, plan, generatedAt, outDir) {
@@ -1533,16 +1382,13 @@ function buildPhaseReport(workloadIds, resultsByWorkload, plan, generatedAt, out
     const workload = getWorkloadById(workloadId);
     const results = resultsByWorkload[workloadId] ?? [];
     const primaryField = definition.phaseMetric === "data" ? "dataPhaseMs" : "nonDataPhaseMs";
-    const newScored = scoredSamplesFor(results, "new");
-    const oldScored = scoredSamplesFor(results, "old");
+    const newScored = results.flatMap((item) => item.round.scored);
     const newOk = newScored.filter((sample) => sample.status === "ok" && sample.cpPhase?.ok === true);
     const primaryValues = newScored
       .filter((sample) => sample.status === "ok")
       .map((sample) => sample.value)
       .filter((value) => typeof value === "number" && Number.isFinite(value) && value > 0);
     const newStats = statsOfNumbers(primaryValues);
-    const oldMissing = oldScored.filter((sample) => sample.phaseUnsupported === true);
-    const oldExecuted = oldScored.filter((sample) => typeof sample.e2eMs === "number" && Number.isFinite(sample.e2eMs));
     const newExecuted = newScored.filter((sample) => typeof sample.e2eMs === "number" && Number.isFinite(sample.e2eMs));
     const componentStats = {
       readMs: statsOfNumbers(newOk.map((sample) => sample.cpPhase.readMs)),
@@ -1552,23 +1398,18 @@ function buildPhaseReport(workloadIds, resultsByWorkload, plan, generatedAt, out
       openSourceMs: statsOfNumbers(newOk.map((sample) => sample.cpPhase.openSourceMs)),
       openDestMs: statsOfNumbers(newOk.map((sample) => sample.cpPhase.openDestMs)),
       explicitCloseMs: statsOfNumbers(newOk.map((sample) => sample.cpPhase.explicitCloseMs)),
+      explicitFlushMs: statsOfNumbers(newOk.map((sample) => sample.cpPhase.explicitFlushMs)),
       exitCloseReapMs: statsOfNumbers(newOk.map((sample) => sample.cpPhase.exitCloseReapMs)),
       waitServiceMs: statsOfNumbers(newOk.map((sample) => sample.cpPhase.waitServiceMs)),
       openDestPlusCloseReapMs: statsOfNumbers(newOk.map((sample) => sample.cpPhase.openDestPlusCloseReapMs)),
       dataPhaseMs: statsOfNumbers(newOk.map((sample) => sample.cpPhase.dataPhaseMs)),
       nonDataPhaseMs: statsOfNumbers(newOk.map((sample) => sample.cpPhase.nonDataPhaseMs)),
-      e2eSubmitToPromptMs: {
-        new: statsOfNumbers(newExecuted.map((sample) => sample.e2eMs)),
-        old: statsOfNumbers(oldExecuted.map((sample) => sample.e2eMs)),
-      },
+      e2eSubmitToPromptMs: statsOfNumbers(newExecuted.map((sample) => sample.e2eMs)),
     };
     const counts = {
       newScored: newScored.length,
       newScoredOk: newScored.filter((sample) => sample.status === "ok").length,
       newScoredFailed: newScored.filter((sample) => sample.status !== "ok").length,
-      oldScored: oldScored.length,
-      oldScoredOk: oldScored.filter((sample) => sample.status === "ok").length,
-      oldPhaseUnsupported: oldMissing.length,
     };
     const newFailedReasons = [...new Set(newScored
       .filter((sample) => sample.status !== "ok")
@@ -1582,14 +1423,12 @@ function buildPhaseReport(workloadIds, resultsByWorkload, plan, generatedAt, out
       writeCountDistribution: [...new Set(newWrites)].sort((a, b) => a - b),
       openCountDistribution: [...new Set(newOpens)].sort((a, b) => a - b),
       explicitCloseCallDistribution: [...new Set(newCloses)].sort((a, b) => a - b),
-      service28LeaveCountDistribution: [...new Set(newOk.map((sample) => sample.cpPhase.service28LeaveCount))].sort((a, b) => a - b),
+      exitLeaveCountDistribution: [...new Set(newOk.map((sample) => sample.cpPhase.exitLeaveCount))].sort((a, b) => a - b),
       traceRecordsDistribution: {
         new: [...new Set(newScored.map((sample) => sample.traceRecords).filter((value) => Number.isFinite(value)))].sort((a, b) => a - b),
-        old: [...new Set(oldScored.map((sample) => sample.traceRecords).filter((value) => Number.isFinite(value)))].sort((a, b) => a - b),
       },
       traceDroppedDistribution: {
         new: [...new Set(newScored.map((sample) => sample.traceDropped).filter((value) => Number.isFinite(value)))].sort((a, b) => a - b),
-        old: [...new Set(oldScored.map((sample) => sample.traceDropped).filter((value) => Number.isFinite(value)))].sort((a, b) => a - b),
       },
     };
     const firstNewOk = newOk[0]?.cpPhase ?? null;
@@ -1607,7 +1446,6 @@ function buildPhaseReport(workloadIds, resultsByWorkload, plan, generatedAt, out
         thresholdOk = thresholdOk && checks.maxMs.ok;
       }
     }
-    const oldBaselineReason = "old sealed 1.0.0 release has no per-service PerfProbe SvcEnter/SvcLeave marks or cross-worker trace-off phase access; data/non-data phases are unsupported/missing, never zero-filled (submit-to-prompt e2e retained separately)";
     workloads[workloadId] = {
       workloadId,
       metric: definition.phaseMetric,
@@ -1617,15 +1455,7 @@ function buildPhaseReport(workloadIds, resultsByWorkload, plan, generatedAt, out
       checks,
       thresholdOk: thresholds !== null ? (newStats !== null && thresholdOk) : null,
       newStats,
-      oldStats: null,
-      oldBaseline: {
-        supported: false,
-        reason: oldBaselineReason,
-        scoredSamples: oldScored.length,
-        unsupportedScoredSamples: oldMissing.length,
-        oldE2eSubmitToPromptMs: componentStats.e2eSubmitToPromptMs.old,
-      },
-      newE2eSubmitToPromptMs: componentStats.e2eSubmitToPromptMs.new,
+      newE2eSubmitToPromptMs: componentStats.e2eSubmitToPromptMs,
       counts,
       phaseShape,
       components: componentStats,
@@ -1633,20 +1463,20 @@ function buildPhaseReport(workloadIds, resultsByWorkload, plan, generatedAt, out
       okSamples: newOk.length,
       ...(firstNewOk === null ? {} : { formulas: firstNewOk.formulas }),
       definitions: {
-        dataPhaseMs: "sum of paired service 78 readInto + service 79 writeFrom SvcEnter->SvcLeave durations inside the command window (after command-start mark)",
-        readEnterToLastWriteLeaveMs: "first service 78 SvcEnter -> last service 79 SvcLeave; may include destination open because cp opens destination after reading source",
-        nonDataPhaseMs: "openTotalMs (service 5 source+destination opens) + explicitCloseMs (service 6 close calls if any; 0 calls in directFast cp) + exitCloseReapMs",
-        exitCloseReapMs: "wait service 21 SvcLeave minus exit service 28 SvcEnter; includes deferred fd close in fdTableFree, NAS close file.sync() flush, exit teardown, and parent reap wakeup/reply",
-        e2eMs: "page Enter keydown to guest prompt status update (submit-to-prompt retained separately and not used as the phase primary value)",
+        dataPhaseMs: "sum of paired ZKABI2 read/pread and write/pwrite calls after command-start",
+        readEnterToLastWriteLeaveMs: "first read entry to last write return, including any intervening calls",
+        nonDataPhaseMs: "openTotalMs + explicitFlushMs + explicitCloseMs + exitCloseReapMs",
+        exitCloseReapMs: "parent wait return minus child exit entry, including deferred close/flush and parent notification",
+        e2eMs: "page Enter keydown to shell prompt observed in the terminal grid (submit-to-prompt retained separately and not used as the phase primary value)",
       },
       flushSemantics: firstNewOk?.formulas?.flush ?? "NA",
     };
   }
   return {
-    schema: "zeros.zap-rewrite.i1-browser-sampler-cp-phase/1",
+    schema: "zeros.performance.i1-browser-sampler-cp-phase/1",
     generatedAt,
     outDir,
-    traceMode: "status-only ZTrace (boot/debug=0); PerfProbe attached only for new phase workloads; old phase values unsupported",
+    traceMode: "Host trace closed (boot/debug=0); prompt and exit status from tty1 grid; PerfProbe attached only for copy phase workloads",
     workloads,
   };
 }
@@ -1657,7 +1487,7 @@ function evaluatePhaseThresholds(workloadId, phaseEntry) {
   if (thresholds === null) return { applicable: false, ok: null, reason: "no-threshold" };
   if (phaseEntry === undefined) return { applicable: true, ok: false, reason: "missing-phase-entry", thresholds };
   if (phaseEntry.newStats === null) {
-    return { applicable: true, ok: false, reason: "missing-new-phase-stats", thresholds, checks: phaseEntry.checks, oldBaseline: phaseEntry.oldBaseline, newFailureReasons: phaseEntry.newFailureReasons };
+    return { applicable: true, ok: false, reason: "missing-copy-phase-stats", thresholds, checks: phaseEntry.checks };
   }
   return {
     applicable: true,
@@ -1665,16 +1495,13 @@ function evaluatePhaseThresholds(workloadId, phaseEntry) {
     thresholds,
     checks: phaseEntry.checks,
     newStats: phaseEntry.newStats,
-    oldStats: null,
     source: "new-scored-cp-phase-from-PerfProbe",
     primaryValueField: phaseEntry.primaryValueField,
     metric: phaseEntry.metric,
-    oldBaselineSupported: false,
-    oldBaselineReason: phaseEntry.oldBaseline.reason,
   };
 }
 
-function evaluateThresholds(workloadId, runnerReport) {
+export function evaluateThresholds(workloadId, runnerReport) {
   const workload = getWorkloadById(workloadId);
   const entry = runnerReport.workloads?.find((item) => item.id === workloadId);
   const thresholds = workload?.thresholds ?? null;
@@ -1691,10 +1518,10 @@ function evaluateThresholds(workloadId, runnerReport) {
     ok = ok && checks.p95MaxMs.ok;
   }
   if (typeof thresholds.maxMs === "number") {
-    checks.maxMs = { actual: stats.max, limit: thresholds.maxMs, ok: stats.max <= thresholds.maxMs };
+    checks.maxMs = { actual: stats.max, limit: thresholds.maxMs, ok: stats.max < thresholds.maxMs };
     ok = ok && checks.maxMs.ok;
   }
-  return { applicable: true, ok, thresholds, checks, newStats: stats, oldStats: entry.variantSummary?.old ?? null };
+  return { applicable: true, ok, thresholds, checks, stats };
 }
 
 function writeJson(file, value) {
@@ -1752,12 +1579,11 @@ async function main(argv) {
   }
   const plan = buildSamplePlan({
     workloadIds,
-    first: options.first,
     rounds: options.rounds,
     generatedAt: options.generatedAt,
   });
   const outDir = options.out;
-  fs.mkdirSync(outDir, { recursive: true });
+  prepareEvidenceDirectory(outDir);
   writeJson(path.join(outDir, "plan.json"), plan);
   if (options.planOnly) {
     process.stdout.write(`${JSON.stringify({ ok: true, outDir, plan: path.join(outDir, "plan.json"), workloads: plan.selection }, null, 2)}\n`);
@@ -1766,14 +1592,11 @@ async function main(argv) {
   for (const flag of [plan.workloads[0]?.collection?.runs?.[0]?.warmup, plan.workloads[0]?.collection?.runs?.[0]?.scored, plan.gates]) {
     if (flag === undefined) throw new Error("invalid plan");
   }
-  const newKernel = kernelInfo(options.newRoot);
-  const oldKernel = kernelInfo(options.oldRoot);
-  const newPaths = variantPaths(options.newRoot);
-  const oldPaths = variantPaths(options.oldRoot);
-  const newCommit = gitValue(options.newRoot, ["rev-parse", "HEAD"]);
-  const gitStatus = gitValue(options.newRoot, ["status", "--porcelain"]);
-  const oldVersionFile = path.join(options.oldRoot, "VERSION");
-  const oldVersion = fs.existsSync(oldVersionFile) ? fs.readFileSync(oldVersionFile, "utf8").trim() : "unknown";
+  const newPaths = variantPaths(options.root);
+  const commands = new Set(workloadIds.map((id) => `/bin/${I1_BROWSER_WORKLOADS[id].command.split(" ", 1)[0]}`));
+  const guestImages = await requireBuiltGuest(options.root, newPaths.nasRoot, ["/kernel/start", "/os/sh", ...commands]);
+  requireTerminalGuest(newPaths.nasRoot);
+  const newKernel = kernelInfo(newPaths.nasRoot);
   const debugBackups = new Map();
   const displayBackups = new Map();
   const created = [];
@@ -1786,13 +1609,13 @@ async function main(argv) {
   let runsExecuted = 0;
   const startedAt = new Date().toISOString();
   try {
-    for (const root of [options.oldRoot, options.newRoot]) {
-      const paths = variantPaths(root);
+    {
+      const paths = newPaths;
       debugBackups.set(paths.debugFlag, readFlagFile(paths.debugFlag));
       displayBackups.set(paths.displayFlag, readFlagFile(paths.displayFlag));
-      if (debugBackups.get(paths.debugFlag) !== null) writeFlagFile(paths.debugFlag, Buffer.from([0]));
+      writeFlagFile(paths.debugFlag, Buffer.from([0]));
     }
-    fixtures = prepareFixtures(options, created);
+    fixtures = prepareFixtures(newPaths, created);
     for (const planWorkload of plan.workloads) {
       const workloadId = planWorkload.id;
       const definition = I1_BROWSER_WORKLOADS[workloadId];
@@ -1843,7 +1666,7 @@ async function main(argv) {
     return Buffer.compare(bytes, now) === 0;
   });
   const hostAfter = detectHostInfo(options.chrome);
-  const oldFixtures = fixtureManifest(fixturesSourcePath(options.oldRoot));
+  const fixtureFiles = fixtures?.manifest ?? null;
   const environment = {
     ...hostBefore,
     runConditions: {
@@ -1857,7 +1680,7 @@ async function main(argv) {
       browserWindow: { width: 1280, height: 900 },
       displayCanvas: firstCanvas,
       keyDelayMs: options.keyDelay,
-      fixtureFiles: oldFixtures,
+      fixtureFiles: fixtureFiles,
     },
   };
   const environmentAfter = {
@@ -1865,16 +1688,13 @@ async function main(argv) {
     runConditions: environment.runConditions,
   };
   const build = {
-    id: `i1-browser-sampler-${String(newCommit ?? "unknown").slice(0, 12)}-old-${oldVersion}`,
+    id: `i1-browser-sampler-${newKernel.sha256.slice(0, 12)}`,
     sampler: "Toolchain/i1-browser-sampler.mjs",
-    commit: newCommit,
-    dirty: gitStatus !== null && gitStatus.length > 0,
+    samplerSha256: sha256File(fileURLToPath(import.meta.url)),
+    guestImages,
     newKernel,
-    oldKernel,
-    oldVersion,
     newOsSh: fileInfo(path.join(newPaths.nasRoot, "os", "sh")),
-    oldOsSh: fileInfo(path.join(oldPaths.nasRoot, "os", "sh")),
-    fixtures: oldFixtures,
+    fixtures: fixtureFiles,
     command: plan.selection,
     generatedAt: plan.generatedAt,
   };
@@ -1894,7 +1714,7 @@ async function main(argv) {
         load: planWorkload.load,
       },
       rounds: results.map((item) => item.round),
-      correctness: results.length > 0 ? correctnessForWorkload(workloadId, results) : { ok: false, eventCompleteness: false },
+      correctness: results.length > 0 ? correctnessForWorkload(workloadId, results, fixtures.expected) : { ok: false, eventCompleteness: false },
     };
     if (samplerErrors.length > 0) {
       workloads[workloadId].failures = samplerErrors;
@@ -1914,11 +1734,10 @@ async function main(argv) {
   };
   writeJson(path.join(outDir, "run.json"), run);
   const fixtureVerification = {
-    schema: "zeros.zap-rewrite.i1-browser-sampler-fixtures/1",
-    oldRoot: options.oldRoot,
-    newRoot: options.newRoot,
-    fixtures: oldFixtures,
-    afterRunOldFixtures: oldFixtures,
+    schema: "zeros.performance.i1-browser-sampler-fixtures/1",
+    root: options.root,
+    guestRoot: newPaths.nasRoot,
+    fixtures: fixtureFiles,
     temporaryNewFixturesRemoved: created.every((item) => !fs.existsSync(item.path)),
   };
   writeJson(path.join(outDir, "fixtures.json"), fixtureVerification);
@@ -1928,10 +1747,9 @@ async function main(argv) {
     finishedAt: new Date().toISOString(),
     options: {
       workloads: workloadIds,
-      oldRoot: options.oldRoot,
-      newRoot: options.newRoot,
+      root: options.root,
+    guestRoot: newPaths.nasRoot,
       chrome: options.chrome,
-      first: options.first,
       rounds: options.rounds ?? plan.rounds,
       limitRuns: options.limitRuns,
       keyDelay: options.keyDelay,
@@ -1945,11 +1763,7 @@ async function main(argv) {
     hostBefore,
     hostAfter,
     fixtures,
-    oldVersion,
-    newCommit,
-    dirty: build.dirty,
     newKernel,
-    oldKernel,
   };
   writeJson(path.join(outDir, "sampler.json"), metadata);
   const phaseReport = buildPhaseReport(workloadIds, workloadResults, plan, plan.generatedAt, outDir);
@@ -1986,19 +1800,12 @@ async function main(argv) {
   const phaseAcceptance = phaseWorkloadIds.length === 0 ? null : {
     report: "phase-report.json",
     workloads: phaseWorkloadIds,
-    phaseReportOk: phaseReport.schema === "zeros.zap-rewrite.i1-browser-sampler-cp-phase/1",
+    phaseReportOk: phaseReport.schema === "zeros.performance.i1-browser-sampler-cp-phase/1",
     allNewThresholdsOk: phaseThresholdsOk,
     allCorrectnessOk: phaseCorrectnessOk,
-    oldBaselineUnsupported: phaseWorkloadIds.map((id) => ({
-      workloadId: id,
-      supported: false,
-      reason: phaseReport.workloads[id]?.oldBaseline?.reason ?? "old release lacks per-service phase probe",
-      unsupportedScoredSamples: phaseReport.workloads[id]?.oldBaseline?.unsupportedScoredSamples ?? 0,
-    })),
-    runnerStrictGateNote: "i1-bench-runner --verify/--report fail only/partly because old phase samples are honestly recorded as status=missing (no per-service marks in old release); new-side absolute thresholds are evaluated from raw new scored samples in phase-report.json and performanceThresholds, never zero-filled",
   };
   const summary = {
-    schema: "zeros.zap-rewrite.i1-browser-sampler-summary/1",
+    schema: "zeros.performance.i1-browser-sampler-summary/1",
     generatedAt: plan.generatedAt,
     outDir,
     workloads: workloadIds,
@@ -2012,7 +1819,9 @@ async function main(argv) {
       phaseAcceptance,
       phaseAcceptanceOk: samplerErrors.length === 0 && phaseThresholdsOk && phaseCorrectnessOk,
     }),
-    samplerOk: samplerErrors.length === 0 && verify?.ok === true && report?.ok === true,
+    ok: samplerErrors.length === 0 && verify?.ok === true && report?.ok === true
+      && debugRestored && displayRestored && fixtureVerification.temporaryNewFixturesRemoved
+      && Object.values(thresholdEvaluation).every((result) => result.ok === true || result.applicable === false),
     debugRestored,
     displayRestored,
     evidence: listRelativeFiles(outDir).filter((rel) => rel !== "SHA256SUMS" && rel !== "summary.json"),
@@ -2020,11 +1829,7 @@ async function main(argv) {
   writeJson(path.join(outDir, "summary.json"), summary);
   writeSha256Sums(outDir);
   process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
-  return summary.samplerOk ? 0 : 1;
-}
-
-function fixturesSourcePath(oldRoot) {
-  return path.join(variantPaths(oldRoot).tempRoot, "test");
+  return summary.ok ? 0 : 1;
 }
 
 const invokedPath = process.argv[1] === undefined ? null : path.resolve(process.argv[1]);

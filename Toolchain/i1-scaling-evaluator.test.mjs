@@ -162,8 +162,8 @@ export function makeSyntheticBundle(options = {}) {
     generatedAt: "2026-12-23T00:00:00.000Z",
     evaluatedAt: "2026-12-23T00:00:00.000Z",
     environment: {
-      previewPort: 5181,
-      nasPort: 8765,
+      previewPort: 15181,
+      nasPort: 18765,
       forbiddenPreviewPort: 5173,
       singleNasInstance: true,
       traceOffForScoring: true,
@@ -452,8 +452,8 @@ function close(actual, expected, tolerance = 1e-6) {
   assert.equal(DEFAULT_GATES.perRoundSpeedupMaxOverMinMax, 3);
   assert.equal(DEFAULT_GATES.stretchAverage7To1Min, 5);
   assert.equal(DEFAULT_GATES.stretchSixOfSevenMin, 6);
-  assert.equal(DEFAULT_GATES.fixedPreviewPort, 5181);
-  assert.equal(DEFAULT_GATES.fixedNasPort, 8765);
+  assert.equal(DEFAULT_GATES.fixedPreviewPort, 15181);
+  assert.equal(DEFAULT_GATES.fixedNasPort, 18765);
 }
 
 console.log("scaling-evaluator.test: synthetic evaluator tests passed (draft prep only; not product evidence)");

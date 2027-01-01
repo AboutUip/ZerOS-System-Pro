@@ -10,8 +10,6 @@
  * - .mr namespace + .obr implementation signature matching, versioned import,
  *   public/private access, header using staying file-local (not re-exported);
  * - handwritten qualified `ns::name` compatibility and ABI/debug conventions;
- * - both default ZCP3/ZBIN and legacy backends for front-end features; closure
- *   remains ZCP3-only with explicit legacy rejection;
  * - determinism, located file:line diagnostics, object/archive/link/shared/driver.
  */
 import assert from "node:assert/strict";
@@ -20,6 +18,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -35,17 +34,12 @@ const boardInclude = path.join(repo, "ZerOS-PRO/Hardware/Motherboard");
 for (const [label, tool] of [["obrc", compiler], ["obrld", linker], ["obrar", archiver]]) {
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-namespace-using-"));
+const work = languageTestWork("obr-namespace-using");
 
 const { outputFiles } = await build({
   stdin: {
     contents: `
-      import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
       import { ZerOS as Zbin } from "./Native/ZbinRuntime";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const freshNativeState = State.Hardware.Cpu.freshNativeState;
       export const ZbinRuntime = Zbin.Hardware.Cpu.ZbinRuntime;
     `,
     resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
@@ -57,7 +51,7 @@ const { outputFiles } = await build({
   platform: "node",
   target: "es2022",
 });
-const { runNative, freshNativeState, ZbinRuntime } = await import(
+const { ZbinRuntime } = await import(
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
 );
 
@@ -121,40 +115,18 @@ function executeZcp3(file) {
   return installed.core.getRegister(0);
 }
 
-function executeLegacy(file) {
-  const image = fs.readFileSync(file);
-  assert.equal(image.subarray(0, 4).toString("ascii"), "ZNB1", `${path.basename(file)} is ZNB1`);
-  const memory = new Uint8Array(32 * 1024 * 1024);
-  memory.set(image);
-  const result = runNative(
-    freshNativeState(96n),
-    {
-      limitBit: BigInt(memory.length) * 8n,
-      load: (bit) => memory[Number(bit / 8n)],
-      store: (bit, value) => {
-        memory[Number(bit / 8n)] = value & 0xff;
-      },
-    },
-    20_000_000,
-  );
-  assert.equal(result.kind, "halt", `${path.basename(file)} legacy did not halt`);
-  return result.state.reg[0];
-}
-
-function compileBothAndRun(name, source) {
+function compileAndRun(name, source) {
   const file = write(`${name}.obr`, source);
-  const z = compile(file, ["-zbin"], `${name}-z`, 0, `${name}-z.zbin`);
+  const z = compile(file, [], `${name}-z`, 0, `${name}-z.zbin`);
   assert.equal(executeZcp3(z.output), 0n, `${name}: ZCP3 r0 must be 0`);
-  const l = compile(file, ["--legacy"], `${name}-l`, 0, `${name}-l.bin`);
-  assert.equal(executeLegacy(l.output), 0n, `${name}: legacy r0 must be 0`);
-  return { file, z, l };
+  return { file, z };
 }
 
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function compileNegative(name, source, pattern, flags = ["-zbin"], extraIncludes = []) {
+function compileNegative(name, source, pattern, flags = [], extraIncludes = []) {
   const file = write(`${name}.obr`, source);
   const compiled = compile(file, flags, name, 1, `${name}.out`, extraIncludes);
   const text = `${compiled.result.stdout}\n${compiled.result.stderr}`;
@@ -411,17 +383,17 @@ deRfun main(): int {
 `;
 
 try {
-  /* 1. .obr namespace full feature + handwritten qualified compatibility (both backends). */
-  compileBothAndRun("ns_core", coreSource);
-  compileBothAndRun("using_positive", usingSource);
-  compileBothAndRun("namespace_generic", genericSource);
-  const priority = compileBothAndRun("namespace_priority", prioritySource);
+  /* 1. .obr namespace full feature + handwritten qualified compatibility. */
+  compileAndRun("ns_core", coreSource);
+  compileAndRun("using_positive", usingSource);
+  compileAndRun("namespace_generic", genericSource);
+  const priority = compileAndRun("namespace_priority", prioritySource);
   assert.match(priority.z.result.stdout + priority.z.result.stderr, /^$/, "priority positive has no diagnostic");
-  compileBothAndRun("handwritten_qualified", handwrittenSource);
+  compileAndRun("handwritten_qualified", handwrittenSource);
 
   /* Determinism + debug sidecar keeps canonical namespaced function names / file paths. */
-  const debugA = compile("ns_core.obr", ["-zbin", "-debug"], "ns_core_debug_a", 0, "ns_core_debug_a.zbin");
-  const debugB = compile("ns_core.obr", ["-zbin", "-debug"], "ns_core_debug_b", 0, "ns_core_debug_b.zbin");
+  const debugA = compile("ns_core.obr", ["-debug"], "ns_core_debug_a", 0, "ns_core_debug_a.zbin");
+  const debugB = compile("ns_core.obr", ["-debug"], "ns_core_debug_b", 0, "ns_core_debug_b.zbin");
   assert.deepEqual(fs.readFileSync(debugA.output), fs.readFileSync(debugB.output), "namespace binary deterministic");
   const debugAJson = fs.readFileSync(`${debugA.output}.debug`, "utf8");
   const debugBJson = fs.readFileSync(`${debugB.output}.debug`, "utf8");
@@ -437,23 +409,15 @@ using abi::f;
 deRfun main(): int { return f(3L) == 4L ? 0 : 1; }
 `,
   );
-  const abiCompiled = compile(abiSource, ["-zbin", "-debug"], "abi_using", 0, "abi_using.zbin");
+  const abiCompiled = compile(abiSource, ["-debug"], "abi_using", 0, "abi_using.zbin");
   assert.equal(executeZcp3(abiCompiled.output), 0n, "using call executes");
   const abiDebug = fs.readFileSync(`${abiCompiled.output}.debug`, "utf8");
   assert.match(abiDebug, /"function": "abi::f"/, "using does not change namespaced function symbol name");
-  const legacyAbi = compile(abiSource, ["--legacy"], "abi_using_legacy", 0, "abi_using_legacy.bin");
-  assert.equal(executeLegacy(legacyAbi.output), 0n, "using call executes on legacy");
 
   /* 2. Closure / lambda / bound method / @Fails / async inside namespace: ZCP3 only. */
   const closureFile = write("ns_closure.obr", closureSource);
-  const closureZ = compile(closureFile, ["-zbin"], "ns_closure", 0, "ns_closure.zbin");
+  const closureZ = compile(closureFile, [], "ns_closure", 0, "ns_closure.zbin");
   assert.equal(executeZcp3(closureZ.output), 0n, "namespace closure fixture returns zero");
-  const closureLegacy = compile(closureFile, ["--legacy"], "ns_closure_legacy", 1, "ns_closure_legacy.out");
-  assert.match(
-    `${closureLegacy.result.stdout}\n${closureLegacy.result.stderr}`,
-    /只在 ZCP3\/ZBIN 后端支持/,
-    "legacy rejects namespace closure explicitly",
-  );
 
   /* 3. .mr namespace declarations + .obr namespace implementation (versioned import, using, private). */
   for (const [dir, version, base, secret, sumExpected, selfCheck] of [
@@ -527,13 +491,11 @@ deRfun main(): int {
 `,
   );
   const verIncludes = [path.join(work, "v10"), path.join(work, "v15")];
-  const verZ1 = compile(verMain, ["-zbin"], "ver-order1", 0, "ver-order1.zbin", verIncludes);
+  const verZ1 = compile(verMain, [], "ver-order1", 0, "ver-order1.zbin", verIncludes);
   assert.equal(executeZcp3(verZ1.output), 0n, "versioned header namespace + using runs on ZCP3");
-  const verZ2 = compile(verMain, ["-zbin"], "ver-order2", 0, "ver-order2.zbin", [...verIncludes].reverse());
+  const verZ2 = compile(verMain, [], "ver-order2", 0, "ver-order2.zbin", [...verIncludes].reverse());
   assert.equal(executeZcp3(verZ2.output), 0n, "versioned header namespace + using is -I order independent");
   assert.deepEqual(fs.readFileSync(verZ1.output), fs.readFileSync(verZ2.output), "versioned output deterministic");
-  const verLegacy = compile(verMain, ["--legacy"], "ver-legacy", 0, "ver-legacy.bin", verIncludes);
-  assert.equal(executeLegacy(verLegacy.output), 0n, "versioned header namespace + using runs on legacy");
   const verQualified = write(
     "ver_qualified.obr",
     `#VERSION 2
@@ -546,7 +508,7 @@ deRfun main(): int {
 }
 `,
   );
-  const verQ = compile(verQualified, ["-zbin"], "ver-qualified", 0, "ver-qualified.zbin", verIncludes);
+  const verQ = compile(verQualified, [], "ver-qualified", 0, "ver-qualified.zbin", verIncludes);
   assert.equal(executeZcp3(verQ.output), 0n, "qualified use of imported .mr namespace works");
   compileNegative(
     "priv_hidden_using",
@@ -556,7 +518,7 @@ using ver::calc::hidden;
 deRfun main(): int { return 0; }
 `,
     /using 不能引入私有声明 ver::calc::hidden/,
-    ["-zbin"],
+    [],
     verIncludes,
   );
   compileNegative(
@@ -567,7 +529,7 @@ using ver::calc::Secret;
 deRfun main(): int { return 0; }
 `,
     /using 不能引入私有声明 ver::calc::Secret/,
-    ["-zbin"],
+    [],
     verIncludes,
   );
 
@@ -597,10 +559,8 @@ using b::take;
 deRfun main(): int { Box v; v.x = 3L; return take(v) == 3L ? 0 : 1; }
 `,
   );
-  const leakZ = compile(leakOk, ["-zbin", "leak.obr"], "leak-ok-z", 0, "leak-ok-z.zbin");
+  const leakZ = compile(leakOk, ["leak.obr"], "leak-ok-z", 0, "leak-ok-z.zbin");
   assert.equal(executeZcp3(leakZ.output), 0n, "header using resolves header signature; importer own using works");
-  const leakL = compile(leakOk, ["--legacy", "leak.obr"], "leak-ok-l", 0, "leak-ok-l.bin");
-  assert.equal(executeLegacy(leakL.output), 0n, "header using fixture runs on legacy");
   const leakBad = write(
     "leak_bad.obr",
     `#VERSION 2
@@ -608,7 +568,7 @@ import leak;
 deRfun main(): int { Box v; v.x = 3L; return 0; }
 `,
   );
-  const leakBadCompiled = compile(leakBad, ["-zbin", "leak.obr"], "leak-bad", 1, "leak-bad.out");
+  const leakBadCompiled = compile(leakBad, ["leak.obr"], "leak-bad", 1, "leak-bad.out");
   assert.match(
     `${leakBadCompiled.result.stdout}\n${leakBadCompiled.result.stderr}`,
     /leak_bad\.obr:\d+: main: 没有类型 Box/,
@@ -626,10 +586,8 @@ using man::f;
 deRfun main(): int { return f() == 6L ? 0 : 1; }
 `,
   );
-  const manualZ = compile(manualMain, ["-zbin", "manual.obr"], "manual-link", 0, "manual-link.zbin");
+  const manualZ = compile(manualMain, ["manual.obr"], "manual-link", 0, "manual-link.zbin");
   assert.equal(executeZcp3(manualZ.output), 0n, "handwritten qualified ns::name implementation matches .mr");
-  const manualL = compile(manualMain, ["--legacy", "manual.obr"], "manual-link-l", 0, "manual-link-l.bin");
-  assert.equal(executeLegacy(manualL.output), 0n, "handwritten qualified implementation runs on legacy");
 
   /* using is file-local: a using namespace in another .obr does not leak. */
   const helperFile = write(
@@ -646,7 +604,7 @@ deRfun helper_unused(): long { return 1L; }
 deRfun main(): int { Pair p; p.a = 1L; return 0; }
 `,
   );
-  const fileLeak = compile(leakMain, ["-zbin", helperFile], "using-file-leak", 1, "using-file-leak.out");
+  const fileLeak = compile(leakMain, [helperFile], "using-file-leak", 1, "using-file-leak.out");
   assert.match(
     `${fileLeak.result.stdout}\n${fileLeak.result.stderr}`,
     /using_file_leak\.obr:\d+: main: 没有类型 Pair/,
@@ -767,7 +725,7 @@ deRfun main(): int { return (int)X; }
     /没有变量 X/,
   );
 
-  /* 5. Object/archive/link (ZBIN + legacy), shared library and driver compatibility. */
+  /* 5. Object/archive/link, shared library and driver compatibility. */
   write("objh.mr", "namespace objs { const long Base = 4L; deRfun val(long x): long; }\n");
   write(
     "objlib.obr",
@@ -785,31 +743,16 @@ using namespace objs;
 deRfun main(): int { return val(3L) == 7L && Base == 4L ? 0 : 1; }
 `,
   );
-  compile("objlib.obr", ["-c", "-zbin"], "objlib", 0, "objlib.zlo");
-  compile("objmain.obr", ["-c", "-zbin"], "objmain", 0, "objmain.zlo");
-  runTool(archiver, ["r", "objlib.zla", "objlib.zlo", "--zbin", "--sort", "name"], 0, "obrar zbin ns archive");
+  compile("objlib.obr", ["-c"], "objlib", 0, "objlib.zlo");
+  compile("objmain.obr", ["-c"], "objmain", 0, "objmain.zlo");
+  runTool(archiver, ["r", "objlib.zla", "objlib.zlo", "--sort", "name"], 0, "obrar zbin ns archive");
   runTool(
     linker,
-    ["objmain.zlo", "objlib.zla", "-zbin", "--entry", "main", "--stack", "65536", "-o", "obj-linked.zbin"],
+    ["objmain.zlo", "objlib.zla", "--entry", "main", "--stack", "65536", "-o", "obj-linked.zbin"],
     0,
     "obrld zbin ns link",
   );
   assert.equal(executeZcp3(path.join(work, "obj-linked.zbin")), 0n, "ZBIN archive/linked namespaced object runs");
-
-  compile("objlib.obr", ["-c", "--legacy"], "objlib_l", 0, "objlib_l.zlo");
-  compile("objmain.obr", ["-c", "--legacy"], "objmain_l", 0, "objmain_l.zlo");
-  runTool(archiver, ["r", "objlib_l.zla", "objlib_l.zlo", "--legacy"], 0, "obrar legacy ns archive");
-  runTool(
-    linker,
-    ["objmain_l.zlo", "objlib_l.zla", "--legacy", "-o", "obj-linked-legacy.bin"],
-    0,
-    "obrld legacy ns link",
-  );
-  assert.equal(
-    executeLegacy(path.join(work, "obj-linked-legacy.bin")),
-    0n,
-    "legacy archive/linked namespaced object runs",
-  );
 
   const sharedSrc = write(
     "ns_shared.obr",
@@ -817,7 +760,7 @@ deRfun main(): int { return val(3L) == 7L && Base == 4L ? 0 : 1; }
 namespace pkg { export deRfun scaled(long x): long { return x * 2L; } }
 `,
   );
-  const shared = compile(sharedSrc, ["-zbin", "-shared"], "ns_shared", 0, "ns_shared.zdll");
+  const shared = compile(sharedSrc, ["-shared"], "ns_shared", 0, "ns_shared.zdll");
   const sharedBytes = fs.readFileSync(shared.output);
   assert.equal(sharedBytes.subarray(0, 4).toString("ascii"), "ZBIN", "shared namespace library is ZBIN");
   assert.equal(sharedBytes.readUInt16LE(6), 2, "shared namespace library kind=2");
@@ -830,13 +773,13 @@ using drv::value;
 deRfun main(): int { return value() == 0L ? 0 : 1; }
 `,
   );
-  const driver = compile(driverSrc, ["-zbin", "-driver"], "ns_driver", 0, "ns_driver.zbin");
+  const driver = compile(driverSrc, ["-driver"], "ns_driver", 0, "ns_driver.zbin");
   const driverBytes = fs.readFileSync(driver.output);
   assert.equal(driverBytes.subarray(0, 4).toString("ascii"), "ZBIN", "driver namespace image is ZBIN");
   assert.equal(driverBytes.readUInt16LE(6), 3, "driver namespace image kind=3");
 
   console.log(
-    "obr-namespace-using: namespace/using ZCP3+legacy execution, .mr matching/versioning/private/leak, " +
+    "obr-namespace-using: namespace/using ZCP3 execution, .mr matching/versioning/private/leak, " +
       "generic/closure/async, ambiguity/diagnostics, object/archive/shared/driver ok",
   );
 } finally {

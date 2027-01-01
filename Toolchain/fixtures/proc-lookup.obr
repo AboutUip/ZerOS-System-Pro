@@ -1,0 +1,46 @@
+import proc;
+import cpu;
+import fd;
+import Share;
+
+deRfun main(): int {
+  if (cpuApplyOnlineMask(65521L) != 0L || fdTableAlloc() != 0L) { return 1; }
+  long owner = procAlloc(0L);
+  if (owner <= 0L || procSetUidForced(owner, 1234L, 2345L) != 0L) { return 2; }
+  long files = fdTableAlloc();
+  long peer = procSpawnImageWithEntry(owner, -1L, files, 0L, 0L);
+  if (peer <= 0L || !procCanDisclose(owner, peer)) { return 2; }
+  long generation = procGeneration(peer);
+  long capacity = procCapacity();
+  long high = peer;
+  for (long i = procCount(); i <= capacity; i++) {
+    high = procAlloc(owner);
+    if (high <= 0L) { return 3; }
+  }
+  if (procCapacity() <= capacity || high <= capacity || procState(high) != 1L
+      || procGeneration(peer) != generation || procUid(peer) != 1234L || !procCanDisclose(owner, peer)) { return 4; }
+  if (procState(0L) != 0L || procGeneration(0x7FFFFFFFFFFFFFFFL) != 0L || procUid(-1L) != -3L) { return 5; }
+  if (procSetUidForced(peer, 3456L, 4567L) != 0L || procCanDisclose(owner, peer)
+      || procUid(peer) != 3456L || procGeneration(peer) != generation) { return 6; }
+  if (procExit(peer, 37L) != 0L || procState(peer) != 2L || procGeneration(peer) != 0L
+      || procWaitFor(owner, peer) != peer || procWaitStatus() != 37L || procState(peer) != 0L
+      || procUid(peer) != -3L) { return 7; }
+  long reused = procAlloc(owner);
+  if (reused != peer || procGeneration(reused) <= generation || procSupervised(reused)) { return 8; }
+
+  long count = procCount(); long epoch = procKabiEpoch();
+  long table = fdTableAlloc();
+  long staged = procManagedPrepare(owner, table, PtyFirstNode);
+  if (staged <= 0L || procCount() != count || procKabiEpoch() != epoch || procLoaded(staged) != 0L
+      || procWaitFor(owner, staged) != -10L || procCanDisclose(owner, staged) || procManagedActive(staged)) { return 9; }
+  for (long pid = procAllFirst(); pid > 0L; pid = procAllNext(pid)) {
+    if (pid == staged) { return 10; }
+  }
+  if (procJobAbort(staged) != 0L || procState(staged) != 0L || procGeneration(staged) != 0L
+      || procCount() != count || procKabiEpoch() != epoch || procSupervised(staged)) { return 11; }
+
+  long tid = threadPrimary(high);
+  if (tid <= 0L || procLeaseCanClaim(high, tid) != 1L || procLeaseCanClaim(owner, tid) != 0L
+      || procLeaseRunnable(owner, tid, threadCore(tid)) != 0L || procCoreHasRunnable(threadCore(tid)) != 0L) { return 12; }
+  return 0;
+}

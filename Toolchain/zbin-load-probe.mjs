@@ -9,18 +9,24 @@
  * atomic rollback preserving the old installation).
  */
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import console from "node:console";
+import process from "node:process";
+import { performance } from "node:perf_hooks";
+import { setTimeout, clearTimeout } from "node:timers";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { Worker } from "node:worker_threads";
+import { MessageChannel, Worker } from "node:worker_threads";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const suffix = process.platform === "win32" ? ".exe" : "";
-const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
+import os from "node:os";
+import { resolveObrc } from "./Build/Plan.mjs";
+const obrc = resolveObrc(repo);
 
 function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
@@ -141,7 +147,7 @@ function buildZbin({ kind, sections, entry = 0n, stackBytes = 0n }) {
   return concatParts(...parts);
 }
 
-function buildStaticReturnImage() {
+export function buildStaticReturnImage() {
   const exports = strTable(["libprobe"]);
   const code = concatParts(instr(1, 12, 0, 0, 0, 0, 0n), instr(26, 62, 12, 0, 0, 0, 0n), instr(40));
   const symbols = symEntry(exports.offsets.get("libprobe"), 0n, 0n, 0n, 2n, 1n);
@@ -159,7 +165,7 @@ function buildStaticReturnImage() {
   });
 }
 
-function buildLibraryImage(value) {
+export function buildLibraryImage(value) {
   const exports = strTable(["libprobe"]);
   const code = concatParts(instr(1, 0, 0, 0, 0, 0, BigInt(value)), instr(25, 0, 62, 0, 0, 0, 0n));
   const symbols = symEntry(exports.offsets.get("libprobe"), 0n, 0n, 32n, 1n, 0n);
@@ -173,6 +179,22 @@ function buildLibraryImage(value) {
       { type: 5, bytes: symbols },
     ],
   });
+}
+
+// A thread entry that records its ABI registers in shared memory and submits
+// the caller-prepared SQ in r1. The only control transfer is the real svc.
+export function buildThreadLibrary() {
+  const strings = strTable(['branch']);
+  const code = concatParts(
+    instr(19, 0, 1, 61, 0, 8, 160n), instr(19, 0, 1, 63, 0, 8, 168n),
+    instr(18, 3, 61, 0, 0, 8), instr(19, 0, 1, 3, 0, 8, 176n),
+    instr(18, 4, 61, 0, 0, 8, 8n), instr(19, 0, 1, 4, 0, 8, 184n),
+    instr(27, 0, 1), instr(40),
+  );
+  return buildZbin({kind:2, sections:[
+    {type:1,bytes:code}, {type:4,bytes:strings.bytes},
+    {type:5,bytes:symEntry(0n,0n,0n,BigInt(code.length),1n,0n)},
+  ]});
 }
 
 function setU64(bytes, offset, value) {
@@ -242,7 +264,7 @@ function openWorker(bootPath, bundle, acceptPath) {
 export async function runZbinLoadProbe(options = {}) {
   const quiet = options.quiet === true;
   const keepWork = options.keepWork === true;
-  const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "w29-zbin-load-"));
+  const work = fs.mkdtempSync(path.join(process.env.ZEROS_TEST_TMP || os.tmpdir(), "zbin-load-"));
   const summary = { ok: false, schema: "zeros.w29.zbin-load-probe/1" };
   const cpu = { worker: null };
   const core = { worker: null };
@@ -292,8 +314,9 @@ parentPort.postMessage({ kind: "ready" });
     const writeSource = (name, text) => fs.writeFileSync(path.join(work, name), Buffer.from(text, "utf8"));
     writeSource("prog.obr", "deRfun main(): int {\n  static long result = 0L;\n  result = 40L + 2L;\n  return 0;\n}\n");
     writeSource("ret.obr", "deRfun main(): int {\n  return 42;\n}\n");
-    runTool(obrc, ["prog.obr", "-zbin", "-o", "prog.zbin"]);
-    runTool(obrc, ["ret.obr", "-zbin", "-o", "ret.zbin"]);
+    const libDir = path.join(repo, "Compiler/ObrCompiler/lib");
+    runTool(obrc, ["prog.obr", "-I", libDir, "-zbin", "-o", "prog.zbin"]);
+    runTool(obrc, ["ret.obr", "-I", libDir, "-zbin", "-o", "ret.zbin"]);
     const progImage = fs.readFileSync(path.join(work, "prog.zbin"));
     const retImage = fs.readFileSync(path.join(work, "ret.zbin"));
     const mainLibImage = buildStaticReturnImage();
@@ -457,6 +480,14 @@ parentPort.postMessage({ kind: "ready" });
     assert.equal(badSeat.kind, "fault", "missing export library must be rejected");
     const keptLib = await query();
     assert.equal(JSON.stringify(keptLib.report), libBSnapshot, "failed library launch preserves old installation");
+    for (const libraries of [
+      [{name: 'wrong', bytes: lib7}],
+      [{name: 'libprobe', bytes: lib7}, {name: 'libprobe', bytes: lib9}],
+      [{name: 'lib.probe!', bytes: lib7}],
+    ]) {
+      assert.equal((await seatBinary(mainLibImage, libraries)).kind, 'fault');
+      assert.equal(JSON.stringify((await query()).report), libBSnapshot);
+    }
     assert.notEqual(libASnapshot, libBSnapshot);
     summary.libraryReplacement = {
       firstLibraryResult: libA.report.registers[0],
@@ -466,23 +497,14 @@ parentPort.postMessage({ kind: "ready" });
       oldSpacePreserved: true,
     };
 
-    // 6. Legacy ZZAP still runs through the same CPU seat after ZBIN.
-    const zapPayload = Buffer.from("halt\n", "utf8");
-    const zap = new Uint8Array(64 + zapPayload.length);
-    zap.set(Buffer.from("ZZAP", "latin1"), 0);
-    zap[4] = 1;
-    zap[6] = 64;
-    zap[8] = 1;
-    zap[12] = zapPayload.length & 0xff;
-    zap[13] = (zapPayload.length >>> 8) & 0xff;
-    zap[14] = (zapPayload.length >>> 16) & 0xff;
-    zap[15] = (zapPayload.length >>> 24) & 0xff;
-    zap.set(zapPayload, 64);
-    const legacyRun = await runBinary(zap, undefined, "ok");
-    assert.equal(legacyRun.kind, "ok");
-    const legacyReport = await query();
-    assert.equal(legacyReport.ok, false, "legacy run replaces ZBIN installation");
-    summary.legacyCoexist = { zzapRunOk: legacyRun.kind === "ok", zbinClearedByLegacy: legacyReport.ok === false };
+    for (const magic of ["ZNB1", "ZPB1", "ZZAP"]) {
+      const rejected = Uint8Array.from(retImage);
+      rejected.set(Buffer.from(magic));
+      assert.equal((await runBinary(rejected, undefined, "fault")).kind, "fault");
+      assert.equal((await seatBinary(rejected)).kind, "fault");
+      assert.equal(JSON.stringify((await query()).report), libBSnapshot);
+    }
+    summary.retiredRejected = true;
 
     summary.ok = true;
     return summary;

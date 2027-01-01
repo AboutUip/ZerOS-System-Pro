@@ -1,30 +1,25 @@
 /**
  * Home-free calendar and TZif timezone library regressions.
  *
- * The public modules are compiled as part of a native fixture with a recording
+ * The public modules are compiled as part of a ZBIN fixture with a recording
  * stream double. Real IANA TZif files from Resource/TimeZone/zoneinfo are
- * loaded into the executor memory and served through /usr/share/zoneinfo paths,
+ * embedded as byte data and served through /usr/share/zoneinfo paths,
  * so both v2/v3 transition tables and POSIX footer rules are checked against an
- * independent JavaScript reference. A small manifest-linked guest compile
- * probe checks module discovery and complete manifest dependencies.
+ * independent JavaScript reference. A manifest-linked guest probe also reads
+ * the real UTC file through ZKABI2.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { counted, processService, stdlibTest, words } from "./stdlib-test-runtime.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const libRoot = path.join(repo, "Compiler/ObrCompiler/lib");
 const lib = path.join(libRoot, "obr");
-const compiler = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
-const motherboardDir = path.join(repo, "ZerOS-PRO/Hardware/Motherboard");
 const zoneRoot = path.join(repo, "ZerOS-PRO/Resource/TimeZone/zoneinfo");
-const work = path.join(repo, "dev/tmp", `time-calendar-zone-${String(process.pid)}`);
-fs.mkdirSync(work, { recursive: true });
+const { work, compile, compileFile, execute, printLibrary, scratchMemory } = await stdlibTest("time-calendar-zone");
 
 const read = (file) => fs.readFileSync(file, "utf8").replace(/\r\n/gu, "\n");
 const codeOnly = (text) => text.replace(/\/\*[\s\S]*?\*\//gu, "");
@@ -469,7 +464,6 @@ assert.ok(zoneObr.includes("Status::NotImplemented"), "v4 TZif is explicitly rej
 
 /* ---------- manifest-linked guest compile probe ---------- */
 const compileProbe = path.join(work, "manifest-probe.obr");
-const compileProbeOutput = path.join(work, "manifest-probe.bin");
 fs.writeFileSync(compileProbe, [
   "#VERSION 2",
   "import obr.time.calendar;",
@@ -486,31 +480,13 @@ fs.writeFileSync(compileProbe, [
   "}",
   "",
 ].join("\n"), "utf8");
-const probeResult = spawnSync(compiler, [
-  compileProbe, "--legacy", "-pie", "-slot", "0",
-  "-I", libRoot, "-I", memoryDir, "-I", motherboardDir,
-  "-o", compileProbeOutput,
-], { encoding: "utf8", timeout: 120000, windowsHide: true });
-assert.equal(probeResult.status, 0, `manifest probe compile: ${probeResult.stderr || probeResult.stdout}`);
-assert.ok(fs.statSync(compileProbeOutput).size > 0, "manifest probe produced an image");
 
-/* ---------- native fixture generation ---------- */
-const DATA_BASE_BITS = 200000000n;
-const DATA_BASE_BYTE = Number(DATA_BASE_BITS / 8n);
-let dataCursor = 0;
-const zoneLayout = [];
-for (const name of zoneNames) {
-  const bytes = zoneData.get(name).bytes;
-  zoneLayout.push({
-    name,
-    fd: zoneLayout.length + 1,
-    byteOffset: dataCursor,
-    bitOffset: Number(DATA_BASE_BITS) + dataCursor * 8,
-    length: bytes.length,
-  });
-  dataCursor += bytes.length;
-}
-assert.ok(DATA_BASE_BITS + BigInt(dataCursor * 8) < 210000000n, "fixture data stays below fake slots");
+const zoneLayout = zoneNames.map((name, index) => ({
+  name,
+  fd: index + 1,
+  length: zoneData.get(name).bytes.length,
+  hex: zoneData.get(name).bytes.toString("hex"),
+}));
 
 /* calendar expected tables */
 const epochCases = [
@@ -561,15 +537,20 @@ gen.push("import fixture;");
 gen.push(fixtureBody(calendarObr));
 gen.push(fixtureBody(zoneObr));
 gen.push(`
-const long FakeOpenStatus = 210000000L;
-const long FakeReadStatus = 210000064L;
-const long FakeCloseStatus = 210000128L;
-const long FakeOpenCalls = 210000192L;
-const long FakeReadCalls = 210000256L;
-const long FakeCloseCalls = 210000320L;
-const long FakeLastFlags = 210000384L;
-deRfun fakeRead(long slot): long { return memory::load64(slot); }
-deRfun fakeWrite(long slot, long value): void { memory::store64(value, slot); }
+const long FakeOpenStatus = 0L;
+const long FakeReadStatus = 1L;
+const long FakeCloseStatus = 2L;
+const long FakeOpenCalls = 3L;
+const long FakeReadCalls = 4L;
+const long FakeCloseCalls = 5L;
+const long FakeLastFlags = 6L;
+deRfun fakeSlot(long index): long {
+  static long address = 0L;
+  if (address == 0L) { address = (long)memory::alloc(56L); }
+  return address + index * 8L;
+}
+deRfun fakeRead(long slot): long { return memory::load64(fakeSlot(slot)); }
+deRfun fakeWrite(long slot, long value): void { memory::store64(value, fakeSlot(slot)); }
 deRfun fakeReset(long openStatus, long readStatus, long closeStatus): void {
   fakeWrite(FakeOpenStatus, openStatus);
   fakeWrite(FakeReadStatus, readStatus);
@@ -579,17 +560,14 @@ deRfun fakeReset(long openStatus, long readStatus, long closeStatus): void {
   fakeWrite(FakeCloseCalls, 0L);
   fakeWrite(FakeLastFlags, -1L);
 }
-deRfun fakeZoneBase(long fd): long {
+deRfun fakeZoneHex(long fd): string {
 `);
-for (const item of zoneLayout) gen.push(`  if (fd == ${item.fd}L) { return ${item.bitOffset}L; }`);
-gen.push(`  if (fd == 90L) { return 200000000L; }
-  return 0L;
+for (const { fd, hex } of zoneLayout) gen.push(`  if (fd == ${fd}L) { return "${hex}"; }`);
+gen.push(`  if (fd == 90L) { return "${zoneLayout[0].hex}"; }
+  return "";
 }
-deRfun fakeZoneLength(long fd): long {
-`);
-for (const item of zoneLayout) gen.push(`  if (fd == ${item.fd}L) { return ${item.length}L; }`);
-gen.push(`  if (fd == 90L) { return ${zoneLayout[0].length}L; }
-  return 0L;
+deRfun fixtureHexDigit(long digit): long {
+  return digit <= 57L ? digit - 48L : digit - 87L;
 }
 deRfun obr::stream::open(string path, long flags): long {
   fakeWrite(FakeOpenCalls, fakeRead(FakeOpenCalls) + 1L);
@@ -605,9 +583,9 @@ gen.push(`  if (path == "/fixture/utc") { return 90L; }
   fakeWrite(FakeReadCalls, fakeRead(FakeReadCalls) + 1L);
   long forced = fakeRead(FakeReadStatus);
   if (forced != 0L) { throw fail.of((obr::status::Status)forced); }
-  long base = fakeZoneBase(fd);
-  long total = fakeZoneLength(fd);
-  if (base == 0L) { throw fail.of(obr::status::Status::BadHandle); }
+  string hex = fakeZoneHex(fd);
+  long total = (long)length(hex) / 2L;
+  if (total == 0L) { throw fail.of(obr::status::Status::BadHandle); }
   long available = total - offset;
   if (offset < 0L) { throw fail.of(obr::status::Status::Invalid); }
   if (available < 0L) { available = 0L; }
@@ -616,7 +594,8 @@ gen.push(`  if (path == "/fixture/utc") { return 90L; }
   array[long] out = new array[long](got);
   long at = 0L;
   while (at < got) {
-    long unit = memory::loadOctet(base + (offset + at) * 8L) & 255L;
+    int pos = (int)((offset + at) * 2L);
+    long unit = 16L * fixtureHexDigit((long)hex[pos]) + fixtureHexDigit((long)hex[pos + 1]);
     out[(int)at] = unit;
     at = at + 1L;
   }
@@ -995,26 +974,6 @@ function fromIsoParts(text) {
   };
 }
 
-/* ---------- bundle native runtime and execute fixture ---------- */
-const { outputFiles } = await build({
-  stdin: {
-    contents: `import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const nativeFaultDetail = Run.Hardware.Cpu.nativeFaultDetail;
-      export const fresh = State.Hardware.Cpu.freshNativeState;`,
-    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
-    sourcefile: "time-calendar-zone-native-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const runtime = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-const { runNative, fresh, nativeFaultDetail } = runtime;
-
 try {
   fs.writeFileSync(path.join(work, "fixture.mr"), [
     read(path.join(lib, "sys/status.mr")),
@@ -1022,30 +981,41 @@ try {
     calendarMr,
     zoneMr,
   ].join("\n"), "utf8");
-  const input = path.join(work, "time-calendar-zone-native.obr");
-  const output = path.join(work, "time-calendar-zone-native");
-  fs.writeFileSync(input, gen.join("\n"), "utf8");
-  const compiled = spawnSync(compiler, [
-    input, "--legacy", "-slot", "0", "-I", memoryDir, "-o", output,
-  ], { encoding: "utf8", timeout: 120000, windowsHide: true });
-  assert.equal(compiled.status, 0, compiled.stderr || compiled.stdout);
-  const image = fs.readFileSync(output);
-  assert.equal(image.subarray(0, 4).toString("ascii"), "ZNB1", "native fixture uses the native executor");
+  const image = compile("time-calendar-zone", gen.join("\n"), { libraries: false, args: ["--heap-bytes", "33554432"] });
+  assert.equal(execute("time-calendar-zone", image, {}, {}, 100_000_000), 0n);
+  console.log(`time-calendar-zone: ${realZoneNames.length} real zones and ${syntheticZones.size} synthetic TZif cases; calendar, footer, streaming and error paths passed`);
 
-  const memory = new Uint8Array(32 * 1024 * 1024);
-  memory.set(image, 0);
-  for (const item of zoneLayout) {
-    memory.set(zoneData.get(item.name).bytes, DATA_BASE_BYTE + item.byteOffset);
-  }
-  const result = runNative(fresh(96n), {
-    limitBit: BigInt(memory.length) * 8n,
-    load: (bit) => memory[Number(bit / 8n)] ?? 0,
-    store: (bit, value) => { memory[Number(bit / 8n)] = value & 255; },
-  }, 100_000_000);
-  assert.equal(result.kind, "halt", nativeFaultDetail?.() ?? "native fault");
-  const code = Number(BigInt.asIntN(64, result.state.reg[0]));
-  assert.equal(code, 0, `calendar/timezone fixture exit code ${String(code)}`);
-  console.log(`time-calendar-zone: ${String(zoneNames.length)} real TZif zones, calendar roundtrips, ISO parse/format, footer rules, streaming and error paths ok`);
+  const manifestImage = compileFile(compileProbe, "manifest-probe");
+  const utc = fs.readFileSync(path.join(zoneRoot, "UTC"));
+  const peer = processService([], ({ op, input }) => {
+    switch (op) {
+      case 4:
+        assert.deepEqual(input, words(0));
+        return {};
+      case 5:
+        assert.deepEqual(input, Buffer.concat([words(1), counted("/usr/share/zoneinfo/UTC")]));
+        return { data: words(7) };
+      case 6:
+        assert.deepEqual(input, words(7));
+        return {};
+      case 9: {
+        assert.equal(input.readBigUInt64LE(), 7n);
+        const offset = Number(input.readBigUInt64LE(8));
+        const length = Number(input.readBigUInt64LE(16));
+        return { data: counted(utc.subarray(offset, offset + length)) };
+      }
+      case 18: return scratch.allocate(input);
+      case 19: return scratch.release(input);
+      default: assert.fail(`unexpected timezone operation ${op}`);
+    }
+  });
+  const load = { ...peer.load, libraries: [printLibrary()] };
+  const scratch = scratchMemory(manifestImage, peer.options, load, 256 * 1024);
+  assert.equal(execute("manifest-probe", manifestImage, peer.options, load), 0n);
+  assert.deepEqual(peer.calls.map(({ op }) => op), [5, 18, 9, 19, 18, 9, 19, 6, 4]);
+  assert.equal(scratch.outstanding, 0);
+
+  console.log("time-calendar-zone: manifest-linked UTC lookup passed through ZKABI2");
 } finally {
   fs.rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
 }

@@ -1,0 +1,351 @@
+#VERSION 2
+#DYN
+import obr.term.key;
+import obr.keymap;
+
+// Obr does not support \xNN literals; in these wire fixture strings \0 means ESC.
+deRfun wire(byte* dst, string sample): long {
+  long count = (long)length(sample);
+  for (long i = 0L; i < count; i += 1L) {
+    long value = (long)sample[i];
+    dst[i] = (byte)(value == 0L ? 27L : value);
+  }
+  return count;
+}
+
+deRfun checkBytes(byte* buf, long count, string expected): boolean {
+  if (count != (long)length(expected)) return false;
+  for (long i = 0L; i < count; i += 1L) {
+    long value = (long)expected[i];
+    if ((long)buf[i] != (value == 0L ? 27L : value)) return false;
+  }
+  return true;
+}
+
+deRfun expect(long* events, long index, long kind, long value, long aux): void {
+  long pos = index * 3L;
+  events[pos] = kind;
+  events[pos + 1L] = value;
+  events[pos + 2L] = aux;
+}
+
+// Feed a recorded stream and compare all events and aux fields in Obr.
+// Test whole reads, byte-at-a-time, and every two-chunk split.
+deRfun replay(long* state, byte* src, long length, long split, long now, long* expected, long count): long {
+  array[long, 3] output;
+  long cursor = 0L;
+  long index = 0L;
+  long end = split > 0L ? split : 1L;
+  while (true) {
+    long used = -1L;
+    long result = obr::term::key::read(state, src + cursor, end - cursor, now, &used, &output[0]);
+    if (used < 0L || used > end - cursor || result < 0L || output[0] != result) return 1L;
+    cursor += used;
+    if (result != 0L) {
+      if (index == count) return 2L;
+      if (output[0] != expected[index * 3L] || output[1] != expected[index * 3L + 1L] || output[2] != expected[index * 3L + 2L]) return 10L + index;
+      index += 1L;
+    } else {
+      if (cursor != end) return 3L;
+      if (cursor == length) break;
+      end = split > 0L ? length : end + 1L;
+    }
+  }
+  return index == count ? 0L : 4L;
+}
+
+deRfun legacy(long* state, byte* bytes): long {
+  // a, Ctrl+C, Up, Alt+Shift+A, U+1F642, invalid UTF-8, b,
+  // unknown CSI, shifted Tab, application keypad KP1.
+  bytes[0] = (byte)97L;
+  bytes[1] = (byte)3L;
+  long n = 2L + wire(bytes + 2L, "\0[A\0A");
+  long size = obr::term::key::encodeText(128578L, bytes + n, 4L);
+  if (size != 4L || (long)bytes[n] != 240L || (long)bytes[n + 3L] != 130L) return 1L;
+  n += size;
+  bytes[n] = (byte)226L;
+  n += 1L;
+  n += wire(bytes + n, "b\0[21q\0[Z\0Oq");
+  array[long, 30] expected;
+  expect(&expected[0], 0L, 2L, 97L, 0L);
+  expect(&expected[0], 1L, 1L, obr::keymap::event(99L, 4L, 1L), 0L);
+  expect(&expected[0], 2L, 1L, obr::keymap::event(57352L, 0L, 1L), 0L);
+  expect(&expected[0], 3L, 1L, obr::keymap::event(97L, 3L, 1L), 0L);
+  expect(&expected[0], 4L, 2L, 128578L, 0L);
+  expect(&expected[0], 5L, 2L, 65533L, 0L);
+  expect(&expected[0], 6L, 2L, 98L, 0L);
+  expect(&expected[0], 7L, 6L, 0L, 0L);
+  expect(&expected[0], 8L, 1L, obr::keymap::event(9L, 1L, 1L), 0L);
+  expect(&expected[0], 9L, 1L, obr::keymap::event(57400L, 0L, 1L), 0L);
+  for (long split = 0L; split <= n; split += 1L) {
+    long rc = replay(state, bytes, n, split, 2L, &expected[0], 10L);
+    if (rc != 0L) return rc + 10L;
+  }
+  return 0L;
+}
+
+deRfun paste(long* tx, long* rx, byte* bytes): long {
+  array[byte, 32] body;
+  byte* text = &body[0];
+  long n = wire(text, "a\n\t");
+  n += obr::term::key::encodeText(20320L, text + n, 4L);
+  if (obr::term::key::encodePaste(tx, text, n, bytes, 100L) != -3L) return 1L;
+  if (obr::term::key::setPaste(tx, 1L) != 0L || obr::term::key::setPaste(rx, 1L) != 0L) return 2L;
+  bytes[0] = (byte)42L;
+  if (obr::term::key::encodePaste(tx, text, n, bytes, 17L) != -2L || (long)bytes[0] != 42L) return 3L;
+  if (obr::term::key::encodePaste(tx, text, n, bytes, 100L) != 18L) return 4L;
+  array[long, 18] expected;
+  expect(&expected[0], 0L, 3L, 0L, 0L);
+  expect(&expected[0], 1L, 4L, 97L, 0L);
+  expect(&expected[0], 2L, 4L, 10L, 0L);
+  expect(&expected[0], 3L, 4L, 9L, 0L);
+  expect(&expected[0], 4L, 4L, 20320L, 0L);
+  expect(&expected[0], 5L, 5L, 0L, 0L);
+  for (long split = 0L; split <= 18L; split += 1L) {
+    if (replay(rx, bytes, 18L, split, 2L, &expected[0], 6L) != 0L) return 5L;
+  }
+  n = wire(text, "ok\0[201~bad");
+  if (obr::term::key::encodePaste(tx, text, n, bytes, 100L) != -1L || (long)bytes[0] != 27L) return 6L;
+  text[0] = (byte)192L;
+  text[1] = (byte)160L;
+  if (obr::term::key::encodePaste(tx, text, 2L, bytes, 100L) != -1L) return 7L;
+  // A partial end marker in the body is replayed literally, including a
+  // nested start marker. Its next ESC can still begin the real end marker.
+  n = wire(bytes, "\0[200~\0[20\0[200~\0[201~");
+  array[long, 36] malformed;
+  expect(&malformed[0], 0L, 3L, 0L, 0L);
+  string literals = "\0[20\0[200~";
+  for (long i = 0L; i < (long)length(literals); i += 1L) {
+    long value = (long)literals[i];
+    expect(&malformed[0], i + 1L, 4L, value == 0L ? 27L : value, 0L);
+  }
+  expect(&malformed[0], 11L, 5L, 0L, 0L);
+  for (long split = 0L; split <= n; split += 1L) {
+    if (replay(rx, bytes, n, split, 2L, &malformed[0], 12L) != 0L) return 8L;
+  }
+  return 0L;
+}
+
+deRfun handshake(long* tx, long* rx, byte* bytes): long {
+  array[byte, 32] response;
+  array[long, 3] output;
+  long used = 0L;
+  byte* reply = &response[0];
+  long* out = &output[0];
+  if (obr::term::key::enable(rx, 27L, bytes, 128L) != -3L) return 1L;
+  if (obr::term::key::probe(rx, 2L, 18L, bytes, 3L) != -2L || obr::term::key::deadline(rx) != -1L) return 2L;
+  long n = obr::term::key::probe(rx, 2L, 18L, bytes, 128L);
+  if (!checkBytes(bytes, n, "\0[?u") || obr::term::key::deadline(rx) != 20L) return 3L;
+  if (obr::term::key::control(tx, bytes, n, reply, 4L) != -2L) return 4L;
+  long r = obr::term::key::control(tx, bytes, n, reply, 32L);
+  if (!checkBytes(reply, r, "\0[?0u") || obr::term::key::flags(tx) != 0L) return 5L;
+  // Late response is unknown and cannot enable enhanced events.
+  if (obr::term::key::read(rx, reply, r, 20L, &used, out) != 8L || used != 0L) return 6L;
+  if (obr::term::key::read(rx, reply, r, 20L, &used, out) != 6L || used != r) return 7L;
+  if (obr::term::key::enable(rx, 27L, bytes, 128L) != -3L) return 8L;
+  n = obr::term::key::probe(rx, 21L, 20L, bytes, 128L);
+  if (n != 4L) return 9L;
+  for (long i = 0L; i < r; i += 1L) {
+    long k = obr::term::key::read(rx, reply + i, 1L, 22L + i, &used, out);
+    if (used != 1L || k != (i + 1L == r ? 7L : 0L)) return 10L;
+  }
+  if (out[1] != 0L || obr::term::key::deadline(rx) != -1L) return 11L;
+  if (obr::term::key::enable(rx, 32L, bytes, 128L) != -1L || obr::term::key::enable(rx, 31L, bytes, 5L) != -2L) return 12L;
+  n = obr::term::key::enable(rx, 31L, bytes, 128L);
+  if (!checkBytes(bytes, n, "\0[>31u") || obr::term::key::control(tx, bytes, n, reply, 32L) != 0L) return 13L;
+  if (obr::term::key::flags(tx) != 31L || obr::term::key::flags(rx) != 31L) return 14L;
+  return 0L;
+}
+
+deRfun enhanced(long* tx, long* rx, byte* bytes): long {
+  long up = obr::keymap::event(57352L, 69L, 3L);
+  long ctrlC = obr::keymap::event(99L, 5L, 1L);
+  long kp1 = obr::keymap::event(57400L, 0L, 2L);
+  long k = obr::keymap::event(107L, 1L, 1L);
+  long n = obr::term::key::encodeKey(tx, up, -1L, bytes, 128L);
+  if (!checkBytes(bytes, n, "\0[1;70:3A")) return 1L;
+  long size = obr::term::key::encodeKey(tx, ctrlC, -1L, bytes + n, 128L - n);
+  if (!checkBytes(bytes + n, size, "\0[99;6u")) return 2L;
+  n += size;
+  size = obr::term::key::encodeKey(tx, kp1, 49L, bytes + n, 128L - n);
+  if (!checkBytes(bytes + n, size, "\0[57400;1:2;49u")) return 3L;
+  n += size;
+  n += wire(bytes + n, "\0[107:75:107;2;75:769u\0[55296u\0[99;257u\0[99;1:3;99u");
+  array[long, 30] expected;
+  expect(&expected[0], 0L, 1L, up, 0L);
+  expect(&expected[0], 1L, 1L, ctrlC, 0L);
+  expect(&expected[0], 2L, 1L, kp1, 1L);
+  expect(&expected[0], 3L, 2L, 49L, 2L);
+  expect(&expected[0], 4L, 1L, k, 1L);
+  expect(&expected[0], 5L, 2L, 75L, 1L);
+  expect(&expected[0], 6L, 2L, 769L, 2L);
+  for (long i = 7L; i < 10L; i += 1L) expect(&expected[0], i, 6L, 0L, 0L);
+  for (long split = 0L; split <= n; split += 1L) {
+    long result = replay(rx, bytes, n, split, 40L, &expected[0], 10L);
+    if (result != 0L) return result + 10L;
+  }
+  // Term key token is fed to an independently loaded keymap without conversion.
+  array[long, 11] table;
+  array[long, 22] bindings;
+  array[long, 10] action;
+  array[long, 3] decoded;
+  long used = 0L;
+  if (obr::keymap::init(&table[0], 2L) != 0L || obr::keymap::reset(&bindings[0], 0L) != 0L) return 4L;
+  if (obr::keymap::bind(&table[0], 0L, &up, 1L, 42L) != 0L) return 5L;
+  if (obr::term::key::read(rx, bytes, n, 40L, &used, &decoded[0]) != 1L) return 6L;
+  if (obr::keymap::dispatch(&table[0], &bindings[0], decoded[1], 40L, 30L, &action[0]) != 2L || action[0] != 42L) return 7L;
+  return 0L;
+}
+
+deRfun advancedText(long* tx, long* rx, byte* bytes): long {
+  array[long, 2] text;
+  array[long, 3] decoded;
+  array[long, 2] keys;
+  long used = 0L;
+  text[0] = 75L;
+  text[1] = 769L;
+  long k = obr::keymap::event(107L, 1L, 1L);
+  if (obr::term::key::encodeEvent(tx, k, 75L, 107L, &text[0], 2L, bytes, 3L) != -2L) return 1L;
+  long n = obr::term::key::encodeEvent(tx, k, 75L, 107L, &text[0], 2L, bytes, 128L);
+  if (!checkBytes(bytes, n, "\0[107:75:107;2;75:769u")) return 2L;
+  if (obr::term::key::read(rx, bytes, n, 42L, &used, &decoded[0]) != 1L || used != n || decoded[1] != k) return 3L;
+  obr::term::key::alternates(rx, &keys[0]);
+  if (keys[0] != 75L || keys[1] != 107L) return 4L;
+  if (obr::term::key::read(rx, bytes, 0L, 42L, &used, &decoded[0]) != 2L || decoded[1] != 75L || decoded[2] != 1L) return 5L;
+  if (obr::term::key::read(rx, bytes, 0L, 42L, &used, &decoded[0]) != 2L || decoded[1] != 769L || decoded[2] != 2L) return 6L;
+  n = obr::term::key::encodeEvent(tx, 0L, 0L, 0L, &text[0], 2L, bytes, 128L);
+  if (!checkBytes(bytes, n, "\0[0;1;75:769u")) return 7L;
+  array[long, 6] expected;
+  expect(&expected[0], 0L, 2L, 75L, 0L);
+  expect(&expected[0], 1L, 2L, 769L, 0L);
+  for (long split = 0L; split <= n; split += 1L) {
+    if (replay(rx, bytes, n, split, 42L, &expected[0], 2L) != 0L) return 8L;
+  }
+  n = wire(bytes, "\0[0;;75:769u");
+  if (replay(rx, bytes, n, 0L, 42L, &expected[0], 2L) != 0L) return 9L;
+  return 0L;
+}
+
+export deRfun main(): int {
+  array[long, 35] txMem;
+  array[long, 35] rxMem;
+  array[byte, 128] buffer;
+  array[long, 3] output;
+  long* tx = &txMem[0];
+  long* rx = &rxMem[0];
+  byte* bytes = &buffer[0];
+  long* out = &output[0];
+  if (obr::term::key::stateBytes() != 280L || obr::term::key::init(tx, 10L) != 0L || obr::term::key::init(rx, 10L) != 0L) return 1;
+  long result = legacy(rx, bytes);
+  if (result != 0L) return (int)(100L + result);
+  result = paste(tx, rx, bytes);
+  if (result != 0L) return (int)(200L + result);
+  result = handshake(tx, rx, bytes);
+  if (result != 0L) return (int)(300L + result);
+  result = enhanced(tx, rx, bytes);
+  if (result != 0L) return (int)(400L + result);
+  result = advancedText(tx, rx, bytes);
+  if (result != 0L) return (int)(600L + result);
+  long frameLen = wire(bytes, "\0[0;1;117:116:32:50u");
+  for (long split = 1L; split < frameLen; split++) {
+    obr::term::key::resetInput(rx);
+    long consumed = 0L;
+    if (obr::term::key::read(rx, bytes, split, 100L, &consumed, out) != 0L || consumed != split) return 620;
+    if (obr::term::key::read(rx, bytes, 0L, 110L, &consumed, out) != 0L || consumed != 0L) return 621;
+    if (obr::term::key::read(rx, bytes + split, frameLen - split, 200L, &consumed, out) != 2L
+        || consumed != frameLen - split || out[1] != 117L || out[2] != 0L) return 622;
+    for (long i = 0L; i < 3L; i++) {
+      long expected = i == 0L ? 116L : (i == 1L ? 32L : 50L);
+      if (obr::term::key::read(rx, bytes, 0L, 200L, &consumed, out) != 2L || out[1] != expected || out[2] != 0L) return 623;
+    }
+  }
+  // resetInput clears probe state, but preserves the negotiated flags.
+  if (obr::term::key::probe(rx, 43L, 10L, bytes, 128L) != 4L) return 624;
+  frameLen = wire(bytes, "\0[?31u");
+  long replyUsed = 0L;
+  if (obr::term::key::read(rx, bytes, frameLen, 44L, &replyUsed, out) != 7L) return 625;
+  long usedAlt = 0L;
+  long altBytes = wire(bytes, "\0h");
+  if (obr::term::key::read(rx, bytes, 1L, 43L, &usedAlt, out) != 0L || usedAlt != 1L) return 610;
+  if (obr::term::key::read(rx, bytes + 1L, altBytes - 1L, 44L, &usedAlt, out) != 1L
+      || out[1] != obr::keymap::event(104L, 2L, 1L) || !obr::term::key::legacyAlt(rx)) return 611;
+  altBytes = wire(bytes, "\0[104;3u");
+  if (obr::term::key::read(rx, bytes, altBytes, 45L, &usedAlt, out) != 1L
+      || out[1] != obr::keymap::event(104L, 2L, 1L) || obr::term::key::legacyAlt(rx)) return 612;
+  long keypad = obr::keymap::event(57417L, 4L, 2L);
+  long keypadBytes = obr::term::key::encodeKey(tx, keypad, -1L, bytes, 128L);
+  if (!checkBytes(bytes, keypadBytes, "\0[57417;5:2u")
+      || obr::term::key::read(rx, bytes, keypadBytes, 46L, &usedAlt, out) != 1L || out[1] != keypad) return 613;
+  long n = obr::term::key::enable(rx, 1L, bytes, 128L);
+  if (obr::term::key::control(tx, bytes, n, bytes, 128L) != 0L || obr::term::key::flags(tx) != 1L) return 501;
+  n = obr::term::key::disable(rx, bytes, 128L);
+  if (!checkBytes(bytes, n, "\0[<1u") || obr::term::key::control(tx, bytes, n, bytes, 128L) != 0L || obr::term::key::flags(tx) != 31L) return 502;
+  n = obr::term::key::disable(rx, bytes, 128L);
+  if (obr::term::key::control(tx, bytes, n, bytes, 128L) != 0L || obr::term::key::flags(tx) != 0L || obr::term::key::flags(rx) != 0L) return 503;
+  if (obr::term::key::encodeKey(tx, obr::keymap::event(99L, 4L, 3L), -1L, bytes, 128L) != 0L) return 504;
+  n = obr::term::key::encodeKey(tx, obr::keymap::event(99L, 4L, 1L), -1L, bytes, 128L);
+  if (n != 1L || (long)bytes[0] != 3L) return 505;
+  n = obr::term::key::encodeKey(tx, obr::keymap::event(57352L, 4L, 1L), -1L, bytes, 128L);
+  if (!checkBytes(bytes, n, "\0[1;5A")) return 506;
+  n = obr::term::key::encodeKey(tx, obr::keymap::event(57417L, 0L, 1L), -1L, bytes, 128L);
+  if (!checkBytes(bytes, n, "\0[D")) return 614;
+  n = obr::term::key::encodeKey(tx, obr::keymap::event(57426L, 0L, 1L), -1L, bytes, 128L);
+  if (!checkBytes(bytes, n, "\0[3~")) return 615;
+  n = wire(bytes, "\0[A");
+  long used = 0L;
+  if (obr::term::key::read(rx, bytes, 1L, 50L, &used, out) != 0L || used != 1L || obr::term::key::deadline(rx) != 60L) return 507;
+  if (obr::term::key::read(rx, bytes + 1L, 0L, 59L, &used, out) != 0L || used != 0L) return 508;
+  if (obr::term::key::read(rx, bytes + 1L, n - 1L, 60L, &used, out) != 1L || used != 0L || out[1] != obr::keymap::event(27L, 0L, 1L)) return 509;
+  if (obr::term::key::read(rx, bytes + 1L, n - 1L, 60L, &used, out) != 2L || out[1] != 91L) return 510;
+  if (obr::term::key::read(rx, bytes, 2L, 70L, &used, out) != 0L) return 511;
+  if (obr::term::key::read(rx, bytes + 2L, 0L, 80L, &used, out) != 0L || used != 0L) return 512;
+  if (obr::term::key::read(rx, bytes + 2L, 1L, 80L, &used, out) != 1L || out[1] != obr::keymap::event(57352L, 0L, 1L)) return 533;
+  if (obr::term::key::read(rx, bytes, 2L, 81L, &used, out) != 0L) return 513;
+  obr::term::key::resetInput(rx);
+  if (obr::term::key::read(rx, bytes + 2L, 1L, 90L, &used, out) != 2L || out[1] != 65L || obr::term::key::deadline(rx) != -1L) return 514;
+  n = wire(bytes, "\0[120u");
+  if (obr::term::key::read(rx, bytes, n, 91L, &used, out) != 6L || used != n) return 515;
+  // Frame overflow is bounded and reports one Unknown before resuming text.
+  bytes[0] = (byte)27L;
+  bytes[1] = (byte)91L;
+  for (long i = 2L; i < 72L; i += 1L) bytes[i] = (byte)49L;
+  bytes[72] = (byte)117L;
+  bytes[73] = (byte)120L;
+  if (obr::term::key::read(rx, bytes, 40L, 92L, &used, out) != 0L || used != 40L) return 516;
+  if (obr::term::key::read(rx, bytes + 40L, 34L, 200L, &used, out) != 6L || used != 33L) return 517;
+  if (obr::term::key::read(rx, bytes + 73L, 1L, 200L, &used, out) != 2L || out[1] != 120L) return 518;
+  n = wire(bytes, "\0[=8u");
+  if (obr::term::key::control(tx, bytes, n, bytes, 128L) != 0L || obr::term::key::flags(tx) != 8L) return 519;
+  n = wire(bytes, "\0[=3;2u");
+  if (obr::term::key::control(tx, bytes, n, bytes, 128L) != 0L || obr::term::key::flags(tx) != 11L) return 520;
+  n = wire(bytes, "\0[=8;3u");
+  if (obr::term::key::control(tx, bytes, n, bytes, 128L) != 0L || obr::term::key::flags(tx) != 3L) return 521;
+  n = wire(bytes, "\0[>1u");
+  for (long i = 0L; i < 10L; i += 1L) if (obr::term::key::control(tx, bytes, n, bytes, 128L) != 0L) return 522;
+  n = wire(bytes, "\0[<8u");
+  if (obr::term::key::control(tx, bytes, n, bytes, 128L) != 0L || obr::term::key::flags(tx) != 0L) return 523;
+  // The query expires independently of the escape timer. If a private reply
+  // crosses the escape deadline, its suffix must still not turn into text.
+  for (long split = 2L; split <= 4L; split++) {
+    obr::term::key::init(rx, 10L);
+    if (obr::term::key::probe(rx, 1L, 10L, bytes, 128L) != 4L) return 524;
+    n = wire(bytes, "\0[?0ux");
+    if (obr::term::key::read(rx, bytes, split, 11L, &used, out) != 8L || used != 0L) return 525;
+    if (obr::term::key::read(rx, bytes, split, 12L, &used, out) != 0L || used != split) return 526;
+    if (obr::term::key::read(rx, bytes + split, 0L, 22L, &used, out) != 0L || used != 0L) return 527;
+    if (obr::term::key::deadline(rx) != -1L) return 528;
+    if (obr::term::key::read(rx, bytes + split, n - split, 40L, &used, out) != 6L || used != n - split - 1L) return 529;
+    if (obr::term::key::read(rx, bytes + n - 1L, 1L, 40L, &used, out) != 2L
+        || out[1] != 120L || obr::term::key::flags(rx) != 0L) return 534;
+  }
+  obr::term::key::init(rx, 10L);
+  n = wire(bytes, "\0[?0x");
+  if (obr::term::key::read(rx, bytes, 4L, 0L, &used, out) != 0L || used != 4L) return 530;
+  if (obr::term::key::read(rx, bytes + 4L, 0L, 10L, &used, out) != 0L) return 531;
+  if (obr::term::key::read(rx, bytes + 4L, n - 4L, 11L, &used, out) != 6L || used != 1L) return 532;
+  n = wire(bytes, "\0OM");
+  if (obr::term::key::read(rx, bytes, 2L, 12L, &used, out) != 0L || obr::term::key::deadline(rx) != -1L) return 535;
+  if (obr::term::key::read(rx, bytes + 2L, n - 2L, 200L, &used, out) != 1L
+      || out[1] != obr::keymap::event(57414L, 0L, 1L)) return 536;
+  return 0;
+}

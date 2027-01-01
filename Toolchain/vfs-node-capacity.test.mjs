@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runSupervisorCapacity } from "./fixtures/capacity-runtime.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -59,13 +60,19 @@ assert.ok(pathSource.includes("vfsIndexReady(3L);"));
 assert.ok(pathSource.includes("vfsIndexReady(2L);"));
 assert.ok(pathSource.includes("if (vfsIndexReady(0L) == 2L) {"));
 
-/* Capacity probe crosses two growth steps and proves dynamic ids below 300. */
+/* Capacity probe crosses two growth steps and starts after installed nodes. */
 assert.ok(vfs.includes("deRfun vfsCapacityCheck(): long;"));
 assert.ok(node.includes("deRfun vfsCapacityCheck(): long"));
 assert.ok(node.includes("while (made < 350L)"));
-assert.ok(node.includes("if (first < 0L || first >= 300L)"));
+assert.ok(node.includes("if (first != VfsInstalledEnd)"));
 assert.ok(node.includes("if (last < 640L || vfsCapacity() <= last)"));
-assert.ok(node.includes("vfsResolveUser(13L, 630060000L / 8L)"));
+assert.ok(node.includes("vfsResolveUser(13L, 78757500L)"));
 assert.ok(bench.includes("if (mode == 7L) { return vfsCapacityCheck(); }"));
+
+assert.equal(runSupervisorCapacity(`import vfs;
+deRfun main(): int {
+  if (vfsInit() != 0L) return 1;
+  return (int)vfsCapacityCheck();
+}`), 0, "real VFS growth/lookup/cleanup probe");
 
 console.log("vfs-node-capacity: dynamic NodeEnt growth, string basenames, system flag, >512/>640 probe");

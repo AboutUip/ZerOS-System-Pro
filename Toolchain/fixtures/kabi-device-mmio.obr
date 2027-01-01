@@ -1,0 +1,37 @@
+/* Byte-addressed supervisor probe. No host-generated seed is ever printed. */
+import rng;
+import inputwire;
+import devicebus;
+import memory;
+import zbar;
+import zdma;
+import ziommu;
+
+deRfun main(): int {
+  if (zbarInit() != 0L || zdmaInit() != 0L || ziommuInit() != 0L) { return 20; }
+  long nearEnd = 0x7FFFFFFFFFFFF000L;
+  if (zbarRegister(nearEnd, 4096L, 0L) != -22L || zbarRegister(4097L, 8L, 0L) != -22L) { return 21; }
+  if (zdmaSubmit(2L, nearEnd, 4096L, 0L) != -22L || zdmaSubmit(2L, 4097L, 8L, 1L) != -22L) { return 22; }
+  if (ziommuAttach(2L, 3L, nearEnd, 4096L) != -22L || ziommuAttach(2L, 3L, 4097L, 8L) != -22L) { return 23; }
+  inputWireInit();
+  if (memory::load64(InputKbdBaseBytes) != InputMagicKbd
+      || memory::load64(InputPointerBaseBytes) != InputMagicPointer
+      || memory::load64(InputKbdBaseBytes + 32L) != 1L
+      || memory::load64(InputPointerBaseBytes + 32L) != 1L) { return 10; }
+  if (InputPointerEndBytes != DeviceBusBaseBytes) { return 11; }
+  long status = rngInit();
+  if (status != 0L) {
+    if (rngReady() != 0L || rngHealth() != 0L || rngBytes(78753000L, 1L) != -5L) { return 12; }
+    return (int)status;
+  }
+  if (rngReady() != 1L || rngHealth() != 1L) { return 13; }
+  if (rngBytes(nearEnd, 4096L) != -5L || rngGenerated() != 0L) { return 15; }
+  if (rngBytes(78753000L, 65L) != 0L || rngGenerated() != 65L) { return 14; }
+  // Check two independent short reads without exporting their contents.
+  array[long, 4] sample;
+  long first = (long)&sample[0];
+  if (rngBytes(first, 16L) != 0L || rngBytes(first + 16L, 16L) != 0L || rngGenerated() != 97L) { return 16; }
+  if ((sample[0] == 0L && sample[1] == 0L) || (sample[2] == 0L && sample[3] == 0L)
+      || memory::compare(first, first + 16L, 16L) == 0L) { return 17; }
+  return 0;
+}

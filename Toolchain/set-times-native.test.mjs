@@ -1,42 +1,15 @@
-/*
- * Native execution of obr.fs.ops.setTimes and its private ABI adapter.
- * The public forwarding fixture uses a recording ABI double.  The core fixture
- * executes the real ops/setTimes/abiPathPut/status/text implementations against
- * a recording proc::utime double, with no kernel or NAS guest build.
- */
+/* Public timestamp forwarding and the registered ZKABI2 metadata operation. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { counted, processService, stdlibTest, words } from "./stdlib-test-runtime.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const lib = path.join(repo, "Compiler/ObrCompiler/lib/obr");
-const compiler = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
-const work = path.join(repo, "dev/tmp", `set-times-native-${String(process.pid)}`);
-fs.mkdirSync(work, { recursive: true });
 
-const { outputFiles } = await build({
-  stdin: {
-    contents: `import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const nativeFaultDetail = Run.Hardware.Cpu.nativeFaultDetail;
-      export const fresh = State.Hardware.Cpu.freshNativeState;`,
-    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
-    sourcefile: "set-times-native-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const runtime = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-const { runNative, fresh, nativeFaultDetail } = runtime;
+const { work, compile: compileZbin, execute } = await stdlibTest("set-times-native");
 
 const read = (file) => fs.readFileSync(file, "utf8").replace(/\r\n/gu, "\n");
 const withoutImports = (text) => text.split("\n").filter((line) => !/^import\s/u.test(line.trim())).join("\n");
@@ -47,45 +20,15 @@ const slice = (text, startMarker, endMarker) => {
   assert.ok(start >= 0 && end > start, `fixture source markers: ${startMarker}`);
   return text.slice(start, end);
 };
-const compile = (name, source) => {
-  const input = path.join(work, `${name}.obr`);
-  const output = path.join(work, name);
-  fs.writeFileSync(input, source, "utf8");
-  const result = spawnSync(compiler, [
-    input, "--legacy", "-zap", "-slot", "0", "-I", memoryDir, "-o", output,
-  ], { encoding: "utf8", timeout: 120000, windowsHide: true });
-  assert.equal(result.status, 0, `${name}: ${result.stderr || result.stdout}`);
-  const image = fs.readFileSync(output);
-  assert.equal(image.subarray(0, 4).toString("ascii"), "ZNB1", `${name} uses the native executor`);
-  return image;
-};
-const execute = (name, image) => {
-  const memory = new Uint8Array(32 * 1024 * 1024);
-  memory.set(image, 0);
-  const result = runNative(fresh(96n), {
-    limitBit: BigInt(memory.length) * 8n,
-    load: (bit) => memory[Number(bit / 8n)] ?? 0,
-    store: (bit, value) => { memory[Number(bit / 8n)] = value & 255; },
-  }, 50_000_000);
-  assert.equal(result.kind, "halt", `${name}: ${nativeFaultDetail?.() ?? "native fault"}`);
-  return BigInt.asIntN(64, result.state.reg[0]);
-};
+const compile = (name, source) => compileZbin(name, source, { libraries: false });
 
 try {
   const statusHeader = read(path.join(lib, "sys/status.mr"));
-  const statusImpl = withoutImports(read(path.join(lib, "sys/status.obr")));
-  const textHeader = read(path.join(lib, "text/text.mr"));
-  const textImpl = withoutImports(read(path.join(lib, "text/text.obr")));
   const opsHeader = read(path.join(lib, "fs/ops.mr"));
   const ops = withoutImports(read(path.join(lib, "fs/ops.obr")));
   const opsSetTimes = slice(ops,
     "@Fails deRfun obr::ops::setTimes(",
     "@Fails deRfun obr::ops::access(");
-  const core = withoutImports(read(path.join(lib, "abi/core.obr")));
-  const abiPathPut = slice(core, "deRfun abiPathPut(", "deRfun abiCString(");
-  const abiSetTimes = slice(core, "deRfun obr::abi::setTimes(", "deRfun obr::abi::access(");
-  const proc = withoutImports(read(path.join(lib, "proc/proc.obr")));
-  const procPath = slice(proc, "deRfun obr::proc::path(", "deRfun obr::proc::bytes(");
 
   fs.writeFileSync(path.join(work, "opsfixture.mr"), [
     statusHeader,
@@ -104,37 +47,68 @@ try {
   ].join("\n"));
   assert.equal(execute("set-times-ops-native", opsImage), 0n, "ops forwarding fixture exit code");
 
-  fs.writeFileSync(path.join(work, "corefixture.mr"), [
-    statusHeader,
-    textHeader,
-    opsHeader,
-    `namespace obr {
-      namespace abi {
-        deRfun home(): long;
-        deRfun setTimes(string path, long access, long modify): long;
-      }
-      namespace proc {
-        deRfun path(long home): long;
-        deRfun utime(long home, long setAccess, long setModify, long access, long modify): long;
-        deRfun open(long home, long flags): long;
-        deRfun writeFrom(long home, long fd, long offset, long address, long count): long;
-        deRfun truncate(long home): long;
-      }
-    }`,
-  ].join("\n"), "utf8");
-  const coreImage = compile("set-times-core-native", [
-    "#VERSION 2\nimport memory;\nimport corefixture;",
-    fixtureBody(read(path.join(here, "fixtures/set-times-core-native.obr"))),
-    procPath,
-    statusImpl,
-    textImpl,
-    abiPathPut,
-    abiSetTimes,
-    opsSetTimes,
-  ].join("\n"));
-  assert.equal(execute("set-times-core-native", coreImage), 0n, "core adapter fixture exit code");
-
-  console.log("set-times-native: real ops/core forwarding, paired flags, signed long milliseconds, UTF-8/8192 paths and canonical errors ok");
+  const image = compileZbin("set-metadata-wire", `#VERSION 2
+import obr.abi.core;
+import obr.fs.ops;
+import obr.sys.status;
+deRfun expectTimes(string path, long access, long modify, obr::status::Status expected): boolean {
+  try { obr::ops::setTimes(path, access, modify); }
+  catch (fail bad) { return bad.code == (long)expected; }
+  return false;
+}
+deRfun main(): int {
+  if (obr::abi::setMetadata("/时间", 384L, 8L, 7L, 1704067200123000000L) != 0L) return 1;
+  if (obr::abi::setMetadata("/denied", 420L, 8L, 7L, 0L) != (long)obr::status::Status::Denied) return 2;
+  try { obr::ops::setTimes("/时间", -1234L, 5678L); }
+  catch (fail bad) { return 3; }
+  try { obr::ops::setTimes("/overflow", 9223372036855L, 0L); return 4; }
+  catch (fail bad) { if (bad.code != (long)obr::status::Status::Range) return 5; }
+  try { obr::ops::setTimes("/guarded", 0L, 0L); return 6; }
+  catch (fail bad) { if (bad.code != (long)obr::status::Status::Guarded) return 7; }
+  try {
+    obr::ops::setTimes("/tmp/é时间", 9223372036854L, -9223372036854L);
+  } catch (fail bad) { return 8; }
+  if (!expectTimes("/missing", 11L, 22L, obr::status::Status::Missing)) return 9;
+  if (!expectTimes("/denied", 33L, 44L, obr::status::Status::Denied)) return 10;
+  if (!expectTimes("/invalid", 55L, 66L, obr::status::Status::Invalid)) return 11;
+  if (!expectTimes("", 77L, 88L, obr::status::Status::Invalid)) return 12;
+  string component = "é";
+  while (length(component) < 256) { component = component + component; }
+  component = "/" + component.sub(0, 255) + "a";
+  string boundary = component;
+  while (length(boundary) < 4112) { boundary = boundary + boundary; }
+  try { obr::ops::setTimes(boundary, 8192L, -8192L); }
+  catch (fail bad) { return 13; }
+  if (!expectTimes(boundary + "a", 99L, 100L, obr::status::Status::TooLong)) return 14;
+  return 0;
+}
+`);
+  const update = (path, access, modify) => Buffer.concat([words(-1, 24, 0, 0, 0,
+    BigInt(access) * 1_000_000n, BigInt(modify) * 1_000_000n), counted(path)]);
+  const boundary = ("/" + "é".repeat(255) + "a").repeat(16);
+  const expected = [
+    [36, Buffer.concat([words(384, 8, 7, 1704067200123000000n), counted("/时间")]), 0],
+    [36, Buffer.concat([words(420, 8, 7, 0), counted("/denied")]), 3],
+    [91, Buffer.concat([words(-1, 24, 0, 0, 0, -1234000000, 5678000000), counted("/时间")]), 0],
+    [91, Buffer.concat([words(-1, 24, 0, 0, 0, 0, 0), counted("/guarded")]), 31],
+    [91, update("/tmp/é时间", 9223372036854n, -9223372036854n), 0],
+    [91, update("/missing", 11, 22), 10],
+    [91, update("/denied", 33, 44), 3],
+    [91, update("/invalid", 55, 66), 1],
+    [91, update(boundary, 8192, -8192), 0],
+    [4, words(0), 0],
+  ];
+  let index = 0;
+  const wire = processService([], ({ op, input, outputs }) => {
+    const [expectedOp, expectedInput, status] = expected[index++] ?? [];
+    assert.equal(op, expectedOp);
+    assert.deepEqual(input, expectedInput);
+    assert.deepEqual(outputs, []);
+    return { status };
+  });
+  assert.equal(execute("set-metadata-wire", image, wire.options, wire.load), 0n);
+  assert.equal(index, expected.length);
+  console.log("set-times-native: paired public forwarding, signed milliseconds, and ZKABI2 metadata update and denial");
 } finally {
   fs.rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
 }

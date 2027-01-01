@@ -1,11 +1,9 @@
 /**
  * Direction A: closure / lambda / bound method regression.
  *
- * - ZCP3/ZBIN is the supported backend; the fixture exercises capture by value,
+ * - With the default compiler, the fixture exercises capture by value,
  *   nested closures, struct fields, array/list elements, bound class/interface
  *   methods, generic functions, @Fails/try/null diagnostics and capture isolation.
- * - Legacy fn(...) remains the old single-word bare code pointer ABI; closure
- *   syntax is rejected on --legacy with a located diagnostic.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -13,6 +11,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -24,8 +23,7 @@ assert.ok(fs.existsSync(compiler), `obrc is missing at ${compiler}; build ObrCom
 assert.ok(fs.existsSync(linker), `obrld is missing at ${linker}; build ObrCompiler first`);
 assert.ok(fs.existsSync(archiver), `obrar is missing at ${archiver}; build ObrCompiler first`);
 const fixture = path.join(repo, "Compiler/ObrCompiler/tests/closures.obr");
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-closure-"));
+const work = languageTestWork("obr-closure");
 
 const { outputFiles } = await build({
   stdin: {
@@ -130,7 +128,7 @@ const negatives = [
   {
     name: "export-closure",
     source: "#VERSION 2\nexport deRfun invoke(closure(long):long f, long x): long { return f(x); }\ndeRfun main(): int { return 0; }\n",
-    diagnostic: /闭包不能跨映像传递/,
+    diagnostic: /闭包不能跨映像传递.*导出函数/,
   },
   {
     name: "static-closure",
@@ -143,28 +141,16 @@ const negatives = [
     diagnostic: /没有方法 absent/,
   },
   {
-    name: "bound-method-legacy",
-    source: "#VERSION 2\nclass C { long n; deRfun C(): void { n = 0L; } deRfun inc(): long { n = n + 1L; return n; } }\ndeRfun main(): int { C c = new C(); var[closure():long] f = &c.inc; return 0; }\n",
-    diagnostic: /只在 ZCP3\/ZBIN 后端支持/,
-    backend: "legacy",
-  },
-  {
-    name: "lambda-legacy",
-    source: main("  var[closure():long] f = lambda(): long { return 1L; };"),
-    diagnostic: /只在 ZCP3\/ZBIN 后端支持/,
-    backend: "legacy",
-  },
-  {
     name: "shared-closure",
     source: "#VERSION 2\nexport deRfun libCall(closure(long):long f, long x): long { return f(x); }\n",
-    diagnostic: /闭包不能跨映像传递：动态库\/PIE 不使用 closure/,
-    backend: "zcp3-shared",
+    diagnostic: /闭包不能跨映像传递.*动态库/,
+    flags: ["-shared"],
   },
 ];
 
 try {
-  const first = compile(fixture, ["-zbin", "-debug"], "closures-a");
-  const second = compile(fixture, ["-zbin", "-debug"], "closures-b");
+  const first = compile(fixture, ["-debug"], "closures-a");
+  const second = compile(fixture, ["-debug"], "closures-b");
   assert.deepEqual(fs.readFileSync(first.output), fs.readFileSync(second.output), "closure binary is deterministic");
   assert.equal(executeZcp3(first.output), 0n, "closure fixture returns zero");
   const debugText = fs.readFileSync(`${first.output}.debug`, "utf8");
@@ -172,34 +158,25 @@ try {
 
   /* Object, archive and link path keep synthetic closure functions and execute. */
   const objectPath = path.join(work, "closures.zlo");
-  compile(fixture, ["-c", "-zbin"], "closures", 0, "closures.zlo");
+  compile(fixture, ["-c"], "closures", 0, "closures.zlo");
   assert.ok(fs.existsSync(objectPath), "closure object written");
-  const archiveResult = spawnSync(archiver, ["r", "closures.zla", "closures.zlo", "--zbin", "--sort", "name"], {
+  const archiveResult = spawnSync(archiver, ["r", "closures.zla", "closures.zlo", "--sort", "name"], {
     cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000,
   });
   assert.equal(archiveResult.status, 0, `obrar closure archive: ${archiveResult.stderr}`);
   assert.equal(fs.readFileSync(path.join(work, "closures.zla")).subarray(0, 4).toString("ascii"), "ZBIN");
   const linkResult = spawnSync(
     linker,
-    ["closures.zlo", "-zbin", "--entry", "main", "--stack", "65536", "-o", "closures-linked.zbin"],
+    ["closures.zlo", "--entry", "main", "--stack", "65536", "-o", "closures-linked.zbin"],
     { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(linkResult.status, 0, `obrld closure object: ${linkResult.stderr}`);
   assert.equal(executeZcp3(path.join(work, "closures-linked.zbin")), 0n, "linked closure object returns zero");
 
-  const legacy = compile(fixture, ["--legacy"], "closures-legacy", 1);
-  assert.match(
-    `${legacy.result.stdout}\n${legacy.result.stderr}`,
-    /只在 ZCP3\/ZBIN 后端支持/,
-    "legacy rejects closure fixture with located diagnostic",
-  );
-
   for (const item of negatives) {
     const source = path.join(work, `${item.name}.obr`);
     fs.writeFileSync(source, item.source, "utf8");
-    const backend = item.backend ?? "zcp3";
-    const flags = backend === "legacy" ? ["--legacy"] : backend === "zcp3-shared" ? ["-zbin", "-shared"] : ["-zbin"];
-    const result = compile(source, flags, item.name, 1);
+    const result = compile(source, item.flags ?? [], item.name, 1);
     assert.match(
       `${result.result.stdout}\n${result.result.stderr}`,
       item.diagnostic,
@@ -222,9 +199,9 @@ try {
     ].join("\n"),
     "utf8",
   );
-  compile(asyncSource, ["-zbin"], "async-closure", 0);
+  compile(asyncSource, [], "async-closure", 0);
 
-  console.log(`obr-closure: ZCP3 execution, deterministic debug sidecar, ${negatives.length} negatives, legacy rejection, async compile ok`);
+  console.log(`obr-closure: ZCP3 execution, deterministic debug sidecar, ${negatives.length} negatives, async compile ok`);
 } finally {
   fs.rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
 }

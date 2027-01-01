@@ -1,59 +1,55 @@
+import { installTerminalObservation, waitForTerminal, typeTerminalCommand, isTraceClosed } from "./i1-terminal-observe.mjs";
+import { probePort, probePorts, isolatedViteArguments } from "./i1-vite.mjs";
 /**
- * I1 96 interactive / directory / read / controlled-network / explicit-long
- * command probe (real product page, old/new alternating sessions).
+ * I1 interactive / directory / read / controlled-network / explicit-long
+ * command probe (real product page, independent sessions).
  *
- * This file is intentionally self-contained.  It drives the current worktree's
- * real page and (when --old-root is supplied) the sealed old root through CDP
- * with real keyboard input on fixed ports:
- *   - Vite preview/dev port 5181 (strictPort; forbidden port 5173)
- *   - single NAS instance port 8765
- *   - fixed NIC service port 8766 ONLY when a selected workload needs the NIC
+ * Drives the product page through CDP keyboard input with an isolated guest on
+ * fixed ports:
+ *   - Vite preview/dev port 15181 (strictPort; forbidden port 5173)
+ *   - single NAS instance port 18765
+ *   - fixed NIC service port 18766 ONLY when a selected workload needs the NIC
  *     (a fresh zeros-nic --wire virtual child + a built-in local ARP/ICMP/UDP
  *     echo peer are started by this probe and torn down in finally)
  *
  * Normal workloads (default gate: every scored sample < 1000 ms):
  *   interactive-pwd, interactive-id, directory-ls-temp, file-head-small,
  *   write-cp-small, network-nic, network-netecho
- * plus optional network-http-fetch (only when both roots ship
- * /app/nethttp/fetch; not selected by default).
+ * plus optional network-http-fetch when the guest ships /app/nethttp/fetch.
  *
  * Explicit long workloads (NOT held to the <1 s gate; first byte is NEVER
  * treated as completion):
  *   long-sleep  ("sleep 1", no output; first observable result is operation
  *                complete when PerfProbe timeline is available, else null)
- *   long-stream ("seq 1 10000", observable output-ring progress; sealed old 1.0.0
- *                baseline corrupts redirected seq output above ~11,042 lines,
- *                so 10k keeps old/new result comparability; the new seq fix is
- *                separately verified at 12k+ and edge values)
+ *   long-stream ("seq 1 10000", observable terminal-grid progress)
  *   long-task   ("wc -l /temp/test/big.txt", larger task)
  *
  * Metrics are always honest and never zero-filled:
- *   - submitToPromptMs: page Enter keydown -> status-only trace prompt count
- *     increment (page performance.now clock).
- *   - totalCompletionMs: PerfProbe prompt-present mark when the new-side
+ *   - submitToPromptMs: page Enter keydown -> command prompt observed on the tty1 grid
+ *     (page performance.now clock).
+ *   - totalCompletionMs: PerfProbe prompt-present mark when the product
  *     trace-off PerfProbe timeline is attached, otherwise observed prompt
  *     status update; completionBasis states which.
  *   - firstRealResultMs / firstOutputMs: PerfProbe first-output mark when
- *     attached, otherwise first observed output-ring count growth; for
+ *     attached, otherwise first observed terminal-grid count growth; for
  *     no-output sleep this is explicitly operation-complete or null.
- *   - progress: page-side output-ring count polling (long workloads only)
+ *   - progress: page-side terminal-grid count polling (long workloads only)
  *     retained raw; intermediateProgressObserved only true for multiple
- *     distinct increasing output counts before completion.
- *   - Old release PerfProbe lacks the trace-independent command timeline, so
- *     old timeline fields are null with an explicit reason, never 0.
+ *     distinct increasing grid revisions before completion.
+ *   - Unavailable timeline fields are null with an explicit reason, never 0.
  *
  * Verification phase (outside timed samples) redirects stdout through the
  * real guest shell:
  *     <command> > /tmp/i1-interactive-verify.out
  * and reads that host-side NAS file back to compute the canonical
  * resultSha256 (stdout normalized + "\n--ERR--\n" + stderr), checks expected
- * stdout/stderr/exit, event completeness, trace-off status-only records=0 and
+ * stdout/stderr/exit, event completeness, closed host trace and
  * write persistence (redirect file persistence; actual source/destination
  * SHA-256 for write-cp-small).  Timed samples capture stdout/stderr from the
  * guest console capture ring and retain every raw sample (ok/invalid/timeout/
  * crash/missing), never dropped or zero-filled.
  *
- * Cleanup: /boot/debug is forced to 0 for every variant root during runs and
+ * Cleanup: /boot/debug is forced to 0 in the isolated guest root during runs and
  * restored byte-for-byte in finally; temporary fixture copies, capture files,
  * Chrome profiles and all child processes are removed.  Evidence files are
  * UTF-8 without NUL and SHA256SUMS covers every evidence file except itself.
@@ -61,6 +57,8 @@
  * Usage:
  *   node Toolchain/i1-interactive-probe.mjs --out=<dir> [options]
  */
+import { guestFile, isolatedGuestRoot, isZbin, nasArguments, prepareEvidenceDirectory, requireBuiltGuest, requireTerminalGuest } from "./i1-guest-root.mjs";
+import { COMMAND_FIXTURE_LOAD, createCommandFixtures } from "./i1-command-fixtures.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -72,18 +70,13 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 
-export const I1_INTERACTIVE_SCHEMA = "zeros.zap-rewrite.i1-interactive-probe/1";
-export const I1_INTERACTIVE_PLAN_SCHEMA = "zeros.zap-rewrite.i1-interactive-plan/1";
-export const I1_INTERACTIVE_SUMMARY_SCHEMA = "zeros.zap-rewrite.i1-interactive-summary/1";
-export const I1_INTERACTIVE_SOURCE_STATE_SCHEMA = "zeros.zap-rewrite.i1-interactive-source-state/1";
-export const I1_INTERACTIVE_FIXED_PORTS = Object.freeze({
-  preview: 5181,
-  nas: 8765,
-  forbiddenPreview: 5173,
-  nic: 8766,
-});
-export const I1_INTERACTIVE_NIC_URL = "ws://127.0.0.1:8766/nic";
-export const I1_INTERACTIVE_NIC2_URL = "ws://127.0.0.1:8766/nic2";
+export const I1_INTERACTIVE_SCHEMA = "zeros.performance.i1-interactive-probe/1";
+export const I1_INTERACTIVE_PLAN_SCHEMA = "zeros.performance.i1-interactive-plan/1";
+export const I1_INTERACTIVE_SUMMARY_SCHEMA = "zeros.performance.i1-interactive-summary/1";
+export const I1_INTERACTIVE_SOURCE_STATE_SCHEMA = "zeros.performance.i1-interactive-source-state/1";
+export const I1_INTERACTIVE_FIXED_PORTS = probePorts({ nic: true });
+export const I1_INTERACTIVE_NIC_URL = `ws://127.0.0.1:${I1_INTERACTIVE_FIXED_PORTS.nic}/nic`;
+export const I1_INTERACTIVE_NIC2_URL = `ws://127.0.0.1:${I1_INTERACTIVE_FIXED_PORTS.nic}/nic2`;
 export const I1_INTERACTIVE_GATES = Object.freeze({
   normalMaxMs: 1000,
   hotRoundsMin: 5,
@@ -91,11 +84,6 @@ export const I1_INTERACTIVE_GATES = Object.freeze({
   scoredPerRoundMin: 30,
 });
 export const I1_INTERACTIVE_CAPTURE = Object.freeze({
-  scratchBaseBits: 542607360,
-  capOut: 6144,
-  errCountBits: 542607360 + 49216,
-  errRingBits: 542607360 + 49280,
-  capErr: 2032,
   verifyGuestPath: "/tmp/i1-interactive-verify.out",
   persistGuestPath: "/tmp/i1-interactive-persisted.txt",
 });
@@ -108,8 +96,8 @@ export const I1_INTERACTIVE_PROFILES = Object.freeze({
   }),
 });
 
-const BUILD_ID = "2026-12-22-w56-i1-interactive-v1";
-const DEBUG_PORT_DEFAULT = 9421;
+const BUILD_ID = "i1-interactive-probe";
+const DEBUG_PORT_DEFAULT = probePort("debug", 19421);
 const CHROME_WINDOW_WIDTH = 1280;
 const CHROME_WINDOW_HEIGHT = 900;
 const PROGRESS_POLL_MS_DEFAULT = 20;
@@ -388,6 +376,13 @@ export function publicWorkloadMetadata(id) {
   return copy;
 }
 
+function interactiveGuestImages(selection) {
+  return [...new Set(["/kernel/start", "/os/sh", ...selection.map((id) => {
+    const command = I1_INTERACTIVE_WORKLOADS[id].command.split(" ", 1)[0];
+    return command.startsWith("/") ? command : `/bin/${command}`;
+  })])];
+}
+
 export function lineCountOfFile(file) {
   const data = fs.readFileSync(file);
   let lines = 0;
@@ -423,12 +418,9 @@ export function parseArgs(argv, env = process.env) {
   const valueFlags = new Set([
     "--out",
     "--root",
-    "--old-root",
     "--fixture-source",
     "--chrome",
     "--workloads",
-    "--variants",
-    "--first",
     "--profile",
     "--rounds",
     "--warmup",
@@ -443,21 +435,17 @@ export function parseArgs(argv, env = process.env) {
     "--normal-timeout",
     "--long-timeout",
   ]);
-  const envOldRoot = typeof env.ZEROS_I1_OLD_ROOT === "string" && env.ZEROS_I1_OLD_ROOT.length > 0
-    ? path.resolve(env.ZEROS_I1_OLD_ROOT)
-    : null;
   const envNicBin = typeof env.ZEROS_I1_NIC_BIN === "string" && env.ZEROS_I1_NIC_BIN.length > 0
     ? path.resolve(env.ZEROS_I1_NIC_BIN)
     : null;
   const options = {
     out: null,
     root: repo,
-    oldRoot: envOldRoot,
     fixtureSource: null,
     chrome: findChromeExecutable(env),
     workloads: "all",
-    variants: null,
-    first: "old",
+    variants: ["new"],
+    first: "new",
     profile: "single",
     rounds: undefined,
     warmup: undefined,
@@ -501,12 +489,9 @@ export function parseArgs(argv, env = process.env) {
     }
     if (flag === "--out") options.out = path.resolve(value);
     else if (flag === "--root") options.root = path.resolve(value);
-    else if (flag === "--old-root") options.oldRoot = path.resolve(value);
     else if (flag === "--fixture-source") options.fixtureSource = path.resolve(value);
     else if (flag === "--chrome") options.chrome = path.resolve(value);
     else if (flag === "--workloads") options.workloads = value;
-    else if (flag === "--variants") options.variants = value;
-    else if (flag === "--first") options.first = value;
     else if (flag === "--profile") options.profile = value;
     else if (flag === "--rounds") options.rounds = Number(value);
     else if (flag === "--warmup") options.warmup = Number(value);
@@ -526,7 +511,6 @@ export function parseArgs(argv, env = process.env) {
   if (!(options.profile in I1_INTERACTIVE_PROFILES)) {
     throw new Error(`--profile must be one of ${Object.keys(I1_INTERACTIVE_PROFILES).join(", ")}`);
   }
-  if (options.first !== "old" && options.first !== "new") throw new Error("--first must be old or new");
   const profile = I1_INTERACTIVE_PROFILES[options.profile];
   options.rounds = options.rounds ?? profile.rounds;
   options.warmup = options.warmup ?? profile.warmup;
@@ -559,28 +543,14 @@ export function parseArgs(argv, env = process.env) {
     I1_INTERACTIVE_FIXED_PORTS.nic,
     I1_INTERACTIVE_FIXED_PORTS.forbiddenPreview,
   ].includes(options.debugPort)) {
-    throw new Error("--debug-port collides with fixed probe ports 5181/8765/8766/5173");
+    throw new Error("--debug-port collides with fixed probe ports 15181/18765/18766/5173");
   }
   if (options.generatedAt !== undefined) {
     const parsed = Date.parse(options.generatedAt);
     if (!Number.isFinite(parsed)) throw new Error("--generated-at must be an ISO timestamp");
   }
-  if (options.variants !== null) {
-    const parsed = options.variants.split(",").map((item) => item.trim()).filter((item) => item.length > 0);
-    if (parsed.length === 0 || parsed.some((item) => item !== "old" && item !== "new") || new Set(parsed).size !== parsed.length) {
-      throw new Error("--variants must be one or both of old,new (no duplicates)");
-    }
-    options.variants = parsed;
-  } else {
-    options.variants = options.oldRoot !== null ? ["old", "new"] : ["new"];
-  }
-  resolveSelectedWorkloads(options.workloads);
   if (options.planOnly || options.dryRun) return options;
   if (!fs.existsSync(options.root)) throw new Error(`--root does not exist: ${options.root}`);
-  if (options.variants.includes("old")) {
-    if (options.oldRoot === null) throw new Error("--old-root=<dir> (or ZEROS_I1_OLD_ROOT) is required when old variant is selected");
-    if (!fs.existsSync(options.oldRoot)) throw new Error(`--old-root does not exist: ${options.oldRoot}`);
-  }
   if (options.chrome === null || !fs.existsSync(options.chrome)) {
     throw new Error("chrome executable not found; pass --chrome=<path> or set ZEROS_I1_CHROME");
   }
@@ -595,22 +565,19 @@ export function usage() {
     "Options:",
     "  --out=<dir>             Evidence directory (required)",
     "  --root=<dir>            Current product worktree root (default current worktree)",
-    "  --old-root=<dir>        Sealed old root (or ZEROS_I1_OLD_ROOT); enables old/new alternation",
     "  --fixture-source=<dir>  Direct /temp/test fixture directory to copy when a variant lacks it",
     "  --chrome=<path>         Chrome/Edge executable (or ZEROS_I1_CHROME / auto-detect)",
     "  --workloads=<list>      Workload ids, or normal | long | all (default all; optional http not in all)",
-    "  --variants=old,new      Variant list (default old,new when old-root set, else new)",
-    "  --first=old|new         First variant in alternating old/new rounds (default old)",
     "  --profile=single|hot    single: 1 round/0 warmup/1 scored; hot: 5/5/30",
     "  --rounds=<n>            Override rounds (hot gate min 5)",
     "  --warmup=<n>            Override warmup samples per workload per run",
     "  --scored=<n>            Override scored samples per workload per run (hot gate min 30)",
     "  --key-delay=<ms>        Per-key CDP delay (default 0)",
     "  --pre-enter-delay=<ms>  Pause after typing before Enter (default 120)",
-    "  --progress-poll=<ms>    Long-task page output-ring poll interval (default 20)",
+    "  --progress-poll=<ms>    Long-task page terminal-grid poll interval (default 20)",
     "  --normal-timeout=<ms>   Normal sample timeout override (default 15000)",
     "  --long-timeout=<ms>     Long sample timeout override (default 90000)",
-    "  --debug-port=<n>        CDP port (default 9421; must not collide with 5181/8765/8766/5173)",
+    "  --debug-port=<n>        CDP port (default 19421; must not collide with 15181/18765/18766/5173)",
     "  --nic-bin=<path>        zeros-nic binary for network workloads (or ZEROS_I1_NIC_BIN)",
     "  --limit-runs=<n>        Debug only: limit planned variant runs (incomplete evidence)",
     "  --generated-at=<iso>    Fixed generatedAt timestamp",
@@ -622,9 +589,9 @@ export function usage() {
     `Optional: network-http-fetch (only when /app/nethttp/fetch exists in selected roots)`,
     `Long workloads: ${I1_INTERACTIVE_LONG_IDS.join(", ")}`,
     "",
-    "Fixed ports 5181 (Vite), 8765 (single NAS) and 5181/8765/5173/8766 guards; 5173 is forbidden.",
-    "NIC port 8766 and the local ARP/ICMP/UDP echo peer are started ONLY for network workloads.",
-    "Trace is status-only (boot/debug=0) for every run; old/new /boot/debug bytes are restored in finally.",
+    "Fixed ports 15181 (Vite), 18765 (single NAS) and 15181/18765/5173/18766 guards; 5173 is forbidden.",
+    "NIC port 18766 and the local ARP/ICMP/UDP echo peer are started ONLY for network workloads.",
+    "Host trace is closed (boot/debug=0) for every run; /boot/debug bytes are restored in finally.",
   ].join("\n");
 }
 
@@ -690,30 +657,16 @@ export function statsOfSamples(samples, field, options = {}) {
 
 export function buildInteractivePlan(options) {
   const selection = resolveSelectedWorkloads(options.workloads ?? "all");
-  const variants = Array.isArray(options.variants) && options.variants.length > 0
-    ? options.variants
-    : ["new"];
-  for (const variant of variants) {
-    if (variant !== "old" && variant !== "new") throw new Error(`invalid variant ${JSON.stringify(variant)}`);
-  }
-  if (new Set(variants).size !== variants.length) throw new Error("duplicate variants");
+  if (options.variants && (options.variants.length !== 1 || options.variants[0] !== "new")) throw new Error("only the current guest is supported");
+  const variants = ["new"];
   const rounds = options.rounds ?? 1;
   const warmup = options.warmup ?? 0;
   const scored = options.scored ?? 1;
   if (!Number.isSafeInteger(rounds) || rounds < 1) throw new Error("rounds must be a positive integer");
   if (!Number.isSafeInteger(warmup) || warmup < 0) throw new Error("warmup must be a non-negative integer");
   if (!Number.isSafeInteger(scored) || scored < 1) throw new Error("scored must be a positive integer");
-  let first = options.first ?? "old";
-  if (first !== "old" && first !== "new") throw new Error("first must be old or new");
-  let order;
-  if (variants.length === 2) {
-    if (!variants.includes(first)) first = variants[0];
-    const second = first === "old" ? "new" : "old";
-    order = [first, second];
-  } else {
-    order = [variants[0]];
-    first = variants[0];
-  }
+  const first = "new";
+  const order = [first];
   const network = selection.some((id) => I1_INTERACTIVE_WORKLOADS[id].network === true);
   const peer = selection.some((id) => I1_INTERACTIVE_WORKLOADS[id].requiresPeer === true);
   const long = selection.some((id) => I1_INTERACTIVE_WORKLOADS[id].long === true);
@@ -766,7 +719,7 @@ export function buildInteractivePlan(options) {
     },
     long: {
       needed: long,
-      note: "PerfProbe is attached only when a long workload is selected; old release timeline unsupported and recorded null.",
+      note: "PerfProbe is attached only when a long workload is selected; unavailable timeline fields are recorded as null.",
     },
     workloads: Object.fromEntries(selection.map((id) => [id, publicWorkloadMetadata(id)])),
   };
@@ -776,39 +729,35 @@ export function buildInteractivePlan(options) {
 /* fixture handling and filesystem helpers                                    */
 /* -------------------------------------------------------------------------- */
 
-function variantPaths(root) {
-  const nasRoot = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root");
+function variantPaths(root, nasRoot = isolatedGuestRoot(root)) {
+  const artifact = (...parts) => nasRoot === null ? null : path.join(nasRoot, ...parts);
   return {
     root,
     nasServer: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
     nasRoot,
-    tempRoot: path.join(nasRoot, "temp"),
-    tmpRoot: path.join(nasRoot, "tmp"),
-    fixtureDir: path.join(nasRoot, "temp", "test"),
+    tempRoot: artifact("temp"),
+    tmpRoot: artifact("tmp"),
+    fixtureDir: artifact("temp", "test"),
     viteCli: path.join(root, "Toolchain", "node_modules", "vite", "bin", "vite.js"),
-    debugFlag: path.join(nasRoot, "boot", "debug"),
-    displayFlag: path.join(nasRoot, "boot", "display"),
-    kernel: path.join(nasRoot, "kernel", "start"),
-    osSh: path.join(nasRoot, "os", "sh"),
+    debugFlag: artifact("boot", "debug"),
+    displayFlag: artifact("boot", "display"),
+    kernel: artifact("kernel", "start"),
+    osSh: artifact("os", "sh"),
   };
 }
 
 function hostPathForGuest(root, guestPath) {
-  const normalized = path.posix.normalize(String(guestPath));
-  if (!normalized.startsWith("/")) throw new Error(`guest path must be absolute: ${guestPath}`);
-  if (normalized.includes("..")) throw new Error(`guest path escapes root: ${guestPath}`);
-  const relative = normalized.slice(1).split("/").filter((part) => part.length > 0);
-  return path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root", ...relative);
+  return guestFile(isolatedGuestRoot(root), guestPath);
 }
 
 function fileInfo(file) {
-  if (!fs.existsSync(file)) return null;
+  if (file === null || !fs.existsSync(file)) return null;
   const data = fs.readFileSync(file);
   return { path: file, bytes: data.length, sha256: sha256(data) };
 }
 
 function flagInfo(file) {
-  if (!fs.existsSync(file)) return null;
+  if (file === null || !fs.existsSync(file)) return null;
   const data = fs.readFileSync(file);
   return { path: file, bytes: data.length, hex: data.toString("hex"), values: [...data] };
 }
@@ -837,6 +786,9 @@ function fixtureManifest(dir) {
   const bigFile = path.join(dir, "big.txt");
   const smallBytes = fs.readFileSync(smallFile);
   const bigBytes = fs.readFileSync(bigFile);
+  if (bigBytes.length !== COMMAND_FIXTURE_LOAD.bigBytes) {
+    throw new Error(`incorrect big.txt size in ${dir}: ${bigBytes.length} bytes; expected ${COMMAND_FIXTURE_LOAD.bigBytes}`);
+  }
   return {
     names,
     small: { bytes: smallBytes.length, sha256: sha(smallBytes) },
@@ -861,40 +813,32 @@ function fixtureKey(manifest) {
   });
 }
 
-function prepareFixtures(options, selectedRoots) {
-  const roots = selectedRoots.slice();
-  const destinations = roots.map((root) => variantPaths(root).fixtureDir);
-  const oldFixture = options.oldRoot !== null ? variantPaths(options.oldRoot).fixtureDir : null;
-  const source = options.fixtureSource
-    ?? (oldFixture !== null && fs.existsSync(oldFixture) ? oldFixture : destinations[0]);
-  if (!fs.existsSync(source)) {
-    throw new Error(`fixture source directory not found: ${source}; pass --fixture-source=<dir>`);
-  }
-  const sourceManifest = fixtureManifest(source);
+export function prepareFixtures(options, guestRoot) {
+  const destination = guestFile(guestRoot, "/temp/test");
+  const source = options.fixtureSource ?? destination;
   const created = [];
-  for (const destination of destinations) {
-    if (path.resolve(destination).toLowerCase() === path.resolve(source).toLowerCase()) continue;
-    if (fs.existsSync(destination)) {
-      const existing = fixtureManifest(destination);
-      if (fixtureKey(existing) !== fixtureKey(sourceManifest)) {
-        throw new Error(`existing fixture directory ${destination} does not match source ${source}; refusing to overwrite`);
+  try {
+    if (options.fixtureSource === null && !fs.existsSync(destination)) {
+      createCommandFixtures(destination);
+      created.push(destination);
+    }
+    const manifest = fixtureManifest(source);
+    if (path.relative(source, destination) !== "") {
+      if (!fs.existsSync(destination)) {
+        fs.mkdirSync(path.dirname(destination), { recursive: true });
+        fs.mkdirSync(destination);
+        created.push(destination);
+        fs.cpSync(source, destination, { recursive: true, force: false, errorOnExist: true });
       }
-      continue;
+      if (fixtureKey(fixtureManifest(destination)) !== fixtureKey(manifest)) {
+        throw new Error(`fixture directory ${destination} does not match source ${source}`);
+      }
     }
-    fs.mkdirSync(path.dirname(destination), { recursive: true });
-    fs.cpSync(source, destination, { recursive: true });
-    created.push(destination);
-    const copied = fixtureManifest(destination);
-    if (fixtureKey(copied) !== fixtureKey(sourceManifest)) {
-      throw new Error(`fixture copy verification mismatch: ${destination}`);
-    }
+    return { source, destinations: [destination], manifest, created };
+  } catch (error) {
+    cleanupFixtures({ created });
+    throw error;
   }
-  return {
-    source,
-    destinations,
-    manifest: sourceManifest,
-    created,
-  };
 }
 
 function cleanupFixtures(fixtureState) {
@@ -905,9 +849,9 @@ function cleanupFixtures(fixtureState) {
   return (fixtureState.created ?? []).every((destination) => !fs.existsSync(destination));
 }
 
-function verifyFixturesAfter(fixtureState) {
+export function verifyFixturesAfter(fixtureState) {
   if (fixtureState === null || fixtureState === undefined) {
-    return { applicable: false, sourceUnchanged: true, destinationsOk: true, ok: true };
+    return { applicable: false, cleaned: true, sourceUnchanged: true, destinationsOk: true, ok: true };
   }
   let sourceUnchanged = false;
   let sourceAfter = null;
@@ -919,6 +863,7 @@ function verifyFixturesAfter(fixtureState) {
   } catch {
     sourceUnchanged = false;
   }
+  const cleaned = cleanupFixtures(fixtureState);
   const destinationChecks = [];
   for (const destination of fixtureState.destinations ?? []) {
     const created = (fixtureState.created ?? []).includes(destination);
@@ -939,6 +884,7 @@ function verifyFixturesAfter(fixtureState) {
   const destinationsOk = destinationChecks.every((item) => item.ok === true);
   return {
     applicable: true,
+    cleaned,
     sourceUnchanged,
     sourceAfter,
     destinationChecks,
@@ -1057,22 +1003,13 @@ function detectHostInfo(chromePath) {
   };
 }
 
-function gitValue(root, args) {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", timeout: 15000, windowsHide: true });
-  if (result.status !== 0) return null;
-  return cleanText(result.stdout).trim();
-}
-
-function kernelInfo(root) {
-  const file = variantPaths(root).kernel;
-  if (!fs.existsSync(file)) return null;
+function kernelInfo(file) {
+  if (file === null || !fs.existsSync(file)) return null;
   const data = fs.readFileSync(file);
   let format = "unknown";
   if (data.length >= 4) {
     const magic = data.subarray(0, 4).toString("latin1");
     if (magic === "ZBIN") format = "ZBIN";
-    else if (magic.startsWith("ZNB")) format = magic;
-    else if (magic === "ZPB1") format = "ZPB1";
   }
   return { path: file, bytes: data.length, sha256: sha256(data), format };
 }
@@ -1080,15 +1017,13 @@ function kernelInfo(root) {
 function rootProvenance(root) {
   if (root === null || root === undefined) return null;
   const paths = variantPaths(root);
-  const status = gitValue(root, ["status", "--porcelain"]);
   const versionFile = path.join(root, "VERSION");
   return {
     path: root,
     exists: fs.existsSync(root),
-    gitHead: gitValue(root, ["rev-parse", "HEAD"]),
-    dirty: status === null ? null : status.length > 0,
     version: fs.existsSync(versionFile) ? cleanText(fs.readFileSync(versionFile, "utf8")).trim() : null,
-    kernel: kernelInfo(root),
+    guestRoot: paths.nasRoot,
+    kernel: kernelInfo(paths.kernel),
     osSh: fileInfo(paths.osSh),
     debugBefore: flagInfo(paths.debugFlag),
     displayBefore: flagInfo(paths.displayFlag),
@@ -1130,7 +1065,7 @@ async function waitHttp(url, timeoutMs) {
   while (Date.now() < end) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(1200) });
-      if (response.status > 0) return response.status;
+      if (new URL(url).pathname === "/fs" ? response.status === 426 : response.ok) return response.status;
     } catch {
       /* retry */
     }
@@ -1174,7 +1109,7 @@ function findNicBinary(options) {
     return fs.existsSync(options.nicBin) ? path.resolve(options.nicBin) : null;
   }
   const exe = process.platform === "win32" ? "zeros-nic.exe" : "zeros-nic";
-  const roots = [options.root, options.oldRoot].filter((value) => typeof value === "string" && value.length > 0);
+  const roots = [options.root];
   const candidates = [];
   for (const root of roots) {
     candidates.push(
@@ -1634,12 +1569,8 @@ export function pageInstallExpression() {
     const traceMod = await import(traceUrl);
     const boardMod = await import(boardUrl);
     const traceStatus = traceMod.ZerOS.Hardware.Diagnostics.traceStatus;
+    const terminal = globalThis.__i1Terminal;
     const page = boardMod.ZerOS.Hardware.Motherboard.Motherboard;
-    const ScratchBaseBits = __SCRATCH_BASE_BITS__;
-    const CapOut = __CAP_OUT__;
-    const ErrCountBits = __ERR_COUNT_BITS__;
-    const ErrRingBits = __ERR_RING_BITS__;
-    const CapErr = __CAP_ERR__;
     let perfApi = null;
     let perfTimer = null;
     let perfAttached = false;
@@ -1648,51 +1579,6 @@ export function pageInstallExpression() {
     function nowMicros() {
       if (!perfAttached || perfApi === null || typeof perfApi.perfNowMicros !== 'function') return null;
       try { return perfApi.perfNowMicros(); } catch (_) { return null; }
-    }
-
-    async function readWord(bitAddress) {
-      const bytes = await page.ReadKernel(bitAddress, 8);
-      let value = 0n;
-      for (let index = 0; index < bytes.length && index < 8; index += 1) {
-        value |= BigInt(bytes[index] ?? 0) << BigInt(index * 8);
-      }
-      return value;
-    }
-
-    async function readCapture(origin, capacity, before, after) {
-      const count = after - before;
-      if (count <= 0n) return new Uint8Array(0);
-      const take = count > BigInt(capacity) ? BigInt(capacity) : count;
-      const start = Number((after - take) % BigInt(capacity));
-      const length = Number(take);
-      const first = Math.min(length, capacity - start);
-      const head = await page.ReadKernel(origin + start * 8, first);
-      if (first === length) return head;
-      const tail = await page.ReadKernel(origin, length - first);
-      const bytes = new Uint8Array(length);
-      bytes.set(head, 0);
-      bytes.set(tail, first);
-      return bytes;
-    }
-
-    function plainText(bytes) {
-      return new TextDecoder('utf-8', { fatal: false }).decode(bytes)
-        .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
-        .replace(/\u001b./g, '')
-        .replace(/\r/g, '')
-        .replace(/\u0000/g, '');
-    }
-
-    function visibleText(bytes, command) {
-      let text = plainText(bytes);
-      if (text.startsWith(command)) text = text.slice(command.length);
-      if (text.startsWith('\n')) text = text.slice(1);
-      const prompt = text.lastIndexOf('\u250c\u2500\u2500(');
-      if (prompt >= 0) text = text.slice(0, prompt);
-      const line = text.lastIndexOf('\n');
-      const tail = line >= 0 ? text.slice(line + 1) : text;
-      if (/^\(.*\)\[.*\]#\s*$/.test(tail)) text = line >= 0 ? text.slice(0, line) : '';
-      return text.replace(/\n$/, '');
     }
 
     async function loadPerfProbeApi() {
@@ -1735,7 +1621,7 @@ export function pageInstallExpression() {
       const required = ['openPerfProbePage', 'servicePerfProbeCalibration', 'perfProbeSnapshot', 'clearPerfProbe', 'perfNowMicros', 'boardPerfProbe'];
       const supported = required.every((key) => capabilities[key] === true);
       if (!supported) {
-        perfReason = 'PerfProbe lacks trace-independent command timeline API (expected for sealed old release)';
+        perfReason = 'PerfProbe lacks trace-independent command timeline API';
         return { attached: false, reason: perfReason, capabilities, trace: traceStatus() };
       }
       try {
@@ -1842,43 +1728,12 @@ export function pageInstallExpression() {
       return true;
     };
 
-    probe.snapshotCounts = async () => {
-      return {
-        out: String(await readWord(ScratchBaseBits)),
-        err: String(await readWord(ErrCountBits)),
-      };
-    };
-
-    probe.readResult = async (beforeOut, beforeErr, command) => {
-      let out = await readWord(ScratchBaseBits);
-      let err = await readWord(ErrCountBits);
-      for (let turn = 0; turn < 12; turn += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        const nextOut = await readWord(ScratchBaseBits);
-        const nextErr = await readWord(ErrCountBits);
-        if (nextOut === out && nextErr === err) break;
-        out = nextOut;
-        err = nextErr;
-      }
-      const beforeOutValue = BigInt(beforeOut);
-      const beforeErrValue = BigInt(beforeErr);
-      const outDelta = out >= beforeOutValue ? out - beforeOutValue : null;
-      const errDelta = err >= beforeErrValue ? err - beforeErrValue : null;
-      const outBytes = await readCapture(ScratchBaseBits + 64, CapOut, beforeOutValue, out);
-      const errBytes = await readCapture(ErrRingBits, CapErr, beforeErrValue, err);
-      return {
-        stdout: visibleText(outBytes, command),
-        stderr: plainText(errBytes),
-        outCount: String(out),
-        errCount: String(err),
-        outDelta: outDelta === null ? null : String(outDelta),
-        errDelta: errDelta === null ? null : String(errDelta),
-        outTruncated: outDelta !== null && outDelta > BigInt(CapOut),
-        errTruncated: errDelta !== null && errDelta > BigInt(CapErr),
-        outCapturedBytes: outBytes.length,
-        errCapturedBytes: errBytes.length,
-        status: traceStatus(),
-      };
+    probe.snapshotCounts = () => terminal.counts();
+    probe.readResult = () => {
+      const result = terminal.result();
+      const bytes = new TextEncoder().encode(result.text).length;
+      return { stdout: result.text, stderr: '', terminalMerged: true, outDelta: String(bytes), errDelta: null,
+        outTruncated: result.truncated, errTruncated: false, outCapturedBytes: bytes, errCapturedBytes: 0, traceStatus: traceStatus() };
     };
 
     probe.prepareTiming = (options) => {
@@ -1886,7 +1741,7 @@ export function pageInstallExpression() {
       const pollMs = options && Number.isFinite(options.pollMs) ? Math.max(1, Math.trunc(options.pollMs)) : 20;
       probe.generation += 1;
       const token = probe.generation;
-      probe.beforePrompts = traceStatus().Prompts;
+      probe.beforePrompts = terminal.status().Prompts;
       probe.enter = null;
       probe.waitPrompt = null;
       probe.progress = [];
@@ -1898,16 +1753,8 @@ export function pageInstallExpression() {
       if (trackProgress) {
         (async () => {
           while (probe.generation === token && probe.waitPrompt === null) {
-            let out = null;
-            let err = null;
-            try {
-              out = String(await readWord(ScratchBaseBits));
-              err = String(await readWord(ErrCountBits));
-            } catch (error) {
-              probe.errors.push('progress read: ' + String(error && error.message || error));
-            }
             if (probe.generation !== token || probe.waitPrompt !== null) break;
-            probe.progress.push({ at: performance.now(), perfMicros: nowMicros(), out, err });
+            probe.progress.push({ at: performance.now(), perfMicros: nowMicros(), gridRevision: terminal.progress() });
             await new Promise((resolve) => setTimeout(resolve, pollMs));
           }
         })();
@@ -1916,11 +1763,11 @@ export function pageInstallExpression() {
       (async () => {
         while (probe.generation === token) {
           let status = null;
-          try { status = traceStatus(); } catch (error) {
-            probe.errors.push('traceStatus: ' + String(error && error.message || error));
+          try { status = terminal.status(); } catch (error) {
+            probe.errors.push('terminal.status: ' + String(error && error.message || error));
           }
           if (status !== null && status.Prompts > probe.beforePrompts) {
-            const at = performance.now();
+            const at = status.ObservedAt;
             const perfMicros = nowMicros();
             probe.armed = false;
             probe.waitPrompt = {
@@ -1928,7 +1775,6 @@ export function pageInstallExpression() {
               perfMicros,
               prompts: status.Prompts,
               status: status.Status,
-              trace: status,
             };
             break;
           }
@@ -1983,12 +1829,7 @@ export function pageInstallExpression() {
       })(),
     };
   })()`;
-  return raw
-    .replaceAll("__SCRATCH_BASE_BITS__", String(I1_INTERACTIVE_CAPTURE.scratchBaseBits))
-    .replaceAll("__CAP_OUT__", String(I1_INTERACTIVE_CAPTURE.capOut))
-    .replaceAll("__ERR_COUNT_BITS__", String(I1_INTERACTIVE_CAPTURE.errCountBits))
-    .replaceAll("__ERR_RING_BITS__", String(I1_INTERACTIVE_CAPTURE.errRingBits))
-    .replaceAll("__CAP_ERR__", String(I1_INTERACTIVE_CAPTURE.capErr));
+  return raw;
 }
 
 function consoleErrorsFrom(events) {
@@ -1998,17 +1839,12 @@ function consoleErrorsFrom(events) {
       errors.push({
         source: "exception",
         text: cleanText(event.params?.exceptionDetails?.exception?.description ?? event.params?.exceptionDetails?.text ?? "unknown"),
-        ignored: false,
       });
     } else if (event.method === "Log.entryAdded" && event.params?.entry?.level === "error") {
       const entry = event.params.entry;
       const text = cleanText(entry.text ?? "");
       const url = cleanText(entry.url ?? "");
-      if (entry.source === "network" && /127\.0\.0\.1:8773\/session/.test(text)) {
-        errors.push({ source: "optional-shell-bridge", text, url, ignored: true });
-      } else {
-        errors.push({ source: entry.source ?? "log", text, url, ignored: false });
-      }
+      errors.push({ source: entry.source ?? "log", text, url });
     }
   }
   return errors;
@@ -2112,11 +1948,7 @@ export function deriveLongMetrics(input) {
     for (const item of input.progressSamples) {
       if (item === null || typeof item !== "object" || !Number.isFinite(item.at)) continue;
       if (item.at < enter.at) continue;
-      /* The shell writes its next prompt into the console capture ring just
-         before service 21 increments Prompts.  Exclude the final 10 ms window
-         so prompt glyph bytes can never be mistaken for command output
-         progress (especially on the old side without a PerfProbe timeline). */
-      if (prompt && Number.isFinite(prompt.at) && item.at >= prompt.at - 10) continue;
+       if (prompt && Number.isFinite(prompt.at) && item.at >= prompt.at - 10) continue;
       let delta = null;
       if (beforeOut !== null && item.out !== null && item.out !== undefined) {
         try {
@@ -2134,13 +1966,15 @@ export function deriveLongMetrics(input) {
         out: item.out ?? null,
         err: item.err ?? null,
         outputBytesDelta: delta,
+        gridRevision: Number.isSafeInteger(item.gridRevision) ? item.gridRevision : null,
       });
     }
   }
   /* 按 Enter 后壳会把换行回显进控制台，输出环计数先 +1；这不是命令结果。
      原始采样仍完整保留在 progressRaw，首输出/进度只认大于 1 字节的增量。 */
-  const positiveProgress = progressRaw.filter((item) => item.outputBytesDelta !== null && item.outputBytesDelta > 1);
-  const distinctOutputDeltas = [...new Set(positiveProgress.map((item) => item.outputBytesDelta))];
+  const progressValue = item => item.gridRevision ?? (item.outputBytesDelta > 1 ? item.outputBytesDelta : 0);
+  const positiveProgress = progressRaw.filter(item => progressValue(item) > 0);
+  const distinctOutputDeltas = [...new Set(positiveProgress.map(progressValue))];
   const firstProgressSample = positiveProgress.length > 0 ? positiveProgress[0] : null;
   const lastProgressSample = positiveProgress.length > 0 ? positiveProgress[positiveProgress.length - 1] : null;
   const firstPollOutputMs = firstProgressSample === null ? null : firstProgressSample.elapsedMs;
@@ -2155,14 +1989,14 @@ export function deriveLongMetrics(input) {
   let firstOutputBasis = "none-observed";
   if (!expectsOutput) {
     /* No-output workloads ignore console FirstOutput marks entirely; their
-       first real result is operation complete (or explicitly null on old). */
+       first real result is operation complete (or explicitly null when the signal is unavailable). */
     firstOutputBasis = "not-output-workload";
   } else if (firstPerfOutputMs !== null && Number.isFinite(firstPerfOutputMs)) {
     firstOutputMs = firstPerfOutputMs;
     firstOutputBasis = "perfprobe-first-output";
   } else if (firstPollOutputMs !== null && Number.isFinite(firstPollOutputMs)) {
     firstOutputMs = firstPollOutputMs;
-    firstOutputBasis = "page-output-ring-poll";
+    firstOutputBasis = "page-terminal-grid-poll";
   }
 
   let firstRealResultMs = null;
@@ -2291,8 +2125,8 @@ function checkExpectedStdout(definition, actual, context) {
 
 async function runCommandSample(session, definition, command, meta, options, fixtureContext, networkState) {
   const cdp = session.cdp;
-  const beforeStatus = await cdp.evaluate("window.__i1Interactive.traceStatus()");
-  const beforePrompts = beforeStatus?.Prompts ?? 0;
+  const beforeStatus = await cdp.evaluate("globalThis.__i1Terminal.status()");
+  const beforePrompts = beforeStatus?.Prompts ?? null;
   const beforeCounts = JSON.parse(await cdp.evaluate("(async()=>JSON.stringify(await window.__i1Interactive.snapshotCounts()))()"));
   const includeProbe = meta.includeProbe === true && session.perfSetup?.attached === true;
   if (includeProbe) await cdp.evaluate("window.__i1Interactive.perfClear()");
@@ -2300,7 +2134,7 @@ async function runCommandSample(session, definition, command, meta, options, fix
   await cdp.evaluate(`(()=>JSON.stringify(window.__i1Interactive.prepareTiming({ trackProgress: ${definition.long === true ? "true" : "false"}, pollMs: ${String(options.progressPollMs)} })))()`);
   const typeStart = performance.now();
   try {
-    await cdp.typeText(command, options.keyDelay);
+    await typeTerminalCommand(cdp, command, options.keyDelay, definition.timeoutMs ?? 180000);
   } catch (error) {
     return {
       status: "crash",
@@ -2434,7 +2268,8 @@ async function runCommandSample(session, definition, command, meta, options, fix
     } else {
       captureMissing = true;
     }
-    const stderr = String(output.stderr ?? "").replace(/\r/g, "");
+    const stderr = String(output.stdout ?? "").replace(/\r/g, "");
+    captureMissing ||= output.outTruncated === true || output.error !== undefined;
     const captureSha256 = rawOutput === null ? null : sha256(rawOutput);
     captureFile = {
       guestPath: meta.captureGuestPath,
@@ -2468,12 +2303,12 @@ async function runCommandSample(session, definition, command, meta, options, fix
       resultSha256: sha256(Buffer.from(`${String(output.stdout ?? "").replace(/\r/g, "")}\n--ERR--\n${String(output.stderr ?? "").replace(/\r/g, "")}`, "utf8")),
     };
   }
-  let traceAfter = output.status ?? (await cdp.evaluate("window.__i1Interactive.traceStatus()"));
+  let traceAfter = output.traceStatus ?? (await cdp.evaluate("window.__i1Interactive.traceStatus()"));
   if (meta.captureGuestPath) {
     try {
       traceAfter = await cdp.evaluate("window.__i1Interactive.traceStatus()");
     } catch {
-      /* use output status */
+      /* use the trace snapshot captured with output */
     }
   }
   const peerAfter = networkState?.peer?.snapshot() ?? null;
@@ -2492,12 +2327,12 @@ async function runCommandSample(session, definition, command, meta, options, fix
   const typedMs = hostEnterBefore - typeStart;
   const hostDetectMs = hostDetectedAt - hostEnterAfter;
   const exitCode = Number.isFinite(wait.status) ? wait.status : null;
-  const eventComplete = Number.isFinite(wait.prompts) && wait.prompts > beforePrompts;
+  const eventComplete = Number.isInteger(beforePrompts) && Number.isInteger(wait.prompts) && wait.prompts > beforePrompts;
   const traceRecords = traceAfter?.Records ?? null;
   const traceDropped = traceAfter?.Dropped ?? null;
   const traceOverwritten = traceAfter?.Overwritten ?? null;
   const traceRejected = traceAfter?.Rejected ?? null;
-  const traceClean = traceRecords === 0 && traceDropped === 0 && traceOverwritten === 0 && traceRejected === 0;
+  const traceClean = isTraceClosed(traceAfter);
 
   let persistence = null;
   if (definition.persistence !== undefined && meta.phase === "verify") {
@@ -2552,7 +2387,7 @@ async function runCommandSample(session, definition, command, meta, options, fix
     message = "prompt count did not advance";
   } else if (!traceClean) {
     status = "invalid";
-    message = `trace not clean Records=${String(traceRecords)} Dropped=${String(traceDropped)} Overwritten=${String(traceOverwritten)} Rejected=${String(traceRejected)}`;
+    message = "missing or non-closed host trace status";
   } else if (output.captureMissing === true) {
     status = "invalid";
     message = `missing verification capture file ${String(meta.captureGuestPath)}`;
@@ -2633,7 +2468,7 @@ async function runCommandSample(session, definition, command, meta, options, fix
 /* -------------------------------------------------------------------------- */
 
 async function launchVariantSession(options, variant, runIndex) {
-  const root = variant === "old" ? options.oldRoot : options.root;
+  const root = options.root;
   const paths = variantPaths(root);
   if (!fs.existsSync(paths.nasServer)) throw new Error(`NAS server not found: ${paths.nasServer}`);
   if (!fs.existsSync(paths.viteCli)) throw new Error(`Vite CLI not found: ${paths.viteCli}`);
@@ -2647,19 +2482,19 @@ async function launchVariantSession(options, variant, runIndex) {
   let ws = null;
   let failure = null;
   try {
-    const nas = startLoggedProcess("nas", process.execPath, [paths.nasServer], root, logsLocal, processesLocal);
+    const nas = startLoggedProcess("nas", process.execPath, nasArguments(paths.nasServer, paths.nasRoot, I1_INTERACTIVE_FIXED_PORTS.nas), root, logsLocal, processesLocal);
     if (nas.exitCode !== null) throw new Error(`NAS exited early with code ${String(nas.exitCode)}`);
     await waitHttp(`http://127.0.0.1:${String(I1_INTERACTIVE_FIXED_PORTS.nas)}/fs`, 30000);
     const vite = startLoggedProcess(
       "vite",
       process.execPath,
-      [paths.viteCli, "--port", String(I1_INTERACTIVE_FIXED_PORTS.preview), "--strictPort"],
+      isolatedViteArguments(paths.viteCli, I1_INTERACTIVE_FIXED_PORTS, resolveSelectedWorkloads(options.workloads).some((id) => I1_INTERACTIVE_WORKLOADS[id]?.requiresNicServer === true)),
       path.join(root, "Toolchain"),
       logsLocal,
       processesLocal,
     );
     if (vite.exitCode !== null) throw new Error(`Vite exited early with code ${String(vite.exitCode)}`);
-    await waitHttp(`http://localhost:${String(I1_INTERACTIVE_FIXED_PORTS.preview)}/`, 120000);
+    await waitHttp(`http://127.0.0.1:${String(I1_INTERACTIVE_FIXED_PORTS.preview)}/`, 120000);
     const chromeArgs = [
       `--remote-debugging-port=${String(debugPort)}`,
       `--user-data-dir=${profile}`,
@@ -2672,7 +2507,7 @@ async function launchVariantSession(options, variant, runIndex) {
       "--disable-renderer-backgrounding",
       "--disable-backgrounding-occluded-windows",
       "--disable-features=CalculateNativeWinOcclusion",
-      `http://localhost:${String(I1_INTERACTIVE_FIXED_PORTS.preview)}/`,
+      "about:blank",
     ];
     startLoggedProcess("chrome", options.chrome, chromeArgs, root, logsLocal, processesLocal);
     let target = null;
@@ -2701,19 +2536,10 @@ async function launchVariantSession(options, variant, runIndex) {
     } catch {
       /* best effort */
     }
-    let marks = [];
-    for (let attempt = 0; attempt < 900; attempt += 1) {
-      try {
-        marks = JSON.parse((await cdp.evaluate("JSON.stringify(globalThis.__zerosBoot ?? [])")) || "[]");
-      } catch {
-        marks = [];
-      }
-      if (marks.some((mark) => mark && (mark.Name === "prompt" || mark.Name === "term-up"))) break;
-      await sleep(200);
-    }
-    if (!marks.some((mark) => mark && (mark.Name === "prompt" || mark.Name === "term-up"))) {
-      throw new Error(`${variant} page did not reach prompt mark`);
-    }
+    await installTerminalObservation(cdp);
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${I1_INTERACTIVE_FIXED_PORTS.preview}/?g3r=1` });
+    await waitForTerminal(cdp);
+    const marks = await cdp.evaluate("globalThis.__zerosBoot ?? []");
     await sleep(1200);
     await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 100, y: 100, button: "left", clickCount: 1 });
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 100, y: 100, button: "left", clickCount: 1 });
@@ -2890,11 +2716,11 @@ function buildWorkloadReport(workloadId, plan, runs, fixtureContext, networkInfo
         }
       : null;
     const plannedCounts = {
-      warmup: collected.runs * plan.warmup,
-      scored: collected.runs * plan.scored,
+      warmup: plan.runs.length * plan.warmup,
+      scored: plan.runs.length * plan.scored,
     };
     const check = {
-      executions: collected.scored.length >= plannedCounts.scored && collected.warmup.length >= plannedCounts.warmup,
+      executions: collected.scored.length === plannedCounts.scored && collected.warmup.length === plannedCounts.warmup && collected.verifications.length === plan.runs.length,
       allSamplesOk: collected.scored.every((sample) => sample.status === "ok"),
       allWarmupOk: collected.warmup.every((sample) => sample.status === "ok"),
       allExitCodes: collectedSamples.every((sample) => sample.exitCode === definition.expectedExitCode),
@@ -2947,7 +2773,7 @@ function buildWorkloadReport(workloadId, plan, runs, fixtureContext, networkInfo
         firstOutputBasisDistribution: [...new Set(longSamples.map((sample) => sample.longMetrics?.firstOutputBasis ?? null))],
         perfProbeAttached: perfAttachedHere,
         probeRingClean: perfClean,
-        note: "old release has no trace-independent command PerfProbe timeline; old completion uses observed page prompt status and progress uses page output polling, nulls are never zero-filled",
+        note: "When the trace-independent timeline is unavailable, completion uses observed page prompt status and progress uses page output polling; unavailable fields remain null.",
       };
     }
     const variantReasons = [];
@@ -2983,14 +2809,6 @@ function buildWorkloadReport(workloadId, plan, runs, fixtureContext, networkInfo
       verificationStderr: collected.verifications[0]?.stderr ?? null,
     };
   }
-  const hashPairs = variantNames.map((variant) => variants[variant].resultSha256).filter((value) => typeof value === "string");
-  const hashMatch = variantNames.length >= 2
-    ? hashPairs.length === variantNames.length && hashPairs.every((value) => value === hashPairs[0])
-    : null;
-  if (hashMatch === false) {
-    allOk = false;
-    reasons.push(`result hash mismatch across variants: ${JSON.stringify(Object.fromEntries(variantNames.map((variant) => [variant, variants[variant].resultSha256])))}`);
-  }
   const droppedFramesNote = "command/interactive workloads do not capture frame-presentation drop counters; droppedFrames omitted instead of fabricating 0";
   return {
     workloadId,
@@ -3000,19 +2818,18 @@ function buildWorkloadReport(workloadId, plan, runs, fixtureContext, networkInfo
     network: definition.network === true,
     thresholds: definition.threshold ? { ...definition.threshold, strict: true } : null,
     ok: allOk,
+    resultSha256: variants.new?.resultSha256 ?? null,
     reasons,
     variants,
-    resultHashMatch: hashMatch,
-    resultSha256: hashMatch === true ? hashPairs[0] : null,
     unmeasuredFields: ["droppedFrames"],
     droppedFramesNote,
     definitions: definition.long === true
       ? {
-          submitToPromptMs: "page Enter keydown performance.now -> status-only trace Prompts increment (always recorded)",
+          submitToPromptMs: "page Enter keydown performance.now -> nonce-matched shell prompt observed in terminal grid (always recorded)",
           totalCompletionMs: "PerfProbe PromptPresent mark relative to Enter (new side when attached), else observed page prompt-status ms; never first-byte",
-          firstOutputMs: "PerfProbe FirstOutput mark relative to Enter when attached, else first output-ring growth seen by page polling; null when no output observed",
+          firstOutputMs: "PerfProbe FirstOutput mark relative to Enter when attached, else first terminal-grid growth seen by page polling; null when no output observed",
           firstRealResultMs: "output workloads: firstOutputMs; sleep/no-output: PerfProbe OperationComplete mark relative to Enter or null (never zero-filled)",
-          progress: "page-side output-ring count polling retained raw; intermediateProgressObserved requires >=2 distinct increasing output counts before prompt",
+          progress: "page-side terminal-grid count polling retained raw; intermediateProgressObserved requires >=2 distinct increasing grid revisions before prompt",
           firstByteIsCompletion: false,
         }
       : null,
@@ -3029,9 +2846,8 @@ function buildReport(plan, options, provenance, environmentBefore, environmentAf
     workloads[id] = buildWorkloadReport(id, plan, runs, fixtureContext, extra.network);
   }
   const consoleErrors = extra.sessionConsoleErrors ?? [];
-  const realConsoleErrors = consoleErrors.filter((item) => item.ignored !== true);
   const allSamples = runs.flatMap((run) => [...(run.verifications ?? []), ...(run.samples ?? [])]);
-  const traceOffCleanAll = allSamples.every((sample) => sample.traceOffClean === true || sample.traceRecords === 0 && sample.traceDropped === 0 && sample.traceOverwritten === 0 && sample.traceRejected === 0);
+  const traceOffCleanAll = allSamples.length > 0 && allSamples.every((sample) => sample.traceOffClean === true);
   const allWorkloadsOk = Object.values(workloads).every((item) => item.ok === true);
   const executedRuns = runs.length;
   const plannedRuns = plan.runs.length;
@@ -3039,7 +2855,7 @@ function buildReport(plan, options, provenance, environmentBefore, environmentAf
   const globalChecks = {
     runsComplete: executedRuns === plannedRuns,
     allWorkloadsOk,
-    traceOffStatusOnlyClean: traceOffCleanAll,
+    traceClosed: traceOffCleanAll,
     debugFlagsWereZeroDuringRuns: extra.debugFlagsZeroDuringRuns === true,
     debugFlagsRestored: extra.debugRestored === true,
     displayFlagsUntouched: extra.displayRestored === true,
@@ -3049,7 +2865,7 @@ function buildReport(plan, options, provenance, environmentBefore, environmentAf
     fixturesSourceUnchanged: extra.fixtureAfter?.sourceUnchanged === true,
     fixtureDestinationsOk: extra.fixtureAfter?.destinationsOk === true,
     environmentStable,
-    noRealConsoleErrors: realConsoleErrors.length === 0,
+    noRealConsoleErrors: consoleErrors.length === 0,
     noSessionErrors: (extra.sessionErrors ?? []).length === 0,
     networkServerStartedIfNeeded: plan.network.needed ? extra.network?.started === true : true,
     networkStartedOnlyIfNeeded: plan.network.needed
@@ -3059,18 +2875,20 @@ function buildReport(plan, options, provenance, environmentBefore, environmentAf
   };
   const failedChecks = Object.entries(globalChecks).filter(([, value]) => value !== true).map(([name]) => name);
   const failedWorkloads = Object.entries(workloads).filter(([, item]) => item.ok !== true).map(([id]) => id);
-  const ok = failedChecks.length === 0 && failedWorkloads.length === 0 && (extra.sessionErrors ?? []).length === 0 && extra.fatalError === null;
+  const probeOk = failedChecks.length === 0 && failedWorkloads.length === 0 && (extra.sessionErrors ?? []).length === 0 && extra.fatalError === null;
+  const evidenceComplete = probeOk && plan.gates.hotProfileSatisfied && options.limitRuns === null;
   return {
     schema: I1_INTERACTIVE_SCHEMA,
     buildId: BUILD_ID,
     startedAt: extra.startedAt,
     finishedAt: new Date().toISOString(),
-    ok,
+    ok: evidenceComplete,
+    probeOk,
+    evidenceComplete,
     error: extra.fatalError,
     sessionErrors: extra.sessionErrors ?? [],
     options: {
       root: options.root,
-      oldRoot: options.oldRoot,
       fixtureSource: options.fixtureSource,
       chrome: options.chrome,
       workloads: options.workloads,
@@ -3091,8 +2909,7 @@ function buildReport(plan, options, provenance, environmentBefore, environmentAf
     fixedPorts: { ...I1_INTERACTIVE_FIXED_PORTS },
     plan,
     provenance: {
-      root: provenance.newRoot,
-      oldRoot: provenance.oldRoot,
+      root: provenance.product,
       toolPath: fileURLToPath(import.meta.url),
       toolSha256: sha256File(fileURLToPath(import.meta.url)),
       ...provenance.flags,
@@ -3124,8 +2941,7 @@ function buildReport(plan, options, provenance, environmentBefore, environmentAf
         install: run.install,
       })),
       consoleErrors,
-      ignoredOptionalShellBridgeErrors: consoleErrors.filter((item) => item.ignored === true).length,
-      realConsoleErrors,
+      realConsoleErrors: consoleErrors,
     },
     workloads,
     runs: runs.map((run) => ({
@@ -3177,7 +2993,6 @@ function buildSummary(report, outDir) {
       thresholds: workload.thresholds,
       ok: workload.ok,
       reasons: workload.reasons,
-      resultHashMatch: workload.resultHashMatch,
       resultSha256: workload.resultSha256,
       unmeasuredFields: workload.unmeasuredFields,
       droppedFramesNote: workload.droppedFramesNote,
@@ -3190,6 +3005,8 @@ function buildSummary(report, outDir) {
     generatedAt: report.finishedAt,
     outDir,
     ok: report.ok,
+    probeOk: report.probeOk,
+    evidenceComplete: report.evidenceComplete,
     error: report.error,
     options: report.options,
     plan: {
@@ -3219,11 +3036,10 @@ function buildNotes(report) {
   lines.push(`- schema: \`${report.schema}\``);
   lines.push(`- started: ${report.startedAt} / finished: ${report.finishedAt}`);
   lines.push(`- ok: **${String(report.ok)}**${report.error ? ` — ${String(report.error).split(/\r?\n/)[0]}` : ""}`);
-  lines.push(`- root: \`${report.options.root}\`; old root: \`${String(report.options.oldRoot)}\``);
   lines.push(`- selection: ${report.plan.selection.join(", ")}`);
   lines.push(`- plan: variants=${report.plan.variants.join("/")}, first=${report.plan.first}, rounds=${String(report.plan.rounds)}, warmup=${String(report.plan.warmup)}, scored=${String(report.plan.scored)}`);
   lines.push(`- fixed ports: ${JSON.stringify(report.fixedPorts)}`);
-  lines.push(`- trace-off status-only: ${String(report.checks.traceOffStatusOnlyClean)}; debug flags zero during runs: ${String(report.checks.debugFlagsWereZeroDuringRuns)}; restored: ${String(report.checks.debugFlagsRestored)}`);
+  lines.push(`- host trace closed: ${String(report.checks.traceClosed)}; debug flags zero during runs: ${String(report.checks.debugFlagsWereZeroDuringRuns)}; restored: ${String(report.checks.debugFlagsRestored)}`);
   lines.push(`- network NIC server started: ${String(report.network?.started === true)}; peer: ${JSON.stringify(report.network?.peer ?? null)}`);
   lines.push("");
   lines.push("## Workloads");
@@ -3241,10 +3057,9 @@ function buildNotes(report) {
   lines.push("");
   lines.push("## Metric definitions");
   lines.push("");
-  lines.push("- Normal workloads: primary metric is page Enter keydown -> status-only trace prompt increment; gate is every scored sample < 1000 ms (strict).");
-  lines.push("- Long workloads: `submitToPromptMs` is status prompt; `totalCompletionMs` uses PerfProbe `prompt-present` when available on the new side, else observed prompt status; `firstRealResultMs`/`firstOutputMs` use PerfProbe `first-output` when available, else first output-ring growth observed by page polling; for `sleep 1` first real result is `operation-complete` or null (never fake 0).");
-  lines.push("- `firstByteIsCompletion` is always false; `progress` comes from page-side output-ring polling retained raw, and `intermediateProgressObserved` requires multiple distinct increasing outputs before prompt.");
-  lines.push("- Old release PerfProbe timeline is unsupported (no trace-independent command marks); old timeline fields are null with explicit reason, while page prompt/output hooks remain active.");
+  lines.push("- Normal workloads: primary metric is page Enter keydown -> command prompt observed on the tty1 grid; gate is every scored sample < 1000 ms (strict).");
+  lines.push("- Long workloads: `submitToPromptMs` is terminal-grid prompt; `totalCompletionMs` uses PerfProbe `prompt-present` when available on the new side, else observed terminal prompt; `firstRealResultMs`/`firstOutputMs` use PerfProbe `first-output` when available, else first terminal-grid growth observed by page polling; for `sleep 1` first real result is `operation-complete` or null (never fake 0).");
+  lines.push("- `firstByteIsCompletion` is always false; `progress` comes from page-side terminal-grid polling retained raw, and `intermediateProgressObserved` requires multiple distinct increasing outputs before prompt.");
   lines.push("");
   lines.push("## Checks");
   lines.push("");
@@ -3263,10 +3078,12 @@ function buildNotes(report) {
 /* -------------------------------------------------------------------------- */
 
 async function runProbe(options) {
+  const guestRoot = isolatedGuestRoot(options.root);
+  await requireBuiltGuest(options.root, guestRoot, interactiveGuestImages(resolveSelectedWorkloads(options.workloads)));
+  requireTerminalGuest(guestRoot);
   const startedAt = new Date().toISOString();
   const outDir = options.out;
-  fs.rmSync(outDir, { recursive: true, force: true });
-  fs.mkdirSync(outDir, { recursive: true });
+  prepareEvidenceDirectory(outDir);
   const plan = buildInteractivePlan({
     workloads: options.workloads,
     variants: options.variants,
@@ -3279,7 +3096,7 @@ async function runProbe(options) {
   });
   writeJson(path.join(outDir, "plan.json"), plan);
   const selection = plan.selection;
-  const roots = [...new Set(plan.variants.map((variant) => (variant === "old" ? options.oldRoot : options.root)).filter(Boolean))];
+  const roots = [options.root];
   const logs = {};
   const processes = [];
   const sessionErrors = [];
@@ -3300,8 +3117,7 @@ async function runProbe(options) {
   let debugFlagsZeroDuringRuns = false;
   const hostBefore = detectHostInfo(options.chrome);
   const provenance = {
-    newRoot: rootProvenance(options.root),
-    oldRoot: rootProvenance(options.oldRoot),
+    product: rootProvenance(options.root),
     flags: {},
   };
 
@@ -3328,9 +3144,9 @@ async function runProbe(options) {
       const bytes = readFlagBytes(file);
       return bytes !== null && bytes.length === 1 && bytes[0] === 0;
     });
-    fixtureState = prepareFixtures(options, roots);
+    fixtureState = prepareFixtures(options, guestRoot);
     writeJson(path.join(outDir, "fixtures.json"), {
-      schema: "zeros.zap-rewrite.i1-interactive-fixtures/1",
+      schema: "zeros.performance.i1-interactive-fixtures/1",
       generatedAt: startedAt,
       source: fixtureState.source,
       destinations: fixtureState.destinations,
@@ -3351,7 +3167,7 @@ async function runProbe(options) {
         round: planRun.round,
         variant: planRun.variant,
         label: planRun.label,
-        root: planRun.variant === "old" ? options.oldRoot : options.root,
+        root: options.root,
         perfSetup: null,
         phaseProbeCalibration: null,
         marksCount: 0,
@@ -3544,8 +3360,8 @@ async function runProbe(options) {
         /* best-effort temp cleanup */
       }
     }
-    fixturesCleaned = cleanupFixtures(fixtureState);
     fixtureAfter = verifyFixturesAfter(fixtureState);
+    fixturesCleaned = fixtureAfter.cleaned;
     debugFlagsStayedZero = flagBackups.size > 0 && [...flagBackups.keys()].every((file) => {
       const bytes = readFlagBytes(file);
       return bytes !== null && bytes.length === 1 && bytes[0] === 0;
@@ -3629,7 +3445,7 @@ async function runProbe(options) {
   }
   if (fixtureState !== null) {
     writeJson(path.join(outDir, "fixtures.json"), {
-      schema: "zeros.zap-rewrite.i1-interactive-fixtures/1",
+      schema: "zeros.performance.i1-interactive-fixtures/1",
       generatedAt: report.finishedAt,
       source: fixtureState.source,
       destinations: fixtureState.destinations,
@@ -3646,8 +3462,7 @@ async function runProbe(options) {
     schema: I1_INTERACTIVE_SOURCE_STATE_SCHEMA,
     generatedAt: report.finishedAt,
     tool: fileInfo(fileURLToPath(import.meta.url)),
-    newRoot: provenance.newRoot,
-    oldRoot: provenance.oldRoot,
+    product: provenance.product,
     fixtures: fixtureState === null ? null : { source: fixtureState.source, manifest: fixtureState.manifest },
   });
   const summary = buildSummary(report, outDir);
@@ -3660,7 +3475,6 @@ async function runProbe(options) {
     plan: summary.plan,
     workloads: Object.fromEntries(Object.entries(summary.workloads).map(([id, item]) => [id, {
       ok: item.ok,
-      resultHashMatch: item.resultHashMatch,
       resultSha256: item.resultSha256,
       variants: Object.fromEntries(Object.entries(item.variants).map(([variant, data]) => [variant, {
         ok: data.ok,
@@ -3678,6 +3492,7 @@ async function runProbe(options) {
 }
 
 function buildDryRunReport(options) {
+  const guestRoot = process.env.ZEROS_GUEST_ROOT ? isolatedGuestRoot(options.root) : null;
   const plan = buildInteractivePlan({
     workloads: options.workloads,
     variants: options.variants,
@@ -3688,13 +3503,11 @@ function buildDryRunReport(options) {
     profile: options.profile,
     generatedAt: options.generatedAt,
   });
-  const roots = [...new Set(plan.variants.map((variant) => (variant === "old" ? options.oldRoot : options.root)).filter(Boolean))];
+  const roots = [options.root];
   const rootChecks = {};
   for (const root of roots) {
-    const paths = variantPaths(root);
-    const oldFixture = options.fixtureSource
-      ?? (options.oldRoot !== null ? variantPaths(options.oldRoot).fixtureDir : null);
-    const fixtureOk = fs.existsSync(paths.fixtureDir) || (oldFixture !== null && fs.existsSync(oldFixture));
+    const paths = variantPaths(root, guestRoot);
+    const fixtureOk = (paths.fixtureDir !== null && fs.existsSync(paths.fixtureDir)) || (options.fixtureSource !== null && fs.existsSync(options.fixtureSource)) || (guestRoot !== null && options.fixtureSource === null);
     rootChecks[root] = {
       exists: fs.existsSync(root),
       nasServer: fs.existsSync(paths.nasServer),
@@ -3703,17 +3516,16 @@ function buildDryRunReport(options) {
       displayFlag: flagInfo(paths.displayFlag),
       fixtureDir: paths.fixtureDir,
       fixturePresentOrSource: fixtureOk,
-      kernel: kernelInfo(root),
+      kernel: kernelInfo(paths.kernel),
+      shell: paths.osSh !== null && isZbin(paths.osSh),
     };
   }
-  const oldFixture = options.fixtureSource
-    ?? (options.oldRoot !== null ? variantPaths(options.oldRoot).fixtureDir : null);
-  const source = oldFixture ?? (roots.length > 0 ? variantPaths(roots[0]).fixtureDir : null);
+  const source = options.fixtureSource ?? variantPaths(options.root, guestRoot).fixtureDir;
   let fixtureManifestInfo = null;
   let fixtureError = null;
   try {
     if (source === null) throw new Error("no fixture source");
-    fixtureManifestInfo = fixtureManifest(source);
+    if (options.fixtureSource !== null || fs.existsSync(source)) fixtureManifestInfo = fixtureManifest(source);
   } catch (error) {
     fixtureError = error instanceof Error ? error.message : String(error);
   }
@@ -3723,7 +3535,7 @@ function buildDryRunReport(options) {
   for (const id of plan.selection) {
     const definition = I1_INTERACTIVE_WORKLOADS[id];
     if (definition.optional !== true || typeof definition.availabilityGuestPath !== "string") continue;
-    const missingRoots = roots.filter((root) => !fs.existsSync(hostPathForGuest(root, definition.availabilityGuestPath)));
+    const missingRoots = roots.filter(() => guestRoot === null || !isZbin(guestFile(guestRoot, definition.availabilityGuestPath)));
     optionalChecks.push({
       workloadId: id,
       guestPath: definition.availabilityGuestPath,
@@ -3733,21 +3545,21 @@ function buildDryRunReport(options) {
   }
   const checks = {
     rootExists: roots.every((root) => rootChecks[root].exists),
+    guestImagesAvailable: guestRoot !== null && interactiveGuestImages(plan.selection).every((image) => isZbin(guestFile(guestRoot, image))),
     nasServerPresent: roots.every((root) => rootChecks[root].nasServer),
     viteCliPresent: roots.every((root) => rootChecks[root].viteCli),
     chromePresent: options.chrome !== null && fs.existsSync(options.chrome),
     fixturesAvailable: fixtureError === null,
     optionalWorkloadsAvailable: optionalChecks.every((item) => item.ok === true),
     nicBinaryAvailableWhenNeeded: nicRequired ? nicBin !== null : true,
-    oldRootProvidedWhenOldSelected: !plan.variants.includes("old") || options.oldRoot !== null,
   };
   return {
-    schema: "zeros.zap-rewrite.i1-interactive-dry-run/1",
+    schema: "zeros.performance.i1-interactive-dry-run/1",
     generatedAt: options.generatedAt ?? new Date().toISOString(),
     ok: Object.values(checks).every((value) => value === true),
     options: {
       root: options.root,
-      oldRoot: options.oldRoot,
+      guestRoot,
       fixtureSource: options.fixtureSource,
       chrome: options.chrome,
       workloads: options.workloads,
@@ -3796,7 +3608,7 @@ async function main(argv) {
       profile: options.profile,
       generatedAt: options.generatedAt,
     });
-    fs.mkdirSync(options.out, { recursive: true });
+    prepareEvidenceDirectory(options.out);
     writeJson(path.join(options.out, "plan.json"), plan);
     process.stdout.write(`${JSON.stringify({
       ok: true,
@@ -3816,7 +3628,7 @@ async function main(argv) {
   }
   if (options.dryRun) {
     const report = buildDryRunReport(options);
-    fs.mkdirSync(options.out, { recursive: true });
+    prepareEvidenceDirectory(options.out);
     writeJson(path.join(options.out, "plan.json"), report.plan);
     writeJson(path.join(options.out, "dry-run.json"), report);
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);

@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {assertIsolated, compile, configureConsoles, root, stage, testFlags, withBrowser, work} from './terminal-browser.mjs';
+import {buildTerminalImages} from './terminal-verify.mjs';
 
 const flags = testFlags(['--software']);
 const software = flags.includes('--software');
 if (!flags.includes('--prepared')) {
   stage();
-  if (!flags.includes('--installed')) compile(['kernel','os/sh','lib/obr.text.line','app/vim']);
+  if (!flags.includes('--installed')) buildTerminalImages(compile);
 }
 assertIsolated();
 configureConsoles(false);
@@ -99,20 +100,24 @@ await withBrowser(async ({initial,grid,wait,send,evaluate,key,text,shot})=>{
     for (const c of sequence) await key(c==='\n'?'Enter':c,'Numpad'+(suffix[c]??c));
   };
   const symbols = '0123456789+-*/.=,()';
+  await key('NumLock'); // The guest layout starts with lock bits clear.
   await text("echo '"); await pad(symbols); await text("'"); await pad('\n');
   await wait(g=>g.text.endsWith('\n'+symbols+'\n'+prompt));
-  await text('echo 13'); await key('ArrowLeft','Numpad4'); await pad('2');
-  await key('ArrowRight','Numpad6'); await pad('4'); await pad('\n');
+  await text('echo 13'); await key('NumLock'); await key('ArrowLeft','Numpad4'); await key('NumLock'); await pad('2');
+  await key('NumLock'); await key('ArrowRight','Numpad6'); await key('NumLock'); await pad('4'); await pad('\n');
   await wait(g=>g.text.endsWith('\n1234\n'+prompt));
-  await key('ArrowUp','Numpad8'); await wait(g=>g.text.endsWith('echo 1234'));
+  await key('NumLock'); await key('ArrowUp','Numpad8'); await wait(g=>g.text.endsWith('echo 1234'));
   await key('ArrowDown','Numpad2'); await wait(g=>g.text.endsWith(prompt));
   await text('echo 12'); await key('Home','Numpad7'); await key('Delete','NumpadDecimal');
-  await key('e','KeyE'); await key('End','Numpad1'); await key('Clear','Numpad5'); await key(',','NumpadDecimal'); await pad('3\n');
+  await key('e','KeyE'); await key('End','Numpad1'); await key('Clear','Numpad5'); await key('NumLock');
+  await key(',','NumpadDecimal'); await pad('3\n');
   await wait(g=>g.text.endsWith('\n12,3\n'+prompt));
   await text('echo ');
-  for (const [type,autoRepeat,key] of [['rawKeyDown',false,'8'],['rawKeyDown',true,'8'],['keyUp',false,'ArrowUp']]) {
-    await send('Input.dispatchKeyEvent',{type,autoRepeat,key,code:'Numpad8',isKeypad:true});
-  }
+  await send('Input.dispatchKeyEvent', {type:'keyDown', key:'8', text:'8', code:'Numpad8', isKeypad:true});
+  await send('Input.dispatchKeyEvent', {type:'keyDown', key:'8', text:'8', code:'Numpad8', isKeypad:true, autoRepeat:true});
+  await key('NumLock');
+  await send('Input.dispatchKeyEvent', {type:'keyUp', key:'ArrowUp', code:'Numpad8', isKeypad:true});
+  await key('NumLock');
   await pad('\n'); await wait(g=>g.text.endsWith('\n88\n'+prompt));
   const snapshot = await evaluate(`(async () => {
     const url = performance.getEntriesByType('resource').find(e=>e.name.includes('/Host/PublishKeyboard.ts')).name;
@@ -126,7 +131,7 @@ await withBrowser(async ({initial,grid,wait,send,evaluate,key,text,shot})=>{
   const open = async () => {
     const firstLine = fs.readFileSync(file,'utf8').split('\n')[0];
     await text('vim -n -u NONE /temp/test/caret.txt\n');
-    await wait(g=>g.alternate>0 && g.lines[0]===firstLine && g.lines.at(-2).includes('caret.txt'));
+    await wait(g=>!g.text.includes(prompt) && g.lines[0]===firstLine && g.lines.at(-2).includes('caret.txt'));
     await shot('cursor-vim');
   };
   await open();
@@ -134,7 +139,7 @@ await withBrowser(async ({initial,grid,wait,send,evaluate,key,text,shot})=>{
   report.vimBlinkPixels = vim.pixels;
   await key('A','KeyA',8); await pad('12.5+7\n890');
   await key('Escape'); await text(':wq'); await pad('\n');
-  await wait(g=>!g.alternate && g.text.endsWith(prompt));
+  await wait(g=>g.text.endsWith(prompt));
   assert.equal(fs.readFileSync(file,'utf8'),'Notebook中gyp 12312.5+7\n890\nsecond\n');
   report.vimKeypad = true;
   console.log('PASS keypad entry, line break and save in Vim');
@@ -153,8 +158,10 @@ await withBrowser(async ({initial,grid,wait,send,evaluate,key,text,shot})=>{
     await move('ArrowLeft',1);
     for (let i=1; i<times; i++) { await move('ArrowRight',2); await move('ArrowLeft',1); }
     await text('8l'); await wait(g=>/1,\s+9$/.test(g.lines.at(-2)));
+    await key('NumLock');
     await move('ArrowRight',11,'Numpad6'); await move('ArrowLeft',9,'Numpad4');
     await move('Home',1,'Numpad7');
+    await key('NumLock');
     await shot('cursor-'+label+'-after');
     const delta = difference(baseline,await frame());
     assert.equal(delta,0,`${label}: pixels left behind after cursor motion`);
@@ -167,6 +174,6 @@ await withBrowser(async ({initial,grid,wait,send,evaluate,key,text,shot})=>{
   await key('Enter');
   await wait(g=>/1,\s+1$/.test(g.lines.at(-2)) && g.lines.at(-1)==='');
   report.highlightDelta = await compare('highlight',6);
-  await text(':q\n'); await wait(g=>!g.alternate && g.text.endsWith(prompt));
-}, {software});
+  await text(':q\n'); await wait(g=>g.text.endsWith(prompt));
+}, {software, isolatedPorts:true});
 fs.writeFileSync(path.join(work, software?'cursor-software.json':'cursor.json'), JSON.stringify(report,null,2)+'\n');

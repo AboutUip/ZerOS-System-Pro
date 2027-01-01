@@ -1,0 +1,111 @@
+#VERSION 2
+#DYN
+import netlib;
+import obr.sys.print;
+import obr.sys.stderr;
+import obr.sys.stdin;
+import obr.text.num;
+import obr.fs.file;
+import obr.env.env;
+import obr.env.args;
+import obr.fs.item;
+import obr.proc.exit;
+import memory;
+
+deRfun bodyText(long base, long count): string {
+  string out = "";
+  long index = 0L;
+  while (index < count) {
+    long value = memory::loadOctet(base + index) & 255L;
+    out = out + (char)value;
+    index = index + 1L;
+  }
+  return out;
+}
+
+deRfun main(array[string] args): int {
+  array[long, 2048] output;
+  long address = (long)&output[0];
+  string op = args[1];
+  if (op == "files") {
+    string text = obr::file::read("/tmp/in.txt");
+    obr::file::write("/tmp/out.txt", "[" + text + "]");
+    obr::file::append("/tmp/out.txt", "+tail");
+    obr::print::text("arg=" + args[2] + "\n");
+    obr::print::text("env=" + obr::env::get("CURL_TEST") + "\n");
+    obr::print::flush();
+    return 0;
+  }
+  if (op == "stdout") {
+    obr::print::text("line1\n");
+    obr::print::text(args[2] + "\n");
+    obr::print::flush();
+    obr::stderr::write("err1\n");
+    obr::stderr::flush();
+    return 7;
+  }
+  if (op == "http" || op == "https") {
+    long init = netlib::startFile("/etc/network.conf", 2000L);
+    HttpResult result;
+    long status = 0L;
+    if (op == "http") {
+      status = netlib::httpRequest("GET", args[2], "", "", 0L, 0L, address, 16384L, 5000L, &result);
+    } else {
+      status = netlib::httpsRequest("GET", args[2], "", "", 0L, 0L, address, 16384L, 5000L, &result);
+    }
+    obr::print::text("init=" + obr::num::text(init) + "\n");
+    obr::print::text("st=" + obr::num::text(status) + " code=" + obr::num::text(result.status) + " len=" + obr::num::text(result.bodyLen) + "\n");
+    obr::print::text(bodyText(address, result.bodyLen));
+    obr::print::flush();
+    return 0;
+  }
+  if (op == "post") {
+    netlib::startFile("/etc/network.conf", 2000L);
+    long len = (long)length(args[3]);
+    array[long, 2048] input;
+    long at = (long)&input[0];
+    long index = 0L;
+    while (index < len) {
+      memory::storeOctet((long)args[3][(int)index] & 255L, at + index);
+      index = index + 1L;
+    }
+    HttpResult result;
+    long status = netlib::httpRequest("POST", args[2], "X-Custom", "yes", at, len, address, 16384L, 5000L, &result);
+    obr::print::text("st=" + obr::num::text(status) + " code=" + obr::num::text(result.status) + " len=" + obr::num::text(result.bodyLen) + "\n");
+    obr::print::text(bodyText(address, result.bodyLen));
+    obr::print::flush();
+    return 0;
+  }
+  if (op == "stream") {
+    netlib::startFile("/etc/network.conf", 2000L);
+    HttpResult result;
+    long handle = netlib::httpOpen("GET", args[2], "", "", 0L, 0L, 5000L, &result);
+    long total = 0L;
+    long sum = 0L;
+    long chunk = 0L;
+    while (handle > 0L) {
+      long got = netlib::httpRead(handle, address, 4096L, 5000L);
+      if (got <= 0L) break;
+      total = total + got;
+      long k = 0L;
+      while (k < got) {
+        sum = sum + (memory::loadOctet(address + k) & 255L);
+        k = k + 1L;
+      }
+      chunk = chunk + 1L;
+      if (total > 1000000L) break;
+    }
+    if (handle > 0L) netlib::httpClose(handle);
+    obr::print::text("code=" + obr::num::text(result.status) + " len=" + obr::num::text(result.bodyLen) + " total=" + obr::num::text(total) + " chunks=" + obr::num::text(chunk) + " sum=" + obr::num::text(sum) + "\n");
+    obr::print::flush();
+    return 0;
+  }
+  if (op == "stdin") {
+    long got = obr::stdin::readInto(address, 128L);
+    obr::print::text("got=" + obr::num::text(got) + "\n");
+    if (got > 0L) obr::print::text(bodyText(address, got));
+    obr::print::flush();
+    return 0;
+  }
+  return 2;
+}

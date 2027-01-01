@@ -9,6 +9,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -16,9 +19,22 @@ const compiler = process.env.OBRC
   ? path.resolve(process.env.OBRC)
   : path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
 const lib = path.join(repo, "Compiler/ObrCompiler/lib");
-const tempRoot = path.join(repo, "dev/tmp");
-fs.mkdirSync(tempRoot, { recursive: true });
-const work = fs.mkdtempSync(path.join(tempRoot, "library-const-eval-"));
+const require = createRequire(import.meta.url);
+const zbinView = require("../Compiler/ObrLanguageTools/codecs/zbinView.js");
+const work = languageTestWork("library-const-eval");
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: 'export { ZerOS } from "./Native/ZbinRuntime";',
+    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
+  },
+  bundle: true,
+  write: false,
+  format: "esm",
+  platform: "node",
+  target: "es2022",
+});
+const { ZerOS } = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 
 const compilerEnv = { ...process.env };
 const pathKey = Object.keys(compilerEnv).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
@@ -35,6 +51,7 @@ const write = (relative, text) => {
   return file;
 };
 const run = (args) => spawnSync(compiler, args, {
+  cwd: work,
   encoding: "utf8",
   timeout: 120000,
   windowsHide: true,
@@ -47,9 +64,10 @@ const expectOk = (label, args) => {
 };
 const expectFail = (label, args, needle) => {
   const result = run(args);
-  assert.notEqual(result.status, 0, `${label}: should fail\n${result.stdout}\n${result.stderr}`);
+  assert.equal(result.status, 1, `${label}: should fail\n${result.stdout}\n${result.stderr}`);
   const output = `${result.stderr ?? ""}\n${result.stdout ?? ""}`;
   assert.ok(output.includes(needle), `${label}: missing "${needle}" in\n${output}`);
+  assert.equal(fs.existsSync(args[args.indexOf("-o") + 1]), false, `${label}: no output on failure`);
 };
 
 try {
@@ -87,12 +105,18 @@ try {
     "  return obr::leaf::Leaf;",
     "}",
   ].join("\n"));
-  const reproOut = path.join(work, "repro");
+  const reproOut = path.join(work, "repro.zbin");
   expectOk("cross-module qualified const", [
-    "--legacy", repro, "-zap", "-slot", "0", "-I", work, "-o", reproOut,
+    repro, "-I", work, "-o", reproOut,
   ]);
-  const zap = fs.readFileSync(`${reproOut}.zap`, "utf8");
-  assert.ok(zap.includes("262147"), "nested cross-module constants fold to the evaluated value");
+  const bytes = fs.readFileSync(reproOut);
+  const foldedLiteral = (262147).toString(16).padStart(16, "0");
+  assert.match(zbinView.formatZbinText(bytes), new RegExp(`:\\s*const D=\\d+ A=0 B=0 C=0 W=0 I=0x${foldedLiteral}\\b`),
+    "nested constants fold into one literal");
+  const installed = new ZerOS.Hardware.Cpu.ZbinRuntime().loadExecutable(bytes, { sourceFile: "repro.zbin" });
+  const result = installed.core.runSlice(100000);
+  assert.equal(result.kind, "halt", result.fault?.message);
+  assert.equal(installed.core.getRegister(0), 262147n, "nested constants evaluate to the correct result");
 
   /* Real public headers: obr.fs.binary::MaxBytes forwards to obr::stream::MaxBytes. */
   const publicUse = write("public-use.obr", [
@@ -107,7 +131,7 @@ try {
   expectOk("public binary/stream constants", [
     "-c", publicUse, "-I", lib, "-o", publicOut,
   ]);
-  assert.ok(fs.existsSync(publicOut), "public constant object was written");
+  assert.equal(zbinView.parseZbin(fs.readFileSync(publicOut)).kindName, "object");
 
   /* Same-module forward references remain ordered by declaration. */
   const badForward = write("bad-forward.obr", [

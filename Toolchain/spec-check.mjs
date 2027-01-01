@@ -88,8 +88,8 @@ if (spec.schema !== expectedSchema) {
 
 const required = [
   "addressUnit", "addressBits", "coreCount", "residentCore", "sandboxCore", "loaderCore", "userCores",
-  "dataFloorBits", "slotBits", "officialSlotCount", "ram", "compat", "vm", "font", "pool",
-  "compiler", "kernel", "console", "window", "clock", "irq", "iommu", "mmioAperture",
+  "dataFloorBits", "slotBits", "officialSlotCount", "ram", "vm", "font", "pool",
+  "taskWindow", "kernel", "console", "window", "clock", "irq", "iommu", "mmioAperture",
   "entropy", "devices",
 ];
 for (const key of required) {

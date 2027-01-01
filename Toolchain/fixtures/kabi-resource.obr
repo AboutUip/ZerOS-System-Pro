@@ -1,0 +1,172 @@
+#VERSION 2
+import probe;
+import kabi;
+import proc;
+import cpu;
+import sched;
+import park;
+import session;
+
+/* The fixture alone has a writable test clock. No guest boot or host clock. */
+private deRfun stamp(long now): void { kabiStore(9663741984L, now); }
+
+private deRfun stats(long sq, long pid, long gen): boolean {
+  return probeCall(sq, 114L, 16L, 128L, pid, gen, 0L, 0L, 128L);
+}
+
+/* The ordinary probe owns only 128 output bytes. Use its split vectors in
+   a separate allocation with a full 152-byte record and a trailing guard. */
+private deRfun row(long sq, long pid, long gen, long tid, long epoch, long room, long status): boolean {
+  probePrepare(sq, 116L, 32L, room, pid, gen, tid);
+  kabiStore(sq + 280L, epoch);
+  for (long i = 512L; i <= 536L; i += 8L) { kabiStore(sq + i, 1234567L); }
+  if (!probeResult(sq, status, status == 0L ? 152L : 0L, status == 11L ? 152L : 0L)) { return false; }
+  for (long i = status == 0L ? 536L : 512L; i <= 536L; i += 8L) {
+    if (kabiLoad(sq + i) != 1234567L) { return false; }
+  }
+  return true;
+}
+
+private deRfun waitRows(long sq, long child, long gen, long tid): int {
+  long data = sq + 384L;
+  if (!probeCall(sq, 116L, 24L, 128L, child, gen, tid, 1L, 0L)
+      || !row(sq, child, gen, tid, 0L, 152L, 1L) || !row(sq, child, gen, 0L, 1L, 152L, 1L)
+      || !row(sq, child, gen, 0L, 0L, 151L, 11L)) { return 21; }
+  if (procSetSignalMask(child, 1024L) != 0L || procSignal(child, 10L) != 0L
+      || procSignalIgnore(child, 12L, 1L) != 0L || procSignalIgnore(child, 13L, 2L) != 0L) { return 22; }
+  if (!row(sq, child, gen, 0L, 0L, 152L, 0L) || kabiLoad(data) != tid || kabiLoad(data + 8L) <= 0L
+      || kabiLoad(data + 16L) != 0L || kabiLoad(data + 24L) != 0L || kabiLoad(data + 32L) != 550L
+      || kabiLoad(data + 40L) != 200L || kabiLoad(data + 48L) != 100L || kabiLoad(data + 56L) != 150L
+      || kabiLoad(data + 64L) != 100L || kabiLoad(data + 72L) != 5L || kabiLoad(data + 80L) != 4L
+      || kabiLoad(data + 88L) != 5L || kabiLoad(data + 96L) != -1L || kabiLoad(data + 104L) != 19L
+      || kabiLoad(data + 112L) != 0L || kabiLoad(data + 120L) != 1024L || kabiLoad(data + 128L) != 1024L
+      || kabiLoad(data + 136L) != 4096L || kabiLoad(data + 144L) != 8192L) { return 23; }
+  long epoch = kabiLoad(data + 8L);
+  if (procThreadCtxCapture(tid, 5L, 1L) < 0L) { return 24; }
+  parkSwapThread(5L, tid); stamp(575L);
+  if (!row(sq, child, gen, tid, epoch, 152L, 0L) || kabiLoad(data + 64L) != 125L
+      || kabiLoad(data + 80L) != 4L || kabiLoad(data + 88L) != 5L) { return 25; }
+  stamp(600L);
+  if (threadSetState(tid, 1L) != 0L || procThreadCtxRestore(tid, 5L) != 0L) { return 26; }
+  parkSwapThread(5L, tid);
+  return 0;
+}
+
+private deRfun switchRows(long sq, long owner, long sibling, long child): int {
+  long gen = procGeneration(owner); long data = sq + 384L;
+  if (!row(sq, child, procGeneration(child), 0L, 0L, 152L, 0L) || kabiLoad(data + 112L) != 1L
+      || kabiLoad(data + 96L) != -1L || kabiLoad(data + 104L) != -1L) { return 30; }
+  if (!row(sq, owner, gen, 0L, 0L, 152L, 0L) || kabiLoad(data) != sibling || kabiLoad(data + 40L) != 5000000100L
+      || kabiLoad(data + 48L) != 0L || kabiLoad(data + 56L) != 0L || kabiLoad(data + 72L) != -1L
+      || kabiLoad(data + 80L) != 1L || kabiLoad(data + 104L) != 20L) { return 31; }
+  long epoch = kabiLoad(data + 8L); long primary = kabiLoad(data + 16L); long next = kabiLoad(data + 24L);
+  if (primary != threadPrimary(owner) || next <= 0L || !row(sq, owner, gen, primary, next, 152L, 0L)
+      || kabiLoad(data + 16L) != 0L || kabiLoad(data + 24L) != 0L || kabiLoad(data + 48L) != 10000000000L) { return 32; }
+  if (!row(sq, owner, gen, primary, next + 1L, 152L, 9L)
+      || !row(sq, child, procGeneration(child), sibling, epoch, 152L, 9L)) { return 33; }
+  /* Scheduler selection precedes capture. The outgoing primary still owns
+     the open interval, including the final slice before capture. */
+  if (schedSetRunning(4L, sibling) != 0L || procThreadCtxCapture(primary, 4L, 0L) < 0L
+      || procThreadCtxRestore(sibling, 4L) != 0L) { return 34; }
+  stamp(10000000200L); procAccountCore(4L, ProcSystem); stamp(10000000300L);
+  if (!row(sq, owner, gen, sibling, epoch, 152L, 0L) || kabiLoad(data + 48L) != 100L
+      || kabiLoad(data + 56L) != 100L || kabiLoad(data + 72L) != 4L || kabiLoad(data + 80L) != 1L) { return 35; }
+  if (!row(sq, owner, gen, primary, next, 152L, 0L) || kabiLoad(data + 48L) != 10000000000L
+      || kabiLoad(data + 56L) != 0L) { return 36; }
+  procBranchFinish(owner, sibling, 4L);
+  if (procThreadCtxRestore(primary, 4L) != 0L || !row(sq, owner, gen, sibling, epoch, 152L, 9L)
+      || !stats(sq, owner, gen) || kabiLoad(data + 24L) != 10000000100L || kabiLoad(data + 32L) != 100L) { return 37; }
+  if (threadCreate(owner) != sibling || !row(sq, owner, gen, sibling, epoch, 152L, 9L)
+      || !row(sq, owner, gen, 0L, 0L, 152L, 0L) || kabiLoad(data + 8L) == epoch
+      || kabiLoad(data + 48L) != 0L || kabiLoad(data + 56L) != 0L || threadExit(sibling) != 0L) { return 38; }
+  return 0;
+}
+
+deRfun main(): int {
+  stamp(100L);
+  long sq = probeStart(); long owner = procCurrentPid(); long data = sq + 384L;
+  long page = kabiAlloc(544L);
+  if (page <= 0L) { return 40; }
+  kabiStore(page + 24L, 0L);
+  if (sq <= 0L || procBindCore(owner, 4L) != 0L || sessionAdd(owner, 0L, 11L, owner) < 0L
+      || procSetWindow(owner, 81000000L, 65536L, 0L, 1L) != 0L) { return 1; }
+  procLoadTick(100L);
+  stamp(200L);
+  long child = procFork(owner); long gen = procGeneration(child);
+  if (child <= 0L || procBindCore(child, 5L) != 0L || cpuApplyOnlineMask(48L) != 0L
+      || procSetWindow(child, 80000000L, 65536L, 0L, 1L) != 0L) { return 2; }
+  if (!probeCall(sq, 113L, 8L, 128L, 0L, 0L, 0L, 1L, 0L)
+      || !probeCall(sq, 114L, 8L, 128L, child, gen, 0L, 1L, 0L)
+      || !probeCall(sq, 114L, 16L, 128L, child, 0L, 0L, 1L, 0L)
+      || !probeCall(sq, 114L, 16L, 128L, child, gen + 1L, 0L, 9L, 0L)) { return 3; }
+  probePrepare(sq, 113L, 0L, 127L, 0L, 0L, 0L);
+  if (!probeResult(sq, 11L, 0L, 128L)) { return 4; }
+  probePrepare(sq, 114L, 16L, 127L, child, gen, 0L);
+  if (!probeResult(sq, 11L, 0L, 128L)) { return 5; }
+  stamp(300L); procAccountCore(5L, ProcSystem);
+  long tid = threadPrimary(child);
+  if (cpuSetWeight(tid, 1280L) != 0L || parkSyncUntil(5L, 10000L) != 1L) { return 6; }
+  stamp(450L); procAccountCore(5L, ProcBlocked);
+  stamp(550L);
+  if (!stats(sq, child, gen) || kabiLoad(data) != gen || kabiLoad(data + 8L) != 550L
+      || kabiLoad(data + 16L) != 200L || kabiLoad(data + 24L) != 100L || kabiLoad(data + 32L) != 150L
+      || kabiLoad(data + 40L) != 100L || kabiLoad(data + 48L) != 73728L || kabiLoad(data + 56L) != 12288L
+      || kabiLoad(data + 64L) != 4096L || kabiLoad(data + 72L) != -1L || kabiLoad(data + 80L) != 19L
+      || kabiLoad(data + 88L) != 5L || kabiLoad(data + 96L) != 4L || kabiLoad(data + 104L) != 5L) { return 7; }
+  int check = waitRows(page, child, gen, tid);
+  if (check != 0) { return check; }
+  procAccountCore(5L, ProcSystem); parkForget(5L);
+  stamp(700L); procAccountCore(5L, ProcStopped); parkSuspend(5L, 19L);
+  stamp(800L);
+  if (!stats(sq, child, gen) || kabiLoad(data + 96L) != 3L || kabiLoad(data + 56L) != 8192L
+      || kabiLoad(data + 40L) != 150L || kabiLoad(data + 104L) != 0L) { return 8; }
+  if (procSetUidForced(child, 701L, 701L) != 0L || !row(page, child, gen, 0L, 0L, 152L, 0L)
+      || kabiLoad(page + 464L) != 3L || kabiLoad(page + 448L) != 150L) { return 27; }
+  for (long i = 120L; i <= 144L; i += 8L) { if (kabiLoad(page + 384L + i) != -1L) { return 28; } }
+  stamp(900L); parkResume(5L); procAccountCore(5L, ProcRunning);
+  stamp(1000L);
+  if (procExit(child, 0L) != 0L || !stats(sq, child, gen) || kabiLoad(data + 96L) != 2L
+      || kabiLoad(data + 24L) != 200L || kabiLoad(data + 32L) != 250L || kabiLoad(data + 56L) != 0L) { return 9; }
+  if (!row(page, child, gen, 0L, 0L, 152L, 10L)) { return 29; }
+  if (!probeCall(sq, 113L, 0L, 128L, 0L, 0L, 0L, 0L, 128L) || kabiLoad(data) != 1000L
+      || kabiLoad(data + 8L) != 2L || kabiLoad(data + 16L) <= 0L || kabiLoad(data + 24L) < 0L
+      || kabiLoad(data + 24L) > kabiLoad(data + 16L) || kabiLoad(data + 56L) != 1L
+      || kabiLoad(data + 64L) != 4L || kabiLoad(data + 72L) != 900L || kabiLoad(data + 80L) != 0L
+      || kabiLoad(data + 88L) != 0L || kabiLoad(data + 96L) != 5L || kabiLoad(data + 104L) != 200L
+      || kabiLoad(data + 112L) != 250L || kabiLoad(data + 120L) != 450L) { return 10; }
+  if (procWaitFor(owner, child) != child || !stats(sq, owner, procGeneration(owner))
+      || kabiLoad(data + 112L) != 200L || kabiLoad(data + 120L) != 250L) { return 11; }
+  stamp(5000000100L); procLoadTick(5000000100L);
+  if (!probeCall(sq, 113L, 0L, 128L, 0L, 0L, 0L, 0L, 128L) || kabiLoad(data + 32L) != 80L
+      || kabiLoad(data + 40L) != 17L || kabiLoad(data + 48L) != 6L) { return 12; }
+  if (procFork(owner) != child || !probeCall(sq, 114L, 16L, 128L, child, gen, 0L, 9L, 0L)) { return 13; }
+  if (!row(page, child, gen, 0L, 0L, 152L, 9L)) { return 39; }
+  tid = threadPrimary(child);
+  if (procSetWindow(child, 80000000L, 65536L, 0L, 1L) != 0L
+      || procDequeueThread(tid) != 0L || procBranchPublish(child, tid, procCtxSlotAlloc(tid)) != 0L
+      || !stats(sq, child, procGeneration(child)) || kabiLoad(data + 24L) != 0L || kabiLoad(data + 32L) != 0L
+      || kabiLoad(data + 56L) != 16384L || kabiLoad(data + 80L) != 20L || kabiLoad(data + 88L) != -1L
+      || kabiLoad(data + 96L) != 1L || kabiLoad(data + 112L) != 0L) { return 14; }
+  if (schedSetPolicy(tid, 1L) != 0L || !stats(sq, child, procGeneration(child)) || kabiLoad(data + 80L) != -1L) { return 15; }
+  /* A queued sibling shares the resident space and cannot add another
+     execution lease to system load. The primary remains on core 4. */
+  long sibling = threadCreate(owner);
+  if (sibling <= 0L || procDequeueThread(sibling) != 0L
+      || procBranchPublish(owner, sibling, procCtxSlotAlloc(sibling)) != 0L) { return 18; }
+  stamp(10000000100L); procLoadTick(10000000100L);
+  if (!probeCall(sq, 113L, 0L, 128L, 0L, 0L, 0L, 0L, 128L) || kabiLoad(data + 32L) != 233L) { return 19; }
+  check = switchRows(page, owner, sibling, child);
+  if (check != 0) { return check; }
+  kabiStore(9663741952L, 0L);
+  if (!row(page, owner, procGeneration(owner), 0L, 0L, 152L, 0L) || kabiLoad(page + 416L) != -1L
+      || kabiLoad(page + 432L) != -1L || kabiLoad(page + 440L) != -1L || kabiLoad(page + 448L) != -1L) { return 41; }
+  if (!stats(sq, owner, procGeneration(owner)) || kabiLoad(data + 8L) != -1L || kabiLoad(data + 24L) != -1L
+      || kabiLoad(data + 56L) != 4096L || kabiLoad(data + 16L) != 100L) { return 20; }
+  if (procSetUidForced(owner, 700L, 700L) != 0L || !probeCall(sq, 114L, 16L, 128L, 1L, procGeneration(1L), 0L, 10L, 0L)) { return 16; }
+  if (!row(page, 1L, procGeneration(1L), 0L, 0L, 152L, 10L)) { return 42; }
+  procSupervise(owner);
+  if (!row(page, owner, procGeneration(owner), 0L, 0L, 152L, 3L)) { return 43; }
+  if (!probeCall(sq, 113L, 0L, 128L, 0L, 0L, 0L, 3L, 0L)
+      || !probeCall(sq, 114L, 16L, 128L, owner, procGeneration(owner), 0L, 3L, 0L)) { return 17; }
+  return 0;
+}

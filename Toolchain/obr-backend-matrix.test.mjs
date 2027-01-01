@@ -1,19 +1,6 @@
 /**
- * Obr language-feature x backend differential matrix.
- *
- * Every row compiles a small self-contained Obr source with the default
- * ZCP3/ZBIN backend (`-zbin`) and with the legacy backend (`--legacy`).
- * Categories:
- *   - both: both backends accept and the host executors return the same result
- *     (ZbinRuntime/Zcp3Core for ZBIN, NativeRun for legacy ZNB1);
- *   - zcp3-only: only ZCP3 supports the feature/semantics; legacy must reject
- *     explicitly (or, for byte-address semantics, keep its intentional
- *     bit-address behavior);
- *   - legacy-intentional: old format/ZAP/flag chain intentionally kept under
- *     --legacy; the default backend must reject it explicitly, never silently
- *     fall back.
- *
- * The matrix documentation lives in Compiler/ObrCompiler/tests/backend-matrix.md.
+ * Default ZCP3/ZBIN language and toolchain smoke matrix.
+ * See Compiler/ObrCompiler/tests/backend-matrix.md for coverage.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -22,15 +9,14 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const suffix = process.platform === "win32" ? ".exe" : "";
 const obrc = process.env.OBRC ?? path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
 const obrar = process.env.OBRAR ?? path.join(path.dirname(obrc), `obrar${suffix}`);
-const libInclude = process.env.OBRC
-  ? path.join(path.dirname(obrc), "lib")
-  : path.join(repo, "Compiler/ObrCompiler/lib");
+const libInclude = path.join(repo, "Compiler/ObrCompiler/lib");
 const memoryInclude = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 const boardInclude = path.join(repo, "ZerOS-PRO/Hardware/Motherboard");
 for (const [label, tool] of [["obrc", obrc], ["obrar", obrar]]) {
@@ -42,11 +28,7 @@ const zbinView = require(path.join(repo, "Compiler/ObrLanguageTools/codecs/zbinV
 const { outputFiles } = await build({
   stdin: {
     contents: `
-      import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
       import { ZerOS as Zbin } from "./Native/ZbinRuntime";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const freshNativeState = State.Hardware.Cpu.freshNativeState;
       export const ZbinRuntime = Zbin.Hardware.Cpu.ZbinRuntime;
     `,
     resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
@@ -58,15 +40,11 @@ const { outputFiles } = await build({
   platform: "node",
   target: "es2022",
 });
-const { runNative, freshNativeState, ZbinRuntime } = await import(
+const { ZbinRuntime } = await import(
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"),
 );
 
-/* The current compiler's import lookup trips on non-ASCII Windows paths
- * (std::filesystem "Illegal byte sequence"), so keep the unique work dir under
- * the ASCII repo tree and clean it in finally. */
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-backend-matrix-"));
+const work = languageTestWork("obr-backend-matrix");
 
 const includeArgs = ["-I", libInclude, "-I", memoryInclude, "-I", boardInclude];
 const simpleSource = "#VERSION 2\ndeRfun main(): int { return 0; }\n";
@@ -960,14 +938,6 @@ deRfun main(): int {
   return 0;
 }
 `,
-  legacyZapLine: `#VERSION 2
-deRfun main(): int {
-  __zap__ {
-    place r1, 20
-  }
-  return 0;
-}
-`,
 };
 
 function writeUtf8(name, text) {
@@ -1000,22 +970,14 @@ function spawnTool(tool, args, expectedStatus) {
   }
   return result;
 }
-function compile(sourcePath, backend, name, extra = [], expectedStatus = 0) {
-  const extension = extra.includes("-c") ? ".zlo" : backend === "zcp3" ? ".zbin" : ".bin";
-  const output = path.join(work, `${name}-${backend === "zcp3" ? "z" : "l"}${extension}`);
-  const args = [
-    sourcePath,
-    ...(backend === "zcp3" ? ["-zbin"] : ["--legacy"]),
-    ...extra,
-    ...includeArgs,
-    "-o",
-    output,
-  ];
-  const result = spawnTool(obrc, args, expectedStatus);
+function compile(sourcePath, name, extra = [], expectedStatus = 0) {
+  const extension = extra.includes("-c") ? ".zlo" : ".zbin";
+  const output = path.join(work, `${name}${extension}`);
+  const result = spawnTool(obrc, [sourcePath, ...extra, ...includeArgs, "-o", output], expectedStatus);
   if (expectedStatus !== 0) {
-    assert.equal(fs.existsSync(output), false, `${name}: failed ${backend} compile must write no output`);
+    assert.equal(fs.existsSync(output), false, `${name}: failed compile must write no output`);
   }
-  return { result, output, args };
+  return { result, output };
 }
 function executeZcp3(output) {
   assertMagic(output, "ZBIN", path.basename(output));
@@ -1029,426 +991,96 @@ function executeZcp3(output) {
   assert.ok(result, `${path.basename(output)} produced a run result`);
   return { result, core: installed.core };
 }
-function executeLegacy(output) {
-  assertMagic(output, "ZNB1", path.basename(output));
-  const image = readBytes(output);
-  const memory = new Uint8Array(32 * 1024 * 1024);
-  memory.set(image);
-  const result = runNative(freshNativeState(96n), {
-    limitBit: BigInt(memory.length) * 8n,
-    load: (bit) => memory[Number(bit / 8n)],
-    store: (bit, value) => { memory[Number(bit / 8n)] = value & 0xff; },
-  }, 20_000_000);
-  return { result, reg0: result.state.reg[0] };
-}
 function assertZcp3HaltZero(output, label) {
   const { result, core } = executeZcp3(output);
   assert.equal(result.kind, "halt", `${label}: ZCP3 did not halt (${result.fault?.message ?? result.kind})`);
   assert.equal(core.getRegister(0), 0n, `${label}: ZCP3 r0 must be 0`);
 }
-function assertLegacyHaltZero(output, label) {
-  const { result, reg0 } = executeLegacy(output);
-  assert.equal(result.kind, "halt", `${label}: legacy did not halt`);
-  assert.equal(reg0, 0n, `${label}: legacy r0 must be 0`);
-}
-function compileBothAndRun(name, source) {
-  const sourcePath = writeUtf8(`${name}.obr`, source);
-  const zcp3 = compile(sourcePath, "zcp3", name);
-  assertZcp3HaltZero(zcp3.output, `${name} ZCP3`);
-  const legacy = compile(sourcePath, "legacy", name);
-  assertLegacyHaltZero(legacy.output, `${name} legacy`);
-  return { sourcePath, zcp3, legacy };
-}
-function assertZcp3Only(name, source, legacyPattern) {
-  const sourcePath = writeUtf8(`${name}.obr`, source);
-  const zcp3 = compile(sourcePath, "zcp3", name);
-  assertZcp3HaltZero(zcp3.output, `${name} ZCP3`);
-  const legacy = compile(sourcePath, "legacy", name, [], 1);
-  assert.match(
-    `${legacy.result.stdout}\n${legacy.result.stderr}`,
-    legacyPattern,
-    `${name}: legacy must reject explicitly`,
-  );
-  return { sourcePath, zcp3, legacy };
-}
 
-const rows = [];
-function row(category, name, fn) {
-  try {
-    fn();
-    rows.push({ category, name });
-  } catch (error) {
-    error.message = `[${category}] ${name}: ${error.message}`;
-    throw error;
-  }
-}
+const executionCases = {
+  scalar_arithmetic: sources.scalarArithmetic,
+  control_flow_switch_goto: sources.controlFlow,
+  recursion: sources.recursion,
+  enum_and_const: sources.enumAndConst,
+  const_string_and_struct: sources.constAggregate,
+  struct_value_and_pointer: sources.structValuePointer,
+  packed_and_union: sources.packedUnion,
+  string_and_char: sources.stringAndChar,
+  array_and_list: sources.arrayAndList,
+  set_and_map: sources.setAndMap,
+  class_interface_virtual: sources.classInterfaceVirtual,
+  fails_try_throw: sources.failsTryThrow,
+  defer_lifo: sources.deferLifo,
+  span_slice: sources.spanSlice,
+  function_pointer_scalar: sources.fnPointerScalar,
+  out_ref_parameters: sources.outRefParams,
+  static_local: sources.staticLocal,
+  for_in_string_array: sources.forInStringArray,
+  volatile_and_atomic_load_store: sources.volatileAtomic,
+  memory_builtins: sources.memoryBuiltins,
+  namespace_using_lookup: sources.namespaceUsing,
+  unsigned_integers: sources.unsignedIntegers,
+  type_aliases: sources.typeAliases,
+  const_pointer_readonly: sources.constPointerReadonly,
+  multilevel_pointer: sources.multilevelPointer,
+  tuple_values: sources.tupleValues,
+  option_result_values: sources.optionResultValues,
+  float_relational: sources.zcp3FloatRel,
+  fn_aggregate_signature: sources.zcp3FnAggregate,
+  interface_aggregate_return: sources.zcp3InterfaceAggregate,
+  union_array_list_elements: sources.zcp3UnionArray,
+  zcp3_low_level_intrinsics: sources.zcp3Intrinsic,
+  canonical_zcp3_zap_line: sources.canonicalZapLine,
+  pointer_arithmetic_subscript: sources.pointerArithmetic,
+  memory_alloc_free: sources.memoryAllocFree,
+  ulong_high_division_shift: sources.zcp3UlongHighOps,
+  const_pointer_arithmetic: sources.zcp3ConstPtrArith,
+  float32_long_double: sources.zcp3FloatTypes,
+  inline_fixed_array: sources.zcp3InlineArray,
+  span_value_elements: sources.zcp3SpanValues,
+  multilevel_pointer_arithmetic: sources.zcp3MultilevelArith,
+  tuple_float_long_double: sources.zcp3TupleFloat,
+  complex_values: sources.complexValues,
+  fixed_values: sources.fixedValues,
+  vector_values: sources.vectorValues,
+};
 
 try {
-  /* ---------------------------------------------------------------------- */
-  /* both: same language feature, same observable result on both backends.  */
-  /* ---------------------------------------------------------------------- */
-  row("both", "scalar_arithmetic", () => compileBothAndRun("both_scalar_arithmetic", sources.scalarArithmetic));
-  row("both", "control_flow_switch_goto", () => compileBothAndRun("both_control_flow", sources.controlFlow));
-  row("both", "recursion", () => compileBothAndRun("both_recursion", sources.recursion));
-  row("both", "enum_and_const", () => compileBothAndRun("both_enum_const", sources.enumAndConst));
-  row("both", "const_string_and_struct", () => compileBothAndRun("both_const_aggregate", sources.constAggregate));
-  row("both", "struct_value_and_pointer", () => compileBothAndRun("both_struct_pointer", sources.structValuePointer));
-  row("both", "packed_and_union", () => compileBothAndRun("both_packed_union", sources.packedUnion));
-  row("both", "string_and_char", () => compileBothAndRun("both_string_char", sources.stringAndChar));
-  row("both", "array_and_list", () => compileBothAndRun("both_array_list", sources.arrayAndList));
-  row("both", "set_and_map", () => compileBothAndRun("both_set_map", sources.setAndMap));
-  row("both", "class_interface_virtual", () => compileBothAndRun("both_class_interface", sources.classInterfaceVirtual));
-  row("both", "fails_try_throw", () => compileBothAndRun("both_fails_try", sources.failsTryThrow));
-  row("both", "defer_lifo", () => compileBothAndRun("both_defer", sources.deferLifo));
-  row("both", "span_slice", () => compileBothAndRun("both_span", sources.spanSlice));
-  row("both", "function_pointer_scalar", () => compileBothAndRun("both_fnptr", sources.fnPointerScalar));
-  row("both", "out_ref_parameters", () => compileBothAndRun("both_out_ref", sources.outRefParams));
-  row("both", "static_local", () => compileBothAndRun("both_static", sources.staticLocal));
-  row("both", "for_in_string_array", () => compileBothAndRun("both_forin", sources.forInStringArray));
-  row("both", "volatile_and_atomic_load_store", () => compileBothAndRun("both_volatile_atomic", sources.volatileAtomic));
-  row("both", "memory_builtins", () => compileBothAndRun("both_memory_builtins", sources.memoryBuiltins));
-  row("both", "namespace_using_lookup", () => compileBothAndRun("both_namespace_using", sources.namespaceUsing));
-  row("both", "unsigned_integers", () => compileBothAndRun("both_unsigned_integers", sources.unsignedIntegers));
-  row("both", "type_aliases", () => compileBothAndRun("both_type_aliases", sources.typeAliases));
-  row("both", "const_pointer_readonly", () =>
-    compileBothAndRun("both_const_pointer_readonly", sources.constPointerReadonly));
-  row("both", "shared_negative_type_error", () => {
-    const sourcePath = writeUtf8("both_negative_type_error.obr", sources.sharedNegative);
-    for (const backend of ["zcp3", "legacy"]) {
-      const compiled = compile(sourcePath, backend, "both_negative_type_error", [], 1);
-      assert.match(
-        `${compiled.result.stdout}\n${compiled.result.stderr}`,
-        /\.obr:\d+: main: 赋值类型不一致/,
-        `${backend}: shared type error diagnostic`,
-      );
-    }
-  });
+  for (const [name, source] of Object.entries(executionCases)) {
+    const compiled = compile(writeUtf8(`${name}.obr`, source), name);
+    assertZcp3HaltZero(compiled.output, name);
+  }
 
-  row("both", "multilevel_pointer", () =>
-    compileBothAndRun("both_multilevel_pointer", sources.multilevelPointer));
-  row("both", "tuple_values", () =>
-    compileBothAndRun("both_tuple_values", sources.tupleValues));
-  row("both", "option_result_values", () =>
-    compileBothAndRun("both_option_result_values", sources.optionResultValues));
+  const byteSource = writeUtf8("byte_address.obr", sources.byteAddressProbe);
+  assertZcp3HaltZero(compile(byteSource, "byte_address").output, "byte offset +1");
+  const bitSource = writeUtf8("bit_address.obr", sources.bitAddressProbe);
+  const bitRun = executeZcp3(compile(bitSource, "bit_address").output);
+  assert.equal(bitRun.result.kind, "halt", "byte offset +8 probe halts");
+  assert.equal(bitRun.core.getRegister(0), 1n, "offset +8 does not address the second byte");
 
-  /* ---------------------------------------------------------------------- */
-  /* zcp3-only: ZCP3 accepts and runs; legacy rejects explicitly (or keeps  */
-  /* its intentional bit-address semantics for the address-unit row).       */
-  /* ---------------------------------------------------------------------- */
-  row("zcp3-only", "float_relational", () => {
-    assertZcp3Only(
-      "zcp3_float_relational",
-      sources.zcp3FloatRel,
-      /\.obr:\d+: main: 关系运算只能比较相同的整数类型/,
-    );
-  });
-  row("zcp3-only", "fn_aggregate_signature", () => {
-    assertZcp3Only(
-      "zcp3_fn_aggregate_signature",
-      sources.zcp3FnAggregate,
-      /\.obr:\d+: main: fn 的签名只接受单字类型/,
-    );
-  });
-  row("zcp3-only", "interface_aggregate_return", () => {
-    assertZcp3Only(
-      "zcp3_interface_aggregate_return",
-      sources.zcp3InterfaceAggregate,
-      /接口方法不能返回结构体 Maker::get/,
-    );
-  });
-  row("zcp3-only", "union_array_list_elements", () => {
-    assertZcp3Only(
-      "zcp3_union_array_list_elements",
-      sources.zcp3UnionArray,
-      /\.obr:\d+: main: 集合元素不能是 union/,
-    );
-  });
-  row("zcp3-only", "zcp3_low_level_intrinsics", () => {
-    assertZcp3Only(
-      "zcp3_low_level_intrinsics",
-      sources.zcp3Intrinsic,
-      /没有这种库函数 obr::zcp3::nop/,
-    );
-  });
-  row("zcp3-only", "canonical_zcp3_zap_line", () => {
-    assertZcp3Only(
-      "zcp3_canonical_zap_line",
-      sources.canonicalZapLine,
-      /无法编码 const r1,0,0,0,0,42/,
-    );
-  });
-  row("zcp3-only", "byte_address_units", () => {
-    const byteSource = writeUtf8("zcp3_byte_address.obr", sources.byteAddressProbe);
-    const bitSource = writeUtf8("legacy_bit_address.obr", sources.bitAddressProbe);
+  const badType = writeUtf8("bad_type.obr", sources.sharedNegative);
+  const { result: rejected } = compile(badType, "bad_type", [], 1);
+  assert.match(rejected.stderr, /bad_type\.obr:\d+: main: 赋值类型不一致/);
 
-    const zByte = compile(byteSource, "zcp3", "byte_address");
-    assertZcp3HaltZero(zByte.output, "byte-address probe on ZCP3");
-    const lByte = compile(byteSource, "legacy", "byte_address");
-    const lByteRun = executeLegacy(lByte.output);
-    assert.ok(
-      !(lByteRun.result.kind === "halt" && lByteRun.reg0 === 0n),
-      "legacy bit addresses must not satisfy the ZCP3 byte-address +1 probe",
-    );
+  const simple = writeUtf8("simple.obr", simpleSource);
+  const heap = compile(simple, "heap", ["--heap-bytes", "2097152"]);
+  assertZcp3HaltZero(heap.output, "--heap-bytes executable");
 
-    const zBit = compile(bitSource, "zcp3", "bit_address");
-    const zBitRun = executeZcp3(zBit.output);
-    assert.equal(zBitRun.result.kind, "halt", "bit-address probe on ZCP3 halts");
-    assert.notEqual(zBitRun.core.getRegister(0), 0n, "ZCP3 byte addresses must not satisfy the legacy +8 probe");
-    const lBit = compile(bitSource, "legacy", "bit_address");
-    assertLegacyHaltZero(lBit.output, "bit-address probe on legacy");
-  });
-  row("zcp3-only", "pointer_arithmetic_subscript", () => {
-    assertZcp3Only(
-      "zcp3_pointer_arithmetic",
-      sources.pointerArithmetic,
-      /\.obr:\d+: main: 指针算术\/下标只在 ZCP3\/ZBIN 后端支持/,
-    );
-  });
-  row("zcp3-only", "memory_alloc_free", () => {
-    assertZcp3Only(
-      "zcp3_memory_alloc_free",
-      sources.memoryAllocFree,
-      /\.obr:\d+: main: memory::alloc\/free 只在 ZCP3\/ZBIN 后端支持/,
-    );
-  });
-  row("zcp3-only", "ulong_high_division_shift", () => {
-    assertZcp3Only(
-      "zcp3_ulong_high_division_shift",
-      sources.zcp3UlongHighOps,
-      /\.obr:\d+: main: 无符号 64 位除法\/取余只在 ZCP3\/ZBIN 后端支持/,
-    );
-  });
-  row("zcp3-only", "const_pointer_arithmetic", () => {
-    assertZcp3Only(
-      "zcp3_const_pointer_arithmetic",
-      sources.zcp3ConstPtrArith,
-      /\.obr:\d+: main: 指针算术\/下标只在 ZCP3\/ZBIN 后端支持/,
-    );
-  });
-  row("zcp3-only", "float32_long_double", () => {
-    assertZcp3Only(
-      "zcp3_float32_long_double",
-      sources.zcp3FloatTypes,
-      /float32.*只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/,
-    );
-  });
-  row("zcp3-only", "inline_fixed_array", () => {
-    assertZcp3Only(
-      "zcp3_inline_fixed_array",
-      sources.zcp3InlineArray,
-      /\.obr:\d+: main: 定长数组 array\[T, N\] 只在 ZCP3\/ZBIN 后端支持/,
-    );
-  });
-  row("zcp3-only", "span_value_elements", () => {
-    assertZcp3Only(
-      "zcp3_span_value_elements",
-      sources.zcp3SpanValues,
-      /\.obr:\d+: main: span 的 struct\/union 元素只在 ZCP3\/ZBIN 后端支持/,
-    );
-  });
-  row("zcp3-only", "multilevel_pointer_arithmetic", () => {
-    assertZcp3Only(
-      "zcp3_multilevel_pointer_arithmetic",
-      sources.zcp3MultilevelArith,
-      /\.obr:\d+: main: 指针算术\/下标只在 ZCP3\/ZBIN 后端支持/,
-    );
-  });
-  row("zcp3-only", "tuple_float_long_double", () => {
-    assertZcp3Only(
-      "zcp3_tuple_float_long_double",
-      sources.zcp3TupleFloat,
-      /float32.*只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/,
-    );
-  });
-  row("zcp3-only", "complex_values", () => {
-    assertZcp3Only(
-      "zcp3_complex_values",
-      sources.complexValues,
-      /complex 复数值类型只在 ZCP3\/ZBIN 后端支持/,
-    );
-  });
-  row("zcp3-only", "fixed_values", () => {
-    assertZcp3Only(
-      "zcp3_fixed_values",
-      sources.fixedValues,
-      /定点 fixed\[F\] 只在 ZCP3\/ZBIN 后端支持/,
-    );
-  });
-  row("zcp3-only", "vector_values", () => {
-    assertZcp3Only(
-      "zcp3_vector_values",
-      sources.vectorValues,
-      /向量 vector\[T, N\] 只在 ZCP3\/ZBIN 后端支持/,
-    );
-  });
-  row("zcp3-only", "zcp3_only_flags", () => {
-    const sourcePath = writeUtf8("zcp3_only_flags.obr", simpleSource);
-    const gp = compile(sourcePath, "zcp3", "zcp3_flag_guest_panic", ["--guest-panic"]);
-    assertMagic(gp.output, "ZBIN");
-    assertZcp3HaltZero(gp.output, "ZCP3 --guest-panic executable");
-    const hb = compile(sourcePath, "zcp3", "zcp3_flag_heap_bit", ["--heap-bytes", "2097152", "--bit-address-memory"]);
-    assertMagic(hb.output, "ZBIN");
+  const object = compile(simple, "object", ["-c"]);
+  assertMagic(object.output, "ZBIN");
+  assert.equal(zbinView.parseZbin(readBytes(object.output)).kindName, "object");
+  spawnTool(obrar, ["r", "archive.zla", path.basename(object.output), "--sort", "name"], 0);
+  const archive = path.join(work, "archive.zla");
+  assertMagic(archive, "ZBIN");
+  assert.equal(zbinView.parseZbin(readBytes(archive)).kindName, "archive");
 
-    const legacyGp = compile(sourcePath, "legacy", "legacy_flag_guest_panic", ["--guest-panic"], 1);
-    assert.match(legacyGp.result.stderr, /--guest-panic 只配 ZBIN\/ZCP3/);
-    const legacyHb = compile(
-      sourcePath,
-      "legacy",
-      "legacy_flag_heap_bit",
-      ["--heap-bytes", "2097152", "--bit-address-memory"],
-      1,
-    );
-    assert.match(legacyHb.result.stderr, /--heap-bytes\/--bit-address-memory 只用于 ZBIN\/ZCP3/);
-  });
+  const debug = compile(simple, "debug", ["-debug"]);
+  assertMagic(debug.output, "ZBIN");
+  const debugBytes = readBytes(`${debug.output}.debug`);
+  assert.ok(debugBytes.toString("utf8").startsWith("obr-zbin-debug 1\n"));
+  assert.equal(zbinView.validateZbinDebug(debugBytes, zbinView.parseZbin(readBytes(debug.output))).kind, 1);
 
-  /* ---------------------------------------------------------------------- */
-  /* legacy-intentional: old ZAP/formats/modes stay under --legacy; ZCP3     */
-  /* rejects them with explicit diagnostics and writes no output.            */
-  /* ---------------------------------------------------------------------- */
-  row("legacy-intentional", "legacy_zap_statement", () => {
-    const sourcePath = writeUtf8("legacy_zap_statement.obr", sources.legacyZapLine);
-    const legacy = compile(sourcePath, "legacy", "legacy_zap_statement");
-    assertLegacyHaltZero(legacy.output, "legacy old ZAP line");
-
-    const zcp3 = compile(sourcePath, "zcp3", "legacy_zap_statement", [], 1);
-    assert.match(
-      zcp3.result.stderr,
-      /legacy_zap_statement\.obr:4: main: ZCP3 backend: __zap__: ZCP3 UnknownOpcode/,
-      "ZCP3 rejects old ZAP line with located error",
-    );
-  });
-  row("legacy-intentional", "legacy_zap_text_flag", () => {
-    const zapSource = writeUtf8("legacy_zap_text.obr", sources.legacyZapLine);
-    const legacy = compile(zapSource, "legacy", "legacy_zap_text", ["-zap"]);
-    assertLegacyHaltZero(legacy.output, "legacy -zap");
-    const zapFile = `${legacy.output}.zap`;
-    assert.ok(fs.existsSync(zapFile), "legacy -zap writes binary.zap");
-    const zapText = fs.readFileSync(zapFile, "utf8");
-    assert.ok(zapText.includes("place r1, 20"), "legacy .zap keeps the raw legacy ZAP line");
-
-    const simple = writeUtf8("zcp3_zap_flag.obr", simpleSource);
-    const zcp3 = compile(simple, "zcp3", "zcp3_zap_flag", ["-zap"], 1);
-    assert.match(zcp3.result.stderr, /-zap 是旧 ZAP 文本/);
-    assert.equal(fs.existsSync(`${zcp3.output}.zap`), false, "failed ZCP3 -zap writes no .zap sidecar");
-  });
-  row("legacy-intentional", "legacy_only_source_object_and_const_base", () => {
-    const sourcePath = writeUtf8("legacy_only_flags.obr", simpleSource);
-
-    const sourceObject = compile(sourcePath, "legacy", "legacy_source_object", ["-c", "-S"]);
-    assertMagic(sourceObject.output, "ZLO1");
-    const zSourceObject = compile(sourcePath, "zcp3", "zcp3_source_object", ["-c", "-S"], 1);
-    assert.match(zSourceObject.result.stderr, /-S \/ --source-object 只属于旧 ZLO1/);
-
-    const constBase = compile(sourcePath, "legacy", "legacy_const_base", ["-const-base", "4096"]);
-    assertMagic(constBase.output, "ZNB1");
-    const zConstBase = compile(sourcePath, "zcp3", "zcp3_const_base", ["-const-base", "4096"], 1);
-    assert.match(zConstBase.result.stderr, /-const-base\/-static-base 属于旧布局/);
-
-    const conflict = compile(sourcePath, "legacy", "legacy_zbin_conflict", ["-zbin"], 1);
-    assert.match(conflict.result.stderr, /-legacy\/--legacy 不能与 -zbin/);
-  });
-  row("legacy-intentional", "legacy_object_and_archive_formats", () => {
-    const sourcePath = writeUtf8("legacy_formats.obr", simpleSource);
-
-    const legacyObject = compile(sourcePath, "legacy", "legacy_format_object", ["-c"]);
-    assertMagic(legacyObject.output, "ZLO1");
-    const zcp3Object = compile(sourcePath, "zcp3", "zcp3_format_object", ["-c"]);
-    assertMagic(zcp3Object.output, "ZBIN");
-    assert.equal(zbinView.parseZbin(readBytes(zcp3Object.output)).kindName, "object");
-
-    spawnTool(obrar, ["r", "legacy-format.zla", path.basename(legacyObject.output), "--legacy"], 0);
-    assertMagic(path.join(work, "legacy-format.zla"), "ZLA1");
-    spawnTool(
-      obrar,
-      ["r", "zbin-format.zla", path.basename(zcp3Object.output), "--zbin", "--sort", "name"],
-      0,
-    );
-    const zbinArchive = path.join(work, "zbin-format.zla");
-    assertMagic(zbinArchive, "ZBIN");
-    assert.equal(zbinView.parseZbin(readBytes(zbinArchive)).kindName, "archive");
-
-    const rejected = spawnTool(
-      obrar,
-      ["r", "mixed-format.zla", path.basename(legacyObject.output)],
-      1,
-    );
-    assert.match(rejected.stderr, /旧 ZLO1|ZLO1/, "default ZBIN archive rejects ZLO1 explicitly");
-    assert.equal(fs.existsSync(path.join(work, "mixed-format.zla")), false);
-  });
-  row("legacy-intentional", "legacy_slot_layout", () => {
-    const sourcePath = writeUtf8("legacy_slot_layout.obr", simpleSource);
-
-    const legacy0 = compile(sourcePath, "legacy", "legacy_slot0");
-    const legacy1 = compile(sourcePath, "legacy", "legacy_slot1", ["-slot", "1"]);
-    assertMagic(legacy0.output, "ZNB1");
-    assertMagic(legacy1.output, "ZNB1");
-    assert.notDeepEqual(
-      readBytes(legacy1.output),
-      readBytes(legacy0.output),
-      "legacy -slot 1 applies old core-slot layout addresses",
-    );
-
-    const zcp30 = compile(sourcePath, "zcp3", "zcp3_slot0");
-    const zcp31 = compile(sourcePath, "zcp3", "zcp3_slot1", ["-slot", "1"]);
-    assertMagic(zcp30.output, "ZBIN");
-    assertMagic(zcp31.output, "ZBIN");
-    assert.deepEqual(
-      readBytes(zcp31.output),
-      readBytes(zcp30.output),
-      "ZCP3 accepts -slot 1 as a compatibility no-op",
-    );
-
-    for (const backend of ["zcp3", "legacy"]) {
-      const rejected = compile(sourcePath, backend, `slot16_${backend}`, ["-slot", "16"], 1);
-      assert.match(rejected.result.stderr, /-slot/, `${backend} rejects -slot 16`);
-    }
-  });
-  row("legacy-intentional", "legacy_pie_flat_modes", () => {
-    const sourcePath = writeUtf8("legacy_pie_flat_modes.obr", simpleSource);
-
-    const zBase = compile(sourcePath, "zcp3", "zcp3_mode_base");
-    const zPie = compile(sourcePath, "zcp3", "zcp3_mode_pie", ["-pie"]);
-    const zFlat = compile(sourcePath, "zcp3", "zcp3_mode_flat", ["-flat"]);
-    for (const item of [zBase, zPie, zFlat]) assertMagic(item.output, "ZBIN");
-    assert.deepEqual(readBytes(zPie.output), readBytes(zBase.output), "ZCP3 -pie is a compatibility no-op");
-    assert.deepEqual(readBytes(zFlat.output), readBytes(zBase.output), "ZCP3 -flat is a compatibility no-op");
-
-    const legacyPie = compile(sourcePath, "legacy", "legacy_mode_pie", ["-pie", "-slot", "0"]);
-    assertMagic(legacyPie.output, "ZPB1");
-    assert.equal(readBytes(legacyPie.output).readUInt16LE(4), 3, "legacy -pie writes ZPB1 v3");
-    const legacyFlat = compile(sourcePath, "legacy", "legacy_mode_flat", ["-pie", "-slot", "0", "-flat"]);
-    assertMagic(legacyFlat.output, "ZPB1");
-    assert.equal(readBytes(legacyFlat.output).readUInt16LE(4), 3, "legacy -flat writes ZPB1 v3");
-  });
-  row("legacy-intentional", "legacy_debug_sidecar_format", () => {
-    const sourcePath = writeUtf8("legacy_debug_sidecar_format.obr", simpleSource);
-
-    const legacy = compile(sourcePath, "legacy", "legacy_debug_format", ["-debug"]);
-    assertMagic(legacy.output, "ZNB1");
-    const legacyDebug = fs.readFileSync(`${legacy.output}.debug`, "utf8");
-    assert.ok(legacyDebug.startsWith("obr-debug 2\n"), "legacy native debug sidecar uses obr-debug 2");
-
-    const zcp3 = compile(sourcePath, "zcp3", "zcp3_debug_format", ["-debug"]);
-    assertMagic(zcp3.output, "ZBIN");
-    const zcp3Debug = fs.readFileSync(`${zcp3.output}.debug`, "utf8");
-    assert.ok(zcp3Debug.startsWith("obr-zbin-debug 1\n"), "ZCP3 debug sidecar uses obr-zbin-debug 1");
-  });
-
-  const counts = {
-    both: rows.filter((item) => item.category === "both").length,
-    "zcp3-only": rows.filter((item) => item.category === "zcp3-only").length,
-    "legacy-intentional": rows.filter((item) => item.category === "legacy-intentional").length,
-  };
-  assert.deepEqual(
-    counts,
-    { both: 28, "zcp3-only": 20, "legacy-intentional": 7 },
-    `matrix row count changed: ${JSON.stringify(counts)}`,
-  );
-  assert.equal(new Set(rows.map((item) => item.name)).size, rows.length, "matrix row names are unique");
-  console.log(
-    `obr-backend-matrix: ${rows.length} rows passed ` +
-      `(both=${counts.both}, zcp3-only=${counts["zcp3-only"]}, legacy-intentional=${counts["legacy-intentional"]})`,
-  );
+  console.log(`obr-backend-matrix: ${Object.keys(executionCases).length} execution probes plus address units, type errors, flags, object/archive and debug checks passed`);
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }

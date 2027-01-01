@@ -1,0 +1,100 @@
+#VERSION 2
+import cryptodev;
+import proc;
+import arena;
+import park;
+import memory;
+import obr.zcp3;
+
+const long ScratchStart = 0x17000000L;
+const long ScratchSize = 65536L;
+class TestArena { long used; long dirtyFrees; }
+deRfun testArena(): TestArena {
+  static TestArena state = new TestArena();
+  return state;
+}
+
+/* Offline process policy and arena; the real driver issues Query and Offer. */
+deRfun procState(long pid): long { return pid >= 41L && pid <= 44L ? 1L : 0L; }
+deRfun procIsRestrictedDriver(long pid): long { return pid == 43L ? 1L : 0L; }
+deRfun parkDeviceChanged(): void {}
+
+deRfun kernelArenaAlloc(long bytes): long {
+  if (bytes != ScratchSize) return 0L;
+  TestArena state = testArena();
+  if ((long)(state.used & 1L) == 0L) { state.used += 1L; return ScratchStart; }
+  if ((long)(state.used & 2L) == 0L) { state.used += 2L; return ScratchStart + ScratchSize; }
+  return 0L;
+}
+
+deRfun kernelArenaFree(long base, long bytes): void {
+  long slot = base == ScratchStart ? 1L : 2L;
+  TestArena state = testArena();
+  if ((base != ScratchStart && base != ScratchStart + ScratchSize) || bytes != ScratchSize || (long)(state.used & slot) == 0L
+      || memory::span(base, ScratchSize, 0L, 0L) != ScratchSize) state.dirtyFrees++;
+  state.used -= slot;
+}
+
+deRfun channelChecks(): int {
+  long frame = ScratchStart + ScratchSize * 2L + 1L;
+  long out = frame + 64L;
+  memory::repeat(frame, 0L, 60L);
+  memory::storeOctet(2L, frame);
+  memory::storeOctet(16L, frame + 4L);
+  memory::storeOctet(12L, frame + 8L);
+  memory::storeOctet(16L, frame + 12L);
+
+  if (cryptoChannelOpen(43L, 3L) != -13L || cryptoChannelOpen(40L, 3L) != -13L
+      || cryptoChannelOpen(41L, 1L) != -13L) return 1;
+  if (cryptoChannelOpen(44L, 3L) != -95L) return 2;
+  long a = cryptoChannelOpen(41L, 3L);
+  long b = cryptoChannelOpen(42L, 3L);
+  if (a <= 0L || b <= 0L || a == b || a % 4294967296L != 0x40000003L) return 3;
+  if (cryptoChannelOpen(41L, 3L) != -16L || cryptoChannelRead(42L, a, out, 32L) != -9L
+      || cryptoChannelClose(42L, a) != -9L) return 4;
+  if (cryptoChannelReady(41L, a, 7L) != 2L || cryptoChannelRead(41L, a, out, 32L) != -11L) return 5;
+  if (cryptoChannelWrite(41L, a, frame, 65537L) != -22L
+      || cryptoChannelWrite(41L, a, 0L, 60L) != -14L) return 6;
+  if (cryptoChannelWrite(41L, a, frame, 60L) != 60L || cryptoChannelWrite(42L, b, frame, 60L) != 60L) return 7;
+  if (cryptoChannelReady(41L, a, 7L) != 1L || cryptoChannelWrite(41L, a, frame, 60L) != -16L) return 8;
+  memory::repeat(out, 42L, 32L);
+  if (cryptoChannelRead(41L, a, out, 31L) != -0x40000000L - 32L || memory::span(out, 32L, 42L, 42L) != 32L
+      || cryptoChannelReady(41L, a, 7L) != 1L) return 9;
+  if (cryptoChannelRevoke(42L) != 0L || cryptoChannelReady(42L, b, 7L) != 4L
+      || cryptoChannelWrite(42L, b, frame, 60L) != -9L) return 10;
+  if (cryptoChannelRead(41L, a, out, 32L) != 32L || memory::loadOctet(out) != 3L
+      || cryptoChannelReady(41L, a, 7L) != 2L) return 11;
+  long fresh = cryptoChannelOpen(42L, 3L);
+  if (fresh <= 0L || fresh == b || cryptoChannelReady(42L, fresh, 7L) != 2L) return 12;
+  if (cryptoChannelWrite(42L, fresh, frame, 60L) != 60L || cryptoChannelClose(42L, fresh) != 0L) return 13;
+  if (cryptoChannelWrite(41L, a, frame, 59L) != -22L || cryptoChannelReady(41L, a, 7L) != 2L) return 14;
+  if (cryptoChannelClose(41L, a) != 0L || testArena().used != 0L || testArena().dirtyFrees != 0L) return 15;
+  return 0;
+}
+
+/* Offline SQ adapter mailbox: drive the production channel with the same
+   byte-addressed staging and arguments the real KABI dispatcher supplies. */
+const long Mailbox = ScratchStart + ScratchSize * 3L;
+
+deRfun main(): int {
+  int checked = channelChecks();
+  if (checked != 0) return checked;
+  while (true) {
+    obr::zcp3::yield();
+    long op = memory::load64(Mailbox);
+    long fd = memory::load64(Mailbox + 8L);
+    long count = memory::load64(Mailbox + 16L);
+    long data = Mailbox + 32L;
+    long result = -22L;
+    switch (op) {
+      case 6L: result = cryptoChannelClose(41L, fd); break;
+      case 7L: result = cryptoChannelRead(41L, fd, data, count); break;
+      case 8L: result = cryptoChannelWrite(41L, fd, data, count); break;
+      case 22L: result = cryptoChannelOpen(41L, count); break;
+      case 28L: result = cryptoChannelReady(41L, fd, count); break;
+      case 99L: return testArena().used == 0L && testArena().dirtyFrees == 0L ? 0 : 16;
+    }
+    memory::store64(result, Mailbox + 24L);
+  }
+  return 16;
+}

@@ -3,6 +3,7 @@
  * length fault, and stale accesses after unmap.
  */
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -84,7 +85,6 @@ assert.equal(staleMap.touch(staleAddress, 1).kind, "fill", "remapped address is 
 
 /* The shipped machine arena reserves at least the single-map maximum and
    accepts mappings above the old 64 MiB pool. */
-const { build: buildLayout } = await import("esbuild");
 const layoutBuilt = await build({
   entryPoints: [path.join(repo, "ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts")],
   bundle: true,
@@ -95,16 +95,22 @@ const layoutBuilt = await build({
 });
 const layoutModule = await import("data:text/javascript;base64," + Buffer.from(layoutBuilt.outputFiles[0].contents).toString("base64"));
 const machine = layoutModule.ZerOS.Hardware.Machine;
-const machineArena = createLinearMap(BigInt(machine.MapArenaOriginBits) / 8n, BigInt(machine.MapArenaEndBits) / 8n);
-const machineLength = (machine.MapArenaEndBits - machine.MapArenaOriginBits) / 8;
-assert.ok(machineLength >= 256 * 1024 * 1024, "map arena holds the 256 MiB single-map maximum");
+const header = fs.readFileSync(path.join(repo, "ZerOS-PRO/Kernel/Mm/machine.mr"), "utf8");
+const bounds = new Map([...header.matchAll(/^const long MachineMapArena(Origin|End)Bytes = (\d+)L;/gm)]
+  .map(([, name, value]) => [name, BigInt(value)]));
+const machineOrigin = bounds.get("Origin");
+const machineEnd = bounds.get("End");
+assert.equal(machineOrigin * 8n, BigInt(machine.MapArenaOriginBits));
+assert.equal(machineEnd * 8n, BigInt(machine.MapArenaEndBits));
+const machineArena = createLinearMap(machineOrigin, machineEnd);
+assert.ok(machineEnd - machineOrigin >= 256n * 1024n * 1024n, "map arena holds the 256 MiB single-map maximum");
 const big = machineArena.map(1, 2, 65 * 1024 * 1024);
-assert.equal(big, BigInt(machine.MapArenaOriginBits) / 8n);
+assert.equal(big, machineOrigin);
 const bigRegion = machineArena.region(big, 65 * 1024 * 1024);
 assert.ok(bigRegion && bigRegion.octets >= 65 * 1024 * 1024);
 assert.ok(machineArena.unmap(big, 65 * 1024 * 1024));
 const full = machineArena.map(1, 2, 268435456);
-assert.equal(full, BigInt(machine.MapArenaOriginBits) / 8n);
+assert.equal(full, machineOrigin);
 assert.equal(machineArena.map(1, 2, 1), null, "arena at single-map max is full");
 assert.ok(machineArena.unmap(full, 268435456));
 

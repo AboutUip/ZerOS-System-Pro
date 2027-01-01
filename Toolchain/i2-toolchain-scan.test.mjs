@@ -1,31 +1,20 @@
-/**
- * I2 toolchain scan gate.
- *
- * Rebuild-independent repository scan that complements the full Toolchain gates:
- * - generated artifacts contain no withdrawn protocol IDs or legacy magic words;
- * - runtime source paths contain no withdrawn protocol ID except explicit legacy
- *   compatibility adapters and historical tombstone/negative-fixture tests;
- * - active protocol magic constants decode to current registry IDs;
- * - kernel guest service documentation and dispatch sets match exactly, and
- *   callers of unimplemented old service numbers are classified separately;
- * - bit-address compatibility stays isolated to the documented adapters;
- * - retired capacity ceilings stay out of runtime sources and the existing
- *   positive/negative capacity suites stay wired into npm test;
- * - blocking waits/sleeps stay limited to the reviewed bounded mailbox retry and
- *   test/external-command helpers;
- * - same-name parallel source files are either reviewed distinct modules or
- *   listed legacy uncompiled copies.
- */
+/** Source-only toolchain/protocol audit. An isolated guest root may be scanned explicitly. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { guestTargets } from "./Build/Plan.mjs";
+import { parseArgs } from "node:util";
+import { guestTargets, validateDriverMetaBytes, formatDriversIndex } from "./Build/Plan.mjs";
+import { outputPaths } from "./gen-protocol-source.mjs";
+import { loadTestPlan } from "./test-runner.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 const exists = (rel) => fs.existsSync(path.join(repo, rel));
+const { values: options } = parseArgs({ options: {
+  report: { type: "string" }, "guest-root": { type: "string" },
+} });
 
 const registry = JSON.parse(read("Documents/Protocol/protocols.json"));
 const activeIds = registry.protocols.map((item) => item.id);
@@ -60,13 +49,8 @@ const sourceExts = new Set([".ts", ".tsx", ".js", ".mjs", ".obr", ".mr", ".cpp",
 const runtimeRoots = ["ZerOS-PRO", "Driver", "Compiler", "Toolchain"];
 const runtimeSourceFiles = runtimeRoots.flatMap((root) => walk(root, sourceExts));
 
-/* Withdrawn IDs may only survive in the isolated ZMP1 bit-compat adapter,
-   its isolation audit, the historical tombstone guard test, and this scanner's
-   own negative fixtures. */
+/* Withdrawn IDs may only survive in historical tombstone and negative fixtures. */
 const legacyIdAllowlist = new Map([
-  ["ZerOS-PRO/Hardware/Memory/Compatibility/Zmp1BitProtocol.ts", "isolated ZMP1 bit-address compatibility adapter"],
-  ["ZerOS-PRO/Hardware/Memory/Structure/BlockSpan.ts", "isolated legacy ZMP1 block-span compatibility boundary"],
-  ["Toolchain/legacy-bit-isolation.test.mjs", "isolation audit for the legacy ZMP1 adapter"],
   ["Toolchain/machine-spec-single-source.test.mjs", "historical tombstone guard and withdrawn ZIRQ1 negative spec fixture"],
   ["Toolchain/i2-toolchain-scan.test.mjs", "scanner negative fixtures"],
 ]);
@@ -100,7 +84,6 @@ const activeConfigExpectations = [
   ["ZerOS-PRO/Hardware/Nas/Config/NasConfig.ts", ["ZNP2", "ZXD2"]],
   ["ZerOS-PRO/Hardware/Nic/Config/NicConfig.ts", ["ZNC2", "ZXD2"]],
   ["ZerOS-PRO/Hardware/Sandbox/Config/SandboxConfig.ts", ["ZSP2", "ZXD2"]],
-  ["ZerOS-PRO/Hardware/Shell/Config/ShellConfig.ts", ["ShellBridge", "ZXD2"]],
   ["ZerOS-PRO/Hardware/Cpu/Provider/ReferenceCpuProvider.ts", ["ZCP3"]],
   ["ZerOS-PRO/Hardware/Memory/Provider/ReferenceMemoryProvider.ts", ["ZMP2"]],
   ["ZerOS-PRO/Hardware/Machine/MachineSpec.json", ["ZIRQ2"]],
@@ -121,56 +104,67 @@ for (const rel of manifestFiles) {
   }
 }
 
-/* Generated artifacts: Dist/Zap, guest root executables/libraries, generated
-   layouts/registry. Scan raw bytes for old ID ASCII and u32-LE magic values. */
-const generatedRoots = [
-  "Toolchain/Dist",
-  "Toolchain/Zap",
-  "ZerOS-PRO/Hardware/Nas/Root/kernel",
-  "ZerOS-PRO/Hardware/Nas/Root/os",
-  "ZerOS-PRO/Hardware/Nas/Root/app",
-  "ZerOS-PRO/Hardware/Nas/Root/lib",
-  "ZerOS-PRO/Hardware/Nas/Root/bin",
-  "ZerOS-PRO/Hardware/Nas/Root/drivers",
-  "ZerOS-PRO/Hardware/Nas/Root/boot",
-  "Compiler/Installer/work/fast/zeros/web/assets",
-];
-const generatedExplicit = [
-  "ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts",
-  "ZerOS-PRO/Hardware/Machine/ApBoot.generated.ts",
-  "ZerOS-PRO/Hardware/Machine/TrapCtl.generated.ts",
-  "ZerOS-PRO/Hardware/Machine/MachineLayout.cores.generated.ts",
-  "ZerOS-PRO/Hardware/Machine/ApBoot.cores.generated.ts",
-  "Compiler/ObrCompiler/src/codegen/Layout.generated.hpp",
-  "ZerOS-PRO/Kernel/Mm/machine.mr",
-  "Documents/Protocol/Registry.md",
-  "Compiler/ObrCompiler/lib/obr/sys/nas.obr",
-];
-const generatedFiles = [];
-for (const root of generatedRoots) {
-  const full = path.join(repo, root);
-  if (!fs.existsSync(full)) continue;
-  const visit = (current) => {
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const at = path.join(current, entry.name);
-      if (entry.isDirectory()) visit(at);
-      else if (entry.isFile()) generatedFiles.push(at);
+/* Check generated protocol sources on every run; read an explicitly supplied
+   isolated guest root only when requested. Inspect headers separately so an
+   arbitrary embedded four-byte data string is not treated as a file format. */
+const generatedExplicit = outputPaths;
+const oldMagicBytes = withdrawnIds.map((id) => {
+  const ascii = Buffer.from(id, "ascii");
+  return { id, ascii, le: Buffer.from(ascii).reverse() };
+});
+const generatedOldIdHits = [];
+for (const rel of generatedExplicit) {
+  const bytes = fs.readFileSync(path.join(repo, rel));
+  for (const { id, ascii, le } of oldMagicBytes) {
+    if (bytes.includes(ascii) || bytes.includes(le)) generatedOldIdHits.push({ path: rel, id });
+  }
+}
+const guestImageFailures = [];
+let guestImages = 0;
+if (options["guest-root"]) {
+  const isolatedRoot = fs.realpathSync(options["guest-root"]);
+  const realVolume = path.join(repo, "ZerOS-PRO/Hardware/Nas/Root");
+  const productionRoot = exists(path.relative(repo, realVolume)) ? fs.realpathSync(realVolume) : realVolume;
+  const outside = (parent, file) => {
+    const relative = path.relative(parent, file);
+    return path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`);
+  };
+  assert.ok(outside(productionRoot, isolatedRoot) && outside(isolatedRoot, productionRoot),
+    "--guest-root must be separate from the production guest volume");
+  const formats = JSON.parse(read("Documents/Protocol/Software/formats.json")).formats;
+  const headerRows = formats.filter((format) => ["executable", "shared", "driver"].includes(format.kind));
+  const scanImage = (file) => {
+    const header = Buffer.alloc(8);
+    const handle = fs.openSync(file, "r");
+    let readBytes;
+    try { readBytes = fs.readSync(handle, header); } finally { fs.closeSync(handle); }
+    const magic = header.toString("ascii", 0, 4);
+    const version = header.readUInt16LE(4);
+    const kind = header.readUInt16LE(6);
+    if (readBytes < header.length || !headerRows.some((format) => format.magic === magic && format.kindCode === kind && format.versions.includes(version))) {
+      guestImageFailures.push({ path: file, magic, version, kind });
+    }
+    guestImages++;
+  };
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(file);
+      else if (entry.isFile() && entry.name.endsWith('.zo.drvmeta')) {
+        validateDriverMetaBytes(fs.readFileSync(file), file);
+        assert.ok(fs.lstatSync(file.slice(0, -'.drvmeta'.length)).isFile(), `missing registered image for ${file}`);
+      } else if (entry.isFile() && entry.name === 'drivers.index' && path.dirname(file) === path.join(isolatedRoot, 'drivers')) {
+        const names = fs.readdirSync(dir).filter(name => name.endsWith('.zo.drvmeta'));
+        assert.equal(fs.readFileSync(file, 'utf8'), formatDriversIndex(names), 'incomplete driver registration');
+      } else if (entry.isFile() && !/\.(?:debug|obrmeta|json)$/.test(entry.name)) scanImage(file);
+      else if (entry.isSymbolicLink()) guestImageFailures.push({ path: file, reason: "unexpected image symlink" });
     }
   };
-  visit(full);
-}
-for (const rel of generatedExplicit) {
-  if (exists(rel)) generatedFiles.push(path.join(repo, rel));
-}
-const oldMagicBytes = tombstoneIds.map((id) => ({ id, ascii: Buffer.from(id, "ascii"), le: Buffer.from([...Buffer.from(id, "ascii")].reverse()) }));
-const generatedOldIdHits = [];
-for (const file of generatedFiles) {
-  const bytes = fs.readFileSync(file);
-  for (const { id, ascii, le } of oldMagicBytes) {
-    if (bytes.includes(ascii) || bytes.includes(le)) {
-      generatedOldIdHits.push({ path: path.relative(repo, file).split(path.sep).join("/"), id });
-    }
+  for (const dir of ["kernel", "os", "app", "lib", "bin", "drivers"]) {
+    const root = path.join(isolatedRoot, dir);
+    if (fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) visit(root);
   }
+  assert.ok(guestImages > 0, "--guest-root contains no guest images in standard product directories");
 }
 
 /* Current protocol magic words decode to active IDs. */
@@ -206,82 +200,47 @@ for (const rel of runtimeSourceFiles) {
   }
 }
 
-/* Kernel service documentation and implementation must match exactly. */
-const kernelServiceText = ["Init/start.obr", "Sys/dispatch.obr", "Exec/guestsvc.obr", "Fs/conline.obr", "Drv/nicguest.obr"]
-  .map((rel) => read(`ZerOS-PRO/Kernel/${rel}`)).join("\n");
-const implementedServices = new Set();
-for (const match of kernelServiceText.matchAll(/service == (\d+)L/g)) implementedServices.add(Number(match[1]));
-for (const match of kernelServiceText.matchAll(/service >= (\d+)L && service <= (\d+)L/g)) {
-  for (let n = Number(match[1]); n <= Number(match[2]); n += 1) implementedServices.add(n);
+/* Compare the live KABI registry with its schema and reject dispatch numbers
+   outside it. A registered operation is not a claim of runtime coverage. */
+const kabiSchema = JSON.parse(read("Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.schema.json"));
+const kabiRows = kabiSchema.tables.find((table) => table.name === "KABIOperation").rows;
+const kabiRegistry = read("Documents/Protocol/PhysicalHardware/Cpu/KABIOperationRegistry.md");
+const documentedOperations = [...kabiRegistry.matchAll(/^\|<a id="n(\d+)"><\/a>(\d+)\|`([^`]+)`\|([^|]+)\|$/gm)]
+  .map(([, anchor, code, name, contract]) => {
+    assert.equal(anchor, code, `KABI operation ${name} anchor matches its number`);
+    return { code: Number(code), name, contract: contract.trim() };
+  });
+assert.deepEqual(documentedOperations, kabiRows, "KABI schema and operation registry match");
+const registeredOperations = new Set(kabiRows.map((row) => row.code));
+assert.equal(registeredOperations.size, kabiRows.length, "KABI operation numbers are unique");
+const dispatcher = fs.readdirSync(path.join(repo, "ZerOS-PRO/Kernel/Sys")).filter(file => /^kabi\w*\.obr$/u.test(file))
+  .map((file) => read(`ZerOS-PRO/Kernel/Sys/${file}`)).join("\n");
+const dispatchNumbers = new Set([...dispatcher.matchAll(/\bop\s*==\s*(\d+)L/g)].map((match) => Number(match[1])));
+for (const match of dispatcher.matchAll(/\bop >= (\d+)L && op <= (\d+)L/g)) {
+  const first = Number(match[1]);
+  const last = Number(match[2]);
+  assert.ok(first <= last && last - first < registeredOperations.size, "KABI dispatch range is bounded by the registered operation count");
+  for (let value = first; value <= last; value++) dispatchNumbers.add(value);
 }
-for (const match of kernelServiceText.matchAll(/const long ConlineNo = (\d+)L/g)) implementedServices.add(Number(match[1]));
-const documentedServices = new Set();
-for (const line of read("ZerOS-PRO/Kernel/Docs/README.md").split(/\r?\n/)) {
-  const trimmed = line.trim();
-  if (!trimmed.startsWith("|")) continue;
-  const cell = trimmed.split("|")[1] ?? "";
-  for (const match of cell.matchAll(/\d+/g)) documentedServices.add(Number(match[0]));
-}
-const missingDocumented = [...implementedServices].filter((n) => !documentedServices.has(n)).sort((a, b) => a - b);
-const undocumentedImplemented = [...documentedServices].filter((n) => !implementedServices.has(n)).sort((a, b) => a - b);
+assert.ok(dispatchNumbers.size > 0, "KABI dispatch operation references found");
+const unregisteredDispatchNumbers = [...dispatchNumbers].filter((code) => !registeredOperations.has(code));
 
-const svcCallerHits = [];
-const svcRoots = ["ZerOS-PRO/Resource/Bin", "ZerOS-PRO/Resource/App", "ZerOS-PRO/Resource/User", "ZerOS-PRO/System", "Driver", "Compiler/ObrCompiler/lib"];
-for (const file of svcRoots.flatMap((root) => walk(root, new Set([".obr"]), { skipDirs: new Set(["Test", "rootfs"]) }))) {
-  const text = read(file);
-  for (const match of text.matchAll(/(?:obr::os::|(?<![A-Za-z0-9_:]))svc\s*\(\s*(\d+)L?\s*\)/g)) {
-    const service = Number(match[1]);
-    if (!implementedServices.has(service)) svcCallerHits.push({ path: file, service });
-  }
-}
-const legacyServiceCallers = [];
-const unexpectedServiceCallers = [];
-const legacyServiceFiles = new Set([
-  "Driver/Gpu/gpu.obr",
-  "Driver/Input/inputdev.obr",
-  "Driver/Input/kbd.obr",
-  "Driver/Input/mouse.obr",
-  "Driver/Time/time.obr",
-  "Driver/Test/gpuflat.obr",
-  "Driver/Test/handover.obr",
-  "Driver/Test/holdover.obr",
-  "ZerOS-PRO/Resource/Bin/drv.obr",
-  "ZerOS-PRO/Resource/Bin/gpuflat.obr",
-  "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
-]);
-for (const hit of svcCallerHits) {
-  if (legacyServiceFiles.has(hit.path)) legacyServiceCallers.push(hit);
-  else unexpectedServiceCallers.push(hit);
-}
-
-/* Bit-address legacy adapters are isolated; production byte paths never depend
-   on BlockSpan and vm.obr uses byte moveBytes. */
-const blockSpanImporters = [];
-const blockSpanName = ["Block", "Span"].join("");
-const blockSpanImportRe = new RegExp(`(?:from\\s+["'][^"']*${blockSpanName}["']|import\\s+[^;]*${blockSpanName})`);
-for (const rel of runtimeSourceFiles) {
-  if (!/\.(ts|mjs|js)$/.test(rel)) continue;
-  if (legacyIdAllowlist.has(rel)) continue;
-  const text = read(rel);
-  if (blockSpanImportRe.test(text)) blockSpanImporters.push(rel);
-}
-const unexpectedBlockSpanImporters = blockSpanImporters.filter((rel) =>
-  rel !== "ZerOS-PRO/Hardware/Memory/Block/MemoryBlock.ts"
-  && rel !== "ZerOS-PRO/Hardware/Memory/Controller/MemoryController.ts"
-  && !rel.startsWith("ZerOS-PRO/Hardware/Memory/Test/"));
+/* The retired memory modules have no runtime files or importers. */
+const retiredMemoryModuleRe = /(?:\/|['"])(?:Zmp1BitProtocol|BlockSpan)(?:\.(?:ts|mjs|js))?(?:['"]|$)/m;
+const retiredMemoryModules = runtimeSourceFiles.filter((rel) =>
+  retiredMemoryModuleRe.test(rel)
+  || (rel !== "Toolchain/i2-toolchain-scan.test.mjs" && /\.(ts|mjs|js)$/.test(rel) && retiredMemoryModuleRe.test(read(rel))));
 const vmText = read("ZerOS-PRO/Kernel/Mm/vm.obr");
 assert.ok(vmText.includes("memory::moveBytes(to, from, count)"));
 assert.equal(vmText.includes("memory::move("), false, "vm.obr uses byte moveBytes only");
 
 /* Retired capacity rules and their dedicated positive/negative suites. */
-const pkg = JSON.parse(read("Toolchain/package.json"));
-const npmTestScript = pkg.scripts.test;
+const plannedFiles = new Set(loadTestPlan(repo).flatMap((step) => step.files));
 const capacitySuites = [
   "line-shell-budget.test.mjs",
   "text-library-capacity.test.mjs",
   "path-limit-consistency.test.mjs",
   "command-stream-block.test.mjs",
-  "line-shell-budget.test.mjs",
   "l35-dynamic-capacity.test.mjs",
   "fd-ofd-capacity.test.mjs",
   "vfs-node-capacity.test.mjs",
@@ -296,14 +255,12 @@ const capacitySuites = [
   "l67-l68-argv-budget.test.mjs",
   "l60-boot-install.test.mjs",
 ];
-const missingCapacitySuites = [...new Set(capacitySuites)].filter((name) => !npmTestScript.includes(name));
+const missingCapacitySuites = [...new Set(capacitySuites)].filter((name) => !plannedFiles.has(`Toolchain/${name}`));
 const lineSrc = read("Compiler/ObrCompiler/lib/obr/text/line.obr");
 const jsonSrc = read("Compiler/ObrCompiler/lib/obr/text/json.obr");
-const shSrc = read("ZerOS-PRO/Resource/App/sh/sh.obr");
 const retiredCapacityChecks = [
   { rule: "line 240 B / 32 history ceilings absent", ok: !["len >= 240L", "next > 240L", "got > 240L", "count >= 32L", "index * 2112L"].some((m) => lineSrc.includes(m)) && lineSrc.includes("ensureHistTable") },
-  { rule: "line root 1024 bits", ok: shSrc.includes("obr::proc::alloc(home, 1024L)") && read("Compiler/ObrCompiler/lib/obr/text/line.mr").includes("1024 位根") },
-  { rule: "JSON recursion bounded at 64 and reported bad", ok: jsonSrc.includes("JsonDepthMax = 64L") && jsonSrc.includes("if ((long)depth >= JsonDepthMax)") && jsonSrc.includes("bad = 1;") },
+  { rule: "JSON recursion bounded at 64 and reported bad", ok: /\bJsonDepthMax\s*=\s*64L?\s*;/.test(jsonSrc) && /if \(\s*(?:\(long\))?depth >= JsonDepthMax\)\s*\{\s*return -1L?;/.test(jsonSrc) },
   { rule: "closed retired capacity suites wired", ok: missingCapacitySuites.length === 0 },
 ];
 assert.equal(missingCapacitySuites.length, 0, `missing capacity suites: ${missingCapacitySuites.join(", ")}`);
@@ -331,47 +288,43 @@ for (const rel of sleepFiles) {
   if (/std::thread::sleep\s*\(/.test(text)) rustSleeps.push(rel);
   if (/\.(obr|mr)$/.test(rel) && /(setTimeout|setInterval|Atomics\.wait)/.test(text)) guestTimers.push(rel);
 }
-assert.deepEqual(
-  blockingAtomics.map((item) => item.path),
-  [
-    "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
-    "ZerOS-PRO/Hardware/Motherboard/Host/MemoryLink.ts",
-  ],
-);
-for (const item of blockingAtomics) {
-  assert.ok(item.line.includes(", 1);"), `${item.path} blocking wait stays bounded to 1 ms`);
-}
-assert.deepEqual([...new Set(rustSleeps)].sort(), [
-  "ZerOS-PRO/Hardware/Nic/Server/src/ethernet_windows.rs",
-  "ZerOS-PRO/Hardware/Nic/Server/src/port.rs",
-  "ZerOS-PRO/Hardware/Nic/Server/src/radio.rs",
-  "ZerOS-PRO/Hardware/Nic/Server/src/radio_windows.rs",
-  "ZerOS-PRO/Hardware/Nic/Server/src/switch.rs",
-  "ZerOS-PRO/Hardware/Nic/Server/src/wire.rs",
-  "ZerOS-PRO/Hardware/Nic/Server/src/znc2.rs",
+const reviewedBlockingWait = new Set([
+  "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
+  "ZerOS-PRO/Hardware/Motherboard/Host/MemoryLink.ts",
 ]);
+for (const item of blockingAtomics) {
+  assert.ok(reviewedBlockingWait.has(item.path), `unreviewed blocking wait: ${item.path}`);
+  assert.match(item.line, /,\s*1\s*\);/, `${item.path} blocking wait stays bounded to 1 ms`);
+}
+const reviewedRustSleeps = new Set([
+  "ethernet_windows.rs", "port.rs", "radio.rs", "radio_windows.rs", "switch.rs", "wire.rs", "znc2.rs",
+].map((file) => `ZerOS-PRO/Hardware/Nic/Server/src/${file}`));
+assert.deepEqual(rustSleeps.filter((file) => !reviewedRustSleeps.has(file)), [], "unreviewed Rust blocking sleep");
 assert.equal(guestTimers.length, 0, "guest Obr has no host timer/Atomics wait");
 
-/* Same-name parallel source scan over compiled guest targets and legacy copies. */
+/* Review distinct sources with the same basename in compiled guest targets. */
 const targets = guestTargets(repo);
-const compiledSources = new Set();
+const retiredUserPath = /^ZerOS-PRO\/Resource\/User(?:\/|$)/i;
 const duplicateTargetSources = new Map();
 for (const target of targets) {
+  for (const include of target.includes) {
+    const rel = path.relative(repo, include).split(path.sep).join("/");
+    assert.doesNotMatch(rel, retiredUserPath, `${target.id}: retired userland include`);
+  }
   for (const source of target.sources) {
     const rel = path.relative(repo, source).split(path.sep).join("/");
-    compiledSources.add(rel);
+    assert.doesNotMatch(rel, retiredUserPath, `${target.id}: retired userland source`);
     const base = path.basename(rel);
     if (!duplicateTargetSources.has(base)) duplicateTargetSources.set(base, new Set());
     duplicateTargetSources.get(base).add(rel);
   }
 }
 const reviewedDuplicateTargets = new Map([
-  ["session.obr", "kernel session server vs /os/session program"],
   ["proc.obr", "kernel process table vs SDK client library"],
   ["nic.obr", "kernel NIC core vs /app/nic self-check"],
-  ["gpu.obr", "kernel GPU ring vs legacy flat GPU driver"],
+  ["gpu.obr", "kernel GPU ring vs GPU driver"],
   ["text.obr", "SDK text library vs vim text helper"],
-  ["display.obr", "/os/display program vs vim renderer"],
+  ["display.obr", "Display configuration command and Vim renderer"],
   ["service.obr", "kernel self-start manager vs /bin/service control command"],
   ["sh.obr", "/os/sh gate vs /bin/sh wrapper"],
   ["prompt.obr", "shell prompt drawer vs vim ex prompt"],
@@ -379,6 +332,16 @@ const reviewedDuplicateTargets = new Map([
   ["expand.obr", "shell expand module vs /bin/expand command"],
   ["time.obr", "/lib/time driver vs /bin/time wrapper"],
   ["curl.obr", "Driver/Curl curl implementation vs /bin/curl thin wrapper"],
+  ["config.obr", "Pi configuration vs Vim runtime configuration"],
+  ["delta.obr", "Vim edit journal vs /bin/delta command"],
+  ["http.obr", "Pi provider transport vs NIC HTTP implementation"],
+  ["input.obr", "Raw input library and the Shell and Vim terminal decoders"],
+  ["clipboard.obr", "Clipboard device client and Vim register integration"],
+  ["ime.obr", "Input-context client library and input-method executable"],
+  ["layout.obr", "Obr input protocol layout vs Vim editor layout"],
+  ["locale.obr", "Pi localization vs /bin/locale command"],
+  ["screen.obr", "Pi UI screen vs screen command library"],
+  ["terminal.obr", "Pi tool terminal integration vs Vim terminal I/O"],
 ]);
 const duplicateGroups = [];
 for (const [base, files] of [...duplicateTargetSources.entries()].sort(([a], [b]) => a.localeCompare(b))) {
@@ -386,16 +349,6 @@ for (const [base, files] of [...duplicateTargetSources.entries()].sort(([a], [b]
   duplicateGroups.push({ base, files: [...files].sort(), reason: reviewedDuplicateTargets.get(base) ?? null });
 }
 assert.deepEqual(duplicateGroups.filter((g) => g.reason === null).map((g) => g.base), [], "new same-name compiled target needs review");
-
-const userLegacyCopies = [];
-const binObr = new Set(walk("ZerOS-PRO/Resource/Bin", new Set([".obr"])).map((rel) => path.basename(rel)));
-for (const rel of walk("ZerOS-PRO/Resource/User", new Set([".obr"]))) {
-  const base = path.basename(rel);
-  if (binObr.has(base)) {
-    userLegacyCopies.push({ legacy: rel, active: `ZerOS-PRO/Resource/Bin/${base}`, compiled: compiledSources.has(rel) });
-  }
-}
-assert.equal(userLegacyCopies.some((item) => item.compiled), false, "legacy Resource/User copies are not in compiled targets");
 
 const report = {
   timestamp: new Date().toISOString(),
@@ -405,7 +358,7 @@ const report = {
     runtimeFiles: runtimeSourceFiles.length,
     activeHits: oldIdHits,
     legacyAllowlistHits: allowedOldIdHits,
-    generatedFiles: generatedFiles.length,
+    generatedFiles: generatedExplicit.length,
     generatedHits: generatedOldIdHits,
   },
   activeConfigFailures,
@@ -413,18 +366,11 @@ const report = {
   manifestFailures,
   currentMagics,
   oldMagicConstantHits,
-  services: {
-    documented: [...documentedServices].sort((a, b) => a - b),
-    implemented: [...implementedServices].sort((a, b) => a - b),
-    missingDocumented,
-    undocumentedImplemented,
-    legacyServiceCallers,
-    unexpectedServiceCallers,
-  },
+  guestImages: { root: options["guest-root"] ?? null, scanned: guestImages, failures: guestImageFailures },
+  kabi: { documentedOperations: kabiRows.length, dispatchNumbers: [...dispatchNumbers].sort((a, b) => a - b), unregisteredDispatchNumbers },
   bitAddress: {
     legacyAdapters: [...legacyIdAllowlist.entries()],
-    blockSpanImporters,
-    unexpectedBlockSpanImporters,
+    retiredMemoryModules,
     vmUsesMoveBytes: true,
   },
   capacity: {
@@ -443,28 +389,23 @@ const report = {
   },
   duplicateNames: {
     compiledDuplicateGroups: duplicateGroups,
-    legacyUserlandCopies: userLegacyCopies,
   },
 };
 
-assert.deepEqual(oldIdHits, [], `withdrawn IDs in runtime sources: ${JSON.stringify(oldIdHits)}`);
-assert.deepEqual(activeConfigFailures, [], activeConfigFailures.join("; "));
-assert.deepEqual(manifestFailures, [], manifestFailures.join("; "));
-assert.deepEqual(generatedOldIdHits, [], `withdrawn IDs/magic in generated artifacts: ${JSON.stringify(generatedOldIdHits)}`);
-assert.deepEqual(oldMagicConstantHits, [], `old magic constants: ${JSON.stringify(oldMagicConstantHits)}`);
-assert.deepEqual(missingDocumented, [], `kernel services not documented: ${missingDocumented.join(",")}`);
-assert.deepEqual(undocumentedImplemented, [], `documented services not implemented: ${undocumentedImplemented.join(",")}`);
-assert.deepEqual(unexpectedServiceCallers, [], `unclassified unimplemented service callers: ${JSON.stringify(unexpectedServiceCallers)}`);
-assert.deepEqual(unexpectedBlockSpanImporters, [], `unexpected BlockSpan importers: ${unexpectedBlockSpanImporters.join(",")}`);
-for (const check of retiredCapacityChecks) assert.ok(check.ok, `capacity rule failed: ${check.rule}`);
-
-const reportArg = process.argv.find((arg) => arg.startsWith("--report="));
-if (reportArg !== undefined) {
-  const target = path.resolve(reportArg.slice("--report=".length));
+const failures = {
+  oldIdHits, activeConfigFailures, manifestFailures, generatedOldIdHits, oldMagicConstantHits,
+  guestImageFailures, unregisteredDispatchNumbers, retiredMemoryModules,
+  capacity: retiredCapacityChecks.filter((check) => !check.ok),
+};
+if (options.report) {
+  const target = path.resolve(options.report);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, `${JSON.stringify(report, null, 2)}\n`, "utf8");
 }
-
-console.log(
-  `i2-toolchain-scan: runtime old-ID hits=0 (legacy allowlist=${allowedOldIdHits.length}); generated roots clean (${generatedFiles.length} files); old magic=0; services docs/impl=${implementedServices.size} exact with legacy callers=${legacyServiceCallers.length}; bit adapters=${blockSpanImporters.length}; capacity rules=${retiredCapacityChecks.length}/${retiredCapacityChecks.length}; blocking wait=1 bounded; compiled duplicate groups=${duplicateGroups.length} reviewed, legacy userland copies=${userLegacyCopies.length}`,
-);
+for (const [check, findings] of Object.entries(failures)) {
+  assert.deepEqual(findings, [], `${check}: ${JSON.stringify(findings)}`);
+}
+console.log(`i2-toolchain-scan: source and ${generatedExplicit.length} generated protocol files checked; ` +
+  `${kabiRows.length} KABI registry rows, ${dispatchNumbers.size} distinct dispatch numbers checked; ` +
+  `${blockingAtomics.length} bounded waits; ${duplicateGroups.length} reviewed compiled duplicate groups; ` +
+  `guest images ${options["guest-root"] ? `checked (${guestImages})` : "not requested"}; no runtime suites executed`);

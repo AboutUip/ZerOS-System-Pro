@@ -9,7 +9,7 @@
  *   starts/continuous events);
  * - strict handling of missing, timeout, crash, invalid and environment-change
  *   samples (never silently filled or excluded);
- * - old/new alternating plan generation and validation;
+ * - independent run plan generation and validation;
  * - effective-bytes/wall-clock throughput metering (copy counted once);
  * - a stable JSON report schema carrying raw samples, per-round stats, overall
  *   stats, environment/build fingerprints, failure flags and reasons.
@@ -19,8 +19,8 @@
  */
 import crypto from "node:crypto";
 
-export const I1_BENCH_SCHEMA = "zeros.zap-rewrite.i1-bench/1";
-export const I1_ALTERNATION_SCHEMA = "zeros.zap-rewrite.i1-alternation/1";
+export const I1_BENCH_SCHEMA = "zeros.performance.i1-bench/1";
+export const I1_RUN_SEQUENCE_SCHEMA = "zeros.performance.i1-run-sequence/1";
 
 export const DEFAULT_GATES = Object.freeze({
   warmupPerRoundMin: 5,
@@ -51,7 +51,6 @@ export const GATE_PROFILES = Object.freeze({
 
 export const BENCHMARK_KINDS = Object.freeze(["hot", "cold", "continuous", "comparison", "custom"]);
 export const SAMPLE_STATUSES = Object.freeze(["ok", "missing", "timeout", "crash", "environment-changed", "invalid"]);
-export const ALTERNATION_VARIANTS = Object.freeze(["old", "new"]);
 
 function assertFiniteNumber(value, label) {
   if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -183,14 +182,6 @@ export function summarizeSamples(values) {
     max: sorted[sorted.length - 1],
   };
 }
-
-export function speedupFromTimes(oldMs, newMs) {
-  assertPositiveNumber(oldMs, "oldMs");
-  assertPositiveNumber(newMs, "newMs");
-  return oldMs / newMs;
-}
-
-/* ---------------------------- sample gates ---------------------------- */
 
 export function mergeGates(overrides = {}) {
   assertPlainObject(overrides, "gates");
@@ -386,119 +377,38 @@ export function validateSampleIntegrity(samples, options = {}) {
   return { ok: flags.ok, counts, flags, failures, classified };
 }
 
-/* --------------------------- alternation plans --------------------------- */
+/* --------------------------- run sequences --------------------------- */
 
-export function buildAlternationPlan(options = {}) {
+export function buildRunSequence(options = {}) {
   assertPlainObject(options, "options");
   const rounds = options.rounds ?? 5;
   if (!Number.isSafeInteger(rounds) || rounds < 1) throw new RangeError("rounds must be an integer >= 1");
-  const first = options.first ?? "old";
-  if (!ALTERNATION_VARIANTS.includes(first)) throw new RangeError("first must be \"old\" or \"new\"");
-  const second = first === "old" ? "new" : "old";
-  const entries = [];
-  for (let round = 1; round <= rounds; round += 1) {
-    for (let slot = 0; slot < 2; slot += 1) {
-      const position = entries.length;
-      const variant = position % 2 === 0 ? first : second;
-      entries.push({ position, round, variant });
-    }
-  }
-  return {
-    schema: I1_ALTERNATION_SCHEMA,
-    rounds,
-    first,
-    entries,
-  };
+  const entries = Array.from({ length: rounds }, (_, position) => ({ position, round: position + 1, variant: "new" }));
+  return { schema: I1_RUN_SEQUENCE_SCHEMA, rounds, entries };
 }
 
-export function validateAlternationPlan(plan, options = {}) {
+export function validateRunSequence(plan, options = {}) {
   const errors = [];
-  const add = (code, message, extra = {}) => errors.push({ code, message, ...extra });
-  const entries = plan !== null && typeof plan === "object" && Array.isArray(plan.entries) ? plan.entries : null;
-  if (entries === null) {
-    add("invalid-plan", "plan must be an object with entries array");
-    return { ok: false, errors, counts: { old: 0, new: 0, rounds: 0 }, pairs: 0 };
+  const add = (code, message) => errors.push({ code, message });
+  if (!Array.isArray(plan?.entries)) {
+    add("invalid-plan", "plan must have an entries array");
+    return { ok: false, errors, counts: { rounds: 0 } };
   }
-  if (entries.length === 0) {
-    add("empty-plan", "plan entries must not be empty");
+  const rounds = plan.entries.length;
+  if (rounds === 0) add("empty-plan", "plan entries must not be empty");
+  if (plan.schema !== I1_RUN_SEQUENCE_SCHEMA) add("schema-mismatch", `plan schema must be ${I1_RUN_SEQUENCE_SCHEMA}`);
+  if (plan.rounds !== rounds || (options.rounds !== undefined && rounds !== options.rounds)) {
+    add("rounds-mismatch", `plan round count ${plan.rounds} does not match ${rounds} entries or the required count`);
   }
-  if (entries.length % 2 !== 0) {
-    add("odd-entry-count", `plan entries length ${String(entries.length)} must be even (old/new pairs)`);
+  if (options.minRounds !== undefined && rounds < options.minRounds) {
+    add("below-minimum-rounds", `plan has ${rounds} rounds; at least ${options.minRounds} are required`);
   }
-  const counts = { old: 0, new: 0, rounds: 0 };
-  const roundVariants = new Map();
-  for (let index = 0; index < entries.length; index += 1) {
-    const entry = entries[index];
-    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
-      add("invalid-entry", `entry ${String(index)} must be an object`, { position: index });
-      continue;
-    }
-    if (entry.position !== index) {
-      add("invalid-position", `entry ${String(index)} position ${String(entry.position)} != ${String(index)}`, { position: index });
-    }
-    if (!ALTERNATION_VARIANTS.includes(entry.variant)) {
-      add("invalid-variant", `entry ${String(index)} variant ${JSON.stringify(entry.variant)} is invalid`, { position: index });
-    } else {
-      counts[entry.variant] += 1;
-    }
-    if (!Number.isSafeInteger(entry.round) || entry.round < 1) {
-      add("invalid-round", `entry ${String(index)} round must be an integer >= 1`, { position: index });
-    } else {
-      if (!roundVariants.has(entry.round)) roundVariants.set(entry.round, new Set());
-      const variants = roundVariants.get(entry.round);
-      if (variants.has(entry.variant)) {
-        add("duplicate-round-variant", `round ${String(entry.round)} repeats variant ${String(entry.variant)}`, { position: index });
-      }
-      variants.add(entry.variant);
-    }
-    if (index > 0) {
-      const previous = entries[index - 1];
-      if (previous !== null && typeof previous === "object" && previous.variant === entry.variant) {
-        add("non-alternating", `entries ${String(index - 1)} and ${String(index)} both use ${String(entry.variant)}`, { position: index });
-      }
-    }
+  for (const [index, entry] of plan.entries.entries()) {
+    if (entry?.position !== index) add("invalid-position", `entry ${index} has an invalid position`);
+    if (entry?.round !== index + 1) add("invalid-round", `entry ${index} must describe round ${index + 1}`);
+    if (entry?.variant !== "new") add("invalid-variant", `entry ${index} must describe the current guest`);
   }
-  const pairCount = entries.length / 2;
-  counts.rounds = pairCount;
-  const expectedRoundNumbers = Array.from({ length: pairCount }, (_, index) => index + 1);
-  for (const round of expectedRoundNumbers) {
-    const variants = roundVariants.get(round);
-    if (variants === undefined || !variants.has("old") || !variants.has("new")) {
-      add("missing-round-variant", `round ${String(round)} must contain exactly one old and one new entry`, { round });
-    }
-  }
-  for (const round of [...roundVariants.keys()].sort((a, b) => a - b)) {
-    if (!expectedRoundNumbers.includes(round)) {
-      add("invalid-round-set", `round ${String(round)} is outside 1..${String(pairCount)}`, { round });
-    }
-  }
-  if (plan.rounds !== pairCount) {
-    add("rounds-mismatch", `plan.rounds ${String(plan.rounds)} != pair count ${String(pairCount)}`);
-  }
-  if (entries.length > 0 && plan.first !== entries[0]?.variant) {
-    add("first-mismatch", `plan.first ${JSON.stringify(plan.first)} != first entry variant ${JSON.stringify(entries[0]?.variant)}`);
-  }
-  if (plan.schema !== undefined && plan.schema !== I1_ALTERNATION_SCHEMA) {
-    add("schema-mismatch", `plan.schema ${JSON.stringify(plan.schema)} != ${I1_ALTERNATION_SCHEMA}`);
-  }
-  if (counts.old !== counts.new) {
-    add("imbalanced-variants", `plan has old=${String(counts.old)} new=${String(counts.new)} (must be equal)`);
-  }
-  if (options.rounds !== undefined && options.rounds !== null && plan.rounds !== options.rounds) {
-    add("rounds-mismatch", `plan.rounds ${String(plan.rounds)} != required ${String(options.rounds)}`);
-  }
-  if (options.first !== undefined && options.first !== null && plan.first !== options.first) {
-    add("first-mismatch", `plan.first ${JSON.stringify(plan.first)} != required ${JSON.stringify(options.first)}`);
-  }
-  if (options.minRounds !== undefined && options.minRounds !== null && pairCount < options.minRounds) {
-    add("below-minimum-rounds", `plan has ${String(pairCount)} rounds, below required ${String(options.minRounds)}`);
-  }
-  return {
-    ok: errors.length === 0,
-    errors,
-    counts,
-    pairs: pairCount,
-  };
+  return { ok: errors.length === 0, errors, counts: { rounds } };
 }
 
 /* ------------------------------ throughput ------------------------------ */
@@ -793,11 +703,10 @@ export function buildBenchmarkReport(input) {
   let planReport = null;
   let planValidation = null;
   if (input.plan !== undefined && input.plan !== null) {
-    planValidation = validateAlternationPlan(input.plan);
+    planValidation = validateRunSequence(input.plan);
     planReport = {
       schema: input.plan.schema ?? null,
       rounds: input.plan.rounds ?? null,
-      first: input.plan.first ?? null,
       entries: Array.isArray(input.plan.entries) ? input.plan.entries : [],
       validation: planValidation,
     };

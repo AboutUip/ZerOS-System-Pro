@@ -1,69 +1,91 @@
 #VERSION 2
-import memory;
-import board;
-import obr.sys.os;
-import obr.proc.proc;
-import obr.proc.exit;
+import obr.abi.core;
 import obr.term.activity;
 
-deRfun cell(long dest, long scalar, long paper): void {
-  memory::store64(scalar, dest);
-  memory::store64(0x0100000000ffffffL | (paper << 24L), dest + 64L);
+deRfun gate(obr::activity::State* state, char marker): long {
+  // Publish a key prompt only while our own foreground slave accepts one byte.
+  // In particular A precedes the first animation and has no frame deadline.
+  long cols = 0L; long rows = 0L; long flags = 0L; long foreground = 0L;
+  if (obr::abi::terminal(0L, &cols, &rows, &flags, &foreground) != 0L
+      || foreground != state.group || flags != 0L) { return -5L; }
+  string csi = "" + (char)27 + "[";
+  long status = obr::abi::writeText(1L, csi + "3;1H" + marker + csi + "3;4H");
+  if (status < 0L) { return status; }
+  byte key = (byte)0;
+  long got = obr::activity::read(state, 0L, (long)&key, 1L);
+  return got == 1L ? (long)((long)key & 255L) : (got == 0L ? -32L : got);
 }
 
-deRfun gate(long home, long buf, long marker): boolean {
-  cell(buf, marker, 0L);
-  obr::proc::gridWrite(home, 2L, 0L, 1L, buf);
-  obr::proc::gridCursor(home, 2L, 3L, 0L);
-  return obr::proc::readInto(home, 0L, 0L, buf, 1L) == 0L && obr::proc::slot(home, 320L) == 1L;
+deRfun boundaries(obr::activity::State* state, array[long] frames, array[long] base): boolean {
+  array[long] short = new array[long](2);
+  return obr::activity::stop(state) == 0L
+    && obr::activity::start(state, 1L, 0L, 1L, null, 16L, 16L, 150L, base) == -22L
+    && obr::activity::start(state, 1L, 0L, 1L, short, 16L, 16L, 150L, base) == -22L
+    && obr::activity::start(state, 1L, 0L, 1L, frames, 33L, 16L, 150L, base) == -22L
+    && obr::activity::start(state, 1L, 0L, 1L, frames, 16L, 33L, 150L, base) == -22L
+    && obr::activity::start(state, 1L, 0L, 1L, frames, 16L, 16L, 29L, base) == -22L
+    && obr::activity::start(state, 1L, 0L, 1L, frames, 16L, 16L, 5001L, base) == -22L
+    && obr::activity::start(state, 1L, 0L, 100000L, frames, 16L, 16L, 150L, base) == -22L;
 }
 
-deRfun probe(): int {
-  long home = obr::proc::home();
-  long buf = obr::proc::alloc(home, 256L * 128L);
-  if (buf <= 0L) { return 1; }
-  long denied = obr::activity::start(0L, 0L, buf, 1L, 1L, 120L);
-  if (denied != -5L) { return 21; }
-  if (obr::activity::stop() != -5L) { return 22; }
-  if (obr::proc::gridScroll(home, 3L, 0L) != 0L) { return 3; }
-  long end = home + query(1L, 9L, obr::os::core());
-  if (obr::activity::start(0L, 0L, end - 128L, 2L, 1L, 100L) != -14L) { return 23; }
-  if (obr::activity::start(0L, 0L, buf + 1L, 2L, 1L, 100L) != -14L
-      || obr::activity::start(0L, 0L, 8L, 2L, 1L, 100L) != -14L
-      || obr::activity::start(0L, 0L, buf, 33L, 1L, 100L) != -22L
-      || obr::activity::start(0L, 0L, buf, 1L, 33L, 100L) != -22L
-      || obr::activity::start(0L, 0L, buf, 1L, 1L, 0L) != -22L
-      || obr::activity::start(0L, 100000L, buf, 1L, 1L, 120L) != -22L) { return 4; }
-  for (long j = 0L; j < 16L; j++) { cell(buf + j * 128L, 66L, 0x0000ffL); }
-  obr::proc::gridWrite(home, 0L, 1L, 16L, buf);
-  if (!gate(home, buf, 65L)) { return 5; }
-  for (long i = 0L; i < 256L; i++) {
-    cell(buf + i * 128L, 65L + i / 16L, (i / 16L) % 2L == 0L ? 0xff0000L : 0x00ff00L);
+deRfun demo(obr::activity::State* state): int {
+  array[long] frames = new array[long](512);
+  array[long] base = new array[long](32);
+  for (int i = 0; i < 16; i++) {
+    base[i * 2] = 66L; base[i * 2 + 1] = 255L;
   }
-  if (obr::activity::start(0L, 1L, buf, 16L, 16L, 150L) != 0L) { return 6; }
-  for (long i = 0L; i < 256L; i++) { cell(buf + i * 128L, 88L, 0L); }
-  if (!gate(home, buf, 82L)) { return 7; }
-  if (obr::activity::stop() != 0L || obr::activity::stop() != 0L) { return 8; }
-  if (!gate(home, buf, 83L)) { return 9; }
-  for (long i = 0L; i < 32L; i++) { cell(buf + i * 128L, 90L, 0xff0000L); }
-  if (obr::activity::start(0L, 1L, buf, 2L, 16L, 100L) != 0L || !gate(home, buf, 73L)) { return 11; }
-  if (memory::loadOctet(buf) != 3L || !gate(home, buf, 67L)) { return 12; }
-  cell(buf, 90L, 0xff0000L);
-  if (obr::activity::start(0L, 1L, buf, 2L, 16L, 100L) != 0L || !gate(home, buf, 87L)) { return 13; }
-  /* 窗口变化时，读完内核发来的 ESC [ 8 t。 */
-  if (memory::loadOctet(buf) != 27L) { return 14; }
-  for (long j = 0L; j < 3L; j++) {
-    if (obr::proc::readInto(home, 0L, 0L, buf, 1L) != 0L) { return 15; }
+  for (int i = 0; i < 256; i++) {
+    frames[i * 2] = 65L + i / 16;
+    frames[i * 2 + 1] = i / 16 % 2 == 0 ? 16711680L : 65280L;
   }
-  if (!gate(home, buf, 68L)) { return 16; }
-  /* 故意带着动画和备用屏退出，覆盖内核清理路径。 */
-  cell(buf, 90L, 0xff0000L);
-  if (obr::activity::start(0L, 1L, buf, 1L, 1L, 100L) != 0L) { return 10; }
-  return 0;
+  if (!boundaries(state, frames, base)) { return 2; }
+  string csi = "" + (char)27 + "[";
+  if (obr::abi::writeText(1L, csi + "1;2H" + csi + "48;2;0;0;255mBBBBBBBBBBBBBBBB" + csi + "0m") < 0L) { return 3; }
+  if (gate(state, 'A') != 97L) { return 4; }
+  if (obr::activity::start(state, 1L, 0L, 1L, frames, 16L, 16L, 150L, base) != 0L) { return 5; }
+  if (obr::activity::start(state, 1L, 0L, 1L, frames, 16L, 16L, 150L, base) != -16L) { return 5; }
+  // The running render must use its snapshot, not the caller's cells.
+  frames[32] = 88L; base[0] = 88L;
+  if (gate(state, 'R') != 115L || obr::activity::stop(state) != 0L || obr::activity::stop(state) != 0L) { return 6; }
+  frames[32] = 66L; base[0] = 66L;
+  if (gate(state, 'S') != 105L) { return 7; }
+  if (obr::activity::start(state, 1L, 0L, 1L, frames, 16L, 16L, 100L, base) != 0L) { return 8; }
+  long interrupted = gate(state, 'I');
+  if ((interrupted != 3L && interrupted != -4L) || obr::activity::stop(state) != 0L) { return 9; }
+  if (gate(state, 'C') != 119L) { return 10; }
+  if (obr::activity::start(state, 1L, 0L, 1L, frames, 16L, 16L, 100L, base) != 0L) { return 11; }
+  if (gate(state, 'W') != -116L) { return 12; }
+  long selection = gate(state, 'D');
+  if (selection == 102L) {
+    if (obr::activity::start(state, 1L, 0L, 1L, frames, 16L, 16L, 100L, base) != 0L) { return 13; }
+    if (gate(state, 'F') != -13L || obr::activity::stop(state) != -13L) { return 14; }
+    // Do not draw into the new foreground. Receipt of input from the slave
+    // is the test peer's observable reacquisition event.
+    byte resume = (byte)0;
+    if (obr::abi::read(0L, (long)&resume, 1L) != 1L || (long)resume != 114L
+        || obr::activity::stop(state) != 0L) { return 15; }
+    selection = gate(state, 'G');
+  }
+  if (selection != 113L) { return 16; }
+  // Exit from an active frame. main owns both cleanups.
+  return obr::activity::start(state, 1L, 0L, 1L, frames, 16L, 16L, 100L, base) == 0L ? 0 : 17;
 }
 
 deRfun main(): int {
-  int result = probe();
-  obr::exit::once((long)result);
+  long cols = 0L; long rows = 0L; long saved = 0L; long group = 0L;
+  long ownGroup = obr::abi::getpgid(obr::abi::pid());
+  if (obr::abi::terminal(0L, &cols, &rows, &saved, &group) != 0L
+      || ownGroup <= 0L || group != ownGroup
+      || obr::abi::setTerminal(0L, cols, rows, 0L, group) != 0L) { return 1; }
+  string csi = "" + (char)27 + "[";
+  obr::activity::State state;
+  state.group = ownGroup;
+  int result = 1;
+  if (obr::abi::writeText(1L, csi + "?1049h") >= 0L) { result = demo(&state); }
+  if (obr::activity::stop(&state) != 0L && result == 0) { result = 18; }
+  if (obr::abi::writeText(1L, csi + "?1049l") < 0L && result == 0) { result = 19; }
+  long flags = 0L; long foreground = 0L;
+  if (obr::abi::terminal(0L, &cols, &rows, &flags, &foreground) != 0L || group != foreground
+      || obr::abi::setTerminal(0L, cols, rows, saved, group) != 0L) { return 20; }
   return result;
 }

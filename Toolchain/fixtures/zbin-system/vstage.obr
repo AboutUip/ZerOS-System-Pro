@@ -1,0 +1,15 @@
+#VERSION 2
+import obr.zcp3;
+
+export deRfun vstageStartup(long callerThread): long {
+  // Process identifiers may be reused after reap. A fresh installation must
+  // reset both the shared module's writable state and the caller's request tag.
+  static long starts = 0L;
+  starts++;
+  long tls = obr::zcp3::threadBase();
+  if (tls == 0L || tls % 16L != 0L || tls != callerThread) return -1L;
+  if (starts != 1L || *(long*)(tls + 8L) != 0L) return -1L;
+  long entry = *(long*)tls;
+  if (entry == 0L || *(long*)(entry + 32L) == 0L) return -1L;
+  return *(long*)entry;
+}

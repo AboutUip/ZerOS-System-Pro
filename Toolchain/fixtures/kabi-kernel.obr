@@ -1,0 +1,935 @@
+/* Isolate the receiver, descriptor tables, pipe, UTF-8 and arena. No disk,
+   CPU service emulation or host-side request decoder. */
+import kabi;
+import fd;
+import memory;
+import user;
+import vfs;
+import Share;
+import ptty;
+import park;
+import swaitq;
+import account;
+import dispatch;
+import fsmeta;
+import machine;
+import security;
+import audit;
+import sysshow;
+import kabimem;
+import obr.text.text;
+
+const long SQ = 67000000L;
+const long CQ = 67000128L;
+const long InTable = 67000200L;
+const long OutTable = 67000240L;
+const long Input = 67000320L;
+const long Output = 67001000L;
+deRfun put64(long a, long value): void { memory::store64(value, a); }
+deRfun get64(long a): long { return memory::load64(a); }
+deRfun prepare(long op, long input, long room): void {
+  put64(SQ, 1L); put64(SQ + 8L, 1L); put64(SQ + 16L, 1L);
+  put64(SQ + 24L, get64(SQ + 24L) + 1L); put64(SQ + 32L, op);
+  put64(SQ + 40L, 0L); put64(SQ + 80L, 0L); put64(SQ + 88L, CQ);
+  put64(SQ + 48L, input == 0L ? 0L : InTable); put64(SQ + 56L, input == 0L ? 0L : 2L);
+  put64(InTable, Input); put64(InTable + 8L, 3L); put64(InTable + 16L, Input + 128L); put64(InTable + 24L, input - 3L);
+  put64(SQ + 64L, room == 0L ? 0L : OutTable); put64(SQ + 72L, room == 0L ? 0L : 2L);
+  put64(OutTable, Output); put64(OutTable + 8L, 5L); put64(OutTable + 16L, Output + 256L); put64(OutTable + 24L, room - 5L);
+  put64(CQ + 32L, 99L); put64(Output, -1L); put64(Output + 256L, -1L);
+}
+deRfun submit(long status, long used): boolean {
+  memory::move((Input + 128L), (Input + 3L), 100L);
+  put64(CQ + 32L, 99L);
+  if (kabiDispatch(4L, 2L, SQ) != status) { return false; }
+  if (status == UserBlocked) { return get64(CQ + 32L) == 99L; }
+  memory::move((Output + 5L), (Output + 256L), 192L);
+  return get64(CQ) == 1L && get64(CQ + 8L) == get64(SQ + 8L) && get64(CQ + 16L) == 1L
+      && get64(CQ + 24L) == get64(SQ + 24L) && get64(CQ + 32L) == status
+      && get64(CQ + 40L) == used && get64(CQ + 56L) == 1234L;
+}
+deRfun main(): int {
+  if (get64(SQ + 4096L) != 0L) { return waitReplay(get64(SQ + 4096L)); }
+  /* Exercise both directions on a local pointer as well as supervisor RAM.
+     A pair of inverse address conversions could otherwise hide each other. */
+  long local = 0x1122334455667788L;
+  if (kabiLoad((long)&local) != 0x1122334455667788L) { return 282; }
+  kabiStore((long)&local, -37L);
+  if (local != -37L) { return 283; }
+  long home = 79000000L;
+  if (auditInit() != 0L || auditAppend(17L, 5L, 37L, 21L, -9L) != 0L) { return 278; }
+  put64(home + 48L, -1L);
+  if (auditRead(0L, home) != 0L || get64(home + 8L) != 17L || get64(home + 40L) != -9L || get64(home + 48L) != -1L) { return 279; }
+  put64(home + 16L, 1L);
+  if (sysshowFill(home) != 0L || get64(home + 16L) <= 0L || get64(home + 16384L) != 0x564F205449445541L) { return 280; }
+  put64(home + 3L, 0x746572636553L);
+  if (securityValidRaw(home + 3L, 6L) != 1L || securityPermitRaw(home + 3L, 6L, 2L, 2L, 0L, 4L) != -1L) { return 281; }
+  /* Reject a clipped SQ/table or payload before dereferencing the end of RAM. */
+  if (kabiDispatch(4L, 2L, MachineRamBytes - 88L) != 4L) { return 274; }
+  prepare(1L, 0L, 40L); put64(SQ + 88L, MachineRamBytes - 56L);
+  if (kabiDispatch(4L, 2L, SQ) != 4L || get64(CQ + 32L) != 99L) { return 275; }
+  prepare(1L, 0L, 40L); put64(SQ + 64L, MachineRamBytes - 16L);
+  if (!submit(5L, 0L)) { return 276; }
+  prepare(1L, 0L, 40L); put64(OutTable, MachineRamBytes - 4L);
+  if (!submit(5L, 0L) || get64(Output) != -1L) { return 277; }
+  if (fdTableAlloc() != 0L) { return 1; }
+  if (vfsInitFill() != 0L) { return 37; }
+  vfsScanEnd(2L, 294L);
+  vfsIndexRebuild();
+  long sourceTable = fdTableAlloc();
+  long source = fdOpenNode(sourceTable, 9L, 2L);
+  for (long i = 0L; i < 3L; i++) {
+    fdTransfer(sourceTable, source, 0L, i); fdClose(0L, i); fdTransfer(sourceTable, source, 0L, i);
+  }
+  prepare(1L, 0L, 40L);
+  if (!submit(0L, 40L) || get64(Output) != 2L || get64(Output + 16L) != 7L || get64(Output + 32L) != 42L) { return 2; }
+  for (long i = 0L; i < 3L; i++) {
+    if (fdResolveHandle(0L, i) != i) { return 38; }
+    fdClose(0L, i); fdTransfer(sourceTable, source, 0L, i); fdBeginBinding(0L);
+    if (fdResolveHandle(0L, i) != -116L || fdHandle(0L, i) != 4294967296L + i) { return 39; }
+  }
+  prepare(777L, 0L, 0L); if (!submit(2L, 0L)) { return 3; }
+  prepare(1L, 0L, 40L); put64(SQ + 8L, 2L); if (!submit(9L, 0L)) { return 4; }
+  prepare(1L, 0L, 40L); put64(OutTable + 8L, 0L); if (!submit(1L, 0L)) { return 5; }
+  prepare(13L, 0L, 8L); if (!submit(11L, 0L) || get64(CQ + 48L) != 16L || get64(Output) != -1L) { return 6; }
+  prepare(13L, 0L, 16L); if (!submit(0L, 16L)) { return 7; }
+  long r = get64(Output); long w = get64(Output + 8L);
+  if (r != 3L || w != 4L) { return 8; }
+  prepare(8L, 16L, 8L); put64(Input, r); put64(Input + 8L, 0L); if (!submit(24L, 0L)) { return 9; }
+  prepare(8L, 19L, 8L); put64(Input, w); put64(Input + 8L, 2L); if (!submit(1L, 0L)) { return 10; }
+  prepare(7L, 16L, 32L); put64(Input, r); put64(Input + 8L, 24L);
+  threadSetState(7L, 1L);
+  if (!submit(UserBlocked, 0L) || kabiPark(4L, 2L, SQ) == 0L || parkSyncReady(4L) != 0L) { return 11; }
+  if (fdWriteByte(0L, w, 65L) != 0L) { return 12; }
+  parkEventService(); if (parkSyncReady(4L) != 1L) { return 77; }
+  parkForget(4L);
+  if (!submit(0L, 9L) || get64(Output) != 1L || (long)(get64(Output + 8L) & 255L) != 65L) { return 13; }
+  prepare(8L, 19L, 8L); put64(Input, w); put64(Input + 8L, 3L); put64(Input + 16L, 0xADB8E4L);
+  if (!submit(0L, 8L) || get64(Output) != 3L) { return 14; }
+  prepare(7L, 16L, 8L); put64(Input, r); if (!submit(11L, 0L) || get64(CQ + 48L) != 9L) { return 15; }
+  prepare(7L, 16L, 32L); if (!submit(0L, 11L) || get64(Output) != 3L || (long)(get64(Output + 8L) & 0xFFFFFFFFL) != 0xFFADB8E4L) { return 16; }
+  prepare(9L, 24L, 32L); put64(Input + 16L, 1L); if (!submit(27L, 0L)) { return 17; }
+  prepare(6L, 8L, 0L); put64(Input, w); if (!submit(0L, 0L)) { return 18; }
+  prepare(7L, 16L, 32L); put64(Input, r); if (!submit(0L, 8L) || get64(Output) != 0L) { return 19; }
+  prepare(14L, 8L, 8L); if (!submit(0L, 8L) || get64(Output) == w) { return 20; }
+  prepare(6L, 8L, 0L); put64(Input, w); if (!submit(9L, 0L)) { return 21; }
+  prepare(5L, 19L, 8L); put64(Input, 1L); put64(Input + 8L, 3L); put64(Input + 16L, 0xADB8E4L);
+  if (!submit(10L, 0L)) { return 22; }
+  put64(Input + 16L, 0x8080E0L); if (!submit(1L, 0L)) { return 23; }
+  prepare(4L, 8L, 0L); put64(Input, 256L); if (!submit(1L, 0L)) { return 24; }
+  prepare(1L, 0L, 40L); put64(SQ + 80L, 1234L); if (!submit(13L, 0L)) { return 25; }
+  prepare(22L, 16L, 8L); put64(Input, 1L); put64(Input + 8L, 1L); if (!submit(3L, 0L)) { return 26; }
+  prepare(14L, 8L, 8L); put64(Input, 0x140000000L); if (!submit(3L, 0L)) { return 27; }
+  prepare(7L, 16L, 32L); put64(Input + 8L, 1L); if (!submit(UserBlocked, 0L)) { return 28; }
+  if (kabiCancel(SQ) != 12L || get64(CQ + 40L) != 0L) { return 29; }
+  prepare(5L, 24L, 8L); put64(Input, 1L); put64(Input + 8L, 8L); put64(Input + 16L, 0x7461632F6E69622FL);
+  if (!submit(0L, 8L)) { return 40; }
+  long cat = get64(Output);
+  prepare(7L, 16L, 24L); put64(Input, cat); put64(Input + 8L, 16L);
+  if (!submit(0L, 12L) || get64(Output) != 4L || (long)(get64(Output + 8L) & 0xFFFFFFFFL) != 0x0A746163L) { return 41; }
+  prepare(5L, 25L, 8L); put64(Input, 1L); put64(Input + 8L, 9L); put64(Input + 16L, 0x7461632F6E69622FL); put64(Input + 24L, 47L);
+  if (!submit(18L, 0L)) { return 42; }
+  prepare(55L, 8L, 56L); put64(Input, cat); if (!submit(0L, 56L) || get64(Output + 16L) != 4L) { return 43; }
+  long object = get64(Output);
+  prepare(15L, 16L, 56L); put64(Input, 8L); put64(Input + 8L, 0x7461632F6E69622FL);
+  if (!submit(0L, 56L) || get64(Output) != object) { return 44; }
+  prepare(16L, 28L, 24L); put64(Input, 0L); put64(Input + 8L, 0L); put64(Input + 16L, 4L); put64(Input + 24L, 0x6E69622FL);
+  if (!submit(11L, 0L) || get64(CQ + 48L) != 91L) { return 45; }
+  prepare(16L, 28L, 91L); if (!submit(0L, 91L) || get64(Output + 8L) != 1L || get64(Output + 24L) != vfsObject(vfsLookup("/bin/arp"))) { return 46; }
+  long snap = get64(Output);
+  prepare(16L, 28L, 91L); put64(Input, snap); put64(Input + 8L, 1L); if (!submit(0L, 91L) || get64(Output + 8L) != 2L || get64(Output + 24L) != object) { return 47; }
+  prepare(17L, 8L, 0L); if (!submit(0L, 0L) || !submit(9L, 0L)) { return 48; }
+  long file = fdOpenNode(0L, 14L, 2L);
+  long handle = fdHandle(0L, file);
+  prepare(35L, 16L, 0L); put64(Input, handle); put64(Input + 8L, 10L); if (!submit(0L, 0L)) { return 49; }
+  prepare(11L, 16L, 8L); put64(Input, handle); put64(Input + 8L, 5L);
+  if (!submit(0L, 8L) || get64(Output) != 5L) { return 32; }
+  prepare(9L, 24L, 12L); put64(Input + 8L, 9L); put64(Input + 16L, 3L);
+  if (!submit(0L, 9L) || (long)(get64(Output + 8L) & 255L) != 0L || fdSeek(0L, file, 0L, 1L) != 5L) { return 33; }
+  prepare(10L, 27L, 8L); put64(Input + 24L, 65L);
+  if (!submit(0L, 8L) || get64(Output) != 3L || fdSeek(0L, file, 0L, 1L) != 5L) { return 34; }
+  prepare(8L, 19L, 8L); put64(Input + 8L, 3L);
+  if (!submit(0L, 8L) || get64(Output) != 3L || fdSeek(0L, file, 0L, 1L) != 8L) { return 35; }
+  prepare(7L, 16L, 24L); put64(Input + 8L, 8L);
+  if (!submit(0L, 12L) || (long)(get64(Output + 8L) & 65535L) != 16640L || fdSeek(0L, file, 0L, 1L) != 12L) { return 36; }
+  int extra = checkWait(); if (extra != 0) { return extra; }
+  extra = checkMemory(); if (extra != 0) { return extra; }
+  extra = checkFs(handle); if (extra != 0) { return extra; }
+  extra = checkSystem(handle); if (extra != 0) { return extra; }
+  extra = checkMetadata(handle); if (extra != 0) { return extra; }
+  extra = checkNas(handle); if (extra != 0) { return extra; }
+  extra = checkManagement(); if (extra != 0) { return extra; }
+  extra = checkJobs(); if (extra != 0) { return extra; }
+  extra = checkControl(); if (extra != 0) { return extra; }
+  prepare(1L, 0L, 40L); dispatchWire(4L);
+  if (get64(CQ + 32L) != 0L || get64(CQ + 40L) != 40L) { return 179; }
+  long reader = 0L; long writer = 0L;
+  if (fdPipe(0L, &reader, &writer) != 0L) { return 180; }
+  prepare(7L, 16L, 16L); put64(Input, fdHandle(0L, reader)); put64(Input + 8L, 8L);
+  memory::move((Input + 128L), (Input + 3L), 13L);
+  dispatchWire(4L); dispatchSyncPoll(); dispatchSyncPoll();
+  if (get64(CQ + 32L) != 99L || parkSyncReady(4L) != 0L) { return 181; }
+  if (fdWriteByte(0L, writer, 90L) != 0L) { return 182; }
+  parkEventService(); dispatchSyncPoll(); dispatchSyncPoll();
+  if (get64(CQ + 32L) != 0L || get64(CQ + 40L) != 9L || memory::loadOctet((Output + 259L)) != 90L) { return 183; }
+  prepare(29L, 16L, 0L); put64(Input, 2L); put64(Input + 8L, 2L);
+  memory::move((Input + 128L), (Input + 3L), 13L);
+  dispatchWire(4L);
+  if (parkWaitKind(2L, 4L) != -1L || get64(CQ + 32L) != 0L) { return 210; }
+  long signal = 0L;
+  if (parkTakeStop(1L, 2L, &signal) != 2L || signal != 19L || parkTakeStop(1L, 2L, &signal) != 0L) { return 211; }
+  put64(SQ + 760L, 262144L); dispatchSignalPump();
+  if (parkWaitKind(2L, 4L) != 0L || procSignalPending(2L) != 0L) { return 212; }
+  extra = checkServices(); if (extra != 0) { return extra; }
+  prepare(4L, 8L, 0L); put64(Input, 37L);
+  memory::move((Input + 128L), (Input + 3L), 5L);
+  if (kabiDispatch(4L, 2L, SQ) != UserExited || get64(CQ + 32L) != 0L || get64(CQ + 40L) != 0L) { return 30; }
+  if (get64(SQ + 512L) != 37L || get64(SQ + 520L) != 4L || get64(SQ + 528L) != 0L) { return 31; }
+  return 0;
+}
+
+deRfun checkFs(long handle): int {
+  prepare(12L, 8L, 0L); put64(Input, handle); if (!submit(0L, 0L)) { return 80; }
+  prepare(56L, 8L, 8L); put64(Input, 63L); if (!submit(0L, 8L) || get64(Output) != 18L) { return 81; }
+  prepare(56L, 8L, 8L); put64(Input, 512L); if (!submit(1L, 0L)) { return 82; }
+  // Verify that INVALID preserved the previous value, then restore the
+  // original mask before the independent directory-creation tests.
+  prepare(56L, 8L, 8L); put64(Input, 18L); if (!submit(0L, 8L) || get64(Output) != 63L) { return 313; }
+  prepare(36L, 48L, 0L); put64(Input, 384L); put64(Input + 8L, 1L); put64(Input + 16L, 2L);
+  put64(Input + 24L, 123456789L); put64(Input + 32L, 8L); put64(Input + 40L, 0x74756F2F706D742FL);
+  if (!submit(0L, 0L)) { return 83; }
+  prepare(55L, 8L, 56L); put64(Input, handle);
+  if (!submit(0L, 56L) || get64(Output + 24L) != 123456789L || get64(Output + 32L) != 384L || get64(Output + 48L) != 2L) { return 84; }
+  prepare(37L, 12L, 0L); put64(Input, 4L); put64(Input + 8L, 0x706D742FL); if (!submit(0L, 0L)) { return 85; }
+  prepare(32L, 20L, 0L); put64(Input, 493L); put64(Input + 8L, 4L); put64(Input + 16L, 0x706D742FL);
+  if (!submit(17L, 0L)) { return 86; }
+  /* Dynamic /tmp/中 -> /tmp/z exercises the same UTF-8 index used by open. */
+  long chinesePath = (0xADB8E4L << 40L) | 0x2F706D742FL;
+  put64(SQ + 640L, chinesePath); put64(SQ + 648L, 0L);
+  long node = vfsCreateUser(0L, SQ + 640L, 384L, 0L, 0L, 0L);
+  if (node < 0L || vfsResolveUser(0L, SQ + 640L) != node) { return 87; }
+  prepare(34L, 30L, 0L); put64(Input, 8L); put64(Input + 8L, chinesePath);
+  put64(Input + 16L, 6L); put64(Input + 24L, 0x7A2F706D742FL);
+  if (!submit(0L, 0L) || vfsLookup("/tmp/z") != node) { return 88; }
+  prepare(33L, 14L, 0L); put64(Input, 6L); put64(Input + 8L, 0x7A2F706D742FL);
+  if (!submit(0L, 0L) || vfsLookup("/tmp/z") >= 0L) { return 89; }
+  prepare(40L, 8L, 8L); put64(Input, 16L); if (!submit(11L, 0L) || get64(CQ + 48L) != 24L) { return 90; }
+  prepare(40L, 8L, 24L); if (!submit(14L, 0L) || get64(Output) != -1L) { return 91; }
+  prepare(2L, 32L, 0L); put64(Input, 0L); put64(Input + 8L, 0L); if (!submit(11L, 0L)) { return 92; }
+  prepare(2L, 32L, 8L); if (!submit(2L, 0L)) { return 93; }
+  prepare(49L, 16L, 0L); put64(Input, 2L); put64(Input + 8L, 0L); if (!submit(0L, 0L)) { return 94; }
+  prepare(48L, 0L, 16L); if (!submit(0L, 16L) || get64(Output) != 2L) { return 95; }
+  return 0;
+}
+
+deRfun checkWait(): int {
+  threadSetState(7L, 1L);
+  prepare(7L, 16L, 65632L); put64(Input, 0x140000000L); put64(Input + 8L, 65624L);
+  if (!submit(UserBlocked, 0L) || kabiPark(4L, 2L, SQ) != 1L || parkSyncReady(4L) != 0L) { return 50; }
+  parkDeviceChanged(); parkEventService();
+  if (parkSyncReady(4L) == 0L || parkSyncRearm(4L) == 0L || parkSyncReady(4L) != 0L) { return 51; }
+  parkForget(4L);
+  if (parkSyncChild(4L, 2L) == 0L || parkSyncReady(4L) != 0L) { return 52; }
+  swqEventWake(SwqEventProcWait, 2L, 1L); parkEventService();
+  if (parkSyncReady(4L) != 1L) { return 53; }
+  parkForget(4L);
+  if (parkSyncUntil(4L, 1234L) == 0L || parkSyncReady(4L) != 0L) { return 54; }
+  parkEventService(); if (parkSyncReady(4L) != 1L) { return 55; }
+  parkForget(4L);
+  prepare(45L, 16L, 16L); put64(Input, 80L); put64(Input + 8L, 24L);
+  if (!submit(0L, 16L)) { return 56; }
+  long master = get64(Output); long slave = get64(Output + 8L);
+  prepare(72L, 8L, 32L); put64(Input, slave);
+  if (!submit(0L, 18L) || get64(Output) != 10L || get64(Output + 8L) != 0x7374702F7665642FL || (long)(get64(Output + 16L) & 65535L) != 0x302FL) { return 99; }
+  prepare(72L, 8L, 8L); put64(Input, master);
+  if (!submit(11L, 0L) || get64(CQ + 48L) != 17L) { return 100; }
+  prepare(46L, 8L, 32L); put64(Input, slave);
+  if (!submit(0L, 32L) || get64(Output) != 80L || get64(Output + 8L) != 24L || get64(Output + 16L) != 7L || get64(Output + 24L) != 1L) { return 57; }
+  prepare(47L, 40L, 0L); put64(Input, master); put64(Input + 8L, 120L); put64(Input + 16L, 30L); put64(Input + 24L, 0L); put64(Input + 32L, 3L);
+  if (!submit(3L, 0L)) { return 58; }
+  put64(Input + 32L, 1L); if (!submit(0L, 0L)) { return 59; }
+  prepare(85L, 35L, 8L); put64(Input, master); put64(Input + 8L, 901L); put64(Input + 16L, 3L);
+  put64(Input + 24L, 3L); put64(Input + 32L, 0x434241L);
+  if (!submit(9L, 0L) || fdWatch(0L, fdResolveHandle(0L, slave), 1L) != 0L) { return 184; }
+  put64(Input + 16L, 4L);
+  if (!submit(0L, 8L) || get64(Output) != 3L) { return 185; }
+  prepare(7L, 16L, 16L); put64(Input, slave); put64(Input + 8L, 8L);
+  if (!submit(0L, 11L) || (long)(get64(Output + 8L) & 0xFFFFFFL) != 0x434241L) { return 186; }
+  prepare(85L, 35L, 8L); put64(Input, slave); put64(Input + 8L, 901L); put64(Input + 16L, 4L);
+  if (!submit(9L, 0L)) { return 187; }
+  prepare(28L, 32L, 16L); put64(Input, 0x140000000L); put64(Input + 8L, 1L); put64(Input + 16L, master); put64(Input + 24L, 5L);
+  put64(SQ + 80L, 1234L);
+  if (!submit(13L, 0L) || get64(Output) != -1L) { return 96; }
+  prepare(28L, 32L, 8L);
+  if (!submit(11L, 0L) || get64(CQ + 48L) != 16L) { return 97; }
+  prepare(28L, 32L, 16L);
+  if (!submit(UserBlocked, 0L) || kabiPark(4L, 2L, SQ) != 1L || parkSyncReady(4L) != 0L) { return 60; }
+  put64(SQ + 608L, 0x420A41L);
+  if (fdWriteUser(0L, fdResolveHandle(0L, slave), SQ + 608L, 3L) != 3L) { return 61; }
+  parkEventService();
+  if (parkSyncReady(4L) != 1L || !submit(0L, 16L) || get64(Output) != 0L || get64(Output + 8L) != 1L) { return 62; }
+  parkForget(4L);
+  prepare(28L, 32L, 16L); put64(Input, master); put64(Input + 16L, -1L);
+  if (!submit(24L, 0L) || get64(Output) != -1L) { return 98; }
+  prepare(7L, 16L, 24L); put64(Input, master); put64(Input + 8L, 16L);
+  if (!submit(0L, 11L) || (long)(get64(Output + 8L) & 0xFFFFFFL) != 0x420A41L) { return 63; }
+  prepare(6L, 8L, 0L); put64(Input, slave); if (!submit(0L, 0L)) { return 64; }
+  prepare(72L, 8L, 32L); if (!submit(9L, 0L)) { return 101; }
+  prepare(28L, 16L, 8L); put64(Input, master); put64(Input + 8L, 4L);
+  if (!submit(0L, 8L) || get64(Output) != 4L) { return 65; }
+  prepare(7L, 16L, 16L); if (!submit(0L, 8L) || get64(Output) != 0L) { return 66; }
+  return 0;
+}
+
+deRfun checkSystem(long file): int {
+  prepare(70L, 0L, 32L);
+  if (!submit(0L, 32L) || get64(Output) != 41L || get64(Output + 8L) != 42L || get64(Output + 16L) != 0L || get64(Output + 24L) != 7L) { return 102; }
+  prepare(71L, 24L, 0L); put64(Input, 4L); put64(Input + 8L, 8L); put64(Input + 16L, 0x74756F2F706D742FL);
+  if (!submit(31L, 0L) || vfsPermitPid(14L, 2L, 0L, 4L) != 0L) { return 103; }
+  vfsSetMetadata(14L, 32L, 1L, 7L, 0L);
+  if (!submit(31L, 0L)) { return 104; }
+  vfsSetMetadata(14L, 32L, 1L, 77L, 0L);
+  if (!submit(0L, 0L)) { return 105; }
+  put64(Input, 0L); if (!submit(0L, 0L)) { return 106; }
+  put64(Input, 8L); if (!submit(1L, 0L)) { return 107; }
+  prepare(72L, 8L, 32L); put64(Input, file); if (!submit(21L, 0L)) { return 108; }
+  put64(Input, -1L); if (!submit(30L, 0L)) { return 109; }
+  long old = fdHandle(0L, 1L);
+  prepare(73L, 24L, 8L); put64(Input, file); put64(Input + 8L, 1L); put64(Input + 16L, 2L);
+  if (!submit(1L, 0L) || fdHandle(0L, 1L) != old) { return 110; }
+  put64(Input + 16L, 1L); if (!submit(0L, 8L) || fdResolveHandle(0L, old) >= 0L) { return 111; }
+  long alias = get64(Output);
+  if (fdResolveHandle(0L, alias) != 1L || fdSeek(0L, 1L, 7L, 0L) != 7L || fdSeek(0L, fdResolveHandle(0L, file), 0L, 1L) != 7L) { return 112; }
+  put64(Input, alias); if (!submit(1L, 0L)) { return 113; }
+  put64(Input + 16L, 0L); if (!submit(0L, 8L) || get64(Output) != alias) { return 114; }
+  put64(Input, 0x140000000L); if (!submit(3L, 0L) || fdHandle(0L, 1L) != alias) { return 115; }
+  put64(Input, file); put64(Input + 8L, 32L); if (!submit(28L, 0L)) { return 116; }
+  if (fdCloseExec(0L) != 0L || fdResolveHandle(0L, alias) >= 0L || fdResolveHandle(0L, file) < 0L) { return 117; }
+  prepare(74L, 8L, 8L); put64(Input, 4L); if (!submit(0L, 8L) || get64(Output) != 32L) { return 118; }
+  put64(Input, 0L); if (!submit(0L, 8L) || get64(Output) != KabiArgumentBytes) { return 136; }
+  put64(Input, 2L); if (!submit(0L, 8L) || get64(Output) != 1000L) { return 137; }
+  put64(Input, 200L); if (!submit(0L, 8L) || get64(Output) != KabiTextLineBytes) { return 165; }
+  put64(Input, 201L); if (!submit(0L, 8L) || get64(Output) != VfsNameMax) { return 138; }
+  put64(Input, 202L); if (!submit(0L, 8L) || get64(Output) != VfsPathMax) { return 139; }
+  put64(Input, 84L); if (!submit(0L, 8L) || get64(Output) != 3L) { return 119; }
+  put64(Input, 30L); if (!submit(0L, 8L) || get64(Output) != 4096L) { return 120; }
+  put64(Input, 999L); if (!submit(1L, 0L)) { return 121; }
+  prepare(75L, 0L, 16L); if (!submit(0L, 16L) || get64(Output) != 131072L || get64(Output + 8L) != 98304L) { return 122; }
+  return 0;
+}
+
+deRfun checkMetadata(long file): int {
+  if (kabiStatus(-20L) != 18L || kabiStatus(-21L) != 19L || kabiStatus(-39L) != 20L || kabiStatus(-25L) != 21L
+      || kabiStatus(-36L) != 22L || kabiStatus(-28L) != 23L || kabiStatus(-9L) != 24L || kabiStatus(-7L) != 25L
+      || kabiStatus(-61L) != 26L || kabiStatus(-29L) != 27L || kabiStatus(-24L) != 28L || kabiStatus(-4L) != 29L
+      || kabiStatus(-6L) != 30L || kabiStatus(-13L) != 31L || kabiStatus(-1L) != 3L || kabiStatus(-116L) != 9L) { return 215; }
+  if (kabiStatus(-8L) != 32L || kabiStatus(-18L) != 33L) { return 292; }
+  for (long slot = 0x40000000L; slot <= 0x40000003L; slot++) {
+    if (!fdDeviceSlot(slot) || fdResolveHandle(0L, 4294967296L + slot) != -9L || fdTransfer(0L, fdResolveHandle(0L, file), 0L, slot) != -24L) { return 216; }
+  }
+  prepare(92L, 16L, 0L); put64(Input, file); put64(Input + 8L, 1L);
+  if (!submit(11L, 0L) || get64(CQ + 48L) != 8L) { return 217; }
+  prepare(92L, 16L, 8L); if (!submit(0L, 8L) || get64(Output) != 0L) { return 218; }
+  long alias = fdDup(0L, fdResolveHandle(0L, file));
+  if (alias < 0L || fdSetFlags(0L, alias, 0L) != 0L || fdClose(0L, alias) != 0L) { return 248; }
+  put64(Input + 8L, 2L); if (!submit(1L, 0L)) { return 219; }
+  put64(Input + 8L, 0L); if (!submit(0L, 8L) || get64(Output) != 1L || fdResolveHandle(0L, file) < 0L) { return 220; }
+  put64(Input, 3200L); if (!submit(24L, 0L)) { return 221; }
+  prepare(90L, 16L, 104L); put64(Input, file); put64(Input + 8L, 0L);
+  if (!submit(0L, 104L) || get64(Output) != vfsObject(14L)) { return 222; }
+  prepare(91L, 64L, 0L); put64(Input + 8L, 1L); put64(Input + 16L, 384L);
+  memory::repeat((Input + 24L), 0L, 40L);
+  if (!submit(0L, 0L) || vfsMode(14L) != 384L) { return 223; }
+  prepare(5L, 20L, 8L); put64(Input, 1L); put64(Input + 8L, 4L); put64(Input + 16L, 0x6E69622FL);
+  if (!submit(0L, 8L)) { return 224; }
+  long directory = get64(Output);
+  prepare(93L, 27L, 8L); put64(Input, directory); put64(Input + 8L, 1L); put64(Input + 16L, 3L); put64(Input + 24L, 0x746163L);
+  if (!submit(0L, 8L) || fdNode(0L, fdResolveHandle(0L, get64(Output))) != vfsLookup("/bin/cat")) { return 225; }
+  put64(Input, file); if (!submit(18L, 0L)) { return 226; }
+  prepare(93L, 32L, 8L); put64(Input, 3200L); put64(Input + 16L, 8L); put64(Input + 24L, 0x7461632F6E69622FL);
+  if (!submit(0L, 8L)) { return 227; }
+  prepare(6L, 8L, 0L); put64(Input, directory); if (!submit(0L, 0L)) { return 228; }
+  prepare(93L, 27L, 8L); put64(Input + 16L, 3L); put64(Input + 24L, 0x746163L);
+  if (!submit(9L, 0L)) { return 229; }
+  prepare(96L, 24L, 8L); put64(Input, 1L); put64(Input + 8L, 0L); put64(Input + 16L, 0L);
+  if (!submit(0L, 8L) || get64(Output) != fsEventCurrent()) { return 230; }
+  prepare(94L, 54L, 16L); put64(Input, 1L); put64(Input + 8L, 0L); put64(Input + 16L, 8L);
+  put64(Input + 24L, 0x74756F2F706D742FL); put64(Input + 32L, 6L); put64(Input + 40L, 0x782E72657375L); put64(Input + 46L, 0L);
+  if (!submit(26L, 0L)) { return 238; }
+  prepare(94L, 57L, 8L); put64(Input, 2L); put64(Input + 8L, 1L); put64(Input + 46L, 3L); put64(Input + 54L, 0xFF0041L);
+  if (!submit(0L, 8L) || get64(Output) != 0L || !submit(17L, 0L)) { return 239; }
+  prepare(94L, 54L, 16L); put64(Input, 1L); put64(Input + 8L, 0L); put64(Input + 46L, 0L);
+  if (!submit(0L, 11L) || get64(Output) != 3L || (long)(get64(Output + 8L) & 0xFFFFFFL) != 0xFF0041L) { return 240; }
+  prepare(95L, 33L, 8L); put64(Input, 2L); put64(Input + 8L, 8L); put64(Input + 16L, 0x74756F2F706D742FL); put64(Input + 24L, 1L); put64(Input + 32L, 65L);
+  if (!submit(3L, 0L)) { return 241; }
+  prepare(97L, 33L, 0L); put64(Input, 384L); if (!submit(3L, 0L)) { return 242; }
+  prepare(98L, 56L, 0L); put64(Input, 1L); put64(Input + 8L, 0L); put64(Input + 16L, 0L); put64(Input + 24L, 8L);
+  put64(Input + 32L, 0x74756F2F706D742FL); put64(Input + 40L, 8L); put64(Input + 48L, 0x7461632F6E69622FL);
+  if (!submit(17L, 0L)) { return 243; }
+  prepare(16L, 32L, 192L); put64(Input, 0L); put64(Input + 8L, 0L); put64(Input + 16L, 8L); put64(Input + 24L, 0x74756F2F706D742FL);
+  if (!submit(18L, 0L)) { return 244; }
+  prepare(5L, 20L, 8L); put64(Input, 2L); put64(Input + 8L, 4L); put64(Input + 16L, 0x6E69622FL);
+  if (!submit(19L, 0L)) { return 245; }
+  prepare(5L, 8209L, 8L); put64(Input, 1L); put64(Input + 8L, 8193L); if (!submit(22L, 0L)) { return 246; }
+  for (long op = 90L; op <= 98L; op++) {
+    prepare(op, 65537L, 8L); if (!submit(25L, 0L)) { return 231; }
+    prepare(op, 16L, 65537L); if (!submit(25L, 0L)) { return 247; }
+    put64(SQ + 744L, 1L); prepare(op, 16L, 8L); if (!submit(3L, 0L)) { return 232; }
+    put64(SQ + 744L, 0L);
+  }
+  return 0;
+}
+
+deRfun checkNas(long source): int {
+  long volume = 67002000L;
+  put64(volume, 1L);
+  prepare(5L, 24L, 8L); put64(Input, 30L); put64(Input + 8L, 8L); put64(Input + 16L, 0x656D692F706D742FL);
+  if (!submit(0L, 8L) || get64(volume + 56L) != 30L || get64(volume + 24L) != 384L
+      || get64(volume + 32L) != 0L || get64(volume + 40L) != 7L) { return 123; }
+  long file = get64(Output);
+  prepare(8L, 19L, 8L); put64(Input, file); put64(Input + 8L, 3L); put64(Input + 16L, 0x434241L);
+  if (!submit(0L, 8L) || get64(Output) != 3L) { return 124; }
+  prepare(5L, 24L, 8L); put64(Input, 30L); put64(Input + 8L, 8L); put64(Input + 16L, 0x656D692F706D742FL);
+  if (!submit(17L, 0L) || get64(volume + 16L) != 3L) { return 125; }
+  prepare(7L, 16L, 8L); put64(Input, file); put64(Input + 8L, 0L); if (!submit(24L, 0L)) { return 126; }
+  prepare(35L, 16L, 0L); put64(Input + 8L, 27L); if (!submit(0L, 0L)) { return 127; }
+  prepare(12L, 8L, 0L); put64(volume + 64L, 9L); if (!submit(8L, 0L)) { return 128; }
+  prepare(73L, 24L, 8L); put64(Input, source); put64(Input + 8L, fdResolveHandle(0L, file)); put64(Input + 16L, 0L);
+  if (!submit(8L, 0L) || fdResolveHandle(0L, file) < 0L) { return 129; }
+  put64(volume + 64L, 0L); prepare(12L, 8L, 0L); put64(Input, file); if (!submit(0L, 0L)) { return 130; }
+  prepare(36L, 48L, 0L); put64(Input, 416L); put64(Input + 8L, 1L); put64(Input + 16L, 7L); put64(Input + 24L, 111222333L); put64(Input + 32L, 8L); put64(Input + 40L, 0x656D692F706D742FL);
+  if (!submit(0L, 0L) || get64(volume + 48L) != 111222333L) { return 131; }
+  prepare(71L, 24L, 0L); put64(Input, 4L); put64(Input + 8L, 8L); put64(Input + 16L, 0x656D692F706D742FL);
+  if (!submit(31L, 0L)) { return 132; }
+  prepare(37L, 12L, 0L); put64(Input, 4L); put64(Input + 8L, 0x706D742FL);
+  if (!submit(0L, 0L) || get64(volume + 72L) != 1L) { return 133; }
+  prepare(15L, 16L, 56L); put64(Input, 8L); put64(Input + 8L, 0x656D692F706D742FL);
+  if (!submit(0L, 56L) || get64(Output + 24L) != 111222333L) { return 233; }
+  prepare(5L, 20L, 8L); put64(Input, 1L); put64(Input + 8L, 4L); put64(Input + 16L, 0x706D742FL);
+  if (!submit(0L, 8L)) { return 234; }
+  long dir = get64(Output);
+  prepare(93L, 27L, 8L); put64(Input, dir); put64(Input + 8L, 1L); put64(Input + 16L, 3L); put64(Input + 24L, 0x656D69L);
+  if (!submit(0L, 8L)) { return 235; }
+  put64(volume + 80L, 1L);
+  fdNasRenamePaths("/tmp", "/mov");
+  if (!submit(0L, 8L) || obr::text::same(fdNasPathOf(0L, fdResolveHandle(0L, get64(Output))), "/mov/ime") != 1L) { return 249; }
+  put64(volume + 80L, 2L);
+  if (!submit(9L, 0L)) { return 236; }
+  fdNasRenamePaths("/other", "/mov/ime");
+  if (length(fdNasPathOf(0L, fdResolveHandle(0L, file))) != 0) { return 237; }
+  put64(volume + 8L, 0L);
+  prepare(55L, 8L, 56L); put64(Input, file);
+  if (!submit(0L, 56L) || get64(Output) != 321L || get64(Output + 16L) != 27L || get64(Output + 24L) != 111222333L) { return 134; }
+  prepare(6L, 8L, 0L); if (!submit(0L, 0L)) { return 135; }
+  prepare(32L, 24L, 0L); put64(Input, 511L); put64(Input + 8L, 8L); put64(Input + 16L, 0x7269642F706D742FL);
+  put64(volume + 96L, 8L);
+  if (!submit(14L, 0L) || get64(volume + 88L) != 0L) { return 310; }
+  put64(volume + 96L, 0L);
+  if (!submit(0L, 0L) || get64(volume + 88L) != 1L || get64(volume + 104L) != 493L
+      || get64(volume + 112L) != 0L || get64(volume + 120L) != 7L) { return 311; }
+  if (!submit(17L, 0L)) { return 312; }
+  return 0;
+}
+
+deRfun checkJobs(): int {
+  prepare(83L, 16L, 24L); put64(Input, 77L); put64(Input + 8L, 0L);
+  if (!submit(10L, 0L)) { return 188; }
+  put64(SQ + 752L, 1L); put64(Input, 3L);
+  if (!submit(UserBlocked, 0L)) { return 189; }
+  put64(Input + 8L, 1L);
+  if (!submit(0L, 24L) || get64(Output) != 0L || get64(Output + 8L) != 0L || get64(Output + 16L) != 0L) { return 190; }
+  parkSuspend(5L, 20L);
+  prepare(3L, 8L, 8L); if (!submit(UserBlocked, 0L)) { return 191; }
+  prepare(83L, 16L, 16L); put64(Input, 0L); put64(Input + 8L, 3L);
+  if (!submit(11L, 0L) || get64(CQ + 48L) != 24L) { return 192; }
+  prepare(83L, 16L, 24L);
+  if (!submit(0L, 24L) || get64(Output) != 3L || get64(Output + 8L) != 2L || get64(Output + 16L) != 20L) { return 193; }
+  if (!submit(0L, 24L) || get64(Output) != 0L) { return 194; }
+  parkResume(5L); put64(SQ + 752L, 2L);
+  if (!submit(0L, 24L) || get64(Output) != 3L || get64(Output + 8L) != 1L || get64(Output + 16L) != 23L || !submit(10L, 0L)) { return 195; }
+  prepare(84L, 24L, 8L); put64(Input, 1L); put64(Input + 8L, 19L); put64(Input + 16L, 2L);
+  if (!submit(1L, 0L)) { return 196; }
+  put64(Input + 8L, 9L); if (!submit(1L, 0L)) { return 197; }
+  put64(Input + 8L, 2L); if (!submit(0L, 8L) || get64(Output) != 0L) { return 198; }
+  put64(Input + 16L, 0L); if (!submit(0L, 8L) || get64(Output) != 2L) { return 199; }
+  put64(Input, 4L); put64(Input + 8L, 0L); put64(Input + 16L, 512L); if (!submit(1L, 0L)) { return 200; }
+  put64(Input + 16L, 524288L); if (!submit(1L, 0L)) { return 209; }
+  put64(Input + 16L, 1L); if (!submit(1L, 0L)) { return 213; }
+  put64(Input + 16L, 4L); if (!submit(0L, 8L) || get64(Output) != 0L || procSignalMask(2L) != 4L) { return 201; }
+  put64(Input + 16L, 0L); if (!submit(0L, 8L) || get64(Output) != 4L) { return 202; }
+  put64(SQ + 760L, 4L); put64(Input, 2L); if (!submit(0L, 8L) || get64(Output) != 4L) { return 203; }
+  put64(Input, 3L); put64(Input + 8L, 2L); if (!submit(0L, 8L) || get64(Output) != 1L || !submit(0L, 8L) || get64(Output) != 0L) { return 204; }
+  prepare(86L, 32L, 0L); put64(Input, 1L); put64(Input + 8L, 1L); if (!submit(0L, 0L)) { return 205; }
+  prepare(87L, 16L, 16L); if (!submit(11L, 0L) || get64(SQ + 784L) != 1L) { return 206; }
+  prepare(87L, 16L, 24L); if (!submit(0L, 24L) || get64(Output + 16L) != 41L) { return 207; }
+  prepare(88L, 8L, 16L); if (!submit(0L, 16L) || get64(Output) != 41L || get64(Output + 8L) != 42L) { return 208; }
+  return 0;
+}
+
+deRfun checkManagement(): int {
+  prepare(76L, 8L, 0L); put64(Input, -800L);
+  if (!submit(3L, 0L) || get64(SQ + 720L) != 0L) { return 166; }
+  put64(SQ + 672L, 1L);
+  if (!submit(0L, 0L) || get64(SQ + 720L) != -2034L) { return 167; }
+  put64(Input, -0x7FFFFFFFFFFFFFFFL); if (!submit(5L, 0L) || get64(SQ + 720L) != -2034L) { return 168; }
+  prepare(77L, 8L, 0L); put64(Input, -1L); if (!submit(0L, 0L) || get64(SQ + 728L) != -1L) { return 169; }
+  prepare(78L, 16L, 16L); put64(Input, 0L); put64(Input + 8L, 0L);
+  if (!submit(0L, 16L) || get64(Output + 8L) != 1L) { return 170; }
+  prepare(79L, 16L, 0L); put64(Input, 6L); if (!submit(0L, 0L)) { return 171; }
+  prepare(78L, 49L, 16L); if (!submit(1L, 0L)) { return 172; }
+  prepare(80L, 16L, 16L); put64(Input, 0L); if (!submit(0L, 16L)) { return 173; }
+  prepare(81L, 32L, 8L); put64(Input, 2L); put64(Input + 8L, 7L); put64(Input + 16L, 0L); put64(Input + 24L, 0L);
+  put64(SQ + 80L, 5000L);
+  if (!submit(UserBlocked, 0L) || kabiPark(4L, 2L, SQ) == 0L || parkSyncReady(4L) != 0L) { return 174; }
+  parkDeviceChanged(); parkEventService();
+  if (parkSyncReady(4L) != 1L || !submit(0L, 8L) || get64(Output) != 0L) { return 175; }
+  parkForget(4L);
+  prepare(82L, 24L, 16L); put64(Input, 1L); put64(Input + 8L, 0L);
+  if (!submit(3L, 0L)) { return 176; }
+  put64(SQ + 744L, 1L); if (!submit(0L, 16L) || get64(Output) != 23L) { return 177; }
+  put64(SQ + 744L, 0L); put64(SQ + 672L, 0L);
+  prepare(77L, 8L, 0L); if (!submit(3L, 0L)) { return 178; }
+  return 0;
+}
+
+deRfun checkControl(): int {
+  prepare(23L, 8L, 142L); put64(Input, 1L);
+  if (!submit(0L, 142L) || get64(Output) != 6L || get64(Output + 14L) != 1L || get64(Output + 46L) != 32L) { return 140; }
+  if (get64(Output + 110L) != 2L) { return 294; }
+  prepare(53L, 16L, 16L); put64(Input + 8L, 2L);
+  if (!submit(0L, 16L) || get64(Output) != 32L || get64(Output + 8L) != 32L - fdWireUsed(0L)) { return 141; }
+  put64(Input, 2L); if (!submit(3L, 0L)) { return 142; }
+  prepare(52L, 8L, 16L); put64(Input, 0L);
+  if (!submit(11L, 0L) || get64(CQ + 48L) != 75L) { return 143; }
+  prepare(52L, 8L, 75L);
+  if (!submit(0L, 75L) || get64(Output + 8L) != 0L || get64(Output + 16L) != 1L || get64(Output + 64L) != 3L) { return 144; }
+  put64(Input, get64(Output));
+  if (!submit(0L, 75L) || get64(Output + 8L) != 1L || get64(Output + 16L) != 2L) { return 145; }
+  put64(Input, 0L); if (!submit(0L, 75L)) { return 146; }
+  put64(Input, get64(Output)); put64(SQ + 664L, 1L);
+  if (!submit(9L, 0L)) { return 147; }
+  put64(SQ + 664L, 0L);
+  prepare(99L, 7L, 64L); if (!submit(1L, 0L)) { return 290; }
+  prepare(99L, 8L, 64L); put64(Input, 0L);
+  if (!submit(3L, 0L)) { return 291; }
+  prepare(100L, 31L, 272L); if (!submit(1L, 0L)) { return 293; }
+  prepare(100L, 1048577L, 272L); if (!submit(25L, 0L)) { return 294; }
+  prepare(100L, 32L, 272L); put64(SQ + 744L, 1L);
+  if (!submit(3L, 0L)) { return 295; }
+  prepare(101L, 32L, 24L); if (!submit(3L, 0L)) { return 321; }
+  prepare(102L, 16L, 16L); if (!submit(3L, 0L)) { return 322; }
+  prepare(103L, 24L, 8L); if (!submit(3L, 0L)) { return 323; }
+  put64(SQ + 744L, 0L);
+  prepare(101L, 1048577L, 24L); if (!submit(25L, 0L)) { return 324; }
+  prepare(101L, 32L, 23L); if (!submit(11L, 0L) || get64(CQ + 48L) != 24L) { return 325; }
+  prepare(102L, 17L, 16L); if (!submit(1L, 0L)) { return 326; }
+  prepare(102L, 16L, 15L); if (!submit(11L, 0L) || get64(CQ + 48L) != 16L) { return 327; }
+  prepare(103L, 8217L, 8L); if (!submit(25L, 0L)) { return 328; }
+  prepare(103L, 24L, 7L); if (!submit(11L, 0L) || get64(CQ + 48L) != 8L) { return 329; }
+  prepare(101L, 32L, 24L); if (!submit(15L, 0L) || get64(Output) != -1L) { return 330; }
+  prepare(102L, 16L, 24L); if (!submit(15L, 0L) || get64(Output) != -1L) { return 331; }
+  prepare(103L, 24L, 8L); if (!submit(15L, 0L) || get64(Output) != -1L) { return 332; }
+  for (long op = 104L; op <= 109L; op++) {
+    long n = op == 104L ? 0L : (op == 105L ? 9L : (op == 106L ? 8L : (op == 107L ? 16L : (op == 108L ? 32L : 24L))));
+    long size = op == 104L ? 32L : (op == 106L ? 48L : (op == 107L ? 64L : (op == 108L ? 16L : 8L)));
+    prepare(op, n, size); put64(SQ + 744L, 1L);
+    if (!submit(3L, 0L)) { return 333; }
+    put64(SQ + 744L, 0L);
+    prepare(op, n, size - 1L);
+    if (!submit(11L, 0L) || get64(CQ + 48L) != size || get64(Output) != -1L) { return 334; }
+    prepare(op, op == 105L ? 8L : n + 8L, size);
+    if (!submit(1L, 0L)) { return 335; }
+    prepare(op, n, size);
+    if (!submit(14L, 0L) || get64(Output) != -1L) { return 336; }
+  }
+  prepare(54L, 8L, 64L); put64(Input, 0L); if (!submit(3L, 0L)) { return 148; }
+  put64(SQ + 672L, 1L);
+  if (!submit(0L, 64L) || get64(Output + 16L) < 1L || get64(Output + 24L) != 1234L || get64(Output + 32L) != 2L || get64(Output + 40L) != 41L) { return 149; }
+  put64(Input, get64(Output));
+  for (long i = 0L; i < 257L; i++) { kabiAuditRecord(2L, 41L, 70L, 0L); }
+  if (!submit(5L, 0L)) { return 150; }
+  prepare(60L, 2049L, 64L); if (!submit(1L, 0L)) { return 151; }
+  prepare(60L, 11L, 8L); put64(Input, 3L); put64(Input + 8L, 0x636261L);
+  if (!submit(11L, 0L) || get64(CQ + 48L) != 43L || get64(Output) != -1L) { return 152; }
+  long scratch = get64(SQ + 680L);
+  if (scratch <= 0L || get64(scratch) != 0L || get64(scratch + 32768L) != 0L) { return 153; }
+  prepare(60L, 11L, 64L); if (!submit(0L, 43L) || get64(Output) != 41L || get64(scratch) != 0L || get64(scratch + 32768L) != 0L) { return 154; }
+  prepare(61L, 8L, 64L); put64(Input, 41L); if (!submit(0L, 43L)) { return 155; }
+  prepare(62L, 19L, 64L); put64(Input, 2L); put64(Input + 8L, 3L); put64(Input + 16L, 0x636261L);
+  if (!submit(3L, 0L) || get64(Output) != -1L || get64(scratch) != 0L) { return 156; }
+  prepare(63L, 51L, 8L); put64(Input, -1L); put64(Input + 8L, -1L); put64(Input + 16L, 3L);
+  put64(Input + 24L, 0x636261L); put64(Input + 27L, 0L); put64(Input + 35L, 0L); put64(Input + 43L, 0L);
+  if (!submit(11L, 0L) || get64(CQ + 48L) != 16L || get64(SQ + 704L) != 0L || get64(scratch) != 0L) { return 161; }
+  prepare(63L, 51L, 16L); if (!submit(0L, 16L) || get64(Output) != 120L || get64(Output + 8L) != 121L) { return 162; }
+  prepare(64L, 19L, 0L); put64(Input, 1L); put64(Input + 8L, 3L); put64(Input + 16L, 0x636261L);
+  if (!submit(0L, 0L) || get64(SQ + 704L) != 2L) { return 163; }
+  prepare(65L, 27L, 8L); put64(Input + 19L, -1L);
+  if (!submit(0L, 8L) || get64(Output) != 120L || get64(SQ + 704L) != 3L) { return 164; }
+  prepare(66L, 24L, 0L); if (!submit(11L, 0L) || get64(SQ + 688L) != 0L) { return 157; }
+  prepare(66L, 24L, 8L); put64(Input, 41L); put64(Input + 8L, 42L); put64(Input + 16L, 1L);
+  if (!submit(0L, 8L) || get64(Output) != 71L) { return 158; }
+  long revoked = get64(SQ + 696L);
+  prepare(67L, 8L, 0L); put64(Input, 71L);
+  if (!submit(0L, 0L) || get64(SQ + 696L) <= revoked || !submit(3L, 0L)) { return 159; }
+  if (get64(SQ + 800L) != get64(SQ + 696L)) { return 214; }
+  prepare(68L, 0L, 0L); if (!submit(2L, 0L)) { return 160; }
+  return 0;
+}
+
+deRfun checkServices(): int {
+  for (long op = 21L; op <= 51L; op++) {
+    if (op != 21L && (op < 25L || op > 27L) && op != 38L && op != 42L && op != 43L && op < 50L) { continue; }
+    long bytes = op == 25L ? 24L : (op == 38L ? 0L : (op == 26L || op == 27L ? 8L : 16L));
+    prepare(op, bytes + 8L, 8L); put64(Input, 0L); put64(Input + 8L, 0L);
+    if (!submit(1L, 0L) || get64(Output) != -1L) { return 250; }
+    prepare(op, bytes, 0L); put64(SQ + 744L, 1L);
+    if (!submit(3L, 0L)) { return 251; }
+    put64(SQ + 744L, 0L);
+    if (op != 27L && (!submit(11L, 0L) || get64(CQ + 48L) != 8L)) { return 252; }
+    put64(SQ + 80L, 1234L); if (!submit(13L, 0L)) { return 253; }
+  }
+  prepare(42L, 12L, 8L); put64(Input, 4L); put64(Input + 8L, 0x62696C2FL);
+  if (!submit(0L, 8L) || get64(Output) != 77L) { return 254; }
+  prepare(43L, 19L, 8L); put64(Input, 77L); put64(Input + 8L, 3L); put64(Input + 16L, 0x6E7572L);
+  if (!submit(0L, 8L) || get64(Output) != 4096L) { return 255; }
+  prepare(38L, 0L, 8L); if (!submit(0L, 8L) || get64(Output) != 12L) { return 256; }
+  prepare(25L, 24L, 8L); put64(Input, 4096L); put64(Input + 8L, 8192L); put64(Input + 16L, 42L);
+  if (!submit(0L, 8L) || get64(Output) != 8L) { return 257; }
+  prepare(26L, 8L, 8L); put64(Input, 8L); put64(SQ + 80L, 1235L);
+  memory::move((Input + 128L), (Input + 3L), 5L);
+  dispatchWire(4L); if (get64(CQ + 32L) != 99L) { return 258; }
+  put64(SQ + 840L, 1L); dispatchSyncPoll(); dispatchSyncPoll(); put64(SQ + 840L, 0L);
+  if (get64(CQ + 32L) != 13L) { return 259; }
+  prepare(26L, 8L, 8L); dispatchWire(4L);
+  if (get64(CQ + 32L) != 99L) { return 260; }
+  /* The child uses its own request. Keep the parent's SQ and vectors intact. */
+  long child = SQ + 5000L;
+  memory::move(child, SQ, 512L);
+  put64(child + 32L, 27L); put64(child + 48L, child + 200L); put64(child + 56L, 1L);
+  put64(child + 200L, child + 320L); put64(child + 208L, 8L); put64(child + 320L, -73L);
+  put64(child + 64L, 0L); put64(child + 72L, 0L); put64(child + 88L, child + 128L);
+  put64(SQ + 824L, 1L);
+  dispatchWire(4L);
+  if (get64(child + 160L) != 0L || get64(child + 168L) != 0L) { return 261; }
+  put64(SQ + 824L, 0L); parkEventService(); dispatchSyncPoll(); dispatchSyncPoll();
+  memory::move((Output + 5L), (Output + 256L), 3L);
+  if (get64(CQ + 32L) != 0L || get64(Output) != -73L || !submit(10L, 0L)) { return 262; }
+  prepare(18L, 40L, 8L); put64(Input, 0L); put64(Input + 8L, 0L); put64(Input + 16L, 4096L); put64(Input + 24L, 3L); put64(Input + 32L, 0L);
+  if (!submit(0L, 8L)) { return 263; }
+  long address = get64(Output);
+  prepare(21L, 16L, 8L); put64(Input, address); put64(Input + 8L, 8L);
+  if (!submit(0L, 8L) || get64(Output) != 0L) { return 264; }
+  prepare(50L, 16L, 8L); if (!submit(0L, 8L) || get64(Output) != 0L) { return 265; }
+  prepare(50L, 16L, 8L); put64(Input + 8L, 0L); memory::move((Input + 128L), (Input + 3L), 13L);
+  dispatchWire(4L); parkDeviceChanged(); parkEventService(); dispatchSyncPoll();
+  if (get64(CQ + 32L) != 99L) { return 266; }
+  put64(child + 320L, address); put64(child + 328L, 1L);
+  if (kabiWord(4L, 2L, 51L, child, child + 320L) != 0L || get64(child + 320L) != 1L) { return 267; }
+  parkEventService(); dispatchSyncPoll(); dispatchSyncPoll();
+  if (get64(CQ + 32L) != 0L || get64(CQ + 40L) != 8L) { return 268; }
+  prepare(50L, 16L, 8L); dispatchWire(4L);
+  put64(SQ + 768L, 2L); put64(SQ + 760L, 2L); dispatchSyncPoll();
+  put64(SQ + 768L, 0L); put64(SQ + 760L, 0L);
+  if (get64(CQ + 32L) != 29L) { return 269; }
+  prepare(51L, 16L, 8L); put64(Input + 8L, 1L);
+  if (!submit(0L, 8L) || get64(Output) != 0L) { return 270; }
+  prepare(50L, 16L, 8L); put64(Input + 8L, 0L);
+  memory::move((Input + 128L), (Input + 3L), 13L);
+  dispatchWire(4L);
+  put64(child + 320L, address); put64(child + 328L, 4096L);
+  if (get64(CQ + 32L) != 99L || kabiMemory(4L, 2L, 19L, child + 320L) != 0L) { return 271; }
+  parkEventService(); dispatchSyncPoll(); dispatchSyncPoll();
+  if (get64(CQ + 32L) != 9L || get64(Output) != -1L) { return 272; }
+  prepare(27L, 8L, 0L); put64(Input, 293L);
+  memory::move((Input + 128L), (Input + 3L), 5L);
+  if (kabiDispatch(4L, 2L, SQ) != UserExited || get64(CQ + 32L) != 0L || get64(SQ + 512L) != 37L) { return 273; }
+  put64(SQ + 512L, 0L);
+  return 0;
+}
+
+deRfun checkMemory(): int {
+  prepare(18L, 40L, 8L); put64(Input, 0L); put64(Input + 8L, 0L); put64(Input + 16L, 4097L); put64(Input + 24L, 7L); put64(Input + 32L, 1L);
+  if (!submit(3L, 0L)) { return 70; }
+  put64(Input + 24L, 3L); if (!submit(0L, 8L) || get64(Output) != 0x1000000000L) { return 71; }
+  if (!submit(6L, 0L)) { return 72; }
+  prepare(20L, 24L, 0L); put64(Input, 0x1000000000L); put64(Input + 8L, 4097L); put64(Input + 16L, 1L);
+  if (!submit(0L, 0L)) { return 73; }
+  put64(Input + 16L, 3L); if (!submit(3L, 0L)) { return 74; }
+  prepare(19L, 16L, 0L); put64(Input + 8L, 8192L); if (!submit(1L, 0L)) { return 75; }
+  put64(Input + 8L, 4097L); if (!submit(8L, 0L) || !submit(0L, 0L) || !submit(9L, 0L)) { return 76; }
+  threadSetState(7L, 1L);
+  if (parkSyncDevice(4L) != 1L) { return 301; }
+  parkDeviceChanged();
+  if (swqReadyPending() != 1L) { return 302; }
+  swqReset();
+  parkEventService();
+  if (swqReadyPending() != 0L || parkSyncReady(4L) != 1L || parkSyncRearm(4L) != 1L) { return 303; }
+  parkDeviceChanged(); parkEventService();
+  if (parkSyncReady(4L) != 1L || swqReadyPending() != 0L) { return 304; }
+  parkForget(4L);
+  return 0;
+}
+
+/* Independent protected envelopes; the producer does not replace the
+   consumer's pinned SQ while it is blocked. */
+deRfun replayRequest(long sq, long op, long bytes, long room, long handle, long arg): void {
+  long input = sq + 320L; long output = sq + 448L;
+  put64(sq, 1L); put64(sq + 8L, 1L); put64(sq + 16L, 1L);
+  put64(sq + 24L, get64(sq + 24L) + 1L); put64(sq + 32L, op);
+  put64(sq + 48L, sq + 200L); put64(sq + 56L, 1L);
+  put64(sq + 64L, sq + 240L); put64(sq + 72L, 1L);
+  put64(sq + 88L, sq + 128L); put64(sq + 160L, 99L);
+  put64(sq + 200L, input); put64(sq + 208L, bytes);
+  put64(sq + 240L, output); put64(sq + 248L, room);
+  put64(input, handle); put64(input + 8L, arg);
+}
+
+deRfun waitReplay(long mode): int {
+  if (mode == 4L) {
+    threadSetState(7L, 1L);
+    replayRequest(SQ + 8192L, 28L, 16L, 8L, 0x140000000L, 1L);
+    dispatchLoop();
+    return 10;
+  }
+  if (mode == 3L) {
+    long queue = swqEventQueueFor(SwqEventPipe, 101L);
+    for (long i = 0L; i < 1000L; i++) {
+      if (swqWait(queue, 100L, swqSeq(queue)) != 0L || swqWait(queue, 101L, swqSeq(queue)) != 0L
+          || swqEventWake(SwqEventPipe, 101L, 1L) != 1L || swqEventWake(SwqEventPipe, 101L, 1L) != 1L
+          || swqReadyNext() != queue || swqNextWokenSlot(queue, -1L) < 0L || swqWoken(queue, 100L) != 1L
+          || swqWoken(queue, 101L) != 1L) { return 1; }
+      while (swqReadyNext() >= 0L) {}
+    }
+    return 0;
+  }
+  if (fdTableAlloc() != 0L) { return 2; }
+  prepare(45L, 16L, 16L); put64(Input, 80L); put64(Input + 8L, 24L);
+  if (!submit(0L, 16L)) { return 3; }
+  long master = get64(Output); long slave = get64(Output + 8L);
+  prepare(47L, 40L, 0L); put64(Input, master); put64(Input + 8L, 80L); put64(Input + 16L, 24L);
+  put64(Input + 24L, 0L); put64(Input + 32L, 1L);
+  if (!submit(0L, 0L)) { return 9; }
+  threadSetState(7L, 1L);
+  long consumer = SQ + 8192L; long producer = SQ + 16384L;
+  for (long i = 0L; i < 1000L; i++) {
+    replayRequest(consumer, 28L, 16L, 8L, master, 1L);
+    dispatchWire(4L);
+    if (get64(consumer + 160L) != 99L) { return 4; }
+    if (mode == 2L) {
+      for (long round = 0L; round < 16L; round++) { parkEventService(); dispatchSyncPoll(); }
+      if (get64(consumer + 160L) != 99L) { return 5; }
+    }
+    replayRequest(producer, 8L, 17L, 8L, slave, 1L); put64(producer + 336L, 65L);
+    dispatchWire(6L);
+    parkEventService(); dispatchSyncPoll();
+    if (get64(producer + 160L) != 0L || get64(consumer + 160L) != 0L || get64(consumer + 448L) != 1L) { return 6; }
+    replayRequest(consumer, 7L, 16L, 16L, master, 1L); dispatchWire(4L);
+    if (get64(consumer + 160L) != 0L || memory::loadOctet(consumer + 456L) != 65L) { return 7; }
+    replayRequest(producer, 85L, 33L, 8L, master, 901L);
+    put64(producer + 336L, 4L); put64(producer + 344L, 1L); put64(producer + 352L, 66L);
+    dispatchWire(6L);
+    replayRequest(consumer, 7L, 16L, 16L, slave, 1L); dispatchWire(4L);
+    if (get64(producer + 160L) != 0L || get64(consumer + 160L) != 0L
+        || memory::loadOctet(consumer + 456L) != 66L) { return 8; }
+  }
+  return 0;
+}
+
+/* External kernel objects outside this isolated test. */
+deRfun procIsRestrictedDriver(long p): long { return get64(SQ + 744L); }
+deRfun procCoreOwnerMask(long mode,long bits): long { return 16L; }
+deRfun procCoreLow(long bits): long {
+  if (bits == 0L) { return -1L; }
+  long core = 0L;
+  while ((long)(bits & 1L) == 0L) { bits = bits >> 1L; core++; }
+  return core;
+}
+deRfun procCoreOwners(): array[long] {
+  array[long] owners = new array[long](16L);
+  if (get64(SQ + 4096L) == 4L) { owners[4L] = 2L; }
+  return owners;
+}
+deRfun procCore(long pid): long { return 4L; }
+deRfun syscallOpenNode(long table,long node,long flags,long pid): long { return fdOpenNode(table, node, flags); }
+deRfun terminalOf(long pid): long { return 0L; }
+deRfun terminalOwns(long pid): boolean { return procCap(pid, 38L) == 1L; }
+deRfun terminalSelect(long pid,long slot): long { put64(SQ + 728L, slot); return 0L; }
+deRfun consoleFgAt(long slot): long { return 1L; }
+deRfun clkOffset(long offset): long { put64(SQ + 720L, offset); return 0L; }
+deRfun serviceRequest(long pid,long op,long buf,long input,long room,long* used): long {
+  if (op == 79L) { return get64(buf) == 6L ? 0L : 1L; }
+  *used = 16L; if (room < 16L) { return 11L; }
+  put64(buf, 0L); put64(buf + 8L, 1L); return 0L;
+}
+deRfun driverRequest(long pid,long op,long buf,long input,long room,long deadline,long* used): long {
+  if (op == 81L) {
+    if (deadline != 5000L || get64(buf + 8L) != 7L) { return 1L; }
+    if (get64(SQ + 736L) == 0L) { put64(SQ + 736L, 1L); return 7L; }
+    *used = 8L; put64(buf, 0L); return 0L;
+  }
+  *used = 16L; put64(buf, op == 82L ? 23L : 0L); put64(buf + 8L, op == 82L ? 0L : 1L); return 0L;
+}
+deRfun deviceChannelLimit(long p,long h,boolean writing): long { return writing ? -13L : 65624L; }
+deRfun deviceChannelReady(long p,long h,long mask): long {
+  return get64(SQ + 4096L) == 4L ? get64(SQ + 4104L) : 0L;
+}
+deRfun deviceChannelPtyChanged(long id): void {}
+deRfun deviceChannelCurrent(long p,long sub,long serial,long id): boolean { return p == 2L && sub == 901L && serial == 4L && id == 0L; }
+deRfun sessionPtyClosed(long id): void {}
+deRfun sessionIdentityChanged(long p): void {}
+deRfun sessionStreamBound(long table,long fd): boolean { return false; }
+deRfun sessionStreams(long pid,long op,long buf,long input,long room,long* used): long {
+  put64(SQ + 784L, get64(SQ + 784L) + 1L);
+  if (op == 86L) { *used = 0L; return 0L; }
+  if (op == 87L) { *used = 24L; put64(buf, 5L); put64(buf + 8L, 6L); put64(buf + 16L, 41L); return 0L; }
+  *used = 16L; put64(buf, 41L); put64(buf + 8L, 42L); return 0L;
+}
+deRfun procSignalHandled(long p,long sig): long { return get64(SQ + 768L) == 2L ? 1L : 0L; }
+deRfun procSignalIgnored(long p,long sig): long { return get64(SQ + 768L) == 1L ? 1L : 0L; }
+deRfun procSignalIgnore(long p,long sig,long value): long { put64(SQ + 768L, value); return 0L; }
+deRfun procSignalPending(long p): long { return get64(SQ + 760L); }
+deRfun procSignal(long p, long sig): long {
+  put64(SQ + 760L, get64(SQ + 760L) | (1L << sig)); return 0L;
+}
+deRfun procSignalAny(): long { return procSignalPending(2L) != 0L ? 1L : 0L; }
+deRfun procTakeUnhandledSignal(long p): long {
+  if (procSignalPending(p) != 524288L) { return 0L; }
+  put64(SQ + 760L, 0L); return 19L;
+}
+deRfun procClearSignal(long p,long s): long { put64(SQ + 760L, 0L); return 0L; }
+deRfun procSignalMask(long p): long { return get64(SQ + 776L); }
+deRfun procSetSignalMask(long p,long mask): long { long old = procSignalMask(p); put64(SQ + 776L, mask); return old; }
+deRfun deviceChannelHandle(long h): long { return h % 4294967296L == 0x40000000L ? 1L : 0L; }
+deRfun deviceChannelOpen(long p,long e,long r): long { return -13L; }
+deRfun deviceChannelRead(long p,long h,long a,long n): long { return -11L; }
+deRfun deviceChannelWrite(long p,long h,long a,long n): long { return -13L; }
+deRfun deviceChannelClose(long p,long h): long { return -9L; }
+deRfun procCurrentPid(): long { return 2L; }
+deRfun procByCore(long c): long { return c == 5L ? 3L : (get64(SQ + 848L) == 1L && get64(SQ + 824L) == 0L ? 0L : 2L); }
+deRfun procState(long p): long { return 1L; }
+deRfun procFdTable(long p): long { return 0L; }
+deRfun procRuntimeTid(long p,long c): long { return 7L; }
+deRfun procPpid(long p): long { return p == 3L ? 2L : 1L; }
+deRfun procUid(long p): long { return 41L; }
+deRfun procGid(long p): long { return 42L; }
+deRfun procCwd(long p): long { return 0L; }
+deRfun procCwdPath(long p, long scratch): string { return vfsPathOf(procCwd(p)); }
+deRfun procSetNasCwd(long p, string name, long dev, long ino): long { return -1L; }
+deRfun procNasCwdMatches(long p, string name, long dev, long ino): boolean { return false; }
+deRfun procSetCwd(long p,long n): long { return -1L; }
+deRfun procCapsEffective(long p): long { return 0L; }
+deRfun procWaitFor(long p,long t): long {
+  if (p != 2L || (t != 3L && t != 0L) || get64(SQ + 752L) == 0L) { return -10L; }
+  if (get64(SQ + 752L) == 1L) { return 0L; }
+  put64(SQ + 752L, 0L); return 3L;
+}
+deRfun procWaitStatus(): long { return 23L; }
+deRfun procExitNotify(long p,long c,long* parent): long { put64(SQ + 512L, c); return 0L; }
+deRfun procUnbound(long c): void { put64(SQ + 520L, c); }
+deRfun terminalExit(long p): void { put64(SQ + 528L, p); }
+deRfun procCtty(long p): long { return -1L; }
+deRfun procPgid(long p): long { return 1L; }
+deRfun procSupervised(long p): boolean { return false; }
+deRfun clkMonotonic(long* t): long { *t = 1234L + get64(SQ + 840L); return 0L; }
+deRfun clkRealtime(long* t): long { *t = 4567L; return 0L; }
+deRfun syscallKillAudit(long p,long t,long s): long {
+  if (p != t || s != 19L) { return -1L; }
+  put64(SQ + 760L, 524288L); return 0L;
+}
+deRfun syscallPtySignal(long t,long f): void {}
+deRfun procEgid(long p): long { return 7L; }
+deRfun procInGroup(long p,long g): long { return g == 7L ? 1L : 0L; }
+deRfun procGroupCount(long p): long { return 1L; }
+deRfun procGroupAt(long p,long i): long { return 77L; }
+deRfun procCapsPermitted(long p): long { return 2L; }
+deRfun procCapsBounding(long p): long { return 2L; }
+deRfun procFileRuleSize(long p): long { return 0L; }
+deRfun procUserCoresOnline(): long { return 0x188L; }
+deRfun procLimitRead(long p,long r,long* current,long* max): long { *current = 32L; *max = 64L; return 1L; }
+deRfun guestPath(long h): long { return -1L; }
+deRfun syscallRenameNas(long a,long b,long p): long { return -2L; }
+deRfun procFileDenied(long p,long a,long d,long i,long n): boolean { return false; }
+deRfun procEuid(long p): long { return 0L; }
+deRfun procCap(long p,long b): long {
+  if (b == 21L || b == 25L) { return 0L; }
+  return get64(SQ + 672L);
+}
+deRfun procRefreshNetwork(long p): void { put64(SQ + 800L, get64(SQ + 696L)); }
+deRfun procCount(): long { return 2L + get64(SQ + 664L); }
+deRfun procKabiEpoch(): long { return 1L + get64(SQ + 664L); }
+deRfun procProgToken(long member): long { return member + 100L; }
+deRfun procCanDisclose(long caller,long member): boolean { return caller == member && procUid(member) == procEuid(member); }
+deRfun threadCount(long p): long { return 1L + get64(SQ + 832L); }
+deRfun procKabiUsage(long pid,long* run,long* blocked,long* committed): long { return -5L; }
+// The real scheduler, session and resource counters are exercised in kabi-resource.
+deRfun procLoadTick(long now): void {}
+deRfun sessionCount(): long { return 0L; }
+deRfun procResourceSnapshot(long caller, long member, long generation, long dest, long room, long* used): long {
+  *used = 0L; return 2L;
+}
+deRfun procThreadSnapshot(long caller, long member, long generation, long tid, long tidGeneration, long dest, long room, long* used): long {
+  *used = 0L; return 2L;
+}
+deRfun procKabiRecord(long caller,long pid,boolean detail,long slot,long room,long* needed): long {
+  if (pid < 1L || pid > procCount() || detail) { return -2L; }
+  *needed = 59L;
+  if (room < *needed) { return -105L; }
+  put64(slot, pid); put64(slot + 8L, pid - 1L); put64(slot + 16L, 41L); put64(slot + 24L, 1L);
+  put64(slot + 32L, 1L); put64(slot + 40L, 1L); put64(slot + 48L, 3L);
+  memory::store16(0x6261L, (slot + 56L)); memory::storeOctet(99L, (slot + 58L)); return 0L;
+}
+deRfun loaderImageBudget(): long { return 67108864L; }
+deRfun authRevokePid(long p): void { put64(SQ + 688L, 0L); }
+deRfun authRevokeAll(): void { authRevokePid(2L); }
+deRfun authIssue(long p,long u,long g,long purpose): long { put64(SQ + 688L, 71L); return 71L; }
+deRfun authConsume(long p,long token): long { return token == 71L && get64(SQ + 688L) == token ? 0L : -1L; }
+deRfun deviceBusRevokePid(long p): void { put64(SQ + 696L, get64(SQ + 696L) + 1L); }
+deRfun inputHubDropPid(long p): void {}
+deRfun accountField(long field,long address,long bytes): long { return bytes; }
+deRfun accountEdit(long pid,long op,long action,AccountEdit* edit): long {
+  put64(SQ + 704L, get64(SQ + 704L) + 1L); edit.first = 120L; edit.second = 121L; return 0L;
+}
+deRfun accountQuery(long pid,long op,long selector,long n,long buf,long* used): long {
+  put64(SQ + 680L, buf); put64(buf + 32768L, 0x112233L);
+  if (op == 62L) { return -13L; }
+  put64(buf, 41L); put64(buf + 8L, 42L); put64(buf + 16L, 3L); put64(buf + 24L, 0x636261L);
+  put64(buf + 27L, 0L); put64(buf + 35L, 0L); *used = 43L; return 0L;
+}
+deRfun procUmask(long p,long m,long s): long { static var[long] value = 18L; long old = value; if (s == 1L) { value = m; } return old; }
+deRfun procCapacity(): long { return 64L; }
+deRfun procSid(long p): long { return 1L; }
+deRfun procSetSid(long p): long { return p; }
+deRfun procSetCtty(long p,long n): long { return 0L; }
+deRfun procSetPgid(long p,long g): long { return 0L; }
+deRfun procGroupFirst(long g): long { return g == 1L ? 2L : 0L; }
+deRfun procGroupNext(long p): long { return 0L; }
+deRfun limitRead(long p,long r,long* c,long* m): void { *c = 8192L; *m = 8192L; }
+deRfun procWindowSpan(long p): long { return 16384L; }
+deRfun procWindowPages(): long { return 4L; }
+deRfun vmTotalPages(): long { return 32L; }
+deRfun vmFreePages(): long { return 24L; }
+deRfun kabiLaunch(long c,long p,long op,long input,long n,long out): long { return -38L; }
+/* Job admission is exercised with the full scheduler in kabi-launch-job.
+   No call from this dispatch-boundary probe may reach admission. */
+deRfun kabiLaunchJob(long core,long pid,long sq,long input,long room,long buf,long* used): long { return 14L; }
+deRfun procCoreSchedulable(long c): long { return c == 4L ? 1L : 0L; }
+deRfun procThreadPid(long tid): long { return 2L; }
+deRfun procActivateThreadOnCore(long t,long c): long { return threadSetState(t, 1L); }
+deRfun threadSetState(long t,long s): long { put64(SQ + 600L, s); return 0L; }
+deRfun threadState(long t): long { return get64(SQ + 600L); }
+deRfun waitqSeq(long q): long { return swqSeq(q); }
+deRfun waitqWait(long q,long t,long e): long { return swqWait(q,t,e); }
+deRfun waitqRemove(long q,long t): long { return swqRemove(q,t); }
+deRfun waitqWaiting(long q): long { return swqWaiting(q); }
+deRfun conlineAbandon(long c): void {}
+deRfun consoleRoute(long i): long { return -1L; }
+deRfun consoleCheckReader(): long { return -1L; }
+deRfun consoleCapacity(): long { return 0L; }
+deRfun consoleInputCount(): long { return 0L; }
+deRfun consoleEnded(): long { return 1L; }
+deRfun consoleReadLine(long a,long n): long { return -1L; }
+deRfun consoleWriteSpan(long a,long n): long { return 0L; }
+deRfun consoleBurst(long a,long n): long { return -1L; }
+deRfun sessionRead(long i,long a): long { return -1L; }
+deRfun wtmpRead(long i,long a): long { return -1L; }
+deRfun wtmpCount(): long { return 0L; }
+deRfun rngBytes(long a,long n): long { return -1L; }

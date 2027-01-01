@@ -1,0 +1,2 @@
+#VERSION 2
+deRfun observeThread(long expected, long fail): long;

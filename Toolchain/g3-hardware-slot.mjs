@@ -92,7 +92,7 @@ export const plan = {
   note: "Real browser/WebGPU 2K (2560x1440, max 2560x1600) hardware evidence must be captured on an external hardware slot; this workspace has no browser/GPU slot. Values are never fabricated; missing capability is reported as an explicit failure.",
   commands: {
     showPlan: "node Toolchain/g3-hardware-slot.mjs --plan",
-    serveHarness: "node Toolchain/g3-hardware-slot.mjs --serve --port 4178 --out dev/Debug/ZAP-Rewrite/20261220-w36-g1/browser-g1-g3-report.json",
+    serveHarness: "node Toolchain/g3-hardware-slot.mjs --serve --port 4178 --out ./browser-g1-g3-report.json",
     headedBrowser: "Open http://127.0.0.1:4178/?seconds=60 in foreground Chrome/Edge on the external hardware slot (window <= 2560x1600); the page POSTs the measured report to /__report.",
     softwareFallback: "Open http://127.0.0.1:4178/?mode=software in a separate GPU-disabled profile/window; it emits kind=software-fallback.",
   },

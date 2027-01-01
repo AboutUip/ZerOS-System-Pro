@@ -1,0 +1,62 @@
+#VERSION 2
+#DYN
+import obr.term.key;
+import obr.keymap;
+import obr.abi.core;
+
+// Model the terminal's four-scalar TextCommit batches, then the two HID
+// phases of Enter. The wire format comes entirely from the shared encoder.
+deRfun main(array[string] args): int {
+  array[long, 35] state;
+  array[byte, 512] bytes;
+  array[long, 4] scalars;
+  long* s = &state[0];
+  byte* buf = &bytes[0];
+  if (obr::term::key::init(s, 35000000L) != 0L) return 1;
+  string control = args[1];
+  for (int i = 0; i < length(control); i++) bytes[i] = (byte)control[i];
+  if (obr::term::key::control(s, buf, (long)length(control), buf, 512L) != 0L) return 2;
+  string text = args[2];
+  long used = 0L;
+  for (int i = 0; i < length(text); i += 4) {
+    long count = 0L;
+    while (count < 4L && i + (int)count < length(text)) {
+      scalars[count] = (long)text[i + (int)count]; count++;
+    }
+    long n = obr::term::key::encodeEvent(s, 0L, 0L, 0L, &scalars[0], count, buf + used, 512L - used);
+    if (n <= 0L) return 3;
+    used += n;
+  }
+  if (length(args) == 4 && args[3] == "repeat") {
+    // Terminal sends the physical keypad key and TextCommit separately.
+    for (long phase = 1L; phase <= 3L; phase++) {
+      long key = obr::keymap::event(57407L, 128L, phase);
+      long n = obr::term::key::encodeKey(s, key, -1L, buf + used, 512L - used);
+      if (n < 0L) return 6;
+      used += n;
+      if (phase != 3L) {
+        scalars[0] = 56L;
+        n = obr::term::key::encodeEvent(s, 0L, 0L, 0L, &scalars[0], 1L, buf + used, 512L - used);
+        if (n <= 0L) return 7;
+        used += n;
+      }
+    }
+    for (long phase = 1L; phase <= 3L; phase++) {
+      long n = obr::term::key::encodeKey(s, obr::keymap::event(127L, 0L, phase), -1L, buf + used, 512L - used);
+      if (n < 0L) return 8;
+      used += n;
+    }
+    for (long phase = 1L; phase <= 3L; phase++) {
+      long n = obr::term::key::encodeKey(s, obr::keymap::event(57407L, 128L, phase), phase == 3L ? -1L : 56L, buf + used, 512L - used);
+      if (n < 0L) return 9;
+      used += n;
+    }
+  }
+  for (long phase = 1L; phase <= 3L; phase += 2L) {
+    long event = obr::keymap::event(13L, 0L, phase);
+    long n = obr::term::key::encodeKey(s, event, -1L, buf + used, 512L - used);
+    if (n < 0L) return 4;
+    used += n;
+  }
+  return obr::abi::writeAll(1L, (long)buf, used) == used ? 0 : 5;
+}

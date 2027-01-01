@@ -1,0 +1,28 @@
+#VERSION 2
+#DYN
+import obr.proc.exit;
+import obr.term.key;
+import obr.text.text;
+
+private deRfun probePaste(): int {
+  array[long, 64] state;
+  array[byte, 32] input;
+  array[byte, 64] output;
+  if (obr::term::key::init(&state[0], 10L) != 0L || obr::term::key::setPaste(&state[0], 1L) != 0L) return 1;
+  long count = obr::text::encode((long)&input[0], 32L, "甲\r\n乙\n丙");
+  if (count != 12L) return 2;
+  output[0] = (byte)42L;
+  if (obr::term::key::encodePaste(&state[0], &input[0], count, &output[0], 64L) != -1L || (long)output[0] != 42L) return 3;
+  count = obr::text::encode((long)&input[0], 32L, "甲\n乙\n丙");
+  if (count != 11L || obr::term::key::encodePaste(&state[0], &input[0], count, &output[0], 64L) != 23L) return 4;
+  long valid = 0L;
+  string wire = obr::text::decode((long)&output[0], 23L, &valid);
+  string esc = "" + (char)27;
+  return valid == 1L && wire == esc + "[200~甲\n乙\n丙" + esc + "[201~" ? 0 : 5;
+}
+
+deRfun main(): int {
+  int status = probePaste();
+  obr::exit::once((long)status);
+  return status;
+}

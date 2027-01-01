@@ -1,0 +1,157 @@
+import audit;
+import fd;
+import kabi;
+import park;
+import probe;
+import proc;
+import sched;
+import session;
+import Share;
+
+private deRfun output(long sq, long index): long { return kabiLoad(sq + 384L + index * 8L); }
+
+private deRfun sample(long sq, long index, long pid, long parent, long uid, long state, long core, long code): boolean {
+  return probeCall(sq, 106L, 8L, 48L, index, 0L, 0L, 0L, 48L)
+      && output(sq, 0L) == pid && output(sq, 1L) == parent && output(sq, 2L) == uid
+      && output(sq, 3L) == state && output(sq, 4L) == core && output(sq, 5L) == code;
+}
+
+private deRfun accounting(long sq, long table, long index, long status): boolean {
+  return probeCall(sq, 107L, 16L, 64L, table, index, 0L, status, status == 0L ? 64L : 0L);
+}
+
+private deRfun countOnly(long sq, long table, long count): boolean {
+  if (!accounting(sq, table, -1L, 0L) || output(sq, 0L) != count) { return false; }
+  for (long i = 1L; i < 8L; i++) { if (output(sq, i) != 0L) { return false; } }
+  return true;
+}
+
+private deRfun comparePage(long sq, long caller): boolean {
+  long page = kabiAlloc(512L);
+  if (page == 0L) { return false; }
+  defer kabiFree(page, 512L);
+  probePrepare(sq, 52L, 8L, 0L, 0L, 0L, 0L);
+  kabiStore(sq + 64L, sq + 192L);
+  kabiStore(sq + 72L, 1L);
+  kabiStore(sq + 192L, page);
+  kabiStore(sq + 200L, 512L);
+  if (kabiDispatch(procCore(caller), caller, sq) != 0L || kabiLoad(page) != 0L || kabiLoad(page + 8L) != 1L) { return false; }
+  long limit = kabiLoad(sq + 136L);
+  long ordinal = 0L;
+  for (long at = 16L; at < limit; at += 56L + kabiLoad(page + at + 48L)) {
+    if (!probeCall(sq, 106L, 8L, 48L, ordinal, 0L, 0L, 0L, 48L)) { return false; }
+    for (long field = 0L; field < 3L; field++) {
+      if (output(sq, field) != kabiLoad(page + at + field * 8L)) { return false; }
+    }
+    ordinal++;
+  }
+  return ordinal == 2L && probeCall(sq, 106L, 8L, 48L, ordinal, 0L, 0L, 10L, 0L);
+}
+
+private deRfun processChecks(long sq, long caller): int {
+  long core = procCore(caller);
+  if (procSetUidForced(caller, 1234L, 2345L) != 0L) { return 10; }
+  long child = procSpawnImageWithEntry(caller, -1L, fdTableAlloc(), 0L, 0L);
+  long hidden = procSpawnImageWithEntry(1L, -1L, fdTableAlloc(), 0L, 0L);
+  long staged = procManagedPrepare(caller, fdTableAlloc(), PtyFirstNode);
+  if (child <= caller || hidden <= child || staged <= hidden || !comparePage(sq, caller)) { return 11; }
+  if (!sample(sq, 0L, caller, 1L, 1234L, 1L, -1L, 0L)
+      || !sample(sq, 1L, child, caller, 1234L, 1L, -1L, 0L)) { return 12; }
+  probePrepare(sq, 106L, 8L, 47L, 0L, 0L, 0L);
+  if (!probeResult(sq, 11L, 0L, 48L) || !probeCall(sq, 106L, 7L, 48L, 0L, 0L, 0L, 1L, 0L)
+      || !probeCall(sq, 106L, 8L, 48L, -1L, 0L, 0L, 10L, 0L)) { return 13; }
+  if (!accounting(sq, 1L, -1L, 3L)) { return 14; }
+  probePrepare(sq, 107L, 16L, 0L, 1L, -1L, 0L);
+  long used = -1L;
+  long untouched = output(sq, 0L);
+  if (kabiQuery(caller, 107L, sq, 16L, 0L, sq + 384L, &used) != 3L || used != 0L
+      || output(sq, 0L) != untouched) { return 24; }
+  if (!probeResult(sq, 3L, 0L, 0L) || output(sq, 0L) != untouched) { return 25; }
+  long childCore = core + 1L;
+  if (procBindCore(child, childCore) != 0L || !sample(sq, 1L, child, caller, 1234L, 1L, childCore, 0L)) { return 15; }
+  parkSuspend(childCore, 19L);
+  if (!sample(sq, 1L, child, caller, 1234L, 3L, childCore, 0L)) { return 22; }
+  parkResume(childCore);
+  long generation = procGeneration(child);
+  if (procExit(child, 37L) != 0L || !sample(sq, 1L, child, caller, 1234L, 2L, -1L, 37L)) { return 16; }
+  if (procSetUidForced(caller, 3456L, 2345L) != 0L || !sample(sq, 1L, child, caller, 1234L, 2L, -1L, 0L)) { return 17; }
+  if (procWaitFor(caller, child) != child || !probeCall(sq, 106L, 8L, 48L, 1L, 0L, 0L, 10L, 0L)) { return 18; }
+  long replacement = procSpawnImageWithEntry(caller, -1L, fdTableAlloc(), 0L, 0L);
+  if (replacement != child || procGeneration(replacement) <= generation
+      || !sample(sq, 1L, replacement, caller, 3456L, 1L, -1L, 0L)) { return 19; }
+  procSupervise(replacement);
+  if (procSetCurrent(replacement) != 0L || procBindCore(replacement, childCore) != 0L
+      || !probeCall(sq, 106L, 8L, 48L, 0L, 0L, 0L, 3L, 0L) || !accounting(sq, 1L, -1L, 3L)
+      || procBindCore(replacement, -1L) != 0L) { return 23; }
+  if (procJobAbort(staged) != 0L || procSetCurrent(hidden) != 0L || procBindCore(hidden, core) != 0L
+      || procRestrictDriver(hidden) != 0L || !probeCall(sq, 106L, 8L, 48L, 0L, 0L, 0L, 3L, 0L)
+      || !accounting(sq, 1L, -1L, 3L)) { return 20; }
+  if (procBindCore(hidden, -1L) != 0L || procSetCurrent(caller) != 0L || procBindCore(caller, core) != 0L) { return 21; }
+  return 0;
+}
+
+private deRfun auditChecks(long sq, long caller): int {
+  long seq = auditCount();
+  if (!countOnly(sq, 1L, seq)) { return 30; }
+  long secret = 0x123456789ABCL;
+  if (auditAppend(caller, 4L, secret, secret + 1L, 7L) != 0L || !accounting(sq, 1L, seq, 0L)
+      || output(sq, 0L) != seq + 1L || output(sq, 1L) != seq || output(sq, 2L) != caller
+      || output(sq, 3L) != 4L || output(sq, 4L) != 0L || output(sq, 5L) != 0L
+      || output(sq, 6L) != 0L || output(sq, 7L) != 0L) { return 31; }
+  if (auditRead(seq, sq + 384L) != 0L || output(sq, 3L) != secret || output(sq, 4L) != secret + 1L
+      || output(sq, 5L) != 7L) { return 32; }
+  if (auditAppend(caller, 19L, secret, secret, 3L) != 0L || !accounting(sq, 1L, seq + 1L, 0L)
+      || output(sq, 4L) != 0L || output(sq, 5L) != 0L || output(sq, 6L) != 3L) { return 33; }
+  for (long i = 2L; i <= 256L; i++) { auditAppend(caller, 10L, secret, secret, secret); }
+  if (!accounting(sq, 1L, seq, 9L) || !accounting(sq, 1L, seq + 257L, 10L)
+      || !accounting(sq, 1L, seq + 1L, 0L) || output(sq, 1L) != seq + 1L
+      || !accounting(sq, 1L, seq + 256L, 0L) || output(sq, 1L) != seq + 256L || output(sq, 6L) != 0L
+      || !countOnly(sq, 1L, seq + 257L)) { return 34; }
+  return 0;
+}
+
+private deRfun sessionChecks(long sq, long caller): int {
+  long seq = wtmpCount();
+  if (!countOnly(sq, 2L, 0L) || !accounting(sq, 2L, 0L, 10L) || !countOnly(sq, 3L, seq)) { return 40; }
+  schedTimerTick();
+  long at = schedClock();
+  if (sessionAdd(caller, 0L, 11L, caller) < 0L || sessionAdd(1L, 0L, 12L, 1L) < 0L
+      || !countOnly(sq, 2L, 2L) || !accounting(sq, 2L, 0L, 0L)
+      || output(sq, 1L) != caller || output(sq, 3L) != 11L || output(sq, 4L) != caller
+      || output(sq, 5L) != 1L || output(sq, 6L) != at || output(sq, 7L) != 0L) { return 41; }
+  if (sessionRemove(caller) != 0L || !countOnly(sq, 2L, 1L) || !accounting(sq, 2L, 0L, 0L)
+      || output(sq, 1L) != 1L || !accounting(sq, 2L, 1L, 10L)) { return 42; }
+  if (!accounting(sq, 3L, seq + 2L, 0L) || output(sq, 0L) != seq + 3L
+      || output(sq, 1L) != caller || output(sq, 2L) != 0L || output(sq, 3L) != 11L
+      || output(sq, 4L) != 2L || output(sq, 5L) != at || output(sq, 6L) != seq + 2L || output(sq, 7L) != 0L) { return 43; }
+  for (long i = 0L; i < 127L; i++) {
+    if (sessionAdd(caller, 0L, 11L, caller) < 0L || sessionRemove(caller) != 0L) { return 44; }
+  }
+  if (!accounting(sq, 3L, seq, 9L) || !accounting(sq, 3L, seq + 257L, 10L)
+      || !accounting(sq, 3L, seq + 1L, 0L) || output(sq, 1L) != 1L || output(sq, 6L) != seq + 1L
+      || !accounting(sq, 3L, seq + 256L, 0L) || output(sq, 6L) != seq + 256L
+      || !countOnly(sq, 3L, seq + 257L)) { return 45; }
+  return 0;
+}
+
+deRfun main(): int {
+  long sq = probeStart();
+  if (sq <= 0L) { return 1; }
+  long caller = procCurrentPid();
+  int status = processChecks(sq, caller);
+  if (status != 0) { return status; }
+  if (procSetUidForced(caller, 0L, 20L) != 0L) { return 2; }
+  if (procSetCaps(caller, 1L << CapFsEtc, 0L) != 0L || !accounting(sq, 1L, -1L, 3L)) { return 3; }
+  if (procSetCaps(caller, 1L << CapFsEtc, 1L << CapFsEtc) != 0L) { return 4; }
+  probePrepare(sq, 107L, 16L, 63L, 1L, -1L, 0L);
+  if (!probeResult(sq, 11L, 0L, 64L) || !probeCall(sq, 107L, 16L, 64L, 0L, -1L, 0L, 1L, 0L)
+      || !probeCall(sq, 107L, 17L, 64L, 1L, -1L, 0L, 1L, 0L) || !accounting(sq, 1L, -2L, 10L)) { return 5; }
+  status = auditChecks(sq, caller);
+  if (status != 0) { return status; }
+  status = sessionChecks(sq, caller);
+  if (status != 0) { return status; }
+  if (procExecSetIds(caller, 1024L, 0L, 21L) != 0L || !accounting(sq, 1L, -1L, 3L)) { return 6; }
+  if (procSetUidForced(caller, 1234L, 20L) != 0L || procExecSetIds(caller, 2048L, 0L, 20L) != 0L
+      || procSetCaps(caller, 1L << CapFsEtc, 1L << CapFsEtc) != 0L || !accounting(sq, 1L, -1L, 3L)) { return 7; }
+  return 0;
+}

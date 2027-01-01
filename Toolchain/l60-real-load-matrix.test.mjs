@@ -23,6 +23,7 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { compilerTool } from "./Build/CheckRuntime.mjs";
 import {
   IMAGE_BUDGET_OCTETS,
   MATRIX_SIZES_MIB,
@@ -37,14 +38,12 @@ import {
   buildLibraryPayload,
   buildLibraryReplacement,
   buildRoleExecutable,
-  createFixtureContext,
 } from "./zbin-load-fixtures.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const require = createRequire(import.meta.url);
 const zbinView = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/zbinView.js"));
-const debugSidecar = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/debugSidecar.js"));
 
 async function loadRuntimeBundle() {
   const { outputFiles } = await build({
@@ -185,7 +184,6 @@ function assertStack(installed, modulePrefix) {
 
 function validateSidecar(debugBytes, zbinBytes, expectedKind, expectedCount, expectedFile, expectedFunction, expectedStartLine) {
   const image = zbinView.parseZbin(zbinBytes);
-  const debug = debugSidecar.parseDebug(debugBytes);
   const validated = zbinView.validateZbinDebug(debugBytes, image);
   assert.equal(validated.kind, expectedKind);
   assert.equal(validated.instructionCount, expectedCount);
@@ -198,8 +196,8 @@ function validateSidecar(debugBytes, zbinBytes, expectedKind, expectedCount, exp
   return validated.entries.map((entry) => ({ line: entry.line, file: entry.file, function: entry.function }));
 }
 
-const workDir = fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMP || os.tmpdir(), "l60-real-load-matrix-"));
-const ctx = createFixtureContext(repo, workDir);
+const workDir = fs.mkdtempSync(path.join(process.env.ZEROS_BUILD_TEST_TMP || os.tmpdir(), "l60-real-load-matrix-"));
+const ctx = { repo, workDir, tool: compilerTool("zbin-tool"), counter: 0 };
 
 const matrixEvidence = [];
 const failureEvidence = [];
@@ -279,6 +277,11 @@ try {
       };
       const installed = runtime.loadExecutable(fixture.bytes, loadOptions);
       assert.equal(runtime.current(), installed);
+      if (roleId === "driver") {
+        assert.equal(installed.core.state().mode, 0);
+        assert.throws(() => runtime.loadExecutable(fixture.bytes, { ...loadOptions, supervisor: true }), /a driver cannot be a supervisor image/);
+        assert.equal(runtime.current(), installed, "rejected elevation must not replace the running driver");
+      }
       assert.equal(installed.plan.imageBytes, target);
       assert.equal(installed.plan.totalImageBytes, target);
       assert.equal(installed.entry, installed.plan.entry.address);
@@ -483,7 +486,7 @@ try {
     assert.equal(installed.wordAt(roAddress + 8n), dataAddress, "RO relocation patched to DATA export");
     assert.equal(installed.wordAt(dataAddress), 0n);
     assert.equal(installed.wordAt(dataAddress + 8n), roAddress, "DATA relocation patched to RO symbol");
-    const crossDebug = debugSidecar.parseDebug(cross.debugBytes);
+    const crossDebug = cross.debugBytes;
     assert.equal(
       zbinView.debugErrorLocationAtPc(crossDebug, codeAddress + 32n),
       "pc=0x0000000000000020 instruction #2 (line 62) file=cross.obr function=crossEntry",
@@ -513,7 +516,7 @@ try {
   }
 
   /* ---------------------------------------------------------------------- */
-  /* 4. SandboxRuntime budget validation across the matrix                   */
+  /* 4. ZSP2 image admission across the matrix                               */
   /* ---------------------------------------------------------------------- */
 
   const overBudget = buildRoleExecutable(ctx, inspectImage, "user", IMAGE_BUDGET_OCTETS + 1n, { verify: false });
@@ -542,6 +545,20 @@ try {
         (error) => error instanceof ImageContractError && error.code === "IMAGE_SIZE_LIMIT" && error.value === target,
         `sandbox rejects ${mib} MiB under target-1 budget`,
       );
+
+      const header = new Uint8Array(16);
+      writeU64At(header, 0, admitted.plan.totalMappedBytes);
+      writeU64At(header, 8, BigInt(fixture.bytes.length));
+      const request = concatBytes(header, fixture.bytes);
+      const job = await exact.submit(1, request, 8, 0n);
+      assert.equal(job.status, Zcp3Status.Ok, `ZSP2 creates a job at the exact ${mib} MiB image limit`);
+      assert.equal(job.result.length, 8);
+      assert.ok(readU64At(job.result, 0) > 0n);
+      assert.notEqual((await below.submit(1, request, 8, 0n)).status, Zcp3Status.Ok, `ZSP2 rejects ${mib} MiB above its image limit`);
+      const info = await exact.submit(3, job.result, 24, 0n);
+      assert.equal(info.status, Zcp3Status.Ok);
+      assert.equal(readU64At(info.result, 16), admitted.plan.totalMappedBytes);
+      assert.equal((await exact.submit(4, job.result, 0, 0n)).status, Zcp3Status.Ok);
     }
     const cap16 = createSandboxRuntime({ imageBytesMax: 16 * 1024 * 1024 });
     assert.equal(cap16.validateImage(userFixtures.get(2).bytes).effectiveImageBytes, 2n * MIB);
@@ -1081,7 +1098,7 @@ try {
   /* Execute-from-DATA fault + debug location/error mapping. */
   {
     const execData = buildExecuteFromDataFixture(ctx, inspectImage);
-    const execDebug = debugSidecar.parseDebug(execData.debugBytes);
+    const execDebug = execData.debugBytes;
     const execImage = zbinView.parseZbin(execData.bytes);
     const validated = zbinView.validateZbinDebug(execData.debugBytes, execImage);
     assert.equal(validated.kind, 1);
@@ -1196,7 +1213,7 @@ try {
   console.log(
     `l60-real-load-matrix: 20 real ZBIN/ZCP3 loads executed across kernel/user/library/driver/AP x 2/16/32/64 MiB ` +
       `(effectiveImageBytes verified, RO/X mapping rights, relocations, stack, entry, deterministic output digest=${matrixDigest}); ` +
-      `cross-section relocations, SandboxRuntime budget exhaustion, ${failureCaseCount} failure cases with atomic old-installation/space preservation and debug location mapping ok`,
+      `cross-section relocations, ZSP2 image admission limits, ${failureCaseCount} failure cases with atomic old-installation/space preservation and debug location mapping ok`,
   );
 } finally {
   fs.rmSync(workDir, { recursive: true, force: true });

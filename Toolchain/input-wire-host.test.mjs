@@ -49,14 +49,16 @@ const mrValue = (name) => {
   assert.ok(match !== null, `inputwire.mr defines ${name}`);
   return Number(match[1]);
 };
-assert.equal(mrValue("InputRingBaseBits"), L.InputRingBaseBit, "guest input ring base matches host");
-assert.equal(mrValue("InputKbdBaseBits"), L.InputKeyboardBaseBit, "guest keyboard ring base matches host");
-assert.equal(mrValue("InputKbdDescBaseBits"), L.InputKeyboardDescBaseBit, "guest keyboard descriptor base matches host");
-assert.equal(mrValue("InputKbdArenaBaseBits"), L.InputKeyboardArenaBaseBit, "guest keyboard arena base matches host");
-assert.equal(mrValue("InputKbdEndBits"), L.InputKeyboardEndBit, "guest keyboard end matches host");
-assert.equal(mrValue("InputPointerBaseBits"), L.InputPointerBaseBit, "guest pointer ring base matches host");
-assert.equal(mrValue("InputPointerEventBits"), L.InputPointerEventsBaseBit, "guest pointer event base matches host");
-assert.equal(mrValue("InputPointerEndBits"), L.InputPointerEndBit, "guest pointer end matches host");
+// The supervisor addresses bytes. Host physical register locations use bits.
+for (const [name, bits] of [
+  ["InputRingBaseBytes", L.InputRingBaseBit], ["InputKbdBaseBytes", L.InputKeyboardBaseBit],
+  ["InputKbdDescBaseBytes", L.InputKeyboardDescBaseBit], ["InputKbdArenaBaseBytes", L.InputKeyboardArenaBaseBit],
+  ["InputKbdEndBytes", L.InputKeyboardEndBit], ["InputPointerBaseBytes", L.InputPointerBaseBit],
+  ["InputPointerEventBytes", L.InputPointerEventsBaseBit], ["InputPointerEndBytes", L.InputPointerEndBit],
+]) {
+  assert.equal(bits % Machine.BitsPerByte, 0, `${name}: unaligned host location`);
+  assert.equal(mrValue(name), bits / Machine.BitsPerByte, `${name}: guest and host must address the same byte`);
+}
 const Page = module.Page.Hardware.Input;
 const { InputWirePublisher } = module.Publisher.Hardware.Input;
 const Keyboard = module.Protocol.Hardware.Keyboard;

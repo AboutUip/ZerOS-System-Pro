@@ -1,0 +1,80 @@
+#VERSION 2
+import kabi;
+import cpu;
+import proc;
+import fd;
+import vfs;
+
+const long Sq = 67000000L;
+const long Cq = Sq + 128L;
+const long Vector = Sq + 256L;
+const long Input = Sq + 512L;
+const long Output = Sq + 2048L;
+const long Expected = Sq + 4096L;
+
+private deRfun callVolume(long pid, long op, long bytes, long room): long {
+  kabiStore(Sq + 24L, kabiLoad(Sq + 24L) + 1L);
+  kabiStore(Sq + 32L, op);
+  kabiStore(Sq + 48L, bytes == 0L ? 0L : Vector);
+  kabiStore(Sq + 56L, bytes == 0L ? 0L : 1L);
+  kabiStore(Vector, Input); kabiStore(Vector + 8L, bytes);
+  kabiStore(Sq + 64L, room == 0L ? 0L : Vector + 16L);
+  kabiStore(Sq + 72L, room == 0L ? 0L : 1L);
+  kabiStore(Vector + 16L, Output); kabiStore(Vector + 24L, room);
+  for (long i = 0L; i < 4L; i++) { kabiStore(Output + i * 8L, -1L); }
+  long status = kabiDispatch(4L, pid, Sq);
+  if (kabiLoad(Cq + 32L) != status) { return -1L; }
+  if (status != 0L) {
+    if (kabiLoad(Cq + 40L) != 0L) { return -1L; }
+    for (long i = 0L; i < 4L; i++) { if (kabiLoad(Output + i * 8L) != -1L) { return -1L; } }
+  }
+  return status;
+}
+
+deRfun main(): int {
+  if (cpuApplyOnlineMask(65535L) != 0L || fdTableAlloc() != 0L || vfsInit() != 0L) return 1;
+  long pid = procAlloc(0L);
+  if (pid != 1L || procBindCore(pid, 4L) != 0L) return 2;
+  procSetCurrent(pid);
+  kabiStore(Sq, 1L); kabiStore(Sq + 8L, 1L); kabiStore(Sq + 16L, 1L); kabiStore(Sq + 88L, Cq);
+
+  if (callVolume(pid, 104L, 8L, 32L) != 1L) return 3;
+  if (callVolume(pid, 104L, 0L, 31L) != 11L || kabiLoad(Cq + 48L) != 32L) return 4;
+  long status = callVolume(pid, 104L, 0L, 32L);
+  if (status != kabiLoad(Expected)) return (int)(100L + status);
+  if (status == 0L && (kabiLoad(Cq + 40L) != 32L || kabiLoad(Output) != kabiLoad(Expected + 8L)
+      || kabiLoad(Output + 8L) < 0L || kabiLoad(Output + 16L) != vfsCapacity() || kabiLoad(Output + 24L) != vfsUsedCount())) return 5;
+
+  kabiStore(Input, 0L);
+  if (callVolume(pid, 105L, 8L, 8L) != 1L || callVolume(pid, 105L, 13L, 8L) != 1L
+      || callVolume(pid, 105L, 13L, 7L) != 1L) return 6;
+  kabiStore(Input, 5L); kabiStore(Input + 8L, 0x656c69662fL); /* /file */
+  if (callVolume(pid, 105L, 13L, 7L) != 11L || kabiLoad(Cq + 48L) != 8L) return 7;
+  status = callVolume(pid, 105L, 13L, 8L);
+  if (status != 0L) return (int)(140L + status);
+  if (kabiLoad(Cq + 40L) != 8L || kabiLoad(Output) != kabiLoad(Expected + 16L)) return 8;
+  if (callVolume(pid, 105L, 13L, 8L) != 14L) return 9; /* injected fstat failure still closes */
+
+  kabiStore(Input, 4L); kabiStore(Input + 8L, 0x7269642fL); /* /dir */
+  status = callVolume(pid, 105L, 12L, 8L);
+  if (status != 0L) return (int)(180L + status);
+  if (kabiLoad(Output) != kabiLoad(Expected + 24L)) return 10;
+  kabiStore(Input + 8L, 0x6461622fL); /* /bad, absent */
+  if (callVolume(pid, 105L, 12L, 8L) != 10L) return 11;
+  kabiStore(Input + 8L, 0x7665642fL); /* /dev, VFS-only directory */
+  if (callVolume(pid, 105L, 12L, 8L) != 2L) return 15;
+  kabiStore(Input, 5L); kabiStore(Input + 8L, 0x656361722fL); /* /race, replaced after open */
+  if (callVolume(pid, 105L, 13L, 8L) != 9L) return 16;
+
+  if (procSetUidForced(pid, 1234L, 1234L) != 0L) return 12;
+  kabiStore(Input, 7L); kabiStore(Input + 8L, 0x6e65646469682fL); /* /hidden, guest mode 0600 */
+  if (callVolume(pid, 105L, 15L, 8L) != 31L) return 13;
+  procSupervise(pid);
+  if (callVolume(pid, 104L, 0L, 32L) != 3L || callVolume(pid, 105L, 15L, 8L) != 3L) return 14;
+  if (procBindCore(pid, -1L) != 0L) return 17;
+  long driver = procAlloc(0L);
+  if (driver <= 0L || procBindCore(driver, 4L) != 0L || procRestrictDriver(driver) != 0L) return 18;
+  procSetCurrent(driver);
+  if (callVolume(driver, 104L, 0L, 32L) != 3L || callVolume(driver, 105L, 15L, 8L) != 3L) return 19;
+  return 0;
+}

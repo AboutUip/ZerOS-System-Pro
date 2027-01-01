@@ -1,0 +1,30 @@
+#DYN
+import time;
+
+deRfun main(): int {
+  long current = 0L;
+  if (time::now(&current) != 0L || current != -1L) return 1;
+  if (time::set(-1L) != 0L || time::set(9223372036854L) != -1L) return 8;
+  if (time::set(9223372036855L) != -75L || time::set(-9223372036855L) != -75L) return 9;
+  array[long, 11] fields;
+  time::utcFields(-1L, &fields[0]);
+  if (fields[0] != 1969L || fields[1] != 12L || fields[2] != 31L || fields[3] != 23L
+      || fields[4] != 59L || fields[5] != 59L || fields[6] != 3L || fields[7] != 364L) return 2;
+
+  string zone = "America/New_York";
+  array[byte, 64] name;
+  array[byte, 8] abbreviation;
+  for (int i = 0; i < length(zone); i++) name[i] = (byte)zone[i];
+  long nameAddress = (long)&name[0];
+  long resultAddress = (long)&abbreviation[0];
+  long summer = time::daysFromCivil(2050L, 7L, 1L) * 86400000L;
+  if (time::zoneFields(summer, nameAddress, (long)length(zone), &fields[0], resultAddress, 8L) != 0L) return 3;
+  if (fields[0] != 2050L || fields[1] != 6L || fields[2] != 30L || fields[3] != 20L
+      || fields[9] != -14400L || fields[10] != 1L) return 4;
+  if (abbreviation[0] != (byte)'E' || abbreviation[1] != (byte)'D' || abbreviation[2] != (byte)'T'
+      || abbreviation[3] != (byte)0) return 5;
+  if (time::zoneFields(summer, nameAddress, (long)length(zone), &fields[0], resultAddress, 3L) == 0L) return 6;
+  name[0] = (byte)'.'; name[1] = (byte)'.'; name[2] = (byte)'/';
+  if (time::zoneFields(summer, nameAddress, 6L, &fields[0], resultAddress, 8L) == 0L) return 7;
+  return 0;
+}

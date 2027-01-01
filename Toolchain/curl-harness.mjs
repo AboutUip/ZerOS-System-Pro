@@ -1,47 +1,37 @@
-/**
- * Shared deterministic test harness for the ZerOS curl command.
- *
- * Runs a compiled guest program (ZNB1 legacy executable) on the native CPU
- * interpreter with:
- *   - simulated Ethernet/ARP/IPv4/UDP/TCP peer, DHCP/DNS, HTTP/HTTPS server,
- *     HTTP proxy (absolute-form and CONNECT), and TLS 1.3 certificate
- *     fixtures;
- *   - virtual time (no real sleeps) with exact wait logging so busy waits and
- *     100ms polling can be detected;
- *   - guest filesystem (open/read/write/append/stat/mkdir/unlink/rename),
- *     process argument/environment block, stdin, stdout and stderr.
- *
- * The harness is self-contained and does not touch host network sockets or
- * ports.
- */
+/* Local synthetic Ethernet, HTTP and TLS peer for ZCP3 guest tests. */
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import console from "node:console";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 import process from "node:process";
 import { setImmediate } from "node:timers";
 import { Duplex } from "node:stream";
 import path from "node:path";
+import { createRequire } from 'node:module';
 import tls from "node:tls";
 import zlib from "node:zlib";
 import { fileURLToPath, URL, URLSearchParams } from "node:url";
-import { build } from "esbuild";
+import assert from "node:assert/strict";
+import { loadRuntime, startProcess, words } from "./fixtures/curl-zbin.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const repo = path.resolve(here, "..");
 const suffix = process.platform === "win32" ? ".exe" : "";
-export const obrc = process.env.OBRC ?? path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
+export const obrc = process.env.OBRC ? path.resolve(process.env.OBRC) : path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
+export const { parseZbin } = createRequire(import.meta.url)('../Compiler/ObrLanguageTools/codecs/zbinView.js');
+export const importsOf = bytes => parseZbin(bytes).symbols.filter(symbol => symbol.bindingName === 'import');
+export const exportsOf = bytes => parseZbin(bytes).symbols.filter(symbol => symbol.bindingName === 'export').map(symbol => symbol.name);
 const nicDir = path.join(repo, "Driver/Nic");
 export const includeDirs = [
   path.join(repo, "Driver/Curl"),
+  path.join(repo, "Driver/Time"),
   nicDir,
   path.join(repo, "ZerOS-PRO/Hardware/Memory"),
   path.join(repo, "ZerOS-PRO/Hardware/Motherboard"),
   path.join(repo, "Compiler/ObrCompiler/lib"),
   path.join(repo, "ZerOS-PRO/Resource/Bin"),
   path.join(repo, "ZerOS-PRO/Resource/Bin/lib"),
-  path.join(repo, "ZerOS-PRO/Resource/User"),
 ];
 
 export const tlsFixtureDir = path.join(here, "fixtures/curl-tls");
@@ -64,34 +54,7 @@ export function loadTlsFixture(name) {
 export const defaultCaBundle = () => readFileSync(path.join(tlsFixtureDir, "ca1.pem"));
 export const ca2Pem = () => readFileSync(path.join(tlsFixtureDir, "ca2.pem"));
 
-const { outputFiles } = await build({
-  stdin: {
-    contents: `export { ZerOS as Native } from "./Native/NativeRun";
-      export { ZerOS as State } from "./Structure/NativeState";`,
-    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
-    sourcefile: "curl-harness-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const nativeModule = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-export const stepNative = nativeModule.Native.Hardware.Cpu.stepNative;
-export const nativeFaultDetail = nativeModule.Native.Hardware.Cpu.nativeFaultDetail;
-export const freshNativeState = nativeModule.State.Hardware.Cpu.freshNativeState;
-
-export const bufferBytes = 64 * 1024 * 1024;
-/* Guest images are loaded at bit 0 and may be several MiB (the static curl
-   image with netlib is ~3.4 MiB). Keep the process home window + arg block
-   well clear of the image while leaving room for the guest heap. */
-export const homeBit = 268435456n; // 32 MiB in bytes
-export const entryBit = 96n;
-export const argBlockBits = 4194304n;
-const epochBaseMs = 1798761600000; // 2027-01-01T00:00:00Z fixed wall base; virtual time adds to it
-const wordMask = (1n << 64n) - 1n;
-const signBit = 1n << 63n;
+const epochBaseMs = 1798761600000; // Fixed fixture time: 2027-01-01 UTC.
 
 const peerMac = 35184372088833n; // 20:00:00:00:00:01
 const clientIp = 167772162; // 10.0.0.2
@@ -101,76 +64,6 @@ const dhcpDnsIp = 167772211; // 10.0.0.51
 
 function fail(message) { throw new Error(message); }
 export function expect(condition, message) { if (!condition) fail(message); }
-function signed(value) {
-  const bits = BigInt(value) & wordMask;
-  return bits >= signBit ? bits - (wordMask + 1n) : bits;
-}
-export function readI64(memory, bit) {
-  const at = Number(bit / 8n);
-  let value = 0n;
-  for (let index = 0; index < 8; index += 1) value |= BigInt(memory[at + index] ?? 0) << BigInt(index * 8);
-  return signed(value);
-}
-export function writeI64(memory, bit, value) {
-  const at = Number(bit / 8n);
-  let bits = signed(value) & wordMask;
-  for (let index = 0; index < 8; index += 1) {
-    memory[at + index] = Number(bits & 255n);
-    bits >>= 8n;
-  }
-}
-export function readI32(memory, bit) {
-  const at = Number(bit / 8n);
-  let value = 0;
-  for (let index = 0; index < 4; index += 1) value |= (memory[at + index] ?? 0) << (index * 8);
-  return value | 0;
-}
-export function writeI32(memory, bit, value) {
-  const at = Number(bit / 8n);
-  let bits = value >>> 0;
-  for (let index = 0; index < 4; index += 1) {
-    memory[at + index] = bits & 255;
-    bits >>>= 8;
-  }
-}
-export function readBytes(memory, bit, length) {
-  const at = Number(bit / 8n);
-  return Uint8Array.from(memory.subarray(at, at + Number(length)));
-}
-export function writeBytes(memory, bit, bytes) {
-  memory.set(bytes, Number(bit / 8n));
-}
-export function makePort(memory) {
-  return {
-    limitBit: BigInt(memory.length) * 8n,
-    load(bit) { return memory[Number(bit / 8n)] ?? 0; },
-    store(bit, value) {
-      const index = Number(bit / 8n);
-      if (index < 0 || index >= memory.length) fail(`write out of range ${bit.toString()}`);
-      memory[index] = value & 255;
-    },
-    loadNumber(bit) { return memory[bit >> 3] ?? 0; },
-    storeNumber(bit, value) {
-      const index = Number(bit >> 3);
-      if (index < 0 || index >= memory.length) fail(`write out of range ${bit}`);
-      memory[index] = value & 255;
-    },
-  };
-}
-export function loadImage(fileOrBytes) {
-  const bytes = Buffer.isBuffer(fileOrBytes) || fileOrBytes instanceof Uint8Array
-    ? fileOrBytes
-    : readFileSync(fileOrBytes);
-  if (bytes.length < 16 || bytes[0] !== 0x5a || bytes[1] !== 0x4e || bytes[2] !== 0x42 || bytes[3] !== 0x31) {
-    fail("image is not a native ZNB1 image");
-  }
-  if (bytes.length > bufferBytes) fail("image too large");
-  const memory = new Uint8Array(bufferBytes);
-  memory.set(bytes, 0);
-  return memory;
-}
-
-/* ---------------- virtual Ethernet helpers ---------------- */
 function put16(bytes, offset, value) {
   bytes[offset] = (value >>> 8) & 255;
   bytes[offset + 1] = value & 255;
@@ -1365,11 +1258,6 @@ function parentOf(pathText) {
   const index = pathText.lastIndexOf("/");
   return index <= 0 ? "/" : pathText.slice(0, index);
 }
-function baseName(pathText) {
-  if (pathText === "/") return "/";
-  const index = pathText.lastIndexOf("/");
-  return pathText.slice(index + 1);
-}
 function ensureParentDirs(set, pathText) {
   let current = parentOf(pathText);
   const stack = [];
@@ -1387,28 +1275,6 @@ function addGuestFile(guest, pathText, content) {
       : Buffer.from(String(content), "utf8");
   ensureParentDirs(guest.dirs, abs);
   guest.files.set(abs, bytes);
-}
-
-function readCountedHome(memory, baseBit) {
-  const length = Number(readI64(memory, baseBit));
-  if (length < 0 || length > 65536) return null;
-  return Buffer.from(readBytes(memory, baseBit + 64n, length)).toString("utf8");
-}
-function readCStringByteAddr(memory, byteAddr) {
-  const base = Number(byteAddr) * 8;
-  const bytes = [];
-  for (let index = 0; index < 8192; index += 1) {
-    const value = memory[(base >> 3) + index] ?? 0;
-    if (value === 0) break;
-    bytes.push(value);
-  }
-  return Buffer.from(bytes).toString("utf8");
-}
-function writeCStringByteAddr(memory, byteAddr, text) {
-  const bytes = Buffer.from(text, "utf8");
-  const at = Number(byteAddr);
-  memory.set(bytes, at);
-  memory[at + bytes.length] = 0;
 }
 
 function fileKindOf(guest, absPath) {
@@ -1447,8 +1313,11 @@ function createFdTable() {
 function fdEntry(guest, fd) {
   return guest.fds.get(fd) ?? null;
 }
-function guestOpenFd(guest, absPath, flags) {
-  if (flags < 0 || flags > 3) return -22;
+function guestOpenFd(guest, absPath, mode) {
+  if (mode < 1 || mode > 63 || !(mode & 3) || ((mode & 8) && !(mode & 4)) || ((mode & 48) && !(mode & 2))) return -22;
+  const reading = (mode & 1) !== 0;
+  const writing = (mode & 2) !== 0;
+  const flags = (mode & 32) !== 0 ? 3 : writing ? (reading ? 2 : 1) : 0;
   if (absPath === "/dev/null") {
     let fd = 3;
     while (guest.fds.has(fd)) fd += 1;
@@ -1465,23 +1334,16 @@ function guestOpenFd(guest, absPath, flags) {
     return fd;
   }
   if (kind === 0) {
-    if (flags !== 1 && flags !== 3) return -2;
+    if (!(mode & 4)) return -2;
     if (!guest.dirs.has(parentOf(absPath))) return -2;
     addGuestFile(guest, absPath, Buffer.alloc(0));
   } else if (kind !== 1) {
     return -2;
+  } else if ((mode & 12) === 12) {
+    return -17;
   }
-  if (flags === 1) guest.files.set(absPath, Buffer.alloc(0));
-  let ofd;
-  if (!guest.openOfds) guest.openOfds = new Map();
-  if (flags === 3 || flags === 1) {
-    ofd = makeOfd("file", absPath, flags);
-    if (flags === 3) ofd.pos = guest.files.get(absPath)?.length ?? 0;
-    guest.openOfds.set(absPath, ofd);
-  } else {
-    ofd = makeOfd("file", absPath, flags);
-    guest.openOfds.set(absPath, ofd);
-  }
+  if (mode & 16) guest.files.set(absPath, Buffer.alloc(0));
+  const ofd = makeOfd("file", absPath, flags);
   let fd = 3;
   while (guest.fds.has(fd)) fd += 1;
   guest.fds.set(fd, { ofd, closeOnExec: false });
@@ -1497,9 +1359,11 @@ function guestCloseFd(guest, fd) {
 function readFromOfd(guest, entry, explicitOffset, count) {
   const ofd = entry.ofd;
   if (count < 0) return { status: -22 };
-  const offset = explicitOffset !== null && explicitOffset !== undefined ? Math.max(explicitOffset, ofd.pos) : ofd.pos;
-  if (ofd.kind === "stdout" || ofd.kind === "stderr" || ofd.kind === "dir") return { status: -9 };
-  if (ofd.kind === "null") { ofd.pos = offset; return { status: 0, data: Buffer.alloc(0) }; }
+  const offset = explicitOffset ?? ofd.pos;
+  if (ofd.kind === "dir") return { status: -21 };
+  if (ofd.kind === "stdout" || ofd.kind === "stderr") return { status: -9 };
+  if (ofd.kind === "stdin" && explicitOffset !== null) return { status: -29 };
+  if (ofd.kind === "null") return { status: 0, data: Buffer.alloc(0) };
   if (ofd.kind === "stdin") {
     const source = guest.stdin;
     const start = Math.min(offset, source.length);
@@ -1508,16 +1372,17 @@ function readFromOfd(guest, entry, explicitOffset, count) {
     ofd.pos = start + take;
     return { status: 0, data };
   }
-  if (ofd.flags === 1) return { status: -9 };
+  if (ofd.flags === 1 || ofd.flags === 3) return { status: -9 };
   const bytes = guest.files.get(ofd.path) ?? Buffer.alloc(0);
   const start = Math.min(offset, bytes.length);
   const take = Math.min(count, bytes.length - start);
   const data = Buffer.from(bytes.subarray(start, start + take));
-  ofd.pos = start + take;
+  if (explicitOffset === null) ofd.pos = start + take;
   return { status: 0, data };
 }
 function writeToOfd(guest, entry, explicitOffset, data) {
   const ofd = entry.ofd;
+  if ((ofd.kind === "stdout" || ofd.kind === "stderr") && explicitOffset !== null) return { status: -29 };
   if (ofd.kind === "stdout") {
     if (guest.maxStdoutWrite === 0) return { status: -5 };
     if (guest.maxStdoutWrite !== undefined) data = data.subarray(0, guest.maxStdoutWrite);
@@ -1538,12 +1403,12 @@ function writeToOfd(guest, entry, explicitOffset, data) {
   if (ofd.flags === 0) return { status: -9 };
   // Optional short writes and capacity errors for download recovery tests.
   if (guest.maxFileWrite !== undefined) data = data.subarray(0, guest.maxFileWrite);
-  if (guest.fileCapacity !== undefined && ofd.pos + data.length > guest.fileCapacity) return { status: -28 };
   const explicit = explicitOffset !== null && explicitOffset !== undefined ? explicitOffset : null;
-  let pos = explicit !== null ? Math.max(explicit, ofd.pos) : ofd.pos;
+  let pos = explicit ?? ofd.pos;
   const current = guest.files.get(ofd.path) ?? Buffer.alloc(0);
-  if (ofd.flags === 3) pos = Math.max(pos, current.length);
+  if (ofd.flags === 3 && explicit === null) pos = current.length;
   const end = pos + data.length;
+  if (guest.fileCapacity !== undefined && end > guest.fileCapacity) return { status: -28 };
   let target = current;
   if (end > target.length) {
     const grown = Buffer.alloc(end);
@@ -1554,730 +1419,10 @@ function writeToOfd(guest, entry, explicitOffset, data) {
   }
   Buffer.from(data).copy(target, pos);
   guest.files.set(ofd.path, target);
-  ofd.pos = end;
+  if (explicit === null) ofd.pos = end;
   return { status: 0, wrote: data.length };
 }
 
-function fillSyscallStat(memory, byteAddr, info) {
-  const baseBit = Number(byteAddr) * 8;
-  memory.fill(0, Number(byteAddr), Number(byteAddr) + 128);
-  writeI64(memory, BigInt(baseBit), 1n);
-  writeI64(memory, BigInt(baseBit) + 64n, 1n);
-  writeI32(memory, BigInt(baseBit) + 128n, info.mode);
-  writeI32(memory, BigInt(baseBit) + 160n, info.nlink);
-  writeI32(memory, BigInt(baseBit) + 192n, info.uid);
-  writeI32(memory, BigInt(baseBit) + 224n, info.gid);
-  writeI64(memory, BigInt(baseBit) + 320n, BigInt(info.size));
-  writeI32(memory, BigInt(baseBit) + 384n, 4096);
-  writeI64(memory, BigInt(baseBit) + 448n, BigInt(Math.ceil(info.size / 512)));
-  const sec = Math.floor(info.mtime / 1000);
-  const nsec = (info.mtime % 1000) * 1000000;
-  writeI64(memory, BigInt(baseBit) + 640n, BigInt(sec));
-  writeI64(memory, BigInt(baseBit) + 704n, BigInt(nsec));
-}
-
-/* ---------------- guest services ---------------- */
-function handleSyscall(net, guest, nr, a0, a1, a2, a3) {
-  const memory = guest.memory;
-  const nowMs = Math.floor(net.now);
-  if (nr === 0) return 0n;
-  if (nr === 1 || nr === 2) {
-    guest.exitCode = Number(a0);
-    guest.halted = true;
-    return 0n;
-  }
-  if (nr === 3) return 1n;
-  if (nr === 4 || nr === 5) return nr === 3 ? 1n : 1n;
-  if (nr === 6 || nr === 7) {
-    let pathText;
-    let flags;
-    if (nr === 6) {
-      pathText = readCStringByteAddr(memory, a0);
-      flags = Number(a1);
-    } else {
-      if (Number(a0) !== -100) {
-        /* Only absolute paths and AT_FDCWD are supported by this harness. */
-        if (!readCStringByteAddr(memory, a1).startsWith("/")) return -9n;
-      }
-      pathText = readCStringByteAddr(memory, a1);
-      flags = Number(a2);
-    }
-    const abs = normalizeGuestPath(guest.cwd, pathText);
-    const fd = guestOpenFd(guest, abs, flags);
-    return BigInt(fd);
-  }
-  if (nr === 8) return BigInt(guestCloseFd(guest, Number(a0)));
-  if (nr === 9) {
-    const entry = fdEntry(guest, Number(a0));
-    if (entry === undefined) return -9n;
-    const count = Number(a2);
-    if (count < 0) return -22n;
-    const result = readFromOfd(guest, entry, null, count);
-    if (result.status !== 0) return BigInt(result.status);
-    const addressBit = BigInt(a1) * 8n;
-    if (result.data.length > 0) writeBytes(memory, addressBit, result.data);
-    return BigInt(result.data.length);
-  }
-  if (nr === 10) {
-    const entry = fdEntry(guest, Number(a0));
-    if (entry === undefined) return -9n;
-    const count = Number(a2);
-    if (count < 0) return -22n;
-    const data = Buffer.from(readBytes(memory, BigInt(a1) * 8n, count));
-    const result = writeToOfd(guest, entry, null, data);
-    if (result.status !== 0) return BigInt(result.status);
-    return BigInt(result.wrote);
-  }
-  if (nr === 13) {
-    const entry = fdEntry(guest, Number(a0));
-    if (entry === undefined) return -9n;
-    const ofd = entry.ofd;
-    if (ofd.kind === "stdout" || ofd.kind === "stderr" || ofd.kind === "stdin") return -29n;
-    const offset = Number(readI64(memory, BigInt(a1) * 8n));
-    const whence = Number(a2);
-    let next = offset;
-    if (whence === 1) next = ofd.pos + offset;
-    else if (whence === 2) next = (ofd.kind === "file" ? (guest.files.get(ofd.path)?.length ?? 0) : 0) + offset;
-    else if (whence !== 0) return -22n;
-    if (next < 0) return -22n;
-    ofd.pos = next;
-    return BigInt(next);
-  }
-  if (nr === 14) {
-    const source = guest.fds.get(Number(a0));
-    if (source === undefined) return -9n;
-    let fd = 3;
-    while (guest.fds.has(fd)) fd += 1;
-    guest.fds.set(fd, { ofd: { ...source.ofd }, closeOnExec: false });
-    return BigInt(fd);
-  }
-  if (nr === 15 || nr === 16) {
-    const from = Number(a0);
-    const to = Number(a1);
-    if (from < 0 || to < 0 || to > 63) return -9n;
-    if (from === to) return BigInt(to);
-    const source = guest.fds.get(from);
-    if (source === undefined) return -9n;
-    guest.fds.set(to, { ofd: { ...source.ofd }, closeOnExec: false });
-    if (nr === 15) guest.fds.delete(from);
-    return BigInt(to);
-  }
-  if (nr === 23) {
-    const entry = fdEntry(guest, Number(a0));
-    if (entry === undefined) return -9n;
-    const ofd = entry.ofd;
-    let info;
-    if (ofd.kind === "file") info = guestStatInfo(guest, ofd.path, epochBaseMs + nowMs) ?? { kind: 1, size: 0, mode: 0o100600, uid: 0, gid: 0, atime: 0, mtime: epochBaseMs + nowMs, ctime: epochBaseMs + nowMs, nlink: 1 };
-    else if (ofd.kind === "stdin") info = { kind: 3, size: guest.stdin.length, mode: 0o020600, uid: 0, gid: 0, atime: 0, mtime: 0, ctime: 0, nlink: 1 };
-    else if (ofd.kind === "null") info = { kind: 3, size: 0, mode: 0o020666, uid: 0, gid: 0, atime: 0, mtime: 0, ctime: 0, nlink: 1 };
-    else info = { kind: 3, size: 0, mode: 0o020600, uid: 0, gid: 0, atime: 0, mtime: 0, ctime: 0, nlink: 1 };
-    fillSyscallStat(memory, Number(a1), info);
-    return 0n;
-  }
-  if (nr === 36) {
-    if (Number(a0) === 0 || Number(a0) === -1) return -10n;
-    return -10n;
-  }
-  if (nr === 53 || nr === 54 || nr === 55 || nr === 56) return 0n;
-  if (nr === 67 || nr === 68) {
-    const abs = normalizeGuestPath(guest.cwd, readCStringByteAddr(memory, a0));
-    const info = guestStatInfo(guest, abs, epochBaseMs + nowMs);
-    if (info === null) return -2n;
-    fillSyscallStat(memory, Number(a1), info);
-    return 0n;
-  }
-  if (nr === 69) {
-    const abs = normalizeGuestPath(guest.cwd, readCStringByteAddr(memory, a0));
-    const how = Number(a1);
-    if (how < 0 || how > 7) return -22n;
-    if (fileKindOf(guest, abs) === 0) return -2n;
-    return 0n;
-  }
-  if (nr === 70) {
-    const abs = normalizeGuestPath(guest.cwd, readCStringByteAddr(memory, a0));
-    if (fileKindOf(guest, abs) === 0) return -2n;
-    return 0n;
-  }
-  if (nr === 71) {
-    return fdEntry(guest, Number(a0)) === undefined ? -9n : 0n;
-  }
-  if (nr === 72 || nr === 73) {
-    if (nr === 72) {
-      const abs = normalizeGuestPath(guest.cwd, readCStringByteAddr(memory, a0));
-      return fileKindOf(guest, abs) === 0 ? -2n : 0n;
-    }
-    return fdEntry(guest, Number(a0)) === undefined ? -9n : 0n;
-  }
-  if (nr === 74) {
-    const abs = normalizeGuestPath(guest.cwd, readCStringByteAddr(memory, a0));
-    if (fileKindOf(guest, abs) !== 0) return -17n;
-    if (!guest.dirs.has(parentOf(abs))) return -2n;
-    guest.dirs.add(abs);
-    return 0n;
-  }
-  if (nr === 76 || nr === 77) {
-    const abs = normalizeGuestPath(guest.cwd, readCStringByteAddr(memory, a0));
-    const kind = fileKindOf(guest, abs);
-    if (kind === 0) return -2n;
-    if (kind === 2) {
-      if (nr === 77) return -21n;
-      for (const file of guest.files.keys()) {
-        if (file !== abs && file.startsWith(abs + "/")) return -39n;
-      }
-      for (const dir of guest.dirs) {
-        if (dir !== abs && dir.startsWith(abs + "/")) return -39n;
-      }
-      guest.dirs.delete(abs);
-      return 0n;
-    }
-    guest.files.delete(abs);
-    return 0n;
-  }
-  if (nr === 78) {
-    const from = normalizeGuestPath(guest.cwd, readCStringByteAddr(memory, a0));
-    const to = normalizeGuestPath(guest.cwd, readCStringByteAddr(memory, a1));
-    const kind = fileKindOf(guest, from);
-    if (kind === 0) return -2n;
-    if (kind === 1) {
-      guest.files.set(to, guest.files.get(from));
-      guest.files.delete(from);
-      ensureParentDirs(guest.dirs, to);
-      return 0n;
-    }
-    if (kind === 2) {
-      guest.dirs.delete(from);
-      guest.dirs.add(to);
-      return 0n;
-    }
-    return -1n;
-  }
-  if (nr === 82) {
-    const size = Number(a1);
-    const needed = guest.cwd.length + 1;
-    if (size < needed) return -34n;
-    writeCStringByteAddr(memory, Number(a0), guest.cwd);
-    return a0;
-  }
-  if (nr === 83) {
-    const abs = normalizeGuestPath(guest.cwd, readCStringByteAddr(memory, a0));
-    if (!guest.dirs.has(abs)) return -2n;
-    guest.cwd = abs;
-    return 0n;
-  }
-  if (nr === 85) {
-    const old = guest.umask ?? 0o022;
-    guest.umask = Number(a0) & 0o777;
-    return BigInt(old);
-  }
-  if (nr === 91) {
-    const baseBit = BigInt(a1) * 8n;
-    writeI64(memory, baseBit, BigInt(Math.floor(nowMs / 1000)));
-    writeI64(memory, baseBit + 64n, BigInt((nowMs % 1000) * 1000000));
-    return 0n;
-  }
-  if (nr === 92) {
-    const baseBit = BigInt(a0) * 8n;
-    const seconds = Number(readI64(memory, baseBit));
-    const nanos = Number(readI64(memory, baseBit + 64n));
-    if (seconds < 0 || nanos < 0 || nanos >= 1000000000) return -22n;
-    const ms = seconds * 1000 + Math.ceil(nanos / 1000000);
-    guest.sleepLog.push(ms);
-    net.now += ms;
-    guest.yieldAfterSvc = true;
-    return 0n;
-  }
-  if (nr === 93) {
-    const baseBit = BigInt(a2) * 8n;
-    const seconds = Number(readI64(memory, baseBit));
-    const nanos = Number(readI64(memory, baseBit + 64n));
-    if (seconds < 0 || nanos < 0 || nanos >= 1000000000) return -22n;
-    const ms = seconds * 1000 + Math.ceil(nanos / 1000000);
-    guest.sleepLog.push(ms);
-    net.now += ms;
-    if (Number(a3) !== 0) {
-      writeI64(memory, BigInt(a3) * 8n, 0n);
-      writeI64(memory, BigInt(a3) * 8n + 64n, 0n);
-    }
-    guest.yieldAfterSvc = true;
-    return 0n;
-  }
-  if (nr === 94) {
-    const ticks = nowMs;
-    if (Number(a0) !== 0) {
-      const baseBit = BigInt(a0) * 8n;
-      writeI64(memory, baseBit, BigInt(ticks));
-      writeI64(memory, baseBit + 64n, 0n);
-      writeI64(memory, baseBit + 128n, 0n);
-      writeI64(memory, baseBit + 192n, 0n);
-    }
-    return BigInt(ticks);
-  }
-  if (nr === 95) {
-    const which = Number(a0);
-    if (which === 0) return 4096n;
-    if (which === 2) return 1000n;
-    if (which === 4) return 64n;
-    if (which === 30) return 4096n;
-    if (which === 84) return 1n;
-    if (which === 200) return 4096n;
-    if (which === 201) return 256n;
-    if (which === 202) return 4096n;
-    return -22n;
-  }
-  if (nr === 112) {
-    const length = Number(a1);
-    if (length < 0) return -22n;
-    const base = Number(a0);
-    for (let index = 0; index < length; index += 1) {
-      guest.rngState = (Math.imul(guest.rngState >>> 0, 1664525) + 1013904223) >>> 0;
-      memory[base + index] = guest.rngState & 255;
-    }
-    return BigInt(length);
-  }
-  if (nr === 137) {
-    guest.signalHandlers = guest.signalHandlers ?? new Map();
-    guest.signalHandlers.set(Number(a0), Number(a1));
-    return 0n;
-  }
-  if (nr === 138) return guest.pendingSignals ?? 0n;
-  if (nr === 139) return 0n;
-  if (nr === 114) return 0n;
-  return -38n;
-}
-
-function handleSvc(net, guest, service) {
-  const memory = guest.memory;
-  const home = homeBit;
-  const nowMs = Math.floor(net.now);
-  if (service === 2n) {
-    const size = Number(readI64(memory, home));
-    if (size < 1 || size > 268435456) return 0n;
-    let aligned = size;
-    if (aligned % 64 !== 0) aligned += 64 - (aligned % 64);
-    const stridePad = 512 - ((aligned + 128) % 512);
-    if (stridePad !== 512 && aligned + stridePad <= 268435456) aligned += stridePad;
-    const found = guest.freeBlocks.findIndex((entry) => entry.cap >= BigInt(aligned));
-    if (found >= 0) {
-      const [entry] = guest.freeBlocks.splice(found, 1);
-      writeI64(memory, entry.head, entry.cap);
-      writeI64(memory, entry.head + 64n, -1n);
-      return entry.head + 128n;
-    }
-    const head = guest.heap;
-    const payload = head + 128n;
-    if (payload + BigInt(aligned) > BigInt(memory.length) * 8n) return 0n;
-    writeI64(memory, head, BigInt(aligned));
-    writeI64(memory, head + 64n, -1n);
-    guest.heap = payload + BigInt(aligned);
-    return payload;
-  }
-  if (service === 3n) {
-    const block = readI64(memory, home);
-    const head = block - 128n;
-    if (head < home + 16777216n || head + 128n > BigInt(memory.length) * 8n) return 1n;
-    const cap = readI64(memory, head);
-    if (cap < 64n || cap > 268435456n) return 1n;
-    if (readI64(memory, head + 64n) !== -1n) return 1n;
-    writeI64(memory, head + 64n, 0n);
-    guest.freeBlocks.push({ head, cap });
-    return 0n;
-  }
-  if (service === 4n) {
-    const pathText = readCountedHome(memory, home + 16384n);
-    if (pathText === null || pathText.length === 0) return 13n;
-    const abs = normalizeGuestPath(guest.cwd, pathText);
-    const info = guestStatInfo(guest, abs, epochBaseMs + nowMs);
-    if (info === null) return 2n;
-    writeI64(memory, home + 128n, BigInt(info.kind));
-    writeI64(memory, home + 192n, BigInt(info.size));
-    writeI64(memory, home + 256n, BigInt(info.mode));
-    writeI64(memory, home + 320n, BigInt(info.uid));
-    writeI64(memory, home + 384n, BigInt(info.gid));
-    writeI64(memory, home + 448n, BigInt(info.atime));
-    writeI64(memory, home + 512n, 0n);
-    writeI64(memory, home + 576n, BigInt(info.mtime));
-    writeI64(memory, home + 640n, BigInt(info.ctime));
-    return 0n;
-  }
-  if (service === 5n) {
-    const flags = Number(readI64(memory, home + 128n));
-    const pathText = readCountedHome(memory, home + 16384n);
-    if (pathText === null) return 13n;
-    if (pathText.length === 0) return -2n;
-    const abs = normalizeGuestPath(guest.cwd, pathText);
-    const fd = guestOpenFd(guest, abs, flags);
-    if (fd < 0) return BigInt(fd);
-    writeI64(memory, home + 192n, BigInt(fd));
-    return 0n;
-  }
-  if (service === 6n) {
-    const fd = Number(readI64(memory, home + 128n));
-    return BigInt(guestCloseFd(guest, fd));
-  }
-  if (service === 7n || service === 8n || service === 78n || service === 79n) {
-    const fd = Number(readI64(memory, home + 128n));
-    const offset = Number(readI64(memory, home + 192n));
-    const count = Number(readI64(memory, home + 256n));
-    const address = readI64(memory, home + 384n);
-    if (count < 0 || count > 67108864 || address < 0n) return -22n;
-    const entry = fdEntry(guest, fd);
-    if (entry === undefined) return -9n;
-    if (service === 7n || service === 78n) {
-      const result = readFromOfd(guest, entry, offset, count);
-      if (result.status !== 0) return BigInt(result.status);
-      if (result.data.length > 0) writeBytes(memory, address, result.data);
-      writeI64(memory, home + 320n, BigInt(result.data.length));
-      return 0n;
-    }
-    const data = Buffer.from(readBytes(memory, address, count));
-    const result = writeToOfd(guest, entry, offset, data);
-    if (result.status !== 0) return BigInt(result.status);
-    writeI64(memory, home + 320n, BigInt(result.wrote));
-    return 0n;
-  }
-  if (service === 9n) {
-    const pathText = readCountedHome(memory, home + 16384n);
-    if (pathText === null) return 13n;
-    const abs = normalizeGuestPath(guest.cwd, pathText);
-    if (!guest.dirs.has(abs)) return 2n;
-    const index = Number(readI64(memory, home + 128n));
-    const names = [];
-    for (const file of guest.files.keys()) if (parentOf(file) === abs) names.push(baseName(file));
-    for (const dir of guest.dirs) if (dir !== abs && parentOf(dir) === abs) names.push(baseName(dir));
-    names.sort();
-    if (index < 0 || index >= names.length) return 2n;
-    const name = names[index];
-    writeBytes(memory, home + 131072n, Buffer.from(name, "utf8"));
-    writeI64(memory, home + 256n, BigInt(name.length));
-    return 0n;
-  }
-  if (service === 10n) {
-    const pathText = readCountedHome(memory, home + 16384n);
-    if (pathText === null) return 13n;
-    const abs = normalizeGuestPath(guest.cwd, pathText);
-    if (fileKindOf(guest, abs) !== 0) return 11n;
-    if (!guest.dirs.has(parentOf(abs))) return 2n;
-    guest.dirs.add(abs);
-    return 0n;
-  }
-  if (service === 11n) {
-    const pathText = readCountedHome(memory, home + 16384n);
-    if (pathText === null) return 13n;
-    const abs = normalizeGuestPath(guest.cwd, pathText);
-    const kind = fileKindOf(guest, abs);
-    if (kind === 0) return 2n;
-    if (kind === 2) {
-      for (const file of guest.files.keys()) if (file !== abs && file.startsWith(abs + "/")) return 12n;
-      for (const dir of guest.dirs) if (dir !== abs && dir.startsWith(abs + "/")) return 12n;
-      guest.dirs.delete(abs);
-      return 0n;
-    }
-    guest.files.delete(abs);
-    return 0n;
-  }
-  if (service === 14n) {
-    const pathText = readCountedHome(memory, home + 16384n);
-    if (pathText === null) return 13n;
-    const abs = normalizeGuestPath(guest.cwd, pathText);
-    if (fileKindOf(guest, abs) === 0) return 2n;
-    return 0n;
-  }
-  if (service === 15n) {
-    const pathText = readCountedHome(memory, home + 16384n);
-    if (pathText === null) return 13n;
-    const abs = normalizeGuestPath(guest.cwd, pathText);
-    if (fileKindOf(guest, abs) === 0) return 2n;
-    return 0n;
-  }
-  if (service === 16n) {
-    const nr = Number(readI64(memory, home));
-    const a0 = readI64(memory, home + 448n);
-    const a1 = readI64(memory, home + 384n);
-    const a2 = readI64(memory, home + 128n);
-    const a3 = readI64(memory, home + 640n);
-    const result = handleSyscall(net, guest, nr, a0, a1, a2, a3);
-    writeI64(memory, home, result);
-    writeI64(memory, home + 1152n, result < 0n ? -result : 0n);
-    return result;
-  }
-  if (service === 20n) {
-    return -38n;
-  }
-  if (service === 24n) {
-    const fd = Number(readI64(memory, home + 128n));
-    const entry = fdEntry(guest, fd);
-    if (entry === undefined) return -1n;
-    let next = 3;
-    while (guest.fds.has(next)) next += 1;
-    guest.fds.set(next, { ofd: { ...entry.ofd }, closeOnExec: false });
-    writeI64(memory, home + 192n, BigInt(next));
-    return 0n;
-  }
-  if (service === 25n) {
-    const from = Number(readI64(memory, home + 128n));
-    const to = Number(readI64(memory, home + 192n));
-    if (from < 0 || to < 0 || to > 63) return -1n;
-    if (from === to) return 0n;
-    const entry = fdEntry(guest, from);
-    if (entry === undefined) return -1n;
-    guest.fds.set(to, { ofd: { ...entry.ofd }, closeOnExec: false });
-    return 0n;
-  }
-  if (service === 28n) {
-    guest.exitCode = Number(readI64(memory, home + 128n));
-    guest.halted = true;
-    return 0n;
-  }
-  if (service === 29n) {
-    const bytes = Buffer.from(guest.cwd, "utf8");
-    writeBytes(memory, home + 131072n, bytes);
-    writeI64(memory, home + 256n, BigInt(bytes.length));
-    return 0n;
-  }
-  if (service === 30n) {
-    writeI64(memory, home + 128n, BigInt(epochBaseMs + nowMs));
-    return 0n;
-  }
-  if (service === 31n) return 0n;
-  if (service === 34n) return 2n;
-  if (service === 35n || service === 36n) return 0n;
-  if (service === 41n) {
-    writeI64(memory, home + 192n, 262144n);
-    writeI64(memory, home + 256n, 8n);
-    writeI64(memory, home + 320n, BigInt(guest.wireKind));
-    return 0n;
-  }
-  if (service === 42n) {
-    const length = Number(readI64(memory, home + 128n));
-    const address = readI64(memory, home + 192n);
-    if (length < 1 || length > 262144 || address < 0n) return -7n;
-    const frame = readBytes(memory, address, length);
-    handleGuestFrame(net, guest, frame);
-    return 0n;
-  }
-  if (service === 43n) {
-    const capacity = Number(readI64(memory, home + 128n));
-    const address = readI64(memory, home + 192n);
-    if (capacity < 0 || capacity > 262144 || address < 0n) return -7n;
-    if (readI64(memory, home + 512n) === 1n) {
-      let used = 0;
-      let frames = 0;
-      while (guest.rxQueue.length && guest.rxQueue[0].at <= net.now) {
-        const { frame } = guest.rxQueue[0];
-        if (used + 8 + frame.length > capacity) {
-          if (used === 0) { guest.rxQueue.shift(); return -4n; }
-          break;
-        }
-        guest.rxQueue.shift();
-        const at = address + BigInt(used * 8);
-        writeI64(memory, at, BigInt(frame.length));
-        writeBytes(memory, at + 64n, frame);
-        used += 8 + frame.length;
-        frames++;
-      }
-      if (used) {
-        net.events.push({ at: net.now, peer: 'rx-batch', frames, bytes: used });
-        return BigInt(used);
-      }
-    }
-    while (guest.rxQueue.length > 0 && guest.rxQueue[0].at <= net.now) {
-      const item = guest.rxQueue.shift();
-      if (item.frame.length > capacity) return -4n;
-      writeBytes(memory, address, item.frame);
-      return BigInt(item.frame.length);
-    }
-    const waitRaw = Number(readI64(memory, home + 384n));
-    const waitMs = Number.isFinite(waitRaw) && waitRaw > 0 ? waitRaw : 0;
-    guest.pendingWaitMs = waitMs;
-    return -1n;
-  }
-  if (service === 44n) return 0n;
-  if (service === 45n) {
-    const marker = Number(readI64(memory, home + 256n));
-    if (marker === 77) {
-      const count = Number(readI64(memory, home + 192n));
-      const text = Buffer.from(readBytes(memory, home + 131072n, count)).toString("utf8");
-      net.events.push({ at: net.now, peer: "config", text });
-      if (text === "radio" || text === "radio:link" || text === "radio:scan") {
-        guest.wireKind = 3;
-        if (text === "radio:link") {
-          const station = new Uint8Array(8);
-          station[0] = 4;
-          station[1] = 0;
-          putMac(station, 2, net.peer.stationMac);
-          guest.rxQueue.push({ frame: station, at: net.now, order: net.order++ });
-        }
-        return 0n;
-      }
-      if (text === "virtual" || text.startsWith("virtual:")) {
-        guest.wireKind = 2;
-        return 0n;
-      }
-      if (text === "loopback") {
-        guest.wireKind = 1;
-        return 0n;
-      }
-      return 7n;
-    }
-    const word = BigInt.asUintN(64, readI64(memory, home + 128n));
-    const mode = Number((word / 256n) % 256n);
-    if (mode === 0) guest.wireKind = 0;
-    else if (mode === 1) guest.wireKind = 1;
-    else if (mode === 2) guest.wireKind = 2;
-    else return 7n;
-    net.events.push({ at: net.now, peer: "config-word", mode });
-    return 0n;
-  }
-  if (service === 65n) return home;
-  if (service === 102n) {
-    const op = Number(readI64(memory, home + 128n));
-    if (op === 1) {
-      const pathText = readCountedHome(memory, home + 16384n);
-      if (pathText === null || pathText.length === 0) return -22n;
-      const abs = normalizeGuestPath(guest.cwd, pathText);
-      const info = guestStatInfo(guest, abs, epochBaseMs + nowMs);
-      if (info === null) return -2n;
-      writeI64(memory, home + 704n, 0n);
-      writeI64(memory, home + 768n, BigInt(info.kind));
-      writeI64(memory, home + 832n, BigInt(info.size));
-      writeI64(memory, home + 896n, BigInt(info.mode));
-      writeI64(memory, home + 960n, BigInt(info.uid));
-      writeI64(memory, home + 1024n, BigInt(info.gid));
-      writeI64(memory, home + 1088n, 1n);
-      writeI64(memory, home + 1152n, 1n);
-      writeI64(memory, home + 1216n, BigInt(info.nlink));
-      writeI64(memory, home + 1280n, BigInt(info.mtime));
-      writeI64(memory, home + 1344n, BigInt(info.atime));
-      writeI64(memory, home + 1408n, BigInt(info.ctime));
-      return 0n;
-    }
-    if (op === 2) {
-      const pathText = readCountedHome(memory, home + 16384n);
-      if (pathText === null || pathText.length === 0) return -22n;
-      const abs = normalizeGuestPath(guest.cwd, pathText);
-      if (fileKindOf(guest, abs) === 0) return -2n;
-      writeI64(memory, home + 704n, 0n);
-      return 0n;
-    }
-    if (op === 5) {
-      writeI64(memory, home + 704n, 0n);
-      return 0n;
-    }
-    if (op === 3) {
-      writeI64(memory, home + 704n, 0n);
-      return 0n;
-    }
-    if (op === 10) {
-      guest.watchSeq = guest.watchSeq ?? 1;
-      writeI64(memory, home + 704n, BigInt(guest.watchSeq));
-      return 0n;
-    }
-    if (op === 11 || op === 12) {
-      writeI64(memory, home + 704n, 0n);
-      return 0n;
-    }
-    return -38n;
-  }
-  if (service === 156n) {
-    writeI64(memory, home + 131072n, BigInt(Math.floor(memory.length / 4096)));
-    writeI64(memory, home + 131072n + 64n, 1024n);
-    return 0n;
-  }
-  if (service === 167n) {
-    writeI64(memory, home + 128n, 0n);
-    writeI64(memory, home + 192n, 1048576n);
-    return 0n;
-  }
-  if (service === 168n || service === 169n) return 0n;
-  fail(`${guest.name}: unimplemented guest service ${service}`);
-}
-
-function handleEscape(net, guest, escape) {
-  const regs = escape.regs;
-  if (escape.opcode === 1) {
-    guest.state.reg[regs[0]] = 0n;
-    return "cont";
-  }
-  if (escape.opcode === 5) {
-    const service = signed(guest.state.reg[regs[1]] ?? 0n);
-    guest.yieldAfterSvc = false;
-    const result = handleSvc(net, guest, BigInt(service));
-    if (guest.trace) console.log(`[svc] ${service} -> ${result}`);
-    guest.state.reg[regs[0]] = result;
-    if (guest.halted) return "halt";
-    if (service === 43n && result === -1n) {
-      const waitMs = guest.pendingWaitMs ?? 0;
-      guest.pendingWaitMs = 0;
-      if (waitMs > 0) {
-        guest.waitLog.push(waitMs);
-        guest.waiting = true;
-        guest.wakeAt = net.now + waitMs;
-        if (guest.rxQueue.length > 0 && guest.rxQueue[0].at < guest.wakeAt) {
-          guest.wakeAt = Math.max(net.now, guest.rxQueue[0].at);
-        }
-        for (const timer of net.timers) {
-          if (timer.at < guest.wakeAt) guest.wakeAt = Math.max(net.now, timer.at);
-        }
-      }
-      return "yield";
-    }
-    if (guest.yieldAfterSvc) {
-      guest.yieldAfterSvc = false;
-      guest.waiting = true;
-      guest.wakeAt = net.now;
-      return "yield";
-    }
-    return "cont";
-  }
-  if (escape.opcode === 11) {
-    const seat = signed(guest.state.reg[regs[1]] ?? 0n);
-    const field = signed(guest.state.reg[regs[2]] ?? 0n);
-    guest.state.reg[regs[0]] = seat === 1n && field === 8n ? homeBit : 0n;
-    return "cont";
-  }
-  if (escape.opcode === 27) {
-    const ms = Number(signed(guest.state.reg[regs[0]] ?? 0n));
-    const wait = Math.max(0, Math.min(1000, Number.isFinite(ms) ? ms : 0));
-    guest.sleepLog.push(wait);
-    if (wait > 0) {
-      guest.waiting = true;
-      guest.wakeAt = net.now + wait;
-      for (const timer of net.timers) {
-        if (timer.at < guest.wakeAt) guest.wakeAt = Math.max(net.now, timer.at);
-      }
-      return "yield";
-    }
-    return "cont";
-  }
-  fail(`${guest.name}: unimplemented escape opcode ${escape.opcode}`);
-}
-
-function slice(net, guest, limit = Number(process.env.CURL_HARNESS_STEP_LIMIT ?? 250_000_000)) {
-  let steps = 0;
-  while (steps < limit) {
-    steps += 1;
-    let outcome;
-    try {
-      outcome = stepNative(guest.state, guest.port);
-    } catch (error) {
-      fail(`${guest.name} fault rip=${guest.state.rip.toString()} ${nativeFaultDetail()} ${error instanceof Error ? error.message : ""}`);
-    }
-    if (outcome === "cont") continue;
-    if (outcome === "halt") {
-      guest.halted = true;
-      guest.rax = signed(guest.state.reg[0] ?? 0n);
-      return;
-    }
-    if (outcome === "fault" || outcome === "syscall" || typeof outcome === "string") {
-      fail(`${guest.name} stopped ${String(outcome)} rip=${guest.state.rip.toString()} ${nativeFaultDetail()}`);
-    }
-    if (outcome.kind !== "escape") fail(`${guest.name} unknown stop ${JSON.stringify(outcome)}`);
-    const action = handleEscape(net, guest, outcome);
-    guest.state.rip = outcome.next;
-    if (action === "yield" || action === "halt") return;
-  }
-  fail(`${guest.name} slice step guard`);
-}
 function fireDueTimer(net) {
   let best = -1;
   for (let index = 0; index < net.timers.length; index += 1) {
@@ -2297,44 +1442,6 @@ function fireDueTimer(net) {
 async function flushAsync() {
   for (let index = 0; index < 4; index += 1) await new Promise((resolve) => setImmediate(resolve));
 }
-async function runNet(net, guest, options = {}) {
-  let guard = 0;
-  const maxSlices = options.maxSlices ?? 400000;
-  const maxVirtualMs = options.maxVirtualMs ?? 600000;
-  while (!guest.halted) {
-    await flushAsync();
-    while (fireDueTimer(net)) {
-      guard += 1;
-      if (guard > maxSlices) fail("net timer guard");
-      await flushAsync();
-    }
-    if (guest.halted) break;
-    if (!guest.waiting || guest.wakeAt <= net.now) {
-      if (guest.waiting) guest.waiting = false;
-      slice(net, guest);
-      guard += 1;
-      if (guard > maxSlices) fail(`net slice guard (now=${net.now}, requests=${net.requests.length}, rx=${guest.rxQueue.length}, timers=${net.timers.length})`);
-      continue;
-    }
-    await flushAsync();
-    if (guest.rxQueue.length > 0 && guest.rxQueue[0].at <= net.now) continue;
-    let next = Number.POSITIVE_INFINITY;
-    if (guest.waiting && guest.wakeAt < next) next = guest.wakeAt;
-    if (guest.rxQueue.length > 0 && guest.rxQueue[0].at < next) next = guest.rxQueue[0].at;
-    for (const timer of net.timers) {
-      if (timer.at < next) next = timer.at;
-    }
-    if (!Number.isFinite(next)) {
-      fail(`virtual time deadlock now=${net.now} guest=${guest.name}:halt=${guest.halted},wait=${guest.waiting},wake=${guest.wakeAt},rx=${guest.rxQueue.length},timers=${net.timers.length}`);
-    }
-    if (next - net.now > maxVirtualMs) {
-      fail(`virtual time budget exceeded: now=${net.now} next=${next} limit=${maxVirtualMs}`);
-    }
-    net.now = Math.max(net.now, next);
-  }
-}
-
-/* ---------------- guest setup & scenario runner ---------------- */
 function makeNet(rttMs = 0) {
   return {
     now: 0,
@@ -2346,6 +1453,364 @@ function makeNet(rttMs = 0) {
     requests: [],
     peer: null,
   };
+}
+
+const hardware = path.join(repo, 'ZerOS-PRO/Hardware');
+let runtimePromise;
+export function runtimeTools() {
+  if (!runtimePromise) {
+    const work = makeScratch('runner-');
+    runtimePromise = loadRuntime(hardware, work).finally(() => removeScratch(work));
+  }
+  return runtimePromise;
+}
+
+export const netlibSources = 'netlib net niclocal nicchannel networkspace dhcp dns tcp http httpreq tls x509 https'
+  .split(' ').map(name => path.join(nicDir, `${name}.obr`));
+
+export function compileLibrary(name, sources, work) {
+  const output = compileSources(sources, path.join(work, `${name}.zdll`), { flags: ['-shared', '--module-name', name] });
+  return { name, bytes: readFileSync(output) };
+}
+
+export function compileNetlib(work) { return compileLibrary('netlib', netlibSources, work); }
+
+export function compileCommand(name, work, { sources = [], libraries = [] } = {}) {
+  const main = path.join(repo, `ZerOS-PRO/Resource/Bin/${name}.obr`);
+  const imagePath = compileSources([main, ...sources], path.join(work, `${name}.zbin`));
+  return { bytes: readFileSync(imagePath), imagePath, libraries };
+}
+
+export function compileCurlImage(work) {
+  const netlib = compileNetlib(work);
+  const curl = compileLibrary('curl', [path.join(repo, 'Driver/Curl/curl.obr')], work);
+  const image = compileCommand('curl', work, { libraries: [curl, netlib] });
+  return { image, imagePath: image.imagePath };
+}
+
+function nicFixture(net, guest, wire, link) {
+  let pending;
+  function exchange(request, operation) {
+    if (!pending) {
+      const entry = { request, done: false };
+      entry.wait = Promise.resolve().then(operation).then(
+        value => { entry.value = value; entry.done = true; },
+        error => { entry.error = error; entry.done = true; },
+      );
+      pending = entry;
+    }
+    assert.deepEqual(request, pending.request);
+    if (!pending.done) return null;
+    const { value, error } = pending;
+    pending = undefined;
+    if (error) throw error;
+    return value;
+  }
+  let resumed = false;
+  const submit = input => {
+    if (input.readBigUInt64LE() === 256n) {
+      const rx = input.readBigUInt64LE(8);
+      const tx = input.readBigUInt64LE(16);
+      assert.deepEqual([rx, tx], [1n, 1n]);
+      const name = input.subarray(24).toString();
+      const kind = name === 'loopback' ? 0 : name.startsWith('udp:') ? 1 : name === 'virtual' || name.startsWith('virtual:') ? 2 : name === 'radio' ? 3 : -1;
+      assert.notEqual(kind, -1, `unexpected transport ${name}`);
+      if (link) assert.equal(name, 'virtual', 'Rust regression uses a private loopback-hosted virtual segment');
+      net.events.push({ at: net.now, peer: 'link', name });
+      if (name !== 'virtual') net.events.push({ at: net.now, peer: 'config', text: name === 'radio' ? 'radio:link' : name });
+      return words(0, kind, rx, tx, 1500, net.peer.stationMac ?? 0x020000000001n, kind === 3 ? 1 : 0);
+    }
+    const request = wire.decodeNicRequest(Uint8Array.from(input));
+    switch (request.op) {
+      case wire.NicOpLink:
+        return wire.encodeNicLinkReply({ up: true, mtu: 1500, mac: 0x020000000001n, internal: false });
+      case wire.NicOpTxQueue: {
+        const frames = wire.decodeNicBatch(request.batch);
+        if (link) return exchange(input, async () => {
+          const reply = await link.sendFramesQueue(request.queue, frames);
+          assert.equal(reply.status, 0);
+          assert.equal(reply.sent, BigInt(frames.length));
+          return wire.encodeNicTxReply(reply.sent);
+        });
+        for (const frame of frames) (net.onFrame ?? handleGuestFrame)(net, guest, frame);
+        return wire.encodeNicTxReply(BigInt(frames.length));
+      }
+      case wire.NicOpRxQueue: {
+        if (link) return exchange(input, async () => {
+          const reply = await link.receiveQueue(request.queue, request.limit, request.waitMs);
+          if (reply.status === wire.NicWireStatus.Again) return wire.encodeNicErrorReply(reply.status);
+          assert.equal(reply.status, 0);
+          return wire.encodeNicRxReply(wire.encodeNicBatch(reply.frames ?? []));
+        });
+        // Yield once so the in-memory TLS peer can deliver queued callbacks.
+        if (!resumed) { resumed = true; return null; }
+        resumed = false;
+        const wait = Number(request.waitMs ?? 0n);
+        const before = net.now;
+        const end = net.now + wait;
+        while (!guest.rxQueue.some(item => item.at <= net.now) && !guest.interruptNic && net.now < end) {
+          net.now = Math.min(end, guest.rxQueue[0]?.at ?? Infinity, ...net.timers.map(timer => timer.at));
+          while (fireDueTimer(net)) { /* deliver due peer actions */ }
+        }
+        if (net.now > before) guest.waitLog.push(net.now - before);
+        const packets = [];
+        let remaining = Number(request.limit);
+        while (guest.rxQueue[0]?.at <= net.now && guest.rxQueue[0].frame.length + 8 <= remaining) {
+          const { frame } = guest.rxQueue.shift();
+          remaining -= frame.length + 8;
+          packets.push(frame);
+        }
+        if (packets.length) net.events.push({ at: net.now, peer: 'rx-batch', frames: packets.length,
+          bytes: Number(request.limit) - remaining });
+        return packets.length ? wire.encodeNicRxReply(wire.encodeNicBatch(packets))
+          : wire.encodeNicErrorReply(wire.NicWireStatus.Again);
+      }
+      default: assert.fail(`unexpected ZNC2 request ${request.op}`);
+    }
+  };
+  return { submit, get waiting() { return pending?.wait; } };
+}
+
+const errorStatus = status => ({ '-22': 1, '-2': 10, '-17': 17, '-20': 18, '-21': 19,
+  '-25': 21, '-28': 23, '-9': 24, '-29': 27 }[status] ?? 14);
+
+export async function runGuestScenario(image, options = {}) {
+  const { Runtime, wire } = await runtimeTools();
+  const guest = {
+    files: new Map(), dirs: new Set(['/', '/tmp', '/dev']), fds: createFdTable(), cwd: options.cwd ?? '/',
+    stdin: Buffer.from(options.stdin ?? ''), stdout: [], stderr: [], frames: [], rxQueue: [],
+    maxFileWrite: options.maxFileWrite, maxStdoutWrite: options.maxStdoutWrite, fileCapacity: options.fileCapacity,
+    waitLog: [], sleepLog: [], signalHandlers: new Map(), signalPending: 0n, signalMask: 0n,
+  };
+  seedBaseFiles(guest, options);
+  for (const dir of options.dirs ?? []) {
+    const absolute = normalizeGuestPath('/', dir);
+    ensureParentDirs(guest.dirs, absolute);
+    guest.dirs.add(absolute);
+  }
+  const net = options.network ?? makeNet(options.rttMs ?? 0);
+  if (!options.network) net.peer = new PeerServer(net, guest, options.peer ?? {});
+  options.setupPeer?.(net, guest);
+  const signalAt = options.signalAtMs ?? options.signalAt;
+  if (signalAt !== undefined) {
+    const signal = options.signalNumber ?? 2;
+    net.timers.push({ at: signalAt, order: net.order++, run() {
+      assert.equal(guest.signalHandlers.get(signal), 2, `signal ${signal} registered before delivery`);
+      guest.signalPending |= 1n << BigInt(signal);
+      guest.interruptNic = true;
+    } });
+  }
+  const nic = nicFixture(net, guest, wire, options.link);
+  const realTimeStart = options.link ? performance.now() : null;
+  const device = 0x140000001n;
+  let channelOpen = false;
+  let reply = Buffer.alloc(0);
+  let exit;
+  let random = 0x12345678;
+  const start = 0x20000000n;
+  const memory = Buffer.alloc(64 * 1024 * 1024);
+  const allocations = new Map();
+  let next = start;
+  let peakMapped = 0;
+  let mapped = 0;
+  const argv = options.argv ?? ['curl', ...(options.args ?? [])];
+  const services = new Map();
+  const absolute = (input, offset) => {
+    const count = Number(input.readBigUInt64LE(offset));
+    assert.equal(input.length, offset + 8 + count);
+    return normalizeGuestPath(guest.cwd, input.subarray(offset + 8).toString('utf8'));
+  };
+  const { core, modules, stackTop } = startProcess(Runtime, image.bytes ?? image, {
+    argv, env: options.env, libraries: image.libraries,
+    mappings: [{ start, memory, readable: true, writable: true, executable: false }, ...(options.mappings ?? [])],
+    dispatch(op, input) {
+      services.set(op, (services.get(op) ?? 0) + 1);
+      const arg = index => input.readBigUInt64LE(index * 8);
+      const fd = input.length >= 8 ? Number(arg(0)) : -1;
+      switch (op) {
+        case 1: return words(23, 1, 23, 0, 0);
+        case 4: exit = fd; return 0;
+        case 5: {
+          const handle = guestOpenFd(guest, absolute(input, 8), fd);
+          return handle < 0 ? errorStatus(handle) : words(handle);
+        }
+        case 6: {
+          if (arg(0) === device) { channelOpen = false; reply = Buffer.alloc(0); return 0; }
+          const status = guestCloseFd(guest, fd);
+          return status ? errorStatus(status) : 0;
+        }
+        case 7: case 9: {
+          const count = Number(arg(op === 7 ? 1 : 2));
+          if (arg(0) === device) {
+            assert.ok(channelOpen && reply.length && count <= 4096);
+            const part = reply.subarray(0, count);
+            reply = reply.subarray(part.length);
+            return Buffer.concat([words(part.length), part]);
+          }
+          const entry = fdEntry(guest, fd);
+          if (!entry) return 24;
+          const result = readFromOfd(guest, entry, op === 9 ? Number(arg(1)) : null, count);
+          return result.status ? errorStatus(result.status) : Buffer.concat([words(result.data.length), result.data]);
+        }
+        case 8: case 10: {
+          const header = op === 8 ? 16 : 24;
+          const data = input.subarray(header);
+          assert.equal(data.length, Number(arg(op === 8 ? 1 : 2)));
+          if (arg(0) === device) {
+            assert.ok(channelOpen && !reply.length);
+            const result = nic.submit(data);
+            if (result === null) return null;
+            reply = Buffer.from(result);
+            return words(data.length);
+          }
+          const entry = fdEntry(guest, fd);
+          if (!entry) return 24;
+          const result = writeToOfd(guest, entry, op === 10 ? Number(arg(1)) : null, data);
+          return result.status ? errorStatus(result.status) : words(result.wrote);
+        }
+        case 11: {
+          const entry = fdEntry(guest, fd);
+          if (!entry) return 24;
+          if (entry.ofd.kind !== 'file') return 27;
+          entry.ofd.pos = Number(arg(1));
+          return words(arg(1));
+        }
+        case 12: return fdEntry(guest, fd) ? 0 : 24;
+        case 15: case 55: {
+          const entry = op === 55 ? fdEntry(guest, fd) : null;
+          const pathname = op === 55 ? entry?.ofd.path : absolute(input, 0);
+          const info = pathname && guestStatInfo(guest, pathname, epochBaseMs + net.now);
+          if (!info || info.kind > 2) return 10;
+          return words(1, info.kind, info.size, BigInt(Math.floor(info.mtime)) * 1_000_000n, info.mode & 0o777, info.uid, info.gid);
+        }
+        case 18: {
+          const size = arg(2);
+          assert.deepEqual([arg(0), arg(1), arg(3), arg(4)], [0n, 0n, 3n, 1n]);
+          const rounded = (size + 4095n) & ~4095n;
+          let ptr = next;
+          for (const [at, allocation] of allocations) {
+            if (!allocation.live && allocation.rounded >= rounded) { ptr = at; break; }
+          }
+          if (ptr === next) next += rounded;
+          if (next > start + BigInt(memory.length)) return 6;
+          allocations.set(ptr, { size, rounded, live: true });
+          memory.fill(0, Number(ptr - start), Number(ptr - start + rounded));
+          mapped += Number(rounded);
+          peakMapped = Math.max(mapped, peakMapped);
+          return words(ptr);
+        }
+        case 19: {
+          const allocation = allocations.get(arg(0));
+          assert.ok(allocation?.live && allocation.size === arg(1));
+          allocation.live = false;
+          mapped -= Number(allocation.rounded);
+          return 0;
+        }
+        case 22:
+          assert.deepEqual(input, words(6, 3));
+          assert.equal(channelOpen, false);
+          channelOpen = true;
+          return words(device);
+        case 24: {
+          const until = Number(arg(0)) / 1e6;
+          guest.sleepLog.push(Math.max(0, until - net.now));
+          net.now = Math.max(until, net.now);
+          return words(Math.floor(net.now * 1e6));
+        }
+        case 28:
+          assert.deepEqual(input, words(device, 5));
+          if (guest.interruptNic) { guest.interruptNic = false; return 12; }
+          return reply.length ? words(1) : 13;
+        case 30: { const data = Buffer.from(guest.cwd); return Buffer.concat([words(data.length), data]); }
+        case 32: {
+          const dir = absolute(input, 8);
+          if (fileKindOf(guest, dir)) return 17;
+          if (!guest.dirs.has(parentOf(dir))) return 10;
+          guest.dirs.add(dir);
+          return 0;
+        }
+        case 33: return guest.files.delete(absolute(input, 0)) ? 0 : 10;
+        case 34: {
+          const split = 8 + Number(arg(0));
+          const from = absolute(input.subarray(0, split), 0);
+          const to = absolute(input.subarray(split), 0);
+          const bytes = guest.files.get(from);
+          if (!bytes || !guest.dirs.has(parentOf(to))) return 10;
+          guest.files.set(to, bytes);
+          guest.files.delete(from);
+          return 0;
+        }
+        case 40: {
+          const data = Buffer.alloc(fd);
+          for (let i = 0; i < data.length; i++) {
+            random ^= random << 13; random ^= random >>> 17; random ^= random << 5;
+            data[i] = random & 255;
+          }
+          return Buffer.concat([words(data.length), data]);
+        }
+        case 41: {
+          if (realTimeStart !== null) net.now = Math.max(net.now, performance.now() - realTimeStart);
+          const now = BigInt(Math.floor(net.now * 1e6));
+          return words(now, BigInt(options.epochMs ?? epochBaseMs) * 1_000_000n + now);
+        }
+        case 46: return fdEntry(guest, fd) ? 21 : 24;
+        case 84: {
+          assert.equal(input.length, 24);
+          const signal = Number(arg(1));
+          const value = arg(2);
+          if (fd < 1 || fd > 4) return 1;
+          if (fd === 1 || fd === 3) {
+            if (signal < 1 || signal > 31 || signal === 9 || signal === 19) return 1;
+          } else if (signal !== 0) return 1;
+          if (fd === 1) {
+            if (value > 2n) return 1;
+            const old = guest.signalHandlers.get(signal) ?? 0;
+            guest.signalHandlers.set(signal, Number(value));
+            if (value === 1n) guest.signalPending &= ~(1n << BigInt(signal));
+            return words(old);
+          }
+          if ((fd === 2 || fd === 3) && value !== 0n) return 1;
+          if (fd === 2) return words(guest.signalPending);
+          if (fd === 3) {
+            const bit = 1n << BigInt(signal);
+            const old = (guest.signalPending & bit) === 0n ? 0 : 1;
+            guest.signalPending &= ~bit;
+            return words(old);
+          }
+          if (value > 4294967294n || (value & 524801n) !== 0n) return 1;
+          const old = guest.signalMask;
+          guest.signalMask = value;
+          return words(old);
+        }
+        default: assert.fail(`unexpected ZKABI2 operation ${op}`);
+      }
+    },
+  });
+  const maxSlices = options.maxSlices ?? 12000;
+  for (let slice = 0; slice < maxSlices; slice++) {
+    while (fireDueTimer(net)) { /* deliver due peer actions */ }
+    const stop = core.runSlice(1_000_000);
+    if (exit !== undefined || stop.kind === 'halt') {
+      const stdout = Buffer.concat(guest.stdout);
+      const stderr = Buffer.concat(guest.stderr);
+      return { guest, net, stdout, stderr, files: guest.files, stdoutText: stdout.toString(), stderrText: stderr.toString(),
+        status: exit ?? Number(BigInt.asIntN(64, core.getRegister(0))), requests: net.requests, events: net.events,
+        elapsed: net.now, waitLog: guest.waitLog, sleepLog: guest.sleepLog, peakMapped, argv, services };
+    }
+    if (!['service-wait', 'yield', 'limit'].includes(stop.kind)) {
+      const pc = stop.fault?.pc ?? core.pc;
+      const module = modules.find(({ plan }) => plan.mappings.some(segment => pc >= segment.address && pc < segment.address + segment.mappedBytes));
+      const code = module?.plan.mappings.find(segment => segment.sectionType === 1);
+      assert.fail(`${options.name ?? 'guest'}: ${stop.fault?.message ?? stop.kind} ` +
+        `(module=${module?.moduleName ?? 'main'}, codeOffset=${code ? pc - code.address : '-'}, address=${stop.fault?.address ?? '-'}, stackTop=${stackTop}, ` +
+        `ops=${[...services].map(([op, count]) => `${op}:${count}`).join(',')})`);
+    }
+    assert.ok(net.now <= (options.maxVirtualMs ?? 600000), 'virtual time budget exceeded');
+    if (nic.waiting) await nic.waiting;
+    else if (options.link) await new Promise(resolve => setImmediate(resolve));
+    else if (stop.kind !== 'limit') await flushAsync();
+  }
+  assert.fail(`${options.name ?? 'guest'} exceeded ZCP3 instruction budget`);
 }
 // Feed the same deterministic HTTP/TLS peer from a real guest NIC session.
 // In this mode the browser drives the guest clock, not the native test loop.
@@ -2368,90 +1833,9 @@ export function createWirePeer(options = {}) {
   };
 }
 
-function makeGuest(name, imageBytes, options = {}) {
-  const memory = loadImage(imageBytes);
-  const guest = {
-    name,
-    memory,
-    port: makePort(memory),
-    state: freshNativeState(entryBit),
-    halted: false,
-    exitCode: null,
-    rax: 0n,
-    waiting: false,
-    wakeAt: 0,
-    rxQueue: [],
-    pendingWaitMs: 0,
-    frames: [],
-    wireKind: 2,
-    files: new Map(),
-    dirs: new Set(["/", "/tmp", "/etc", "/etc/ssl", "/etc/ssl/certs", "/home", "/home/root", "/dev"]),
-    fds: new Map(),
-    cwd: options.cwd ?? "/",
-    maxFileWrite: options.maxFileWrite,
-    maxStdoutWrite: options.maxStdoutWrite,
-    fileCapacity: options.fileCapacity,
-    stdin: Buffer.alloc(0),
-    stdout: [],
-    stderr: [],
-    heap: homeBit + 16777216n,
-    freeBlocks: [],
-    waitLog: [],
-    sleepLog: [],
-    signalHandlers: new Map(),
-    pendingSignals: 0n,
-    rngState: 0x12345678,
-    yieldAfterSvc: false,
-    argv: [],
-    env: [],
-  };
-  guest.fds = createFdTable();
-  return guest;
-}
-function setGuestArgs(guest, args, env = {}) {
-  const argv = args.slice();
-  if (argv.length === 0) argv.push("curl");
-  const envPairs = Object.entries(env).map(([key, value]) => `${key}=${value}`);
-  const argBaseBit = homeBit + argBlockBits;
-  const baseByte = Number(argBaseBit / 8n);
-  const view = new DataView(guest.memory.buffer, baseByte, 32768);
-  view.setBigUint64(0, BigInt(argv.length), true);
-  view.setBigUint64(8, BigInt(envPairs.length), true);
-  let argTotal = 0;
-  let envTotal = 0;
-  const argEncoded = [];
-  const envEncoded = [];
-  for (let index = 0; index < argv.length; index += 1) {
-    const bytes = Buffer.from(argv[index], "utf8");
-    if (index < 128) view.setBigUint64(32 + index * 8, BigInt(bytes.length), true);
-    argEncoded.push(bytes);
-    argTotal += bytes.length;
-  }
-  for (let index = 0; index < envPairs.length; index += 1) {
-    const bytes = Buffer.from(envPairs[index], "utf8");
-    if (index < 128) view.setBigUint64((8448 / 8) + index * 8, BigInt(bytes.length), true);
-    envEncoded.push(bytes);
-    envTotal += bytes.length;
-  }
-  view.setBigUint64(16, BigInt(argTotal), true);
-  view.setBigUint64(24, BigInt(envTotal), true);
-  let at = 0;
-  for (const bytes of argEncoded) {
-    guest.memory.set(bytes, baseByte + 2080 + at);
-    at += bytes.length;
-  }
-  at = 0;
-  for (const bytes of envEncoded) {
-    guest.memory.set(bytes, baseByte + 82176 / 8 + at);
-    at += bytes.length;
-  }
-  guest.argv = argv;
-  guest.env = envPairs;
-}
-
 export function seedBaseFiles(guest, options = {}) {
-  addGuestFile(guest, "/etc/network.conf", options.config ?? "wire=virtual\nmac=02:00:00:00:00:01\nip=10.0.0.2\nprefix=24\ngateway=10.0.0.1\n");
-  addGuestFile(guest, "/etc/ssl/certs/ca-bundle.pem", defaultCaBundle());
+  addGuestFile(guest, "/etc/network.conf", options.config ?? "wire=virtual\nmac=02:00:00:00:00:01\nip=10.0.0.2\nprefix=24\ngateway=10.0.0.1\ndns=10.0.0.1\n");
+  if (!options.omitDefaultCa) addGuestFile(guest, "/etc/ssl/certs/ca-bundle.pem", defaultCaBundle());
   addGuestFile(guest, "/etc/hosts", "10.0.0.1 peer.test server.test other.test wrong.test\n");
   addGuestFile(guest, "/etc/passwd", "root:x:0:0:root:/home/root:/bin/sh\n");
   addGuestFile(guest, "/etc/group", "root:x:0:\n");
@@ -2461,63 +1845,6 @@ export function seedBaseFiles(guest, options = {}) {
   } else if (files !== undefined) {
     for (const [key, value] of Object.entries(files)) addGuestFile(guest, key, value);
   }
-}
-
-export async function runGuestScenario(imageOrBytes, options = {}) {
-  const guest = makeGuest(options.name ?? "curl-guest", imageOrBytes, options);
-  guest.trace = options.trace === true;
-  const net = makeNet(options.rttMs ?? 0);
-  net.peer = new PeerServer(net, guest, options.peer ?? {});
-  if (options.signalAtMs !== undefined) {
-    const sig = options.signalNumber ?? 2;
-    net.timers.push({ at: options.signalAtMs, order: net.order++, run() {
-      expect(guest.signalHandlers.get(sig) === 2, 'guest did not request signal handling');
-      guest.pendingSignals |= 1n << BigInt(sig);
-      guest.wakeAt = net.now;
-    } });
-  }
-  seedBaseFiles(guest, options);
-  for (const dir of options.dirs ?? []) {
-    const abs = normalizeGuestPath("/", dir);
-    ensureParentDirs(guest.dirs, abs);
-    guest.dirs.add(abs);
-  }
-  if (options.cwd !== undefined) guest.cwd = normalizeGuestPath("/", options.cwd);
-  if (options.stdin !== undefined) {
-    guest.stdin = Buffer.isBuffer(options.stdin) ? Buffer.from(options.stdin) : Buffer.from(String(options.stdin), "utf8");
-  }
-  const args = options.argv !== undefined ? options.argv.slice() : ["curl", ...(options.args ?? [])];
-  if (args.length === 0 || args[0] !== "curl") {
-    if (args[0] !== "curl" && options.argv === undefined) args.unshift("curl");
-  }
-  setGuestArgs(guest, args, options.env ?? {});
-  try {
-    await runNet(net, guest, options);
-  } catch (error) {
-    const out = Buffer.concat(guest.stdout).toString("utf8");
-    const err = Buffer.concat(guest.stderr).toString("utf8");
-    const message = `${options.name ?? "guest"}: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n--- stdout ---\n${out}\n--- stderr ---\n${err}\n--- requests ---\n${JSON.stringify(net.requests.map((r) => ({ method: r.method, target: r.target, tls: r.tls, bodyLen: r.body.length })), null, 2)}`;
-    throw new Error(message);
-  }
-  const stdout = Buffer.concat(guest.stdout);
-  const stderr = Buffer.concat(guest.stderr);
-  const status = guest.exitCode === null ? Number(guest.rax) : guest.exitCode;
-  return {
-    guest,
-    net,
-    stdout,
-    stderr,
-    stdoutText: stdout.toString("utf8"),
-    stderrText: stderr.toString("utf8"),
-    status,
-    files: guest.files,
-    requests: net.requests,
-    events: net.events,
-    elapsed: net.now,
-    waitLog: guest.waitLog,
-    sleepLog: guest.sleepLog,
-    argv: guest.argv,
-  };
 }
 
 export function resultFile(result, pathText) {
@@ -2536,7 +1863,7 @@ export function stripBom(text) {
 }
 export function compileSources(sources, output, options = {}) {
   const dirs = options.includeDirs ?? includeDirs;
-  const flags = options.flags ?? ["--legacy"];
+  const flags = options.flags ?? [];
   const args = [...sources, ...flags, ...dirs.flatMap((dir) => ["-I", dir]), "-o", output];
   mkdirSync(path.dirname(output), { recursive: true });
   const result = spawnSync(obrc, args, { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 600000 });
@@ -2547,103 +1874,12 @@ export function compileSources(sources, output, options = {}) {
 }
 
 export function makeScratch(prefix = "curl-harness-") {
-  const root = path.join(repo, ".tmp-cx");
+  const root = process.env.CURL_WORKDIR ?? process.env.ZEROS_BUILD_TEST_TMP ?? tmpdir();
   mkdirSync(root, { recursive: true });
   return mkdtempSync(path.join(root, prefix));
 }
 
 export function removeScratch(dir) {
+  if (process.env.CURL_KEEP_WORK === "1") return;
   try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 }); } catch { /* ignore */ }
-}
-
-/* Read import statements from guest sources to build local dependency closure. */
-function readImports(file) {
-  const text = stripBom(readFileSync(file, "utf8"));
-  const names = [];
-  for (const match of text.matchAll(/^\s*import\s+([A-Za-z0-9_.]+)\s*;/gm)) names.push(match[1]);
-  return names;
-}
-function resolveLocalModule(name, searchDirs) {
-  const base = name.replaceAll(".", "/");
-  for (const dir of searchDirs) {
-    const candidate = path.join(dir, base + ".obr");
-    if (existsSync(candidate)) return candidate;
-    const flat = path.join(dir, name + ".obr");
-    if (existsSync(flat)) return flat;
-  }
-  return null;
-}
-
-export async function curlSourcesAvailable() {
-  return existsSync(path.join(repo, "Driver/Curl/curl.obr"))
-    && existsSync(path.join(repo, "ZerOS-PRO/Resource/Bin/curl.obr"));
-}
-
-export async function compileCurlImage(scratch, options = {}) {
-  const wrapper = path.join(repo, "ZerOS-PRO/Resource/Bin/curl.obr");
-  const curlMain = path.join(repo, "Driver/Curl/curl.obr");
-  if (!existsSync(wrapper) || !existsSync(curlMain)) return null;
-  const { guestTargets } = await import("./Build/Plan.mjs");
-  let targets = [];
-  try { targets = guestTargets(repo); } catch { targets = []; }
-  const netlibTarget = targets.find((entry) => entry.id === "lib/netlib");
-  const netlibSources = netlibTarget !== undefined
-    ? netlibTarget.sources.slice()
-    : ["netlib.obr", "net.obr", "niclocal.obr", "dhcp.obr", "dns.obr", "tcp.obr", "http.obr", "httpreq.obr", "x509.obr", "tls.obr", "https.obr"].map((name) => path.join(nicDir, name));
-  const sources = [];
-  const seen = new Set();
-  const add = (file) => {
-    if (file === null || file === undefined) return;
-    const resolved = path.resolve(file);
-    if (seen.has(resolved)) return;
-    if (!existsSync(resolved)) fail(`missing curl dependency source ${resolved}`);
-    seen.add(resolved);
-    sources.push(resolved);
-  };
-  const localSearch = [
-    path.join(repo, "Driver/Curl"),
-    path.join(repo, "ZerOS-PRO/Resource/Bin"),
-    path.join(repo, "ZerOS-PRO/Resource/Bin/lib"),
-    nicDir,
-    path.join(repo, "ZerOS-PRO/Hardware/Memory"),
-    path.join(repo, "ZerOS-PRO/Hardware/Motherboard"),
-    path.join(repo, "Compiler/ObrCompiler/lib"),
-  ];
-  const curlTarget = targets.find((entry) => entry.id === "lib/curl");
-  const queue = [
-    wrapper,
-    curlMain,
-    ...(curlTarget !== undefined ? curlTarget.sources : []),
-    ...netlibSources,
-  ];
-  for (const file of queue) add(file);
-  /* Collect the full .obr implementation closure: with #DYN present, imports
-     whose .obr is not passed explicitly become dynamic imports and the image
-     turns into a PIE instead of the flat ZNB1 this harness executes. */
-  const moduleFiles = new Map();
-  for (let cursor = 0; cursor < queue.length; cursor += 1) {
-    const current = queue[cursor];
-    for (const name of readImports(current)) {
-      let resolved = moduleFiles.get(name);
-      if (resolved === undefined) {
-        resolved = resolveLocalModule(name, localSearch);
-        moduleFiles.set(name, resolved);
-      }
-      if (resolved === null) continue;
-      if (!seen.has(path.resolve(resolved))) {
-        add(resolved);
-        queue.push(resolved);
-      }
-    }
-  }
-  const output = path.join(scratch, options.name ?? "curl-probe");
-  compileSources(sources, output, {
-    includeDirs: options.includeDirs ?? includeDirs,
-    flags: ["--legacy"],
-  });
-  return {
-    image: readFileSync(output),
-    imagePath: output,
-    sources,
-  };
 }

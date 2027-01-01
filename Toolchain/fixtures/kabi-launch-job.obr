@@ -1,0 +1,159 @@
+import proc;
+import cpu;
+import sched;
+import fd;
+import kabi;
+import ptty;
+import machine;
+import loader;
+import dynbind;
+import dispatch;
+import memory;
+
+const long Base = 67000000L;
+const long Sq = Base + 256L;
+const long Out = Base + 1024L;
+const long Requests = Base + 4096L;
+const long Origin = MachineRamBytes - 4000000L;
+
+deRfun request(long pid, long which, long op, long room, long deadline): long {
+  long record = Requests + which * 4096L;
+  long size = kabiLoad(record);
+  kabiStore(Base + 8L, which);
+  kabiStore(Sq, 1L); kabiStore(Sq + 8L, 1L); kabiStore(Sq + 16L, 1L);
+  kabiStore(Sq + 24L, kabiLoad(Sq + 24L) + 1L); kabiStore(Sq + 32L, op);
+  kabiStore(Sq + 48L, Sq + 192L); kabiStore(Sq + 56L, 2L);
+  kabiStore(Sq + 64L, Sq + 224L); kabiStore(Sq + 72L, 1L);
+  kabiStore(Sq + 80L, deadline); kabiStore(Sq + 88L, Sq + 128L);
+  kabiStore(Sq + 192L, record + 8L); kabiStore(Sq + 200L, 3L);
+  kabiStore(Sq + 208L, record + 11L); kabiStore(Sq + 216L, size - 3L);
+  kabiStore(Sq + 224L, Out); kabiStore(Sq + 232L, room);
+  memory::repeat(Out, 255L, 272L);
+  return kabiDispatch(4L, pid, Sq);
+}
+
+deRfun main(): int {
+  kabiStore(Base, 1000L);
+  if (cpuApplyOnlineMask(17L) != 0L || fdTableAlloc() != 0L || procAlloc(0L) != 1L) { return 1; }
+  dynbindKept(1L, 0L);
+  long table = fdTableAlloc();
+  procBound(4L, Origin, 4000000L);
+  long pid = procSpawnConfigured(0L, 4L, table, "/shell", "/shell");
+  if (pid != 2L || procSetCurrent(pid) != 0L) { return 2; }
+  long shellEpoch = procGroupGeneration(pid, pid);
+  if (shellEpoch <= 0L || procGroupGeneration(1L, pid) != 0L) { return 3; }
+  long id = pttyOpenMaster(procUid(pid), pid);
+  pttyUnlock(id);
+  if (id < 0L || pttyOpenSlave(id, procUid(pid)) != 0L) { return 40; }
+  long slaveFd = fdOpenPty(table, 19L + id, 2L, id, 2L);
+  if (slaveFd < 0L || fdOpenPty(table, 17L, 2L, id, 1L) < 0L) { return 41; }
+  if (procSetCtty(pid, 19L + id) != 0L || pttyConfigure(id, pid, 80L, 24L, 7L, pid) != 0L) { return 42; }
+  fdBeginBinding(table);
+  long slave = fdHandle(table, slaveFd);
+  if (slave < 0L) { return 5; }
+  long readFd = -1L; long writeFd = -1L;
+  if (fdPipe(table, &readFd, &writeFd) != 0L) { return 50; }
+  long readHandle = fdHandle(table, readFd); long writeHandle = fdHandle(table, writeFd);
+  if (readHandle < 0L || writeHandle < 0L) { return 51; }
+  kabiStore(Requests + 3L * 4096L + 16L, slave);
+  kabiStore(Requests + 4L * 4096L + 16L, slave);
+  kabiStore(Requests + 5L * 4096L + 16L, slave);
+  kabiStore(Requests + 7L * 4096L + 16L, slave);
+  /* Harness provides the offsets of the unaligned inherit pairs. */
+  kabiStore(Requests + kabiLoad(Base + 40L), writeHandle);
+  kabiStore(Requests + kabiLoad(Base + 48L), readHandle);
+
+  long count = procCount(); long threads = threadTotal(); long pages = procWindowPages();
+  long generation = procKabiEpoch(); long caller = threadPrimary(pid);
+  long queued = cpuRqCount(4L);
+  if (request(pid, 0L, 100L, 271L, 0L) != 11L || kabiLoad(Sq + 176L) != 272L || kabiLoad(Out) != -1L) { return 6; }
+  if (request(pid, 1L, 100L, 272L, 0L) != 1L || kabiLoad(Out) != -1L) { return 7; }
+  if (request(pid, 2L, 100L, 272L, 0L) != 1L || kabiLoad(Out) != -1L) { return 8; }
+  if (request(pid, 10L, 100L, 272L, 0L) != 25L || kabiLoad(Out) != -1L) { return 80; }
+  if (request(pid, 3L, 100L, 272L, 0L) == 0L || kabiLoad(Out) != -1L) { return 9; }
+  if (request(pid, 4L, 100L, 272L, 1500L) != 13L || kabiLoad(Out) != -1L) { return 10; }
+  if (request(pid, 9L, 100L, 272L, 0L) == 0L || kabiLoad(Out) != -1L) { return 102; }
+  long quantum = 8388608L;
+  long first = loaderWindowAlloc(quantum);
+  long retained = (loaderWindowCapacity() - 1L) * quantum;
+  long rest = loaderWindowAlloc(retained);
+  if (first <= 0L || rest <= 0L || loaderWindowFree(first, quantum) != 0L) { return 100; }
+  if (request(pid, 7L, 100L, 272L, 0L) != 6L || kabiLoad(Out) != -1L
+      || loaderWindowFree(rest, retained) != 0L) { return 101; }
+  if (procCount() != count || threadTotal() != threads || procWindowPages() != pages || procCtxSlotUsed() != 0L) { return 110; }
+  if (loaderWindowUsedQuanta() != 0L) { return 111; }
+  if (procKabiEpoch() != generation || cpuRqCount(4L) != queued) { return 112; }
+  if (procWaitFor(pid, -1L) != -10L || pttyGetFg(id) != pid || pttyTermios(id, 0L, 0L) != 7L) { return 113; }
+  if (schedRunning(4L) != caller || procCoreHome(4L) != Origin) { return 114; }
+
+  if (request(pid, 0L, 100L, 272L, 0L) != 0L || kabiLoad(Sq + 168L) != 272L
+      || kabiLoad(Out) != pid || kabiLoad(Out + 8L) != shellEpoch || procCtxSlotUsed() != 16L
+      || cpuRqCount(4L) != queued + 16L || procCount() != count + 16L) { return 12; }
+  for (long i = 0L; i < 16L; i++) {
+    long child = kabiLoad(Out + 16L + i * 16L);
+    if (child <= pid || procPpid(child) != pid || procPgid(child) != pid || procSid(child) != pid
+        || procCtty(child) != 19L + id || procGeneration(child) != kabiLoad(Out + 24L + i * 16L)
+      || procThreadResident(threadPrimary(child)) != 0L || procExit(child, i) != 0L
+        || procWaitFor(pid, child) != child || procWaitStatus() != i) { return 13; }
+  }
+  if (request(pid, 6L, 100L, 272L, 0L) != 0L || pttyGetFg(id) != pid || pttyTermios(id, 0L, 0L) != 7L) { return 14; }
+  long back = kabiLoad(Out);
+  if (back != kabiLoad(Out + 16L) || back == pid || procGroupGeneration(pid, back) != kabiLoad(Out + 8L)
+      || procExit(back, 0L) != 0L || procWaitFor(pid, back) != back) { return 15; }
+
+  if (request(pid, 5L, 100L, 272L, 0L) != 0L) { return 16; }
+  long group = kabiLoad(Out); long epoch = kabiLoad(Out + 8L);
+  long follower = kabiLoad(Out + 32L);
+  if (group != back || group != kabiLoad(Out + 16L) || epoch <= 0L || pttyGetFg(id) != group
+      || pttyTermios(id, 0L, 0L) != 1L || procPgid(follower) != group || procPgid(group) != group) { return 17; }
+  if (fdPipeOf(procFdTable(group), 1L) != fdPipeOf(table, writeFd)
+      || fdPipeOf(procFdTable(follower), 0L) != fdPipeOf(table, readFd)
+      || procCtty(follower) != 19L + id || fdClose(table, writeFd) != 0L) { return 172; }
+  /* Let the one eligible core dispatch the short-lived leader immediately
+     after the completed CQ. Check the actual installation ran to its halt. */
+  kabiStore(Base + 16L, procWindowBase(group));
+  if (procThreadCtxCapture(caller, 4L, 1L) < 0L || dispatchScheduleCore(4L) != 1L
+      || procByCore(4L) != group || kabiLoad(Base + 24L) != 37L) { return 170; }
+  pttyJobDeparture(id, group);
+  if (procExit(group, 37L) != 0L) { return 171; }
+  procUnbound(4L);
+  if (procThreadCtxRestore(caller, 4L) != 0L || procWaitFor(pid, group) != group || procWaitStatus() != 37L
+      || procGroupGeneration(pid, group) != epoch || pttyGetFg(id) != group
+      || procSetPgid(follower, group) != 0L || fdReadUser(procFdTable(follower), 0L, Base + 32L, 1L) != 0L) { return 18; }
+  pttyJobDeparture(id, follower);
+  if (procExit(follower, 0L) != 0L || procGroupGeneration(pid, group) != 0L
+      || procGroupHold(pid, group, epoch, 1L) != -116L || procWaitFor(pid, follower) != follower) { return 19; }
+  long other = procAlloc(pid);
+  if (other <= 0L || other == group || pttyJobControl(id, pid, 80L, 24L, 7L, pid, false) != 0L
+      || pttyGetFg(id) != pid || pttyTermios(id, 0L, 0L) != 7L || procGroupHold(pid, group, epoch, -1L) != -116L) { return 20; }
+  if (procExit(other, 0L) != 0L || procWaitFor(pid, other) != other) { return 21; }
+  if (request(pid, 6L, 100L, 272L, 0L) != 0L || kabiLoad(Out) != group || kabiLoad(Out + 8L) == epoch
+      || procExit(group, 0L) != 0L || procWaitFor(pid, group) != group || procCtxSlotUsed() != 0L
+      || loaderWindowUsedQuanta() != 0L || procWindowPages() != pages || procCount() != count
+      || threadTotal() != threads || cpuRqCount(4L) != queued) { return 22; }
+  if (cpuApplyOnlineMask(49L) != 0L || request(pid, 8L, 2L, 8L, 0L) != 0L) { return 23; }
+  long ordinary = kabiLoad(Out);
+  if (procPgid(ordinary) != pid || procByCore(5L) != ordinary || procExit(ordinary, 37L) != 0L
+      || procWaitFor(pid, ordinary) != ordinary || procWaitStatus() != 37L || procCount() != count
+      || loaderWindowUsedQuanta() != 0L || procWindowPages() != pages) { return 24; }
+  procUnbound(5L);
+
+  /* A held, empty group must pin its SID even if the session leader and
+     the group's own leader are both gone. */
+  long session = procAlloc(pid);
+  long member = procAlloc(pid);
+  if (session <= 0L || member <= 0L || procSetSid(session) != session) { return 25; }
+  long leaf = procFork(session);
+  if (leaf <= 0L || procSetPgid(leaf, 0L) != 0L || procSetPgid(member, leaf) != -1L) { return 26; }
+  long held = procGroupGeneration(session, leaf);
+  if (held <= 0L || procGroupHold(session, leaf, held, 1L) != 0L || procExit(leaf, 0L) != 0L
+      || procWaitFor(session, leaf) != leaf || procExit(session, 0L) != 0L
+      || procWaitFor(pid, session) != session || procGroupGeneration(session, leaf) != 0L) { return 27; }
+  long next = procAlloc(pid);
+  if (next <= 0L || next == leaf || next == session || procGroupHold(session, leaf, held, -1L) != 0L) { return 28; }
+  long reused = procAlloc(pid);
+  if (reused != session || procExit(reused, 0L) != 0L || procWaitFor(pid, reused) != reused
+      || procExit(next, 0L) != 0L || procWaitFor(pid, next) != next
+      || procExit(member, 0L) != 0L || procWaitFor(pid, member) != member) { return 29; }
+  return 0;
+}

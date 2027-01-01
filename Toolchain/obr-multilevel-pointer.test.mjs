@@ -9,7 +9,7 @@
  * - struct/@Packed/union/class fields, collections, span/array elements, aliases,
  *   namespaces, generics (T*, T** text and sizeof), fn/closure/interface;
  * - pointer arithmetic/subscript steps at the outer pointer (pp[i], pp[i][j],
- *   pp+1, p-q) on ZCP3; legacy rejects pointer arithmetic/index with file:line;
+ *   pp+1, p-q) on ZCP3;
  * - object/archive/link, shared boundary, driver, debug sidecar + determinism;
  * - located negatives: illegal targets (void/string/class/interface/collection/
  *   span/fixed array) and const/volatile/depth mismatches.
@@ -20,6 +20,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -36,17 +37,12 @@ for (const [label, tool] of [["obrc", compiler], ["obrld", linker], ["obrar", ar
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-multilevel-pointer-"));
+const work = languageTestWork("obr-multilevel-pointer");
 
 const { outputFiles } = await build({
   stdin: {
     contents: `
-      import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
       import { ZerOS as Zbin } from "./Native/ZbinRuntime";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const freshNativeState = State.Hardware.Cpu.freshNativeState;
       export const ZbinRuntime = Zbin.Hardware.Cpu.ZbinRuntime;
     `,
     resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
@@ -58,7 +54,7 @@ const { outputFiles } = await build({
   platform: "node",
   target: "es2022",
 });
-const { runNative, freshNativeState, ZbinRuntime } = await import(
+const { ZbinRuntime } = await import(
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
 );
 
@@ -101,31 +97,11 @@ function runZcp3(file, label) {
   return installed.core.getRegister(0);
 }
 
-function runLegacy(file, label) {
-  const image = fs.readFileSync(file);
-  assert.equal(image.subarray(0, 4).toString("ascii"), "ZNB1", `${label}: ZNB1 magic`);
-  const memory = new Uint8Array(32 * 1024 * 1024);
-  memory.set(image);
-  const result = runNative(
-    freshNativeState(96n),
-    {
-      limitBit: BigInt(memory.length) * 8n,
-      load: (bit) => memory[Number(bit / 8n)],
-      store: (bit, value) => {
-        memory[Number(bit / 8n)] = value & 0xff;
-      },
-    },
-    20_000_000,
-  );
-  assert.equal(result.kind, "halt", `${label}: legacy did not halt`);
-  return result.state.reg[0];
-}
-
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function compileNegative(name, source, pattern, flags = ["-zbin"]) {
+function compileNegative(name, source, pattern, flags = []) {
   const sourcePath = write(`${name}.obr`, source);
   const compiled = compile([sourcePath], flags, name, 1, `${name}.bad`);
   const text = `${compiled.result.stdout}\n${compiled.result.stderr}`;
@@ -373,7 +349,7 @@ deRfun main(): int {
   return 0;
 }
 `;
-const pieSource = `#VERSION 2
+const executableSource = `#VERSION 2
 deRfun main(): int {
   array[int, 2] a;
   a[0] = 1;
@@ -530,24 +506,6 @@ const negatives = [
     pattern: /多层指针不能直接访问成员/,
   },
   {
-    name: "neg_legacy_arith",
-    source: "#VERSION 2\ndeRfun main(): int { int x=1; int* p=&x; int** pp=&p; return (int)(pp + 1 == pp); }\n",
-    pattern: /指针算术\/下标只在 ZCP3\/ZBIN 后端支持/,
-    flags: ["--legacy"],
-  },
-  {
-    name: "neg_legacy_index",
-    source: "#VERSION 2\ndeRfun main(): int { int x=1; int* p=&x; int** pp=&p; return (int)(pp[0] == p); }\n",
-    pattern: /指针算术\/下标只在 ZCP3\/ZBIN 后端支持/,
-    flags: ["--legacy"],
-  },
-  {
-    name: "neg_legacy_inc",
-    source: "#VERSION 2\ndeRfun main(): int { int x=1; int* p=&x; int** pp=&p; int** q = pp; q++; return 0; }\n",
-    pattern: /指针算术\/下标只在 ZCP3\/ZBIN 后端支持/,
-    flags: ["--legacy"],
-  },
-  {
     name: "neg_alias_string2",
     source: "#VERSION 2\nusing P = string**;\ndeRfun main(): int { return 0; }\n",
     pattern: /多级指针不能指向 string/,
@@ -555,30 +513,24 @@ const negatives = [
 ];
 
 try {
-  /* Both backends: full multi-level pointer language fixture + determinism/debug. */
-  write("both.obr", bothSource);
-  const za = compile(["both.obr"], ["-zbin", "-debug"], "both-z-a", 0, "both-z-a.zbin");
-  const zb = compile(["both.obr"], ["-zbin", "-debug"], "both-z-b", 0, "both-z-b.zbin");
+  /* Full multi-level pointer language fixture + determinism/debug. */
+  write("aggregate.obr", bothSource);
+  const za = compile(["aggregate.obr"], ["-debug"], "both-z-a", 0, "both-z-a.zbin");
+  const zb = compile(["aggregate.obr"], ["-debug"], "both-z-b", 0, "both-z-b.zbin");
   assert.deepEqual(fs.readFileSync(za.output), fs.readFileSync(zb.output), "multilevel ZBIN deterministic");
   assert.ok(fs.readFileSync(`${za.output}.debug`, "utf8").startsWith("obr-zbin-debug 1\n"), "ZCP3 debug header");
   assert.ok(fs.readFileSync(`${za.output}.debug`, "utf8").includes("main"), "ZCP3 debug records main");
-  assert.equal(runZcp3(za.output, "both ZCP3"), 0n, "both-backend fixture returns 0 on ZCP3");
-
-  const la = compile(["both.obr"], ["--legacy", "-debug"], "both-l-a", 0, "both-l-a.bin");
-  const lb = compile(["both.obr"], ["--legacy", "-debug"], "both-l-b", 0, "both-l-b.bin");
-  assert.deepEqual(fs.readFileSync(la.output), fs.readFileSync(lb.output), "multilevel ZNB1 deterministic");
-  assert.ok(fs.readFileSync(`${la.output}.debug`, "utf8").startsWith("obr-debug 2\n"), "legacy debug header");
-  assert.equal(runLegacy(la.output, "both legacy"), 0n, "both-backend fixture returns 0 on legacy");
+  assert.equal(runZcp3(za.output, "aggregate"), 0n, "aggregate fixture returns 0 on ZCP3");
 
   /* ZCP3 pointer arithmetic/subscript at the outer pointer + span/closure/fn. */
   write("arith.obr", zcp3Source);
-  const za2 = compile(["arith.obr"], ["-zbin", "-debug"], "arith", 0, "arith.zbin");
+  const za2 = compile(["arith.obr"], ["-debug"], "arith", 0, "arith.zbin");
   assert.equal(runZcp3(za2.output, "arith ZCP3"), 0n, "pointer arithmetic/span/closure fixture returns 0");
-  write("pie.obr", pieSource);
-  const pie = compile(["pie.obr"], ["-zbin", "-pie"], "arith-pie", 0, "arith-pie.zbin");
-  assert.equal(runZcp3(pie.output, "arith -pie"), 0n, "pointer arithmetic works with -pie");
+  write("executable.obr", executableSource);
+  const executable = compile(["executable.obr"], [], "arith-executable", 0, "arith-executable.zbin");
+  assert.equal(runZcp3(executable.output, "arith default executable"), 0n, "pointer arithmetic works with default executable");
   write("driver.obr", driverSource);
-  const driver = compile(["driver.obr"], ["-zbin", "-driver"], "both-driver", 0, "both-driver.zbin");
+  const driver = compile(["driver.obr"], ["-driver"], "both-driver", 0, "both-driver.zbin");
   assert.equal(fs.readFileSync(driver.output).subarray(0, 4).toString("ascii"), "ZBIN", "driver magic");
   assert.equal(fs.readFileSync(driver.output).readUInt16LE(6), 3, "driver kind=3");
 
@@ -586,34 +538,24 @@ try {
   write("ml_link.mr", linkHeader);
   write("ml_lib.obr", linkLibSource);
   write("ml_main.obr", linkMainSource);
-  compile(["ml_lib.obr"], ["-zbin", "-c"], "ml_lib", 0, "ml_lib.zlo");
-  compile(["ml_main.obr"], ["-zbin", "-c"], "ml_main", 0, "ml_main.zlo");
-  let tool = spawnSync(archiver, ["r", "ml_link.zla", "ml_lib.zlo", "--zbin", "--sort", "name"],
+  compile(["ml_lib.obr"], ["-c"], "ml_lib", 0, "ml_lib.zlo");
+  compile(["ml_main.obr"], ["-c"], "ml_main", 0, "ml_main.zlo");
+  let tool = spawnSync(archiver, ["r", "ml_link.zla", "ml_lib.zlo", "--sort", "name"],
     { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 });
   assert.equal(tool.status, 0, `obrar multilevel zbin: ${tool.stderr}`);
-  tool = spawnSync(linker, ["ml_main.zlo", "ml_link.zla", "-zbin", "--entry", "main", "--stack", "65536", "-o", "ml-linked.zbin"],
+  tool = spawnSync(linker, ["ml_main.zlo", "ml_link.zla", "--entry", "main", "--stack", "65536", "-o", "ml-linked.zbin"],
     { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 });
   assert.equal(tool.status, 0, `obrld multilevel zbin: ${tool.stdout}\n${tool.stderr}`);
   assert.equal(runZcp3(path.join(work, "ml-linked.zbin"), "linked multilevel zbin"), 0n);
 
-  compile(["ml_lib.obr"], ["--legacy", "-c"], "ml_lib_l", 0, "ml_lib_l.zlo");
-  compile(["ml_main.obr"], ["--legacy", "-c"], "ml_main_l", 0, "ml_main_l.zlo");
-  tool = spawnSync(archiver, ["r", "ml_link_l.zla", "ml_lib_l.zlo", "--legacy"],
-    { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 });
-  assert.equal(tool.status, 0, `obrar multilevel legacy: ${tool.stderr}`);
-  tool = spawnSync(linker, ["ml_main_l.zlo", "ml_link_l.zla", "--legacy", "-o", "ml-linked-legacy.bin"],
-    { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 });
-  assert.equal(tool.status, 0, `obrld multilevel legacy: ${tool.stdout}\n${tool.stderr}`);
-  assert.equal(runLegacy(path.join(work, "ml-linked-legacy.bin"), "linked multilevel legacy"), 0n);
-
   write("ml_shared.obr", sharedSource);
-  const shared = compile(["ml_shared.obr"], ["-zbin", "-shared"], "ml-shared", 0, "ml-shared.zdll");
+  const shared = compile(["ml_shared.obr"], ["-shared"], "ml-shared", 0, "ml-shared.zdll");
   const sharedBytes = fs.readFileSync(shared.output);
   assert.equal(sharedBytes.subarray(0, 4).toString("ascii"), "ZBIN", "shared multilevel is ZBIN");
   assert.equal(sharedBytes.readUInt16LE(6), 2, "shared multilevel kind=2");
 
   for (const item of negatives) {
-    compileNegative(item.name, item.source, item.pattern, item.flags ?? ["-zbin"]);
+    compileNegative(item.name, item.source, item.pattern, item.flags ?? []);
   }
 
   console.log(

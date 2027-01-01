@@ -1,12 +1,11 @@
-// Compile the command and the actual netlib implementation into one native
-// image. Only the guest filesystem and Ethernet peer are simulated.
+// Run the real wget command and netlib ZDLL against a local Ethernet peer.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import console from 'node:console';
 import fs from 'node:fs';
 import path from 'node:path';
 import { guestTargets } from './Build/Plan.mjs';
-import { ca2Pem, compileSources, makeScratch, removeScratch, repo, resultFile, runGuestScenario } from './curl-harness.mjs';
+import { ca2Pem, compileCommand, compileLibrary, compileNetlib, makeScratch, removeScratch, repo, resultFile, runGuestScenario } from './curl-harness.mjs';
 
 const targets = guestTargets(repo);
 const command = targets.find(t => t.id === 'bin/wget');
@@ -20,11 +19,8 @@ assert.ok(!command.sources.some(file => file.includes(path.join('Driver', 'Nic')
 let count = 0;
 const work = makeScratch('wget-');
 try {
-  const probe = path.join(work, 'wget.obr');
-  fs.writeFileSync(probe, source.replace(/^#DYN\r?$/m, ''));
-  const sources = [...new Set([probe, ...command.sources.slice(1), ...library.sources])];
-  const image = fs.readFileSync(compileSources(sources, path.join(work, 'wget')));
-  assert.equal(image.toString('ascii', 0, 4), 'ZNB1');
+  const print = compileLibrary('obr.sys.print', [path.join(repo, 'Compiler/ObrCompiler/lib/obr/sys/print.obr')], work);
+  const image = compileCommand('wget', work, { libraries: [compileNetlib(work), print] });
   const run = async (args, status = 0, options = {}) => {
     const r = await runGuestScenario(image, { ...options, argv: ['wget', ...args], name: `wget ${args.join(' ')}` });
     assert.equal(r.status, status, `${args.join(' ')}: ${r.stderrText} (requests: ${r.requests.map(q => q.url)})`);
@@ -49,6 +45,20 @@ try {
     ['--foo', http], ['--https-only', http], ['ftp://peer.test/'], ['http://a@peer.test/'], ['http://h:65536/'],
     ['http://peer.test/\r\nFoo:yes'], ['--header=Content-Length: 999', http], ['--header=X: a\nb', http]]) {
     assert.equal((await run(args, 2)).requests.length, 0);
+  }
+  // GNU Wget treats -nv as a two-letter option, not the start of a short-option cluster.
+  const second = 'http://peer.test:8080/echo/saved?second';
+  const combined = await run(['-nvt1', '-P', '/tmp', second], 2);
+  assert.match(combined.stderrText, /invalid arguments/u);
+  assert.equal(combined.services.get(22), undefined, 'invalid cluster opened the NIC');
+  assert.equal(combined.requests.length, 0);
+  assert.equal(resultFile(combined, '/tmp/saved'), null);
+  for (const options of [['-nv', '-t1'], ['--no-verbose', '--tries=1']]) {
+    const separate = await run([...options, '-P', '/tmp', second]);
+    assert.equal(separate.requests.length, 1);
+    assert.equal(separate.requests[0].headers.host, 'peer.test:8080');
+    assert.equal(resultFile(separate, '/tmp/saved').toString(), 'GET /echo/saved?second\n');
+    assert.doesNotMatch(separate.stderrText, /Connecting to|Saving to/u);
   }
   console.log('wget: options and invalid inputs passed');
   const basic = await run([...stdout, 'HTTP://Peer.Test:8080/hello?x=1#anchor']);

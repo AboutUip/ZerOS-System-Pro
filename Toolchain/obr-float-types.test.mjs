@@ -7,7 +7,7 @@
  * structs/@Packed/union, arrays/lists/span/pointers, overload/generic/namespace/
  * alias/interface/fn/closure, map/set values, static/const pointers, debug
  * sidecar determinism, object/archive/link, runtime IEEE edge cases, explicit
- * rejection matrix and --legacy rejection.
+ * rejection matrix.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -15,6 +15,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -30,8 +31,7 @@ const boardInclude = path.join(repo, "ZerOS-PRO/Hardware/Motherboard");
 for (const [label, tool] of [["obrc", obrc], ["obrld", obrld], ["obrar", obrar]]) {
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-float-types-"));
+const work = languageTestWork("obr-float-types");
 
 const { outputFiles } = await build({
   stdin: {
@@ -442,8 +442,8 @@ deRfun main(): int { return (int)toL(divLD(0.0LD, 0.0LD)); }
 `;
 
 try {
-  const first = compile("float_runtime", runtimeSource, ["-zbin", "-debug"]);
-  compile("float_runtime", runtimeSource, ["-zbin", "-debug"], 0, "float_runtime_b.zbin");
+  const first = compile("float_runtime", runtimeSource, ["-debug"]);
+  compile("float_runtime", runtimeSource, ["-debug"], 0, "float_runtime_b.zbin");
   assert.deepEqual(
     fs.readFileSync(path.join(work, "float_runtime.zbin")),
     fs.readFileSync(path.join(work, "float_runtime_b.zbin")),
@@ -457,76 +457,66 @@ try {
   const runtimeRun = assertHaltZero("float_runtime.zbin", "float runtime fixture");
   assert.equal(runtimeRun.core.getRegister(0), 0n);
 
-  compile("float_edge", edgeSourceClean, ["-zbin"]);
+  compile("float_edge", edgeSourceClean, []);
   assertHaltZero("float_edge.zbin", "float edge fixture");
 
-  compile("float_overflow", overflowSource, ["-zbin"]);
+  compile("float_overflow", overflowSource, []);
   const overflow = loadAndRun("float_overflow.zbin");
   assert.equal(overflow.result.kind, "fault", "negative float32 -> ulong must fault");
   assert.equal(overflow.result.fault.statusName, "OVERFLOW");
 
-  compile("float_invalid", invalidSource, ["-zbin"]);
+  compile("float_invalid", invalidSource, []);
   const invalid = loadAndRun("float_invalid.zbin");
   assert.equal(invalid.result.kind, "fault", "NaN long double -> long must fault");
   assert.equal(invalid.result.fault.statusName, "INVALID");
 
   /* Object, archive and link preserve float32/long double constants and ABI. */
-  compile("float_object", runtimeSource, ["-c", "-zbin", "-debug"], 0, "float_object.zlo");
+  compile("float_object", runtimeSource, ["-c", "-debug"], 0, "float_object.zlo");
   assert.equal(fs.readFileSync(path.join(work, "float_object.zlo")).subarray(0, 4).toString("ascii"), "ZBIN");
-  runTool(obrar, ["r", "float_lib.zla", "float_object.zlo", "--zbin", "--debug", "--sort", "name"]);
+  runTool(obrar, ["r", "float_lib.zla", "float_object.zlo", "--debug", "--sort", "name"]);
   assert.equal(fs.readFileSync(path.join(work, "float_lib.zla")).subarray(0, 4).toString("ascii"), "ZBIN");
-  runTool(obrld, ["float_object.zlo", "-zbin", "--entry", "main", "--stack", "65536", "-debug", "-o", "float_linked.zbin"]);
+  runTool(obrld, ["float_object.zlo", "--entry", "main", "--stack", "65536", "-debug", "-o", "float_linked.zbin"]);
   assertHaltZero("float_linked.zbin", "linked float object");
 
   /* Explicit rejection matrix with located diagnostics. */
   const negatives = [
     ["pct_f32", "#VERSION 2\ndeRfun main(): int { float32 f = 1.0F32 % 2.0F32; return 0; }\n",
-      ["-zbin"], /float32\/long double 不支持 % 运算/],
+      [], /float32\/long double 不支持 % 运算/],
     ["pct_ld", "#VERSION 2\ndeRfun main(): int { long double f = 1.0LD % 2.0LD; return 0; }\n",
-      ["-zbin"], /float32\/long double 不支持 % 运算/],
+      [], /float32\/long double 不支持 % 运算/],
     ["pow_f32", "#VERSION 2\ndeRfun main(): int { float32 f = 1.0F32 ** 2.0F32; return 0; }\n",
-      ["-zbin"], /float32\/long double 不支持 \*\* 幂运算/],
+      [], /float32\/long double 不支持 \*\* 幂运算/],
     ["pow_ld", "#VERSION 2\ndeRfun main(): int { long double f = 1.0LD ** 2.0LD; return 0; }\n",
-      ["-zbin"], /float32\/long double 不支持 \*\* 幂运算/],
+      [], /float32\/long double 不支持 \*\* 幂运算/],
     ["pcteq", "#VERSION 2\ndeRfun main(): int { float32 f = 1.0F32; f %= 2.0F32; return 0; }\n",
-      ["-zbin"], /float32\/long double 不支持 % 运算/],
+      [], /float32\/long double 不支持 % 运算/],
     ["class_ld", "#VERSION 2\nclass C { long double x; }\ndeRfun main(): int { return 0; }\n",
-      ["-zbin"], /类字段不能内嵌 long double/],
+      [], /类字段不能内嵌 long double/],
     ["set_ld", "#VERSION 2\ndeRfun main(): int { set[long double] s = new set[long double](); return 0; }\n",
-      ["-zbin"], /set 的元素不能是 long double/],
+      [], /set 的元素不能是 long double/],
     ["map_key_ld", "#VERSION 2\ndeRfun main(): int { map[long double,long] m = new map[long double,long](); return 0; }\n",
-      ["-zbin"], /map 的键不能是 long double/],
+      [], /map 的键不能是 long double/],
     ["static_ld", "#VERSION 2\ndeRfun main(): int { static long double x = 1.0LD; return 0; }\n",
-      ["-zbin"], /static long double 不支持/],
+      [], /static long double 不支持/],
     ["volatile_ld", "#VERSION 2\ndeRfun main(): int { volatile long double* p = null; return 0; }\n",
-      ["-zbin"], /volatile long double\* 不支持/],
+      [], /volatile long double\* 不支持/],
     ["const_neg_ulong", "#VERSION 2\nconst ulong U = (ulong)(-1.0F32);\ndeRfun main(): int { return 0; }\n",
-      ["-zbin"], /浮点常量超出目标无符号整数范围/],
+      [], /浮点常量超出目标无符号整数范围/],
     ["const_nan_long", "#VERSION 2\nconst long L = (long)(0.0LD / 0.0LD);\ndeRfun main(): int { return 0; }\n",
-      ["-zbin"], /浮点常量不是有限数/],
-    ["legacy_f32", "#VERSION 2\ndeRfun main(): int { float32 f = 1.0F32; return 0; }\n",
-      ["--legacy"], /float32 只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/],
-    ["legacy_ld", "#VERSION 2\ndeRfun main(): int { long double f = 1.0LD; return 0; }\n",
-      ["--legacy"], /long double 只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/],
-    ["legacy_const", "#VERSION 2\nconst float32 C = 1.0F32;\ndeRfun main(): int { return 0; }\n",
-      ["--legacy"], /float32 只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/],
-    ["legacy_alias", "#VERSION 2\nusing F = float32;\ndeRfun main(): int { return 0; }\n",
-      ["--legacy"], /float32 只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/],
-    ["legacy_fn", "#VERSION 2\ndeRfun f(long double x): long double { return x; }\ndeRfun main(): int { return 0; }\n",
-      ["--legacy"], /long double 只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/],
+      [], /浮点常量不是有限数/],
   ];
   for (const [name, source, flags, pattern] of negatives) {
     const result = compile(name, source, flags, 1);
     const text = `${result.stdout}\n${result.stderr}`;
     assert.match(text, pattern, `${name}: expected rejection ${pattern}`);
-    if (!["class_ld", "legacy_fn", "legacy_const", "legacy_alias", "const_neg_ulong", "const_nan_long"].includes(name)) {
+    if (!["class_ld", "const_neg_ulong", "const_nan_long"].includes(name)) {
       assert.match(text, /\.obr(?::\s*line\s*|:)\d+:/, `${name}: diagnostic carries file:line`);
     }
   }
 
   console.log(
     `obr-float-types: true binary32/binary128 runtime, IEEE edge cases, layout/ABI, object/archive/link, ` +
-      `${negatives.length} negatives and legacy rejection ok`,
+      `${negatives.length} negative diagnostics ok`,
   );
 } finally {
   fs.rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });

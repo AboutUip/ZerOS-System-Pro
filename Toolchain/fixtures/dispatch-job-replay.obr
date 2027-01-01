@@ -1,0 +1,64 @@
+/* Only boot and the external platform are replaced. The replay runs the
+   linked product dispatchLoop, Proc, run queues, PTY, Wire and exec loader. */
+import proc;
+import entry;
+import cpu;
+import fd;
+import kabi;
+import dispatch;
+import vfs;
+import Share;
+import dynbind;
+
+const long Replay = 67000000L;
+
+private deRfun replaySpawn(long parent, long core, long base): long {
+  long table = fdTableAlloc();
+  procBound(core, base, 4000000L);
+  long image = procImagePrepare(0L, "/before");
+  long plan = procEntryFromLines("before", "");
+  if (table < 0L || plan <= 0L || image <= 0L) { return -1L; }
+  long pid = procSpawnImageWithEntry(parent, core, table, image, plan);
+  procEntryRelease(plan); procImageRelease(image);
+  return pid;
+}
+
+private deRfun replayPty(long actor, long child): long {
+  long sq = Replay + 256L;
+  long buf = sq + 320L;
+  long out = sq + 448L;
+  kabiStore(sq, 1L); kabiStore(sq + 8L, 1L); kabiStore(sq + 16L, 1L); kabiStore(sq + 24L, 1L);
+  kabiStore(sq + 32L, 45L); kabiStore(sq + 48L, sq + 192L); kabiStore(sq + 56L, 1L);
+  kabiStore(sq + 64L, sq + 224L); kabiStore(sq + 72L, 1L); kabiStore(sq + 88L, sq + 128L);
+  kabiStore(sq + 192L, buf); kabiStore(sq + 200L, 16L);
+  kabiStore(sq + 224L, out); kabiStore(sq + 232L, 16L);
+  kabiStore(buf, 80L); kabiStore(buf + 8L, 24L);
+  procSetCurrent(actor);
+  if (kabiDispatch(6L, actor, sq) != 0L) { return -1L; }
+  long master = kabiLoad(out);
+  kabiStore(sq + 32L, 47L); kabiStore(sq + 64L, 0L); kabiStore(sq + 72L, 0L);
+  kabiStore(sq + 200L, 40L);
+  kabiStore(buf, master); kabiStore(buf + 8L, 80L); kabiStore(buf + 16L, 24L);
+  kabiStore(buf + 24L, 7L); kabiStore(buf + 32L, child);
+  return kabiDispatch(6L, actor, sq) == 0L ? master : -2L;
+}
+
+deRfun main(): int {
+  if (cpuApplyOnlineMask(65535L) != 0L || fdTableAlloc() != 0L || procAlloc(0L) != 1L) { return 1; }
+  if (vfsInitFill() != 0L) { return 2; }
+  vfsIndexRebuild();
+  dynbindKept(1L, 0L);
+  long parent = replaySpawn(1L, 4L, 78000000L);
+  long child = replaySpawn(parent, 5L, 82000000L);
+  long actor = replaySpawn(parent, 6L, 86000000L);
+  if (parent != 2L || child != 3L || actor != 4L || procSetPgid(child, 0L) != 0L) { return 3; }
+  long master = replayPty(actor, child);
+  if (master <= 0L) { return 4; }
+  kabiStore(Replay + 16L, master);
+  if (kabiLoad(Replay + 8L) == 1L) {
+    long tid = threadPrimary(child);
+    if (procThreadCtxCapture(tid, 5L, 1L) < 0L || threadMigrate(tid, 4L) != 0L) { return 5; }
+  }
+  dispatchLoop();
+  return 6;
+}

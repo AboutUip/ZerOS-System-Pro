@@ -9,10 +9,8 @@
  *   aliases, namespace/using, fn/closure/interface aggregate signatures;
  * - constant element indexing read/write/compound/++/--/out/ref/address,
  *   nested t[i][j], length(t) compile-time constant, bounds/type negatives;
- * - ZCP3 float32/long double/fixed array/span/closure/fn payloads; legacy
- *   supports ordinary aggregate tuples and rejects float32/long double
- *   payloads with located diagnostics;
- * - determinism, debug sidecar, object/archive/link, -pie and driver;
+ * - ZCP3 float32/long double/fixed array/span/closure/fn payloads;
+ * - determinism, debug sidecar, object/archive/link and driver;
  * - 20+ located negative diagnostics (tuple counts, indexing, layout rejects).
  */
 import assert from "node:assert/strict";
@@ -21,6 +19,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -36,17 +35,12 @@ for (const [label, tool] of [["obrc", compiler], ["obrld", linker], ["obrar", ar
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-tuples-"));
+const work = languageTestWork("obr-tuples");
 
 const { outputFiles } = await build({
   stdin: {
     contents: `
-      import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
       import { ZerOS as Zbin } from "./Native/ZbinRuntime";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const freshNativeState = State.Hardware.Cpu.freshNativeState;
       export const ZbinRuntime = Zbin.Hardware.Cpu.ZbinRuntime;
     `,
     resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
@@ -58,7 +52,7 @@ const { outputFiles } = await build({
   platform: "node",
   target: "es2022",
 });
-const { runNative, freshNativeState, ZbinRuntime } = await import(
+const { ZbinRuntime } = await import(
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
 );
 
@@ -98,27 +92,10 @@ function runZcp3(file, label) {
   assert.equal(result.kind, "halt", `${label}: did not halt: ${JSON.stringify(result.fault)}`);
   return installed.core.getRegister(0);
 }
-function runLegacy(file, label) {
-  const image = fs.readFileSync(file);
-  assert.equal(image.subarray(0, 4).toString("ascii"), "ZNB1", `${label}: ZNB1 magic`);
-  const memory = new Uint8Array(32 * 1024 * 1024);
-  memory.set(image);
-  const result = runNative(
-    freshNativeState(96n),
-    {
-      limitBit: BigInt(memory.length) * 8n,
-      load: (bit) => memory[Number(bit / 8n)],
-      store: (bit, value) => { memory[Number(bit / 8n)] = value & 0xff; },
-    },
-    20_000_000,
-  );
-  assert.equal(result.kind, "halt", `${label}: legacy did not halt`);
-  return result.state.reg[0];
-}
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function compileNegative(name, source, pattern, flags = ["-zbin"]) {
+function compileNegative(name, source, pattern, flags = []) {
   const sourcePath = write(`${name}.obr`, source);
   const compiled = compile([sourcePath], flags, name, 1, `${name}.bad`);
   const text = `${compiled.result.stdout}\n${compiled.result.stderr}`;
@@ -141,7 +118,7 @@ function runTool(tool, args, expectedStatus, label) {
   return result;
 }
 
-const bothSource = `#VERSION 2
+const aggregateSource = `#VERSION 2
 using T = tuple[int, long];
 using TT = tuple[long, long];
 struct Pair { long a; long b; }
@@ -373,7 +350,7 @@ deRfun main(): int {
 }
 `;
 
-const pieSource = `#VERSION 2
+const executableSource = `#VERSION 2
 deRfun main(): int {
   tuple[int, long] t = (4, 5L);
   Option[long] o = some(9L);
@@ -419,11 +396,6 @@ const negatives = [
   ["tuple_class_field", "#VERSION 2\nclass C { tuple[int,int] t; }\ndeRfun main(): int { return 0; }\n", /类字段不能内嵌结构体/],
   ["tuple_packed_field", "#VERSION 2\n@Packed struct P { tuple[int,int] t; }\ndeRfun main(): int { return 0; }\n", /packed 结构体的字段只能是标量/],
   ["tuple_union_member", "#VERSION 2\nunion U { tuple[int,int] t; }\ndeRfun main(): int { return 0; }\n", /union 成员只能是无析构的值类型/],
-  ["tuple_legacy_float32", "#VERSION 2\ndeRfun main(): int { tuple[float32, int] t; return 0; }\n", /float32 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["tuple_legacy_long_double", "#VERSION 2\ndeRfun main(): int { tuple[long double, int] t; return 0; }\n", /long double 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["tuple_legacy_interface_return", "#VERSION 2\ninterface I { deRfun get(): tuple[long, int]; }\nclass C implements I { deRfun get(): tuple[long, int] { return (1L, 2); } }\ndeRfun main(): int { return 0; }\n", /接口方法不能返回结构体/, ["--legacy"]],
-  ["tuple_legacy_fn_signature", "#VERSION 2\ndeRfun f(tuple[long, int] t): long { return t[0]; }\ndeRfun main(): int { var[fn(tuple[long, int]): long] p = &f; return 0; }\n", /fn 的签名只接受单字类型/, ["--legacy"]],
-  ["tuple_legacy_closure", "#VERSION 2\ndeRfun main(): int { closure(tuple[int,int]): int c = lambda(tuple[int,int] t): int { return t[0]; }; return 0; }\n", /闭包.*只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
   ["destructure_non_tuple", "#VERSION 2\ndeRfun main(): int { var (a, b) = 7L; return 0; }\n", /元组解构右侧必须是 tuple 值/],
   ["destructure_arity", "#VERSION 2\ndeRfun main(): int { var (a, b) = (1, 2L, 3); return 0; }\n", /元组解构数量不匹配/],
   ["destructure_duplicate", "#VERSION 2\ndeRfun main(): int { var (a, a) = (1, 2); return 0; }\n", /元组解构变量重复/],
@@ -433,53 +405,39 @@ const negatives = [
 ];
 
 try {
-  /* Both backends: aggregate tuple fixture + determinism + debug sidecar. */
-  write("both.obr", bothSource);
-  const za = compile(["both.obr"], ["-zbin", "-debug"], "tuple-z-a", 0, "tuple-z-a.zbin");
-  const zb = compile(["both.obr"], ["-zbin", "-debug"], "tuple-z-b", 0, "tuple-z-b.zbin");
+  /* Aggregate tuple fixture + determinism + debug sidecar. */
+  write("aggregate.obr", aggregateSource);
+  const za = compile(["aggregate.obr"], ["-debug"], "tuple-z-a", 0, "tuple-z-a.zbin");
+  const zb = compile(["aggregate.obr"], ["-debug"], "tuple-z-b", 0, "tuple-z-b.zbin");
   assert.deepEqual(fs.readFileSync(za.output), fs.readFileSync(zb.output), "tuple ZBIN deterministic");
   const zdebug = fs.readFileSync(`${za.output}.debug`, "utf8");
   assert.ok(zdebug.startsWith("obr-zbin-debug 1\n"), "tuple ZCP3 debug header");
   assert.ok(zdebug.includes("main"), "tuple ZCP3 debug records main");
-  assert.equal(runZcp3(za.output, "tuple both ZCP3"), 0n, "tuple both fixture returns 0 on ZCP3");
+  assert.equal(runZcp3(za.output, "tuple aggregate"), 0n, "tuple aggregate fixture returns 0 on ZCP3");
 
-  const la = compile(["both.obr"], ["--legacy", "-debug"], "tuple-l-a", 0, "tuple-l-a.bin");
-  const lb = compile(["both.obr"], ["--legacy", "-debug"], "tuple-l-b", 0, "tuple-l-b.bin");
-  assert.deepEqual(fs.readFileSync(la.output), fs.readFileSync(lb.output), "tuple ZNB1 deterministic");
-  assert.ok(fs.readFileSync(`${la.output}.debug`, "utf8").startsWith("obr-debug 2\n"), "tuple legacy debug header");
-  assert.equal(runLegacy(la.output, "tuple both legacy"), 0n, "tuple both fixture returns 0 on legacy");
-
-  /* ZCP3-only payload/ABI fixture + -pie + driver. */
+  /* ZCP3-only payload/ABI fixture, default executable and driver. */
   write("zcp3.obr", zcp3Source);
-  const zcp3 = compile(["zcp3.obr"], ["-zbin"], "tuple-zcp3", 0, "tuple-zcp3.zbin");
+  const zcp3 = compile(["zcp3.obr"], [], "tuple-zcp3", 0, "tuple-zcp3.zbin");
   assert.equal(runZcp3(zcp3.output, "tuple zcp3"), 0n, "ZCP3 tuple payload fixture returns 0");
-  write("pie.obr", pieSource);
-  const pie = compile(["pie.obr"], ["-zbin", "-pie"], "tuple-pie", 0, "tuple-pie.zbin");
-  assert.equal(runZcp3(pie.output, "tuple -pie"), 0n);
-  const pieLegacy = compile(["pie.obr"], ["--legacy", "-debug"], "tuple-pie-l", 0, "tuple-pie-l.bin");
-  assert.equal(runLegacy(pieLegacy.output, "tuple -pie legacy"), 0n);
-  const driver = compile(["pie.obr"], ["-zbin", "-driver"], "tuple-driver", 0, "tuple-driver.zbin");
+  write("executable.obr", executableSource);
+  const executable = compile(["executable.obr"], [], "tuple-executable", 0, "tuple-executable.zbin");
+  assert.equal(runZcp3(executable.output, "tuple default executable"), 0n);
+  const driver = compile(["executable.obr"], ["-driver"], "tuple-driver", 0, "tuple-driver.zbin");
   const driverBytes = fs.readFileSync(driver.output);
   assert.equal(driverBytes.subarray(0, 4).toString("ascii"), "ZBIN");
   assert.equal(driverBytes.readUInt16LE(6), 3, "tuple driver kind=3");
 
-  /* Object -> archive -> link on ZCP3 and legacy with .mr tuple alias. */
+  /* Object -> archive -> link with .mr tuple alias. */
   write("tup_link.mr", linkHeader);
   write("tup_lib.obr", linkLibSource);
   write("tup_main.obr", linkMainSource);
-  compile(["tup_lib.obr"], ["-zbin", "-c"], "tup_lib", 0, "tup_lib.zlo");
-  compile(["tup_main.obr"], ["-zbin", "-c"], "tup_main", 0, "tup_main.zlo");
-  runTool(archiver, ["r", "tup_link.zla", "tup_lib.zlo", "--zbin", "--sort", "name"], 0, "obrar tuple zbin");
-  runTool(linker, ["tup_main.zlo", "tup_link.zla", "-zbin", "--entry", "main", "--stack", "65536", "-o", "tup-linked.zbin"], 0, "obrld tuple zbin");
+  compile(["tup_lib.obr"], ["-c"], "tup_lib", 0, "tup_lib.zlo");
+  compile(["tup_main.obr"], ["-c"], "tup_main", 0, "tup_main.zlo");
+  runTool(archiver, ["r", "tup_link.zla", "tup_lib.zlo", "--sort", "name"], 0, "obrar tuple zbin");
+  runTool(linker, ["tup_main.zlo", "tup_link.zla", "--entry", "main", "--stack", "65536", "-o", "tup-linked.zbin"], 0, "obrld tuple zbin");
   assert.equal(runZcp3(path.join(work, "tup-linked.zbin"), "tuple linked zcp3"), 0n);
-  compile(["tup_lib.obr"], ["--legacy", "-c"], "tup_lib_l", 0, "tup_lib_l.zlo");
-  compile(["tup_main.obr"], ["--legacy", "-c"], "tup_main_l", 0, "tup_main_l.zlo");
-  runTool(archiver, ["r", "tup_link_l.zla", "tup_lib_l.zlo", "--legacy"], 0, "obrar tuple legacy");
-  runTool(linker, ["tup_main_l.zlo", "tup_link_l.zla", "--legacy", "-o", "tup-linked-legacy.bin"], 0, "obrld tuple legacy");
-  assert.equal(runLegacy(path.join(work, "tup-linked-legacy.bin"), "tuple linked legacy"), 0n);
-
   for (const [name, source, pattern, flags] of negatives) {
-    compileNegative(`tuple-neg-${name}`, source, pattern, flags ?? ["-zbin"]);
+    compileNegative(`tuple-neg-${name}`, source, pattern, flags ?? []);
   }
 
   console.log(

@@ -1,0 +1,80 @@
+/* Test-only transport. No external network, private record or filesystem API.
+   Real Pi, the guest shell, child commands, PTYs and job control run unmodified. */
+#VERSION 2
+import netlib;
+import obr.text.json;
+import obr.text.text;
+
+private deRfun scriptState(): array[long] {
+  static array[long] state = new array[long](3);
+  return state;
+}
+
+export deRfun netlib::start(long timeout): long { return 0L; }
+export deRfun netlib::snapshot(NetState* snapshot): long { snapshot.stage = 5L; return 0L; }
+export deRfun netlib::reset(): long { return 0L; }
+export deRfun netlib::setOption(long option, long value): long { return 0L; }
+export deRfun netlib::setTextOption(long option, string value): long { return 0L; }
+export deRfun netlib::clearHeaders(): long { return 0L; }
+export deRfun netlib::header(string name, string value): long { return 0L; }
+export deRfun netlib::httpReused(long handle): long { return 0L; }
+export deRfun netlib::httpHeaderGet(long h, string name, long out, long cap): long {
+  return name == "Content-Type" ? obr::text::encode(out, cap, "text/event-stream") : 0L;
+}
+
+private deRfun field(long node, string key): string { return obr::json::text(obr::json::find(node, key)); }
+private deRfun validReply(long step, string id, string data): boolean {
+  if (obr::json::parseLimited(data, 32L) != 1L) return false;
+  long root = obr::json::root();
+  string code = obr::json::raw(obr::json::find(root, "exit_code"));
+  string text = field(root, "stdout");
+  if (step == 1L) return id == "absent" && code == "127";
+  if (step == 2L) return id == "waiting" && code == "124" && field(root, "reason") == "timeout";
+  if (step == 3L) return id == "found" && code == "0" && text == "found\r\n";
+  if (step == 4L) return id == "listing" && code == "0" && text == "ls\r\n";
+  if (step == 5L) return id == "malformed" && obr::json::raw(obr::json::find(root,"executed")) == "false"
+    && field(obr::json::find(root, "error"), "code") == "invalid_arguments";
+  if (step == 6L) return id == "fixed" && code == "0" && text == "corrected\r\n";
+  return false;
+}
+
+export deRfun netlib::httpOpenEx(string method, string url, string header, string key, long body, long size, long timeout, HttpResult* out): long {
+  array[long] s = scriptState();
+  if (url != "https://fixture.invalid/chat/completions" || method != "POST" || key != "" || header != "" || s[1] != 0L) return netlib::ErrArg;
+  long ok = 0L;
+  string source = obr::text::decode(body, size, &ok);
+  if (ok != 1L || obr::json::parseLimited(source, 1024L) != 1L) return netlib::ErrFormat;
+  long root = obr::json::root();
+  if (obr::json::find(root, "tools") < 0L) return netlib::ErrFormat;
+  long messages = obr::json::find(root, "messages");
+  long last = obr::json::child(messages, obr::json::count(messages) - 1L);
+  long step = s[0];
+  boolean valid = step == 0L ? field(last, "role") == "user" : field(last, "role") == "tool" && validReply(step, field(last, "tool_call_id"), field(last, "content"));
+  if (!valid) { out.status = 410L + step; return 100L; }
+  s[0] = step + 1L; s[1] = s[0]; s[2] = 0L;
+  out.status = 200L;
+  return s[0];
+}
+private deRfun tool(string id, string args): string {
+  return "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"type\":\"function\",\"id\":\"" + id
+    + "\",\"function\":{\"name\":\"terminal\",\"arguments\":" + obr::json::quote(args)
+    + "}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+}
+export deRfun netlib::httpRead(long handle, long out, long cap, long timeout): long {
+  array[long] s = scriptState();
+  if (s[1] != handle) return netlib::ErrArg;
+  if (s[2] != 0L) return 0L;
+  s[2] = 1L;
+  string packet = "";
+  if (handle == 1L) packet = tool("absent", "{\"command\":\"absent-fixture-command\"}");
+  else if (handle == 2L) packet = tool("waiting", "{\"command\":\"sleep 9\",\"timeout_ms\":1300}");
+  else if (handle == 3L) packet = tool("found", "{\"command\":\"/bin/echo found\"}");
+  else if (handle == 4L) packet = tool("listing", "{\"command\":\"ls -1 /bin | grep '^ls$'\"}");
+  else if (handle == 5L) packet = tool("malformed", "{\"action\":\"run\",\"unexpected_field\":true,\"command\":\"echo must-not-run\"}");
+  else if (handle == 6L) packet = tool("fixed", "{\"action\":\"run\",\"command\":\"echo corrected\"}");
+  else if (handle == 7L) packet = "data: {\"choices\":[{\"delta\":{\"content\":\"PI-JOBS-PASSED\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+  else return netlib::ErrFormat;
+  return obr::text::encode(out, cap, packet);
+}
+export deRfun netlib::httpClose(long handle): long { scriptState()[1] = 0L; return 0L; }
+export deRfun netlib::httpAbort(long handle): long { scriptState()[1] = 0L; return 0L; }

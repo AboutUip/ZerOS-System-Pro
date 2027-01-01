@@ -5,7 +5,6 @@
  * - plan generation/validation and CLI;
  * - positive JSON/CSV/command-adapter collection, verification and stable
  *   report output (per-round medians, overall nearest-rank quantiles, old/new
- *   variant summaries, speedupFromTimes, copy-once throughput);
  * - negative cases: missing samples/workloads, insufficient samples, timeout,
  *   crash, environment change, tampered hashes, illegal gates, mapping/plan
  *   order mismatches, zero placeholders, malformed inputs.
@@ -19,16 +18,14 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   DEFAULT_GATES,
-  I1_ALTERNATION_SCHEMA,
-  buildAlternationPlan,
+  I1_RUN_SEQUENCE_SCHEMA,
+  buildRunSequence,
   environmentFingerprint,
-  speedupFromTimes,
   summarizeSamples,
-  validateAlternationPlan,
+  validateRunSequence,
 } from "./i1-bench-lib.mjs";
 import {
   I1_CATEGORIES,
-  I1_DECISIVE_GAIN_IDS,
   I1_DEFAULT_PLAN_SELECTION,
   I1_WORKLOAD_MANIFEST,
   I1_WORKLOAD_MANIFEST_SCHEMA,
@@ -136,12 +133,11 @@ function runCli(args) {
   return { status: result.status, stdout: result.stdout, stderr: result.stderr, json };
 }
 
-const oldScoredValues = Array.from({ length: 30 }, (_, index) => 10 + index);
 const newScoredValues = Array.from({ length: 30 }, (_, index) => (10 + index) / 2);
 
 function standardValues(run, phase, slot) {
   if (phase === "warmup") return 1 + (slot % 5);
-  return run.variant === "old" ? oldScoredValues[slot] : newScoredValues[slot];
+  return newScoredValues[slot];
 }
 
 function makeHotRun(workloadId, options = {}) {
@@ -180,7 +176,8 @@ function makeColdRun() {
   const planWorkload = plan.workloads[0];
   const coldStarts = planWorkload.collection.runs.map((run) => ({
     status: "ok",
-    value: run.variant === "old" ? 100 + run.round : 50 + run.round,
+    round: run.round,
+    value: 50 + run.round,
     variant: run.variant,
   }));
   const run = {
@@ -206,8 +203,8 @@ function roundTrip(value) {
 {
   assert.equal(I1_WORKLOAD_MANIFEST.schema, I1_WORKLOAD_MANIFEST_SCHEMA);
   assert.match(I1_WORKLOAD_MANIFEST.authority, /no measurements/i);
-  assert.equal(I1_WORKLOADS.length, 44);
-  assert.equal(I1_WORKLOAD_MANIFEST.workloads.length, 44);
+  assert.equal(I1_WORKLOADS.length, 36);
+  assert.equal(I1_WORKLOAD_MANIFEST.workloads.length, 36);
   assert.deepEqual(I1_WORKLOAD_MANIFEST.sampleGates, DEFAULT_GATES);
   assert.deepEqual([...I1_CATEGORIES], [
     "method",
@@ -218,7 +215,6 @@ function roundTrip(value) {
     "network",
     "graphics-input",
     "scaling-stability",
-    "decisive-gains",
   ]);
   const byCategory = Object.fromEntries(I1_CATEGORIES.map((category) => [
     category,
@@ -233,14 +229,13 @@ function roundTrip(value) {
     network: 4,
     "graphics-input": 4,
     "scaling-stability": 3,
-    "decisive-gains": 8,
   });
   const ids = I1_WORKLOADS.map((workload) => workload.id);
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(listWorkloadIds({ category: "cpu-ram" }).length, 9);
   assert.equal(listWorkloadIds({ collectionMode: "attestation" }).length, 4);
-  assert.equal(listWorkloadIds({ collectionMode: "samples" }).length, 40);
-  assert.equal(I1_DEFAULT_PLAN_SELECTION.length, 39);
+  assert.equal(listWorkloadIds({ collectionMode: "samples" }).length, 32);
+  assert.equal(I1_DEFAULT_PLAN_SELECTION.length, 31);
   assert.equal(I1_DEFAULT_PLAN_SELECTION.includes("stress-mixed-60min"), false);
   assert.equal(I1_DEFAULT_PLAN_SELECTION.includes("contract-correctness-precheck"), false);
   assert.equal(getWorkload("cpu-move-1mib-hot")?.thresholds?.p95MaxMs, 2);
@@ -288,12 +283,6 @@ function roundTrip(value) {
   assert.equal(manifestGet("stress-mixed-60min").executionPolicy.requiresExplicitApproval, true);
   assert.equal(manifestGet("stress-mixed-60min").executionPolicy.dailyGate, false);
   assert.equal(manifestGet("stress-mixed-60min").samplePlan.requiresExplicitApproval, true);
-  assert.equal(I1_DECISIVE_GAIN_IDS.length, 8);
-  assert.equal(I1_WORKLOAD_MANIFEST.decisiveGains.items.length, 8);
-  assert.equal(I1_WORKLOAD_MANIFEST.decisiveGains.target.geometricMeanP50SpeedupMin, 3);
-  assert.equal(I1_WORKLOAD_MANIFEST.decisiveGains.target.atLeastTwoRealCommandsSpeedupMin, 5);
-  assert.equal(I1_WORKLOAD_MANIFEST.decisiveGains.target.otherPublicWorkloadsP95RegressionMax, 0.1);
-  assert.equal(I1_WORKLOAD_MANIFEST.decisiveGains.target.unsupportedOldItems.fixedComparableSubsetMin, 5);
   assert.equal(I1_WORKLOAD_MANIFEST.longRunningPolicy.durationSeconds, 3600);
   assert.equal(I1_WORKLOAD_MANIFEST.longRunningPolicy.dailyGate, false);
   assert.equal(I1_WORKLOAD_MANIFEST.longRunningPolicy.requiresExplicitApproval, true);
@@ -311,7 +300,6 @@ function roundTrip(value) {
     assert.equal(workload.planByDefault && workload.executionPolicy.requiresExplicitApproval, false);
   }
   assert.ok(manifestGet("gfx-2k-60hz-mixed-60s").evidenceRequirements.some((item) => /rAF callback is not proof/i.test(item)));
-  assert.ok(manifestGet("decisive-move-1mib").evidenceRequirements.some((item) => /geometric mean >= 3x/i.test(item)));
   assert.deepEqual(listWorkloads({ category: "commands" }).map((workload) => workload.id), [
     "cmd-wc-1mib",
     "cmd-head-1mib",
@@ -323,12 +311,11 @@ function roundTrip(value) {
   ]);
 }
 
-/* 2. Plan generation: old/new alternation, gates, cold/switching, CLI, illegal inputs. */
+/* 2. Plan generation: current-guest sequence, gates, cold/switching, CLI, illegal inputs. */
 {
   const plan = buildSamplePlan({
     workloadIds: ["cpu-move-1mib-hot", "cmd-wc-1mib"],
     rounds: 5,
-    first: "old",
     generatedAt,
   });
   assert.equal(plan.schema, I1_RUNNER_PLAN_SCHEMA);
@@ -336,47 +323,46 @@ function roundTrip(value) {
   assert.equal(plan.gates.scoredPerRoundMin, 30);
   assert.equal(plan.gates.hotRoundsMin, 5);
   assert.equal(plan.selection.length, 2);
-  assert.equal(plan.alternation.schema, I1_ALTERNATION_SCHEMA);
-  assert.deepEqual(plan.alternation.entries.map((entry) => entry.variant), [
-    "old", "new", "old", "new", "old", "new", "old", "new", "old", "new",
+  assert.equal(plan.sequence.schema, I1_RUN_SEQUENCE_SCHEMA);
+  assert.deepEqual(plan.sequence.entries.map((entry) => entry.variant), [
+    "new", "new", "new", "new", "new",
   ]);
-  assert.equal(validateAlternationPlan(plan.alternation, { rounds: 5, first: "old", minRounds: 5 }).ok, true);
+  assert.equal(validateRunSequence(plan.sequence, { rounds: 5, minRounds: 5 }).ok, true);
   assert.equal(plan.workloads.length, 2);
   for (const workload of plan.workloads) {
     assert.equal(workload.collection.mode, "hot");
     assert.equal(workload.collection.warmupPerRound, 5);
     assert.equal(workload.collection.scoredPerRound, 30);
     assert.equal(workload.collection.hotRounds, 5);
-    assert.equal(workload.collection.runs.length, 10);
+    assert.equal(workload.collection.runs.length, 5);
     assert.deepEqual(workload.collection.runs.map((run) => run.variant), [
-      "old", "new", "old", "new", "old", "new", "old", "new", "old", "new",
+      "new", "new", "new", "new", "new",
     ]);
     assert.equal(workload.collection.runs[0].warmup, 5);
     assert.equal(workload.collection.runs[0].scored, 30);
-    assert.equal(workload.collection.runs[0].label, "round-1-old");
+    assert.equal(workload.collection.runs[0].label, "round-1-new");
     assert.equal("measured" in workload, false);
   }
   assert.equal(plan.workloads[0].thresholds.p95MaxMs, 2);
   assert.deepEqual(plan, buildSamplePlan({
     workloadIds: ["cpu-move-1mib-hot", "cmd-wc-1mib"],
     rounds: 5,
-    first: "old",
     generatedAt,
   }), "plan output is deterministic/stable");
-  assert.equal(plan.alternation.entries.some((entry) => entry.variant === "new" && entry.position === 1), true);
+  assert.equal(plan.sequence.entries.some((entry) => entry.variant === "new" && entry.position === 1), true);
 
   const newFirst = buildSamplePlan({ workloadIds: ["cpu-move-1mib-hot"], rounds: 5, first: "new", generatedAt });
-  assert.deepEqual(newFirst.alternation.entries.map((entry) => entry.variant), [
-    "new", "old", "new", "old", "new", "old", "new", "old", "new", "old",
+  assert.deepEqual(newFirst.sequence.entries.map((entry) => entry.variant), [
+    "new", "new", "new", "new", "new",
   ]);
-  assert.equal(validateAlternationPlan(newFirst.alternation, { rounds: 5, first: "new" }).ok, true);
+  assert.equal(validateRunSequence(newFirst.sequence, { rounds: 5, first: "new" }).ok, true);
 
   const coldPlan = buildSamplePlan({ workloadIds: ["contract-cold-start"], generatedAt });
   assert.equal(coldPlan.workloads[0].collection.mode, "cold");
-  assert.equal(coldPlan.workloads[0].collection.startsPerVariant, 10);
-  assert.equal(coldPlan.workloads[0].collection.runs.length, 20);
-  assert.deepEqual(coldPlan.coldAlternation.entries.map((entry) => entry.variant).slice(0, 4), ["old", "new", "old", "new"]);
-  assert.equal(validateAlternationPlan(coldPlan.coldAlternation).ok, true);
+  assert.equal(coldPlan.workloads[0].collection.independentStarts, 10);
+  assert.equal(coldPlan.workloads[0].collection.runs.length, 10);
+  assert.deepEqual(coldPlan.coldSequence.entries.map((entry) => entry.variant).slice(0, 4), ["new", "new", "new", "new"]);
+  assert.equal(validateRunSequence(coldPlan.coldSequence).ok, true);
 
   const configured = buildSamplePlan({
     workloadIds: ["cpu-move-1mib-hot"],
@@ -392,7 +378,7 @@ function roundTrip(value) {
     label: run.label,
     variant: run.variant,
     warmup: [1],
-    scored: [run.variant === "old" ? 20 : 10, run.variant === "old" ? 20 : 10],
+    scored: [10, 10],
   }));
   const configuredRun = {
     schema: I1_RUNNER_SAMPLES_SCHEMA,
@@ -410,14 +396,12 @@ function roundTrip(value) {
   assert.equal(configuredVerify.ok, true, JSON.stringify(configuredVerify.failures));
   assert.equal(configuredVerify.gates.values.warmupPerRoundMin, 1);
   assert.equal(configuredVerify.gates.values.scoredPerRoundMin, 2);
-  assert.equal(configuredVerify.workloads[0].speedup.value, 2);
 
   assert.equal(resolveWorkloadSelection("all").includes("stress-mixed-60min"), false);
   assert.equal(resolveWorkloadSelection("all", { includeLongRunning: true }).includes("stress-mixed-60min"), true);
   assert.throws(() => buildSamplePlan({ workloadIds: ["not-a-workload"], generatedAt }), /unknown workload id/);
   assert.throws(() => buildSamplePlan({ workloadIds: ["cpu-move-1mib-hot"], rounds: 0, generatedAt }), />= 1/);
   assert.throws(() => buildSamplePlan({ workloadIds: ["cpu-move-1mib-hot"], rounds: 4, generatedAt }), /below hotRoundsMin/);
-  assert.throws(() => buildSamplePlan({ workloadIds: ["cpu-move-1mib-hot"], first: "newer", generatedAt }), /old.*new/);
   assert.throws(() => buildSamplePlan({ workloadIds: ["cpu-move-1mib-hot"], gates: { scoredPerRoundMin: -1 }, generatedAt }), /non-negative integer/);
   assert.throws(() => buildSamplePlan({ workloadIds: ["cpu-move-1mib-hot"], gates: { bogusGate: 1 }, generatedAt }), /unknown sample gate/);
   assert.throws(() => buildSamplePlan({ workloadIds: ["contract-correctness-precheck"], generatedAt }), /attestation-only/);
@@ -449,7 +433,6 @@ function roundTrip(value) {
   assert.match(cliSoak.json.error.message, /explicit approval/);
 }
 
-/* 3. Positive hot report/verify with JSON inline, correctness, variant summary and speedup. */
 let positiveHot;
 {
   const { run, plan } = makeHotRun("cpu-move-1mib-hot", {
@@ -460,7 +443,7 @@ let positiveHot;
       writePersistence: true,
       droppedFrames: 0,
       eventCompleteness: true,
-      variants: { old: { resultSha256: "c".repeat(64) }, new: { resultSha256: "c".repeat(64) } },
+      resultSha256: "b".repeat(64),
     },
   });
   positiveHot = run;
@@ -531,39 +514,27 @@ let positiveHot;
   assert.equal(workload.id, "cpu-move-1mib-hot");
   assert.equal(workload.ok, true);
   assert.equal(workload.status, "ok");
-  assert.equal(workload.speedupUnavailableReason, null);
   assert.equal(workload.correctness.resultSha256, "b".repeat(64));
   assert.equal(workload.source, null);
   const bench = workload.benchmarkReport;
-  assert.equal(bench.schema, "zeros.zap-rewrite.i1-bench/1");
+  assert.equal(bench.schema, "zeros.performance.i1-bench/1");
   assert.equal(bench.ok, true);
-  assert.equal(bench.samples.length, 10 * (5 + 30));
-  assert.equal(bench.overall.scoredCount, 300);
-  assert.equal(bench.overall.validScoredCount, 300);
-  assert.equal(bench.rounds.length, 10);
+  assert.equal(bench.samples.length, 5 * (5 + 30));
+  assert.equal(bench.overall.scoredCount, 150);
+  assert.equal(bench.overall.validScoredCount, 150);
+  assert.equal(bench.rounds.length, 5);
   assert.equal(bench.rounds.every((round) => round.status === "ok"), true);
-  assert.equal(bench.rounds[0].median, 24);
+  assert.equal(bench.rounds[0].median, 12);
   assert.equal(bench.rounds[1].median, 12);
   const expectedOverall = summarizeSamples([
-    ...Array.from({ length: 5 }, () => oldScoredValues).flat(),
     ...Array.from({ length: 5 }, () => newScoredValues).flat(),
   ]);
   assert.deepEqual(bench.overall.stats, expectedOverall);
-  assert.equal(bench.overall.stats.p50, 16);
-  assert.equal(bench.overall.stats.max, 39);
-  const expectedOld = summarizeSamples(Array.from({ length: 5 }, () => oldScoredValues).flat());
+  assert.equal(bench.overall.stats.p50, 12);
+  assert.equal(bench.overall.stats.max, 19.5);
   const expectedNew = summarizeSamples(Array.from({ length: 5 }, () => newScoredValues).flat());
-  assert.deepEqual(workload.variantSummary.old, expectedOld);
   assert.deepEqual(workload.variantSummary.new, expectedNew);
-  assert.equal(workload.variantSummary.old.p50, 24);
   assert.equal(workload.variantSummary.new.p50, 12);
-  assert.equal(workload.speedup.formula, "oldP50Ms/newP50Ms");
-  assert.equal(workload.speedup.oldP50Ms, 24);
-  assert.equal(workload.speedup.newP50Ms, 12);
-  assert.equal(workload.speedup.value, speedupFromTimes(24, 12));
-  assert.equal(workload.speedup.value, 2);
-  assert.equal(workload.speedup.perRound.length, 5);
-  assert.equal(workload.speedup.perRound.every((item) => item.value === 2), true);
   assert.equal(workload.benchmarkReport.plan.validation.ok, true);
   assert.equal(JSON.stringify(roundTrip(report)).length > 1000, true, "report JSON round-trips");
 
@@ -577,11 +548,10 @@ let positiveHot;
   assert.deepEqual(verify.workloads[0].counts.gates, {
     warmupPerRound: 5,
     scoredPerRound: 30,
-    hotRounds: 10,
+    hotRounds: 5,
     coldStarts: 0,
     continuousEvents: null,
   });
-  assert.equal(verify.workloads[0].speedup.value, 2);
   assert.equal(verify.plan.ok, true);
 
   const dir = makeRunDir("positive-hot", run);
@@ -601,7 +571,6 @@ let positiveHot;
   assert.equal(cliReport.status, 0, cliReport.stdout + cliReport.stderr);
   assert.equal(cliReport.json.ok, true);
   assert.equal(cliReport.json.schema, I1_RUNNER_REPORT_SCHEMA);
-  assert.equal(cliReport.json.workloads[0].speedup.value, 2);
   assert.equal(fs.existsSync(reportOut), true);
   assert.equal(JSON.parse(fs.readFileSync(reportOut, "utf8")).ok, true);
 }
@@ -609,14 +578,12 @@ let positiveHot;
 /* 4. Copy-once throughput from real wall-clock samples. */
 {
   const { run } = makeHotRun("cpu-copy-64mib-hot", {
-    values: (round, phase) => (phase === "warmup" ? 1 : round.variant === "old" ? 100 : 50),
+    values: (round, phase) => (phase === "warmup" ? 1 : 50),
   });
   const report = buildRunnerReport(run, { generatedAt });
   assert.equal(report.ok, true, JSON.stringify(report.failures));
   const workload = report.workloads[0];
-  assert.equal(workload.variantSummary.old.p50, 100);
   assert.equal(workload.variantSummary.new.p50, 50);
-  assert.equal(workload.speedup.value, 2);
   const tp = workload.throughput;
   const payloadBytes = 64 * 1024 * 1024;
   assert.equal(tp.operation, "copy");
@@ -625,39 +592,30 @@ let positiveHot;
   assert.deepEqual(tp.internalLegs, ["read", "write"]);
   assert.equal(tp.effectiveBytes, payloadBytes, "copy payload counts once, not read+write twice");
   assert.equal(tp.countedOnce, true);
-  assert.equal(tp.old.effectiveBytes, payloadBytes);
-  assert.equal(tp.new.effectiveBytes, payloadBytes);
-  assert.equal(tp.old.wallMs, 100);
-  assert.equal(tp.new.wallMs, 50);
-  assert.equal(tp.old.mibPerSecond, 640);
-  assert.equal(tp.new.mibPerSecond, 1280);
-  assert.equal(tp.new.bytesPerSecond, payloadBytes / 0.05);
+  assert.equal(tp.overall.effectiveBytes, payloadBytes);
+  assert.equal(tp.overall.wallMs, 50);
+  assert.equal(tp.overall.mibPerSecond, 1280);
+  assert.equal(tp.overall.bytesPerSecond, payloadBytes / 0.05);
   assert.equal(tp.overall.effectiveBytes, payloadBytes);
   assert.equal(tp.overall.countedOnce, true);
   const verify = verifyRunInput(run, { generatedAt });
   assert.equal(verify.ok, true);
   assert.equal(verify.workloads[0].throughput.effectiveBytes, payloadBytes);
-  assert.equal(verify.workloads[0].throughput.oldMibPerSecond, 640);
-  assert.equal(verify.workloads[0].throughput.newMibPerSecond, 1280);
+  assert.equal(verify.workloads[0].throughput.overallMibPerSecond, 1280);
 }
 
-/* 5. Cold-start workload plan/report (old/new independent starts). */
+/* 5. Cold-start workload plan/report (independent starts). */
 {
   const { run } = makeColdRun();
   const report = buildRunnerReport(run, { generatedAt });
   assert.equal(report.ok, true, JSON.stringify(report.failures));
   const workload = report.workloads[0];
   assert.equal(workload.kind, "cold");
-  assert.equal(workload.benchmarkReport.coldStarts.count, 20);
-  assert.equal(workload.benchmarkReport.coldStarts.stats.count, 20);
-  assert.equal(workload.benchmarkReport.gates.counts.coldStarts, 20);
+  assert.equal(workload.benchmarkReport.coldStarts.count, 10);
+  assert.equal(workload.benchmarkReport.coldStarts.stats.count, 10);
+  assert.equal(workload.benchmarkReport.gates.counts.coldStarts, 10);
   assert.equal(workload.benchmarkReport.gates.ok, true);
-  assert.equal(workload.variantSummary.old.p50, 105);
   assert.equal(workload.variantSummary.new.p50, 55);
-  assert.equal(workload.speedup.oldP50Ms, 105);
-  assert.equal(workload.speedup.newP50Ms, 55);
-  assert.equal(workload.speedup.value, speedupFromTimes(105, 55));
-  assert.equal(workload.speedup.perRound.length, 0);
   assert.equal(workload.ok, true);
   assert.equal(verifyRunInput(run, { generatedAt }).ok, true);
 }
@@ -704,11 +662,11 @@ let positiveHot;
   const dir = makeRunDir("csv-positive", csvRun, { "raw/samples.csv": csvText });
   const parsed = parseSampleCsv(csvText, { workloadId: "cpu-move-1mib-hot" });
   assert.equal(parsed.ok, true, JSON.stringify(parsed.errors));
-  assert.equal(parsed.rowCount, 350);
-  assert.equal(parsed.workload.rounds.length, 10);
+  assert.equal(parsed.rowCount, 175);
+  assert.equal(parsed.workload.rounds.length, 5);
   assert.equal(parsed.workload.rounds[0].scored.length, 30);
   assert.equal(parsed.workload.rounds[0].warmup[0].value, 1);
-  assert.equal(parsed.workload.rounds[0].scored[0].value, 10);
+  assert.equal(parsed.workload.rounds[0].scored[0].value, 5);
 
   const loaded = loadRunInput(dir);
   assert.deepEqual(loaded.loadErrors, []);
@@ -731,8 +689,7 @@ let positiveHot;
   assert.equal(report.hashes.checks.verified, 2);
   assert.equal(report.source.runSha256.length, 64);
   assert.equal(report.workloads[0].source.format, "csv");
-  assert.equal(report.workloads[0].benchmarkReport.samples.length, 350);
-  assert.equal(report.workloads[0].speedup.value, 2);
+  assert.equal(report.workloads[0].benchmarkReport.samples.length, 175);
 
   const cliVerify = runCli(["--verify", "--run-dir", dir, "--require-hashes", `--generated-at=${generatedAt}`]);
   assert.equal(cliVerify.status, 0, cliVerify.stdout + cliVerify.stderr);
@@ -744,13 +701,12 @@ let positiveHot;
   assert.equal(cliCollect.json.ok, true);
   assert.equal(cliCollect.json.hashCheck.present, true);
   assert.equal(cliCollect.json.loadErrors.length, 0);
-  assert.equal(cliCollect.json.workloads["cpu-move-1mib-hot"].rounds.length, 10);
+  assert.equal(cliCollect.json.workloads["cpu-move-1mib-hot"].rounds.length, 5);
   const collectedFile = path.join(tmpRoot, "collected.json");
   fs.writeFileSync(collectedFile, JSON.stringify(cliCollect.json, null, 2), "utf8");
   const verifyCollected = runCli(["--verify", "--input", collectedFile, `--generated-at=${generatedAt}`]);
   assert.equal(verifyCollected.status, 0, verifyCollected.stdout + verifyCollected.stderr);
   assert.equal(verifyCollected.json.ok, true);
-  assert.equal(verifyCollected.json.workloads[0].speedup.value, 2);
 
   /* External JSON source file. */
   const jsonDir = path.join(tmpRoot, "json-source");
@@ -774,7 +730,7 @@ let positiveHot;
   assert.equal(cliJson.status, 0, cliJson.stdout + cliJson.stderr);
   assert.equal(cliJson.json.ok, true);
   assert.equal(cliJson.json.workloads[0].source.format, "json");
-  assert.equal(cliJson.json.workloads[0].benchmarkReport.samples.length, 350);
+  assert.equal(cliJson.json.workloads[0].benchmarkReport.samples.length, 175);
 
   const csvSingleBad = parseSampleCsv("phase,slot,status\nscored,0,ok\n", { workloadId: "cpu-move-1mib-hot" });
   assert.equal(csvSingleBad.ok, false);
@@ -807,7 +763,7 @@ let positiveHot;
     parseStdout: true,
     timeoutMs: 10000,
   });
-  const okResult = adapterOk({ phase: "scored", variant: "old", slot: 0 });
+  const okResult = adapterOk({ phase: "scored", variant: "new", slot: 0 });
   assert.equal(okResult.status, "ok");
   assert.equal(okResult.value, 1.5);
   assert.equal(okResult.exitCode, 0);
@@ -863,13 +819,13 @@ let positiveHot;
     command: process.execPath,
     args: (context) => [
       "-e",
-      `process.stdout.write(${JSON.stringify(JSON.stringify({ value: context.variant === "old" ? 3 : 2 }))})`,
+      `process.stdout.write(${JSON.stringify(JSON.stringify({ value: context.slot === 0 ? 3 : 2 }))})`,
     ],
     parseStdout: true,
     timeoutMs: 10000,
   });
-  assert.equal(dynamicAdapter({ variant: "old" }).value, 3);
-  assert.equal(dynamicAdapter({ variant: "new" }).value, 2);
+  assert.equal(dynamicAdapter({ slot: 0 }).value, 3);
+  assert.equal(dynamicAdapter({ slot: 1 }).value, 2);
 
   const plan = buildSamplePlan({
     workloadIds: ["cpu-move-1mib-hot"],
@@ -877,7 +833,7 @@ let positiveHot;
     gates: { warmupPerRoundMin: 1, scoredPerRoundMin: 2, hotRoundsMin: 1 },
     generatedAt,
   });
-  const adapter = (context) => (context.variant === "old" ? 20 : 10);
+  const adapter = () => 10;
   const collected = collectWithCommandAdapters({
     plan,
     adapters: { "cpu-move-1mib-hot": adapter },
@@ -886,13 +842,11 @@ let positiveHot;
     generatedAt,
   });
   assert.equal(collected.schema, I1_RUNNER_SAMPLES_SCHEMA);
-  assert.equal(collected.workloads["cpu-move-1mib-hot"].rounds.length, 2);
+  assert.equal(collected.workloads["cpu-move-1mib-hot"].rounds.length, 1);
   assert.equal(collected.workloads["cpu-move-1mib-hot"].rounds[0].warmup.length, 1);
   assert.equal(collected.workloads["cpu-move-1mib-hot"].rounds[0].scored.length, 2);
   const report = buildRunnerReport(collected, { generatedAt });
   assert.equal(report.ok, true, JSON.stringify(report.failures));
-  assert.equal(report.workloads[0].speedup.value, 2);
-  assert.equal(report.workloads[0].variantSummary.old.p50, 20);
   assert.equal(report.workloads[0].variantSummary.new.p50, 10);
   assert.equal(verifyRunInput(collected, { generatedAt }).ok, true);
 
@@ -900,8 +854,7 @@ let positiveHot;
     plan,
     adapters: {
       "cpu-move-1mib-hot": (context) => {
-        if (context.variant === "old") return 20;
-        if (context.slot === 0) return { status: "timeout", message: "deadline" };
+        if (context.phase === "scored" && context.slot === 0) return { status: "timeout", message: "deadline" };
         return 10;
       },
     },
@@ -912,15 +865,13 @@ let positiveHot;
   const timeoutReport = buildRunnerReport(timeoutCollected, { generatedAt });
   assert.equal(timeoutReport.ok, false);
   assert.equal(timeoutReport.flags.timeout, true);
-  assert.equal(timeoutReport.workloads[0].speedup, null);
-  assert.equal(timeoutReport.workloads[0].speedupUnavailableReason, "workload-failed");
 
   const thrownTimeout = collectWithCommandAdapters({
     plan,
     adapters: {
       "cpu-move-1mib-hot": (context) => {
         if (context.variant === "new" && context.slot === 0) throw new I1AdapterTimeoutError("slow probe");
-        return context.variant === "old" ? 20 : 10;
+        return 10;
       },
     },
     environment: fixtureEnvironment,
@@ -935,8 +886,8 @@ let positiveHot;
     plan,
     adapters: {
       "cpu-move-1mib-hot": (context) => {
-        if (context.variant === "old" && context.phase === "scored") throw new Error("boom");
-        return context.variant === "old" ? 20 : 10;
+        if (context.round === 1 && context.phase === "scored") throw new Error("boom");
+        return 10;
       },
     },
     environment: fixtureEnvironment,
@@ -975,7 +926,7 @@ let positiveHot;
     plan: continuousPlan,
     adapters: {
       "contract-continuous-events": {
-        probe: (context) => (context.variant === "old" ? 20 : 10),
+        probe: () => 10,
         events: () => ({ events: 1000, samples: [5, 6, 7] }),
       },
     },
@@ -987,7 +938,6 @@ let positiveHot;
   assert.equal(continuousReport.ok, true, JSON.stringify(continuousReport.failures));
   assert.equal(continuousReport.workloads[0].benchmarkReport.continuous.events, 1000);
   assert.equal(continuousReport.workloads[0].benchmarkReport.continuous.stats.count, 3);
-  assert.equal(continuousReport.workloads[0].speedup.value, 2);
 
   const continuousNoEvents = collectWithCommandAdapters({
     plan: continuousPlan,
@@ -1054,8 +1004,6 @@ let positiveHot;
   assert.equal(missingReport.workloads[0].benchmarkReport.rounds[0].status, "failed");
   assert.equal(missingReport.workloads[0].benchmarkReport.rounds[0].stats, null);
   assert.equal(missingReport.workloads[0].benchmarkReport.overall.stats, null);
-  assert.equal(missingReport.workloads[0].speedup, null);
-  assert.equal(missingReport.workloads[0].speedupUnavailableReason, "workload-failed");
   const missingSample = missingReport.workloads[0].benchmarkReport.samples.find((sample) => sample.index === 8);
   assert.equal(missingSample.status, "missing");
   assert.equal(missingSample.value, null);
@@ -1072,7 +1020,6 @@ let positiveHot;
   assert.equal(timeoutReport.flags.timeout, true);
   assert.equal(timeoutReport.workloads[0].benchmarkReport.samples.find((sample) => sample.index === 5).value, null);
   assert.equal(timeoutReport.workloads[0].benchmarkReport.overall.stats, null);
-  assert.equal(timeoutReport.workloads[0].speedup, null);
   assert.ok(timeoutReport.failures.some((failure) => failure.workload === "cpu-move-1mib-hot" && failure.code === "timeout"));
   assert.equal(verifyRunInput(timeout, { generatedAt }).flags.timeout, true);
 
@@ -1082,7 +1029,6 @@ let positiveHot;
   assert.equal(crashReport.ok, false);
   assert.equal(crashReport.flags.crash, true);
   assert.equal(crashReport.workloads[0].benchmarkReport.overall.stats, null);
-  assert.equal(crashReport.workloads[0].speedup, null);
   assert.equal(verifyRunInput(crash, { generatedAt }).flags.crash, true);
 
   const zero = roundTrip(run);
@@ -1101,7 +1047,6 @@ let positiveHot;
   assert.equal(envChangedReport.environmentAfter.present, true);
   assert.equal(envChangedReport.environmentAfter.matches, false);
   assert.equal(envChangedReport.workloads[0].benchmarkReport.overall.stats, null);
-  assert.equal(envChangedReport.workloads[0].speedup, null);
   const envChangedVerify = verifyRunInput(envChanged, { generatedAt });
   assert.equal(envChangedVerify.ok, false);
   assert.equal(envChangedVerify.flags.environmentChanged, true);
@@ -1145,8 +1090,6 @@ let positiveHot;
   assert.ok(shortScoredReport.failures.some(
     (failure) => failure.code === "sample-gate-failed" && failure.gate === "scoredPerRoundMin",
   ));
-  assert.equal(shortScoredReport.workloads[0].speedup, null);
-  assert.equal(shortScoredReport.workloads[0].speedupUnavailableReason, "sample-gates-failed");
   assert.equal(verifyRunInput(shortScored, { generatedAt }).flags.gatesOk, false);
 
   const fewRounds = roundTrip(run);
@@ -1189,7 +1132,6 @@ let positiveHot;
   assert.ok(badEnvReport.hashes.errors.some((error) => error.code === "hash-mismatch"));
   assert.ok(badEnvReport.failures.some((failure) => failure.code === "hash-mismatch" && failure.scope === "hash"));
   assert.equal(badEnvReport.workloads[0].benchmarkReport.overall.stats, null);
-  assert.equal(badEnvReport.workloads[0].speedup, null);
   assert.equal(verifyRunInput(badEnvFp, { generatedAt }).flags.hashMismatch, true);
 
   const badBuildFp = roundTrip(run);
@@ -1288,7 +1230,6 @@ let positiveHot;
   assert.equal(badKindReport.flags.mappingMismatch, true);
   assert.ok(badKindReport.workloads[0].failures.some((failure) => failure.code === "workload-mapping-mismatch"));
   assert.equal(badKindReport.workloads[0].benchmarkReport.overall.stats, null);
-  assert.equal(badKindReport.workloads[0].speedup, null);
 
   const badUnit = roundTrip(run);
   badUnit.workloads["cpu-move-1mib-hot"].benchmark.unit = "MiB/s";
@@ -1297,12 +1238,19 @@ let positiveHot;
   assert.equal(badUnitReport.flags.mappingMismatch, true);
 
   const badOrder = roundTrip(run);
-  badOrder.workloads["cpu-move-1mib-hot"].rounds[0].variant = "new";
+  const badRounds = badOrder.workloads["cpu-move-1mib-hot"].rounds;
+  [badRounds[0], badRounds[1]] = [badRounds[1], badRounds[0]];
   const badOrderVerify = verifyRunInput(badOrder, { generatedAt });
   assert.equal(badOrderVerify.ok, false);
   assert.equal(badOrderVerify.flags.mappingMismatch, true);
   assert.equal(badOrderVerify.plan.selectionMatches, false);
   assert.ok(badOrderVerify.failures.some((failure) => failure.code === "plan-order-mismatch"));
+
+  const oldEvidence = roundTrip(run);
+  oldEvidence.workloads["cpu-move-1mib-hot"].rounds[0].variant = "old";
+  const oldEvidenceVerify = verifyRunInput(oldEvidence, { generatedAt });
+  assert.equal(oldEvidenceVerify.ok, false);
+  assert.ok(oldEvidenceVerify.failures.some((failure) => /only current-guest samples/.test(failure.message)));
 
   const badIdMapping = roundTrip(run);
   badIdMapping.workloads["cpu-move-1mib-hot"].benchmark.id = "cmd-wc-1mib";
@@ -1310,7 +1258,7 @@ let positiveHot;
 
   const csvRows = [
     CSV_SAMPLE_COLUMNS.join(","),
-    "cmd-wc-1mib,1,old,round-1-old,warmup,0,ok,1,,," + fixtureEnvFp + ",",
+    "cmd-wc-1mib,1,new,round-1-new,warmup,0,ok,1,,," + fixtureEnvFp + ",",
   ].join("\n");
   const csvMismatchRun = {
     schema: I1_RUNNER_SAMPLES_SCHEMA,
@@ -1360,16 +1308,16 @@ let positiveHot;
   assert.equal(cliReport.json.ok, false);
   assert.equal(cliReport.json.schema, I1_RUNNER_REPORT_SCHEMA);
   assert.equal(cliReport.json.workloads[0].benchmarkReport.overall.stats, null);
-  assert.equal(cliReport.json.workloads[0].speedup, null);
   assert.equal(cliReport.json.environment.fingerprintSha256, fixtureEnvFp);
   const cliManifest = runCli(["--manifest"]);
   assert.equal(cliManifest.status, 0);
   assert.equal(cliManifest.json.schema, I1_WORKLOAD_MANIFEST_SCHEMA);
-  assert.equal(cliManifest.json.workloads.length, 44);
+  assert.equal(cliManifest.json.workloads.length, 36);
   const cliUsage = runCli(["--bogus"]);
   assert.notEqual(cliUsage.status, 0);
   assert.equal(cliUsage.json.ok, false);
 }
 
 fs.rmSync(tmpRoot, { recursive: true, force: true });
-console.log("i1-bench-runner: manifest/plan/collect/verify/report, adapters, copy-once throughput, speedup and all negative gates ok");
+
+console.log("i1-bench-runner: plan, collect, verify, report, adapters, copy-once throughput and negative gates ok");

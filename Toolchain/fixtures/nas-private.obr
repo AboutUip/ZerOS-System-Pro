@@ -1,0 +1,78 @@
+#VERSION 2
+import kabiprivate;
+import kabi;
+import proc;
+import cpu;
+import fd;
+import memory;
+
+const long Sq = 67000000L;
+const long Cq = Sq + 21000L;
+const long Vectors = Sq + 128L;
+const long Input = Sq + 256L;
+const long Output = Sq + 16384L;
+
+/* Deliberately split a length word across two non-contiguous input vectors. */
+deRfun check(long pid, long action, long size, long room, long status, long bytes): boolean {
+  kabiStore(Input, action);
+  kabiStore(Vectors, Input);
+  kabiStore(Vectors + 8L, 11L);
+  kabiStore(Vectors + 16L, Input + 9000L);
+  kabiStore(Vectors + 24L, size - 11L);
+  memory::move(Input + 9000L, Input + 11L, size - 11L);
+  kabiStore(Sq + 24L, kabiLoad(Sq + 24L) + 1L);
+  kabiStore(Sq + 64L, Vectors + 32L); kabiStore(Sq + 72L, 1L);
+  kabiStore(Vectors + 32L, Output); kabiStore(Vectors + 40L, room);
+  memory::repeat(Output, 0x55L, 4104L);
+  long result = kabiDispatch(4L, pid, Sq);
+  if (result != status || kabiLoad(Cq + 32L) != status) return false;
+  if (status != 0L && (kabiLoad(Cq + 40L) != 0L || kabiLoad(Output) != 0x5555555555555555L)) return false;
+  if (status == 11L && kabiLoad(Cq + 48L) != bytes) return false;
+  if (status == 0L && kabiLoad(Cq + 40L) != bytes) return false;
+  if (result == 0L && kabiLoad(Output) != bytes - 8L) return false;
+  if (result == 0L && (action == 1L || action == 4L) && (long)(kabiLoad(Output + 8L) & 16777215L) != 0x80ff00L) return false;
+  return true;
+}
+
+deRfun main(): int {
+  if (cpuApplyOnlineMask(65535L) != 0L || fdTableAlloc() != 0L) return 1;
+  long pid = procAlloc(0L);
+  if (pid <= 0L || procBindCore(pid, 4L) != 0L) return 2;
+  procSetCurrent(pid);
+  if (procSetUidForced(pid, 1201L, 1202L) != 0L) return 3;
+  kabiStore(Sq, 1L); kabiStore(Sq + 8L, 1L); kabiStore(Sq + 16L, 1L); kabiStore(Sq + 88L, Cq);
+  kabiStore(Sq + 32L, 103L);
+  kabiStore(Sq + 48L, Vectors); kabiStore(Sq + 56L, 2L);
+  if (!check(pid, 0L, 24L, 8L, 0L, 8L)) return 4;
+  kabiStore(Input + 8L, 3L); kabiStore(Input + 16L, 0x00ff01L);
+  kabiStore(Input + 19L, 3L); kabiStore(Input + 27L, 0x80ff00L);
+  if (!check(pid, 2L, 29L, 8L, 1L, 0L)) return 5;
+  if (!check(pid, 2L, 30L, 7L, 11L, 8L)) return 6;
+  if (!check(pid, 2L, 30L, 8L, 0L, 8L)) return 7;
+  kabiStore(Input + 19L, 0L);
+  if (!check(pid, 1L, 27L, 8L, 11L, 11L)) return 8;
+  if (!check(pid, 1L, 27L, 11L, 0L, 11L)) return 9;
+  if (procSetUidForced(pid, 1203L, 1202L) != 0L || !check(pid, 1L, 27L, 11L, 10L, 0L)) return 10;
+  if (procExecSetIds(pid, 2048L, 1201L, 1202L) != 0L || !check(pid, 1L, 27L, 11L, 3L, 0L)) return 11;
+  if (procSetUidForced(pid, 1201L, 1202L) != 0L) return 12;
+  if (!check(pid, 3L, 27L, 8L, 0L, 8L) || !check(pid, 1L, 27L, 11L, 10L, 0L)) return 13;
+  // The supervisor prefixes the actual installed-image identity to the scope,
+  // without changing the bytes or the namespace of ordinary private records.
+  if (!check(pid, 4L, 27L, 11L, 10L, 0L)) return 19;
+  kabiStore(Input + 19L, 3L); kabiStore(Input + 27L, 0x80ff00L);
+  if (!check(pid, 5L, 30L, 7L, 11L, 8L) || !check(pid, 5L, 30L, 8L, 0L, 8L)) return 20;
+  kabiStore(Input + 19L, 0L);
+  if (!check(pid, 4L, 27L, 11L, 0L, 11L) || !check(pid, 4L, 27L, 11L, 10L, 0L)) return 21;
+  if (!check(pid, 4L, 27L, 11L, 9L, 0L) || !check(pid, 1L, 27L, 11L, 10L, 0L)) return 22;
+  long other = procAlloc(pid);
+  if (other <= 0L || procRestrictDriver(other) != 0L || procBindCore(other, 4L) != 0L) return 14;
+  procSetCurrent(other);
+  if (!check(other, 1L, 27L, 11L, 3L, 0L)) return 15;
+  if (!check(other, 4L, 27L, 11L, 3L, 0L)) return 23;
+  if (procBindCore(pid, 4L) != 0L) return 17;
+  procSetCurrent(pid);
+  procSupervise(pid);
+  if (!check(pid, 1L, 27L, 11L, 3L, 0L)) return 16;
+  if (!check(pid, 4L, 27L, 11L, 3L, 0L)) return 24;
+  return 0;
+}

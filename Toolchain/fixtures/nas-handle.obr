@@ -1,0 +1,70 @@
+#VERSION 2
+import obr.sys.nas;
+import memory;
+
+deRfun main(): int {
+  array[long, 50] scratch;
+  long path = (long)&scratch[0];
+  memory::store64(2L, path);
+  memory::storeOctet(47L, path + 8L);
+  memory::storeOctet(100L, path + 9L);
+  long context = path + 24L;
+  memory::store64(0x63696c627570L, context);
+  if (obr::nas::makeDirectoryOwnedAt(path, 448L, 1234L, 4567L, context, 6L) != 0L) return 19;
+  /* "/c2", then a counted root path in the same isolated window. */
+  memory::store64(3L, path);
+  memory::storeOctet(47L, path + 8L);
+  memory::storeOctet(99L, path + 9L);
+  memory::storeOctet(50L, path + 10L);
+  long handle = 0L;
+  if (obr::nas::createOwnedAt(path, 15L, 384L, 1234L, 4567L, &handle) != 0L) return 1;
+  long initialObject = 0L;
+  long initialKind = 0L;
+  long initialSize = 0L;
+  long initialStamp = 0L;
+  long initialMode = 0L;
+  long initialUid = 0L;
+  long initialGid = 0L;
+  if (obr::nas::statfd(handle, &initialObject, &initialKind, &initialSize, &initialStamp, &initialMode, &initialUid, &initialGid) != 0L
+      || initialMode != 384L || initialUid != 1234L || initialGid != 4567L) return 20;
+  if (obr::nas::resize(handle, 5L) != 0L) return 2;
+  if (obr::nas::setmetaAt(path, 416L, 17L, 23L, -1700000000000000123L) != 0L) return 3;
+  long object = 0L;
+  long kind = 0L;
+  long size = 0L;
+  long stamp = 0L;
+  long mode = 0L;
+  long uid = 0L;
+  long gid = 0L;
+  if (obr::nas::statfd(handle, &object, &kind, &size, &stamp, &mode, &uid, &gid) != 0L) return 4;
+  if (object < 1L || kind != 1L || size != 5L || stamp != -1700000000000000123L) return 5;
+  if (mode != 416L || uid != 17L || gid != 23L) return 6;
+  long metadata = path + 64L;
+  long reply = metadata + 128L;
+  long payload = path + 25L;
+  memory::storeOctet(0L, payload);
+  memory::storeOctet(255L, payload + 1L);
+  memory::storeOctet(128L, payload + 2L);
+  long wrote = 0L;
+  if (obr::nas::write(handle, 1L, span[byte](payload, 3L), &wrote) != 0L || wrote != 3L) return 13;
+  if (obr::nas::setxattrAt(path, "user.bytes", payload, 3L) != 0L) return 14;
+  memory::store64(-1L, reply);
+  long got = 0L;
+  if (obr::nas::getxattrAt(path, "user.bytes", reply + 1L, 3L, &got) != 0L || got != 3L
+      || (long)(memory::load64(reply) & 0xffffffffL) != 0x80ff00ffL) return 15;
+  if (memory::loadOctet(reply + 4L) != -1L) return 16;
+  if (obr::nas::setmetaAt(path, 416L, 17L, 23L, stamp) != 0L) return 17;
+  memory::store64(handle, metadata);
+  memory::store64(0L, metadata + 8L);
+  long used = 0L;
+  if (obr::nas::metadataRequest(23L, metadata, 16L, reply, 256L, &used) != 0L) return 11;
+  if (used < 104L || memory::load64(reply) != object || memory::load64(reply + 24L) != stamp) return 12;
+  if (obr::nas::metadataRequest(23L, 9223372036854775807L, 16L, reply, 256L, &used) != 13L || used != 0L) return 18;
+  if (obr::nas::flush(handle) != 0L) return 7;
+  if (obr::nas::close(handle) != 0L) return 8;
+  if (obr::nas::statfd(handle, &object, &kind, &size, &stamp, &mode, &uid, &gid) != 5L || size != 5L) return 9;
+  memory::store64(1L, path);
+  long synced = obr::nas::syncdirAt(path);
+  if (synced != 0L) return 10;
+  return 0;
+}

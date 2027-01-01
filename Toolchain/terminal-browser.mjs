@@ -4,25 +4,30 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import console from 'node:console';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer, preview } from 'vite';
-import WebSocket, { WebSocketServer } from 'ws';
-import { guestTargets, kernelZbinArgs, paths } from './Build/Plan.mjs';
+import { WebSocketServer } from 'ws';
+import { paths, resolveObrc } from './Build/Plan.mjs';
+import { browserExecutable } from './browser-executable.mjs';
 import { startServer } from '../ZerOS-PRO/Hardware/Nas/Server/serve.mjs';
-import { installVim } from '../ZerOS-PRO/Hardware/Nas/Server/provision.mjs';
+import { bindNasPage } from './nas-launch.mjs';
+import { nasBrowserPipe } from './nas-kiosk.mjs';
+import { seedVolumeMeta } from '../ZerOS-PRO/Hardware/Nas/Server/provision.mjs';
+import { inspectGrid as inspectVisibleGrid, inspectKeyboard, prepareClipboard, browserFrames } from './terminal-browser-observe.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
 const p = paths(repo);
+const liveRoot = path.join(p.product, 'Hardware/Nas/Root');
 export const work = path.resolve(process.env.ZEROS_DEV_ROOT || path.join(repo, 'dev'), 'Debug', 'terminal');
 export const root = path.join(work, 'Root');
-const targets = guestTargets(repo);
 const marker = path.join(work, '.isolated-terminal-root');
 const lock = path.join(work, '.terminal-test.lock');
 let locked = false;
@@ -66,60 +71,92 @@ function reserveRoot() {
   });
 }
 
-export function assertIsolated() {
-  reserveRoot();
-  assert.ok(fs.existsSync(marker) && fs.readFileSync(marker, 'utf8') === root, 'refusing to use an unmarked guest root');
-  assert.ok(!fs.lstatSync(root).isSymbolicLink() && fs.realpathSync(root) !== fs.realpathSync(p.root), 'guest test root must be separate');
+function assertSeparate(target, source) {
+  const overlaps = (parent, child) => {
+    const relative = path.relative(parent, child);
+    return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  };
+  assert.ok(!overlaps(target, source) && !overlaps(source, target), `guest test root must be separate from ${source}`);
 }
 
-export function configureConsoles(login) {
-  assertIsolated();
-  const target = path.join(root,'etc/init.conf');
+function workspaceRoot(workspace) {
+  if (workspace === work) reserveRoot();
+  const realWorkspace = fs.realpathSync(workspace);
+  const target = path.join(realWorkspace, 'Root');
+  for (const source of [liveRoot, p.root]) {
+    assertSeparate(target, fs.existsSync(source) ? fs.realpathSync(source) : source);
+  }
+  return { target, stamp: path.join(realWorkspace, path.basename(marker)) };
+}
+
+export function assertIsolated(workspace = work) {
+  const { target, stamp } = workspaceRoot(workspace);
+  assert.ok(fs.existsSync(stamp) && fs.lstatSync(stamp).isFile() && fs.readFileSync(stamp, 'utf8') === target,
+    'refusing to use an unmarked guest root');
+  assert.ok(fs.lstatSync(target).isDirectory() && fs.realpathSync(target) === target, 'guest test root must not be a link');
+  return target;
+}
+
+export function configureConsoles(login, workspace = work) {
+  const target = path.join(assertIsolated(workspace), 'etc/init.conf');
   if (login) fs.copyFileSync(path.join(p.product,'Resource/Etc/init.conf'), target);
   else fs.writeFileSync(target, [1,3].map(n =>
-    `[console-shell-${n}]\nexec=/os/sh\nuser=0\ngroup=0\nconsole=${n}\nrestart=never\nenabled=yes\n`).join('\n'));
+    `[console-shell-${n}]\nexec=/bin/term\narg=/os/sh\nuser=0\ngroup=0\nconsole=${n}\nrestart=never\nenabled=yes\n`).join('\n'));
 }
 
-export function stage({ login = false } = {}) {
-  reserveRoot();
-  if (fs.existsSync(root)) {
-    assertIsolated();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 125 });
+export function stage({ login = false, workspace = work, etc = null } = {}) {
+  const { target, stamp } = workspaceRoot(workspace);
+  if (fs.existsSync(target)) {
+    assert.equal(workspace, work, 'custom guest workspace must be fresh');
+    assertIsolated(workspace);
+    fs.rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 125 });
   }
-  fs.writeFileSync(marker, root);
+  if (workspace !== work || !fs.existsSync(stamp)) fs.writeFileSync(stamp, target, { flag: 'wx' });
+  else assert.ok(fs.lstatSync(stamp).isFile() && fs.readFileSync(stamp, 'utf8') === target, 'invalid guest root marker');
+  fs.mkdirSync(target);
+  const copy = (source, dest) => fs.cpSync(source, dest, {
+    recursive: true,
+    filter(file) {
+      const entry = fs.lstatSync(file);
+      assert.ok(entry.isDirectory() || entry.isFile(), `refusing to stage non-regular entry: ${file}`);
+      return true;
+    },
+  });
   for (const name of ['app', 'bin', 'os', 'lib', 'kernel', 'drivers', 'font']) {
-    fs.cpSync(path.join(p.root, name), path.join(root, name), { recursive: true });
+    const source = path.join(p.root, name);
+    if (etc === null || fs.existsSync(source)) copy(source, path.join(target, name));
+    else fs.mkdirSync(path.join(target, name));
   }
-  fs.cpSync(path.join(p.product, 'Resource/Etc'), path.join(root, 'etc'), { recursive: true });
+  const etcSource = path.join(p.product, 'Resource/Etc');
+  if (etc === null) copy(etcSource, path.join(target, 'etc'));
+  else {
+    fs.mkdirSync(path.join(target, 'etc'));
+    for (const name of etc) {
+      assert.match(name, /^[a-zA-Z0-9][a-zA-Z0-9.-]*$/u);
+      copy(path.join(etcSource, name), path.join(target, 'etc', name));
+    }
+  }
   const zones = 'usr/share/zoneinfo';
-  if (fs.existsSync(path.join(p.root, zones))) fs.cpSync(path.join(p.root, zones), path.join(root, zones), { recursive: true });
-  for (const name of ['boot', 'temp/test', 'home/root', 'tmp', 'var/log']) fs.mkdirSync(path.join(root, name), { recursive: true });
-  fs.writeFileSync(path.join(root, 'boot/display'), Buffer.from([0, 4, 0, 3, 1]));
-  fs.writeFileSync(path.join(root, 'boot/debug'), Buffer.from([process.env.ZEROS_TERMINAL_TRACE ? 1 : 0]));
-  configureConsoles(login);
+  if (etc === null && fs.existsSync(path.join(p.root, zones))) copy(path.join(p.root, zones), path.join(target, zones));
+  for (const name of ['boot', 'temp/test', 'home/root', 'tmp', 'var/log']) fs.mkdirSync(path.join(target, name), { recursive: true });
+  fs.writeFileSync(path.join(target, 'boot/display'), Buffer.from([0, 4, 0, 3, 1]));
+  fs.writeFileSync(path.join(target, 'boot/debug'), Buffer.from([process.env.ZEROS_TERMINAL_TRACE ? 1 : 0]));
+  if (etc === null) {
+    configureConsoles(login, workspace);
+    seedVolumeMeta(target);
+  }
+  return target;
 }
 
-export function compile(ids, destination = root) {
-  for (const id of ids) {
-    const target = targets.find(t => t.id === id);
-    assert.ok(target?.output, `No guest target ${id}`);
-    const out = path.join(destination, path.relative(p.root, target.output)) + (target.flags.includes('-shared') ? '.zdll' : '');
-    fs.mkdirSync(path.dirname(out), {recursive:true});
-    const args = id === 'kernel' ? kernelZbinArgs : ['--legacy'];
-    // The compiler derives the shared module name in .obrmeta from the basename.
-    const tempDir = fs.mkdtempSync(path.join(path.dirname(out), '.compile-'));
-    const temp = path.join(tempDir, path.basename(out));
-    console.log('Building', id);
-    try {
-      const result = spawnSync(path.join(p.compiler, process.platform === 'win32' ? 'obrc.exe' : 'obrc'),
-        [...target.sources, ...args, ...target.flags, '-o', temp], { stdio: 'inherit', windowsHide: true });
-      if (result.error) throw result.error;
-      assert.equal(result.status, 0, `failed to compile ${id}`);
-      fs.renameSync(temp, out);
-      if (fs.existsSync(temp + '.obrmeta')) fs.renameSync(temp + '.obrmeta', out + '.obrmeta');
-    } finally { fs.rmSync(tempDir, { recursive: true, force: true }); }
-    if (id === 'app/vim') installVim(destination);
-  }
+export function compile(ids) {
+  const destination = assertIsolated();
+  assert.ok(Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === 'string' && !id.startsWith('-')),
+    'a nonempty list of product targets is required');
+  // Use the product builder for all roles, aliases, metadata and dependency checks.
+  execFileSync(process.execPath, [path.join(p.product, 'Hardware/Nas/Server/build-guest.mjs'),
+    '--root', destination, '--incremental', '--cache-dir', path.join(work, 'build-cache'), ...ids],
+  { cwd: repo, stdio: 'inherit', windowsHide: true });
+  seedVolumeMeta(destination);
 }
 
 // Test-only programs share the guest entry and exit ABI. Keep them off the live NAS.
@@ -129,10 +166,11 @@ export function compileProbe(input, name) {
   const output = path.join(root, 'bin', name);
   assert.ok(!fs.existsSync(output), `refusing to overwrite ${output}`);
   try {
-    execFileSync(path.join(p.compiler, process.platform === 'win32' ? 'obrc.exe' : 'obrc'), [
-      input, path.join(p.lib, 'obr/proc/exit.obr'), '--legacy', '-pie', '-slot', '0',
+    execFileSync(resolveObrc(repo), [
+      input,
       '-I', p.lib, '-I', p.memory, '-I', p.board, '-o', output,
     ], { stdio: 'inherit', windowsHide: true });
+    seedVolumeMeta(root);
     return output;
   } catch (error) {
     fs.rmSync(output, {force:true});
@@ -140,67 +178,41 @@ export function compileProbe(input, name) {
   }
 }
 
-// Decode the supervisor's published row ring, including wide-cell continuations.
-async function inspectGrid(slot) {
-  if (!globalThis.__zerosBoot?.some(m => m.Name === 'prompt' || m.Name === 'sh-run')) return null;
-  const url = globalThis.performance.getEntriesByType('resource').find(e => e.name.includes('/Motherboard/Bootstrap/Motherboard.ts'))?.name;
-  if (!url) return null;
-  const page = (await import(url)).ZerOS.Hardware.Motherboard.Motherboard;
-  const layout = (await import(new globalThis.URL('../../Machine/MachineLayout.generated.ts', url).href)).ZerOS.Hardware.Machine;
-  const read = async (at, n) => {
-    const data = await page.ReadKernel(at, n);
-    return new DataView(data.buffer, data.byteOffset, data.length);
-  };
-  const word = (v, i) => Number(v.getBigUint64(i * 8, true));
-  const directory = await read(layout.SupervisorOriginBits + 13440, 16);
-  if (slot >= word(directory, 1) || !word(directory, 0)) return null;
-  const base = word(await read(word(directory, 0) + slot * 64, 8), 0);
-  if (!base) return null;
-  const h = await read(base, 128);
-  if (word(h, 0) !== 0x434f4e31) return null;
-  const cols = word(h, 1), cap = word(h, 2), rows = word(h, 3), first = word(h, 4), stride = word(h, 5) / 8;
-  const bytes = new Uint8Array(cap * stride);
-  for (let i = 0; i < bytes.length; i += 49152) {
-    bytes.set(await page.ReadKernel(base + 1024 + i * 8, Math.min(49152, bytes.length - i)), i);
-  }
-  const v = new DataView(bytes.buffer);
-  const lines = [];
-  for (let y = 0; y < rows; y++) {
-    const offset = ((y + first) % cap) * stride;
-    const n = Math.min(cols, v.getUint32(offset, true));
-    let s = '';
-    for (let i = 0; i < n; i++) {
-      const c = v.getUint32(offset + 8 + 4 * i, true);
-      if (c) s += String.fromCodePoint(c);
-    }
-    lines.push(s.trimEnd());
-  }
-  return { cols, rows, lines, text: lines.join('\n').trimEnd(), base, first, stride,
-    foreground:word(h,11),owner:word(h,12),alternate:word(h,13), status: globalThis.__zerosG3R?.status().Status };
+// Vite development mode interprets port 0 as its default port (5173).
+async function isolatedVitePort() {
+  const listener = net.createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const { port } = listener.address();
+  await new Promise((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
+  assert.ok(port !== 5173 && port !== 8765, 'OS selected a live service port');
+  return port;
 }
 
-export async function withBrowser(test, { boot = /[#$]$/, bundle = false, software = false, isolatedPorts = false, nicPort = null, sensitive = false } = {}) {
-  assertIsolated();
+export async function withBrowser(test, { boot, bundle = false, bundleDirectory = path.join(here, 'Dist'), software = false, isolatedPorts = true,
+  nicPort = null, sensitive = false, workspace = work, validateFirmware, clipboard: exposeClipboard = false } = {}) {
+  const guestRoot = assertIsolated(workspace);
+  assert.ok(isolatedPorts, 'browser tests require isolated ports');
+  assert.ok(!validateFirmware || (isolatedPorts && !bundle), 'ROM validation requires isolated Vite source boot');
   if (nicPort !== null) assert.ok(isolatedPorts && Number.isInteger(nicPort) && nicPort > 0 && nicPort <= 65535);
-  const locations = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean);
-  const exe = [process.env.ZEROS_CHROME, ...locations.flatMap(dir => ['Google/Chrome/Application/chrome.exe',
-    'Microsoft/Edge/Application/msedge.exe'].map(file => path.join(dir, file))), '/usr/bin/chromium', '/usr/bin/google-chrome'].find(x => x && fs.existsSync(x));
-  assert.ok(exe, 'Set ZEROS_CHROME to a Chromium executable');
-  const profile = fs.mkdtempSync(path.join(work, 'browser-'));
-  let nas, vite, browser, ws, send, grid, shot, isolatedBundle, shellSink;
+  const exe = browserExecutable();
+  const profile = fs.mkdtempSync(path.join(workspace, 'browser-'));
+  let nas, vite, browser, pipe, send, grid, shot, nicSink, nasBinding;
   try {
-    nas = await startServer(root, isolatedPorts ? 0 : 8765);
+    nas = await startServer(guestRoot, 0);
     const options = { configFile: path.join(here, 'vite.config.ts'), logLevel: 'warn' };
-    if (isolatedPorts && !bundle) {
+    if (!bundle) {
+      if (nicPort === null) {
+        nicSink = new WebSocketServer({host:'127.0.0.1', port:0});
+        await once(nicSink, 'listening');
+        nicPort = nicSink.address().port;
+      }
+      options.cacheDir = path.join(profile, 'vite-cache');
       // Change only this test server's modules. A running desktop keeps its own NAS.
       options.plugins = [{
         name: 'isolated-guest', enforce: 'pre',
         transform(code, id) {
-          // A live shell bridge may send its own startup command to a new page.
-          if (id.endsWith('/Shell/Host/ShellSession.ts')) {
-            return 'export const ZerOS = { Hardware: { Shell: { startShellSession() {} } } };';
-          }
-          if (nicPort !== null && id.endsWith('/Nic/Config/NicConfig.ts')) {
+          if (id.endsWith('/Nic/Config/NicConfig.ts')) {
             const endpoint = 'ws://127.0.0.1:8766/';
             assert.ok(code.includes(endpoint + 'nic2'), 'unknown NIC configuration');
             return code.replaceAll(endpoint, `ws://127.0.0.1:${nicPort}/`);
@@ -213,81 +225,106 @@ export async function withBrowser(test, { boot = /[#$]$/, bundle = false, softwa
       }];
     }
     if (bundle) {
-      assert.ok(fs.existsSync(path.join(here,'Dist/index.html')), 'run npm run build first');
-      if (isolatedPorts) {
-        // Test a disposable copy with just the fixed device URLs redirected.
-        // Keep the shipped files intact and never connect to a live shell.
-        isolatedBundle = fs.mkdtempSync(path.join(work,'bundle-'));
-        fs.cpSync(path.join(here,'Dist'),isolatedBundle,{recursive:true});
-        shellSink = new WebSocketServer({host:'127.0.0.1', port:0});
-        await once(shellSink, 'listening');
-        const sink = `ws://127.0.0.1:${shellSink.address().port}/`;
-        const assets = path.join(isolatedBundle,'assets');
-        let redirected = false;
-        for (const file of fs.readdirSync(assets).filter(f=>f.endsWith('.js'))) {
-          const name = path.join(assets,file);
-          const original = fs.readFileSync(name,'utf8');
-          if (original.includes('ws://127.0.0.1:8765/fs')) redirected = true;
-          const updated = original.replaceAll('ws://127.0.0.1:8765/fs',`ws://127.0.0.1:${nas.port}/fs`)
-            .replaceAll('ws://127.0.0.1:8773/', sink)
-            .replaceAll('ws://127.0.0.1:8766/',nicPort === null ? sink : `ws://127.0.0.1:${nicPort}/`);
-          if (updated !== original) fs.writeFileSync(name,updated);
-        }
-        assert.ok(redirected, 'unknown production NAS URL');
-        options.build = {outDir:isolatedBundle};
-      }
-      vite = await preview({ ...options, preview: {port:isolatedPorts ? 15173 : 5173,strictPort:!isolatedPorts} });
+      assert.ok(path.isAbsolute(bundleDirectory) && fs.existsSync(path.join(bundleDirectory, 'index.html')), 'run npm run build first');
+      const built = fs.realpathSync(bundleDirectory);
+      assertSeparate(built, guestRoot);
+      assertSeparate(built, fs.existsSync(liveRoot) ? fs.realpathSync(liveRoot) : liveRoot);
+      // Exercise the shipped JavaScript unchanged. The launch channel supplies
+      // the private NAS endpoint; block any ambient host bridge at the browser.
+      assert.equal(nicPort, null, 'production terminal checks do not use a host NIC');
+      vite = await preview({ ...options, build: { outDir: built }, preview: {port:await isolatedVitePort(), strictPort:true, host:'127.0.0.1',
+        headers:{'Content-Security-Policy':`connect-src 'self' ws://127.0.0.1:${nas.port}`},
+      } });
     } else {
-      vite = await createServer({ ...options, server: { hmr: false, watch: null, ...(isolatedPorts ? { port: 15173, strictPort: false } : {}) } });
-      await vite.listen();
+      const firmwareDir = path.join(workspace, 'firmware');
+      const previous = process.env.ZEROS_FIRMWARE_DIR;
+      if (isolatedPorts) process.env.ZEROS_FIRMWARE_DIR = firmwareDir;
+      try {
+        vite = await createServer({ ...options, server: { hmr: false, watch: null,
+          // The browser receives program assets, never a second file route to the mounted volume.
+          fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/.zeros-private.json*',
+            '**/Hardware/Nas/Root/**', `${guestRoot.replaceAll('\\', '/')}/**`] },
+          ...(isolatedPorts ? { port: await isolatedVitePort(), strictPort: true, host:'127.0.0.1' } : {}) } });
+        await vite.listen();
+      } finally {
+        if (previous === undefined) delete process.env.ZEROS_FIRMWARE_DIR;
+        else process.env.ZEROS_FIRMWARE_DIR = previous;
+      }
+      await validateFirmware?.(firmwareDir);
     }
+    // --user-data-dir always points at a fresh profile. Windows Chrome also
+    // needs the real known-folder environment to initialise its subprocesses.
+    const browserEnv = workspace === work || process.platform === 'win32' ? process.env : {
+      ...process.env, HOME: profile,
+      XDG_CONFIG_HOME: profile, XDG_CACHE_HOME: profile, XDG_DATA_HOME: profile, XDG_STATE_HOME: profile,
+    };
     browser = spawn(exe, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-      '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1024,768', 'about:blank'], { windowsHide: true, stdio: 'ignore' });
-    const deadline = Date.now() + 15000;
-    const active = path.join(profile, 'DevToolsActivePort');
-    while (!fs.existsSync(active) && browser.exitCode === null && Date.now() < deadline) await delay(40);
-    const port = parseInt(fs.readFileSync(active, 'utf8'), 10);
-    const tab = (await (await globalThis.fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(t => t.type === 'page');
-    ws = new WebSocket(tab.webSocketDebuggerUrl);
-    await once(ws, 'open');
-    const pending = new Map();
-    let id = 0;
-    ws.on('message', b => {
-      const m = JSON.parse(b.toString());
-      if (sensitive && !m.id) return;
+      '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--window-size=1024,768', 'about:blank'],
+    { env: browserEnv, windowsHide: true, stdio: ['ignore','ignore','ignore','pipe','pipe'] });
+    pipe = nasBrowserPipe(browser, () => nasBinding?.close());
+    const channel = await pipe.attach();
+    send = channel.send;
+    const { onEvent } = channel;
+    onEvent(m => {
+      if (sensitive) return;
       if (m.method === 'Runtime.exceptionThrown') console.error(m.params.exceptionDetails.exception?.description);
       if (m.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(m.params.type)) console.warn(m.params.args.map(a => a.description ?? a.value).join(' ').slice(0, 600));
-      if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && !m.params.entry.text.includes('8773')) console.warn(m.params.entry.text.slice(0, 600));
-      if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
-    });
-    send = (method, params = {}) => new Promise((resolve, reject) => {
-      const key = ++id;
-      const timer = setTimeout(() => { pending.delete(key); reject(new Error(`CDP timeout: ${method}`)); }, 15000);
-      pending.set(key, m => { clearTimeout(timer); if (m.error) reject(new Error(m.error.message)); else resolve(m.result); });
-      ws.send(JSON.stringify({ id: key, method, params }));
+      if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') console.warn(m.params.entry.text.slice(0, 600));
     });
     const evaluate = async expression => {
       const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
       if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? 'evaluation failed');
       return result.result.value;
     };
-    const key = async (key, code = key, modifiers = 0) => {
+    const rawKey = async (key, code = key, modifiers = 0) => {
       for (const type of ['rawKeyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key, code, modifiers, isKeypad:code.startsWith('Numpad') });
     };
-    const text = s => evaluate(`globalThis.ZerOSFeedText(${JSON.stringify(s)})`);
-    // Production bundles have no importable .ts modules. Use the existing
-    // opt-in prompt counter and file reads for that test, without modifying Dist.
-    grid = bundle ? () => evaluate('globalThis.__zerosG3R?.status() ?? null') : (slot = 0) => evaluate(`(${inspectGrid})(${slot})`);
-    shot = async name => {
-      // The supervisor updates the row ring before GPU scanout. Wait for the
-      // compositor to consume the frame as well as checking the guest state.
-      await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve(1)))))');
-      fs.writeFileSync(path.join(work, `${name}.png`), Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
+    const key = async (value, code = value, modifiers = 0) => {
+      // CDP modifiers: Alt=1, Ctrl=2, Meta=4, Shift=8. Only printable keys
+      // request a normal browser text edit in addition to physical events.
+      if ((modifiers & 7) !== 0 || Array.from(value).length !== 1 || /[\p{Cc}]/u.test(value)) {
+        return rawKey(value, code, modifiers);
+      }
+      const physical = { key:value, code, modifiers, isKeypad:code.startsWith('Numpad') };
+      await send('Input.dispatchKeyEvent', { type:'keyDown', ...physical, text:value });
+      await send('Input.dispatchKeyEvent', { type:'keyUp', ...physical });
     };
+    const text = async value => {
+      // Text edits and control keys take separate paths in the browser. Send
+      // controls as the corresponding physical chords, including real Enter.
+      for (const [chunk] of value.matchAll(/[^\x00-\x1f\x7f]+|[\x00-\x1f\x7f]/gu)) {
+        const n = chunk.charCodeAt(0);
+        if (n === 10 || n === 13) await rawKey('Enter');
+        else if (n === 9) await rawKey('Tab');
+        else if (n === 27) await rawKey('Escape');
+        else if (n === 8 || n === 127) await rawKey('Backspace');
+        else if (n > 0 && n <= 26) await rawKey(String.fromCharCode(96 + n), `Key${String.fromCharCode(64 + n)}`, 2);
+        else if (n < 32) throw new Error(`Use an explicit physical chord for control ${n}`);
+        else await send('Input.insertText', { text:chunk });
+      }
+      return Array.from(value).length;
+    };
+    grid = (slot = 0) => bundle ? Promise.resolve(null) : evaluate(`(${inspectVisibleGrid})(${slot})`);
+    const cell = (row, col, slot = 0) => evaluate(`(${inspectVisibleGrid})(${slot},${JSON.stringify([row,col])})`);
+    const keyboardStats = () => evaluate(`(${inspectKeyboard})()`);
+    const { frame, waitFrameChange } = browserFrames(send, evaluate);
+    shot = async name => fs.writeFileSync(path.join(workspace, `${name}.png`), Buffer.from(await frame(), 'base64'));
+    let starting = true;
+    const bootLog = path.join(guestRoot, 'tmp', 'boot.log');
+    const bundleSnapshot = () => ({ serviceStarted: fs.existsSync(bootLog)
+      && /^service pid [1-9]\d*\r?$/mu.test(fs.readFileSync(bootLog, 'utf8')) });
     const wait = async (test, ms = 20000, slot = 0) => {
       const until = Date.now() + ms;
       do {
-        const value = await grid(slot).catch(err => {
+        if (starting && fs.existsSync(bootLog)) {
+          const log = fs.readFileSync(bootLog, 'utf8');
+          const failure = /^service pid (-\d+|0)\r?$/mu.exec(log);
+          if (failure) {
+            const stages = log.match(/^s\d+\w* -\d+/gmu) ?? [];
+            throw new Error(`Guest startup failed: ${failure[0]} ${stages.join(', ')}; see ${bootLog}`);
+          }
+        }
+        const value = bundle ? bundleSnapshot() : await grid(slot).catch(err => {
           if (/context was destroyed|Cannot find context|Inspected target navigated/.test(err.message)) return null;
           throw err;
         });
@@ -299,42 +336,48 @@ export async function withBrowser(test, { boot = /[#$]$/, bundle = false, softwa
     await send('Runtime.enable');
     await send('Log.enable');
     await send('Page.enable');
-    const pagePort = vite.httpServer.address().port;
-    await send('Page.navigate', { url: `http://localhost:${pagePort}/?g3r=1` + (software ? '&gpu=software' : '') });
-    const initial = await wait(boot, 120000);
-    if (bundle) console.log('Dist booted, prompts:',initial.Prompts);
-    else console.log('Boot', initial.cols, initial.rows, initial.text.slice(-200));
-    await test({ key, text, wait, grid, shot, evaluate, send, initial });
+    // Keep the actual Vite module URLs available to the read-only observers
+    // even on a cold boot which loads more than Chromium's default 250 entries.
+    if (!bundle) await send('Page.addScriptToEvaluateOnNewDocument', { source:'performance.setResourceTimingBufferSize(4096)' });
+    const clipboard = await prepareClipboard(send, evaluate);
+    nasBinding = await bindNasPage({ nas, httpServer: vite.httpServer, send, onEvent,
+      query: '?g3r=1' + (software ? '&gpu=software' : ''), onFailure: () => { void pipe.shutdown(); } });
+    const initial = await wait(boot ?? (bundle ? state => state.serviceStarted : /[#$]$/u), 120000);
+    starting = false;
+    assert.ok(await clipboard.ready(), 'isolated Clipboard API could not be installed');
+    if (bundle) console.log('Dist started the console service');
+    else console.log('Boot', initial.cols, initial.rows, sensitive ? '' : initial.text.slice(-200));
+    await test({ key, rawKey, text, wait, grid, cell, keyboardStats, shot, frame, waitFrameChange, evaluate, send, initial,
+      clipboard: exposeClipboard ? clipboard : undefined });
     assert.equal(await evaluate('globalThis.__zerosG3R.faultCount()'), 0, 'guest fault');
   } catch (error) {
     // Live-provider tests type secrets. Never persist a grid, screenshot or
     // execution trace on their failure path, even if input echo regresses.
     if (sensitive) throw error;
     if (send) {
-      const detail = (await send('Runtime.evaluate',{expression:`JSON.stringify({boot:globalThis.__zerosBoot?.slice(-5), status:globalThis.__zerosG3R?.status(), faults:globalThis.ZerOSDebug?.faults(), trace:globalThis.ZerOSDebug?.trace.dump().slice(-100)},(_,v)=>typeof v==='bigint'?String(v):v)`}).catch(()=>null))?.result?.value;
-      if (detail) { fs.writeFileSync(path.join(work, 'failure.json'), detail); console.error(detail.slice(0, 850)); }
+      const detail = (await send('Runtime.evaluate',{expression:`JSON.stringify({boot:globalThis.__zerosBoot?.slice(-5), faults:globalThis.ZerOSDebug?.faults(), trace:globalThis.ZerOSDebug?.trace.dump().slice(-100)},(_,v)=>typeof v==='bigint'?String(v):v)`}).catch(()=>null))?.result?.value;
+      if (detail) { fs.writeFileSync(path.join(workspace, 'failure.json'), detail); console.error(detail.slice(0, 850)); }
     }
     if (shot) await shot('failure').catch(() => {});
     if (grid) {
       const g = await grid().catch(() => null);
-      if (g) console.error(`tty owner=${g.owner} foreground=${g.foreground} alternate=${g.alternate}\n${g.text}`);
+      if (g) console.error(g.text);
     }
     throw error;
   } finally {
-    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: 0, method: 'Browser.close' }));
-    if (browser && browser.exitCode === null) {
+    nasBinding?.close();
+    if (browser?.pid && browser.exitCode === null && browser.signalCode === null) {
       const timeout = setTimeout(() => browser.kill(), 3000);
+      void pipe?.shutdown();
       await once(browser, 'exit');
       clearTimeout(timeout);
     }
-    ws?.terminate();
     await vite?.close();
     await nas?.close();
-    if (shellSink) {
-      for (const client of shellSink.clients) client.terminate();
-      await new Promise(resolve => shellSink.close(resolve));
+    if (nicSink) {
+      for (const client of nicSink.clients) client.terminate();
+      await new Promise(resolve => nicSink.close(resolve));
     }
-    if (isolatedBundle) fs.rmSync(isolatedBundle, {recursive:true,force:true,maxRetries:5});
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }

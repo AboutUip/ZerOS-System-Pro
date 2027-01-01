@@ -11,6 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { diagnosticBootRequested, syncZxd2Fixture } from "../ZerOS-PRO/Hardware/Nas/Server/provision.mjs";
+import { bundle, compile, ram, runtimeSource } from "./zcp3-migration-fixture.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -25,14 +26,51 @@ const errMr = read("ZerOS-PRO/Kernel/Init/errscreen.mr");
 const errScreen = read("ZerOS-PRO/Kernel/Init/errscreen.obr");
 const bootLog = read("ZerOS-PRO/Kernel/Init/bootlog.obr");
 const zxd2Driver = read("ZerOS-PRO/Kernel/Drv/zxd2.obr");
-const provision = read("ZerOS-PRO/Hardware/Nas/Server/provision.mjs");
 const board = read("ZerOS-PRO/Hardware/Motherboard/Host/BoardDispatch.ts");
 const query = read("ZerOS-PRO/Hardware/Motherboard/Host/HardwareQuery.ts");
 const errorPictureSource = read("ZerOS-PRO/Hardware/Motherboard/Host/ErrorPicture.ts");
 
+/* Run the real readiness ledger; logging is the only stubbed dependency. */
+const init = path.join(repo, "ZerOS-PRO/Kernel/Init");
+const { bytes: readinessImage } = compile(`import readiness;
+deRfun bootLogNum(string label, long value): long { return 0L; }
+deRfun main(): int {
+  readinessReset(0L, ReadyMaskAll, 12L);
+  for (long id = 0L; id < ReadyDev::Count; id++) {
+    if (readinessBegin(id) != 1L) return 1;
+    readinessMark(id, 0L);
+  }
+  if (readinessReadyMask() != ReadyMaskAll) return 2;
+  readinessReset(1L, ReadyMaskDiagnostic, 12L);
+  readinessWave(1L);
+  if (readinessBegin(ReadyDev::Trap) != 1L) return 3;
+  readinessMark(ReadyDev::Trap, 0L);
+  if (readinessBegin(ReadyDev::Cpu) != 1L) return 4;
+  readinessMark(ReadyDev::Cpu, -5L);
+  if (readinessBegin(ReadyDev::Sched) != 0L) return 5;
+  if (readinessBegin(ReadyDev::Zxd2) != 0L) return 6;
+  readinessResult(-5L);
+  return 0;
+}`, ["--freestanding", "-I", init, path.join(init, "readiness.obr")]);
+const { ZbinRuntime } = await bundle(runtimeSource);
+// The readiness ledger contains 80 tightly packed u64 words.
+const ledger = Buffer.alloc(80 * 8);
+const target = new ZbinRuntime({ extraMappings: [ram(78757500n, ledger)] })
+  .loadExecutable(readinessImage, { supervisor: true });
+const run = target.runSlice(1_000_000);
+assert.equal(run.kind, "halt", `${run.fault?.message} address=${run.fault?.address}`);
+assert.equal(target.core.getRegister(0), 0n, "readiness scenario exit");
+const slot = (index) => ledger.readBigInt64LE(index * 8);
+assert.deepEqual(Array.from({ length: 11 }, (_, i) => slot(i)),
+  [0x52454144314c3630n, 1n, 1n, 12n, 1n, 24n, 1n, 1n, 1n, 16744575n, -5n]);
+assert.equal(slot(16 + 2), -5n, "CPU failure is published");
+assert.equal(slot(16 + 3), -3n, "dependent scheduler is skipped");
+assert.equal(slot(16 + 9), -2n, "unselected ZXD2 is left untouched");
+assert.equal(slot(48 + 3), 1n << 2n, "scheduler depends on CPU");
+
 /* 1. Readiness ledger: deterministic dependency bitmasks, per-device status, waves. */
 assert.ok(readinessMr.includes("Magic = 0x52454144314C3630"), "readiness record has a stable magic");
-assert.ok(readinessMr.includes("Base = 630060000"), "readiness record has a shared address");
+assert.ok(readinessMr.includes("Base = 78757500"), "readiness record has a shared address");
 assert.ok(readinessMr.includes("StatusBase = 16") && readinessMr.includes("DepBase = 48"),
   "readiness record separates device statuses from dependency masks");
 const allMask = (1n << 24n) - 1n;
@@ -131,9 +169,6 @@ assert.ok(zxd2Driver.includes("deRfun zxd2InitMode(long full): long"));
 assert.ok(zxd2Driver.includes("deRfun zxd2Init(): long"));
 assert.ok(zxd2Driver.includes("deRfun zxd2DiagInit(): long"));
 assert.ok(zxd2Driver.includes("if (full != 0L)"));
-assert.ok(provision.includes("export function diagnosticBootRequested"));
-assert.ok(provision.includes("syncZxd2Fixture();"));
-assert.equal(provision.includes("\n  seedZxd2Fixture();"), false, "normal provision does not seed ZXD2 fixtures");
 {
   const policyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-zxd2-policy-"));
   try {
@@ -155,6 +190,11 @@ assert.equal(provision.includes("\n  seedZxd2Fixture();"), false, "normal provis
 }
 
 /* 4. Error path stops firmware pen before drawing; error screen uses published panel dims. */
+for (const [name, offset] of Object.entries({ FirmwareLoaded: 744, FirmwareStop: 784, FirmwareStopped: 792,
+  FirmwareStage: 912 })) {
+  assert.ok(handoffMr.includes(`const long ${name} = ${offset}L;`), `${name} is a byte offset`);
+}
+assert.doesNotMatch(handoffMr, /\bFirmwareBreak\b|=\s*824L\s*;/u, "handoff has no host interrupt flag");
 assert.ok(handoffMr.includes("deRfun handoffStopPen(): void;"));
 const stopFn = handoff.slice(handoff.indexOf("deRfun handoffStopPen(): void {"), handoff.indexOf("deRfun handoffFinish"));
 const stopWrite = stopFn.indexOf("*stop = 1L;");
@@ -167,20 +207,19 @@ assert.ok(!handoff.includes('obr::ui::text(8L, 8L, 16L, "Boot failed'));
 assert.ok(errScreen.includes("import board;"), "error screen imports board query declarations");
 assert.ok(errScreen.includes("query(4L, field, 0L)"),
   "panel width/height are queried from published panel seat 4 through ordinary Obr query");
-assert.ok(!errScreen.includes("__zap__"), "error screen no longer uses legacy raw __zap__ wrappers");
 assert.ok(errScreen.includes("ErrorField::PanelWidth") && errScreen.includes("ErrorField::PanelHeight"));
-assert.ok(errScreen.includes("memory::load64(6272L)") && errScreen.includes("memory::load64(6336L)"),
+assert.ok(errScreen.includes("memory::load64(FirmwareStop)") && errScreen.includes("memory::load64(FirmwareStopped)"),
   "error screen records firmware pen stop request and ack");
 assert.ok(errScreen.includes("if (face > 0L)"));
 assert.ok(errScreen.includes('string cjk = "系统启动失败 请检查日志";'));
 assert.ok(errScreen.indexOf("if (face > 0L) {") < errScreen.indexOf("chinese = errorChinese(face"));
 assert.ok(errScreen.includes("obr::font::select(face, x, baseline);"));
-assert.ok(errScreen.includes("obr::font::draw(MachineFontBaseBits, count);"));
+assert.ok(errScreen.includes("obr::font::draw(MachineFontBaseBytes, count);"));
 assert.ok(errScreen.includes("obr::ui::clear(ErrorBackground, 255L);"));
 assert.ok(errScreen.includes("obr::ui::text(x, y, size, text, ink, 255L);"));
 assert.ok(errScreen.includes("obr::ui::glyph(48L + digit, x, y, size, ink, 255L);"));
 assert.ok(errScreen.includes("obr::ui::present();"));
-assert.ok(errMr.includes("Base = 630070000") && errMr.includes("Magic = 0x45525231573135"));
+assert.ok(errMr.includes("Base = 78758750") && errMr.includes("Magic = 0x45525231573135"));
 assert.ok(errMr.includes("PenStopRequested = 10") && errMr.includes("PenStoppedAck = 11"));
 assert.ok(errMr.includes("ChineseFirst = 9") && errMr.includes("ChineseCount = 8"));
 
@@ -188,6 +227,7 @@ assert.ok(errMr.includes("ChineseFirst = 9") && errMr.includes("ChineseCount = 8
 assert.ok(query.includes("export function panelInfo()"));
 assert.ok(query.includes("return { width: panelWidth, height: panelHeight, hertz: panelHertz };"));
 const showFault = board.slice(board.indexOf("async function stopFirmwarePen()"), board.indexOf("function showError("));
+// The motherboard's shared-word helpers still take physical bus bit coordinates.
 assert.ok(showFault.includes("readSharedWord(6336n)") && showFault.includes("readSharedWord(5952n)"));
 assert.ok(showFault.includes("writeSharedWord(6272n, 1n)"));
 const penWrite = showFault.indexOf("writeSharedWord(6272n, 1n)");
@@ -243,4 +283,4 @@ assert.ok(glyphValues.every((code) => code >= 0x20 && code <= 0x7e), "error pict
 assert.notDeepEqual(lines800, lines640, "published panel size changes error picture layout");
 assert.ok(errorPictureSource.includes(".charAt(col)") && errorPictureSource.includes("asciiText"));
 
-console.log("w15-boot-readiness: wave-batched per-device readiness ledger, isolated diagnostic check/fault boot, panel-sized ASCII + font-ready Chinese error screen, host pen stop verified");
+console.log("w15-boot-readiness: ZCP3 readiness ledger, diagnostic selection and failure propagation; isolated provisioning and host error-picture checks");

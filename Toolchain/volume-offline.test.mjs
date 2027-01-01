@@ -32,6 +32,10 @@ try {
   write(oldVolume, "kernel/start", "OLD-KERNEL-IMAGE\n");
   write(oldVolume, "bin/ls", "OLD-LS-IMAGE\n");
   write(oldVolume, "etc/passwd", "root:old\n");
+  write(oldVolume, ".zeros-private.json", "synthetic old volume record\n");
+  write(oldVolume, ".zeros-private.json.tmp-1", "synthetic partial write\n");
+  write(oldVolume, ".zeros-private.json.cache", "synthetic old image cache\n");
+  write(oldVolume, ".zeros-private.json.cache.tmp-1", "synthetic partial cache write\n");
   write(oldVolume, "boot/display", Buffer.from([128, 2, 224, 1, 1]));
   write(oldVolume, "usr/share/zoneinfo/UTC", "OLD-TZ\n");
   write(oldVolume, "tmp/scratch.tmp", "old temp\n");
@@ -54,8 +58,10 @@ try {
   assert.equal(report.sourceUnchanged, true);
   assert.equal(report.convertedFiles, 4);
   assert.ok(report.convertedDirectories >= 4);
-  for (const excluded of ["/kernel/start", "/bin/ls", "/etc/passwd", "/boot/display", "/usr/share/zoneinfo/UTC", "/tmp/scratch.tmp"]) {
+  for (const excluded of ["/kernel/start", "/bin/ls", "/etc/passwd", "/boot/display", "/usr/share/zoneinfo/UTC", "/tmp/scratch.tmp",
+    "/.zeros-private.json", "/.zeros-private.json.tmp-1", "/.zeros-private.json.cache", "/.zeros-private.json.cache.tmp-1"]) {
     assert.ok(report.excludedSystem.some((entry) => entry.path === excluded), `expected excluded ${excluded}`);
+    assert.equal(fs.existsSync(path.join(bundle, "volume", excluded.slice(1))), false);
   }
   assert.equal(fs.readFileSync(path.join(oldVolume, "kernel", "start"), "utf8"), "OLD-KERNEL-IMAGE\n");
   assert.equal(snapshotTree(oldVolume).digest, before.digest);
@@ -73,6 +79,13 @@ try {
   assert.equal(verifyVolumeBundle(bundle).ok, true, verifyVolumeBundle(bundle).problems.join("; "));
   assert.equal(inspectVolume(oldVolume).links, 0);
   assert.ok(fs.existsSync(path.join(temp, "report.json")));
+  const cacheAlias = path.join(oldVolume, "srv", "alias");
+  fs.linkSync(path.join(oldVolume, ".zeros-private.json.cache"), cacheAlias);
+  try {
+    assert.throws(() => convertLegacyVolume(oldVolume, path.join(temp, "linked-cache")), /linked private metadata/);
+  } finally {
+    fs.unlinkSync(cacheAlias);
+  }
 
   /* Bundle tamper and extra entries are rejected. */
   const bundleFile = path.join(bundle, "volume", "home", "root", "notes.txt");
@@ -108,6 +121,8 @@ try {
   const newKernel = Buffer.from("NEW-KERNEL-IMAGE\n");
   write(newRoot, "kernel/start", newKernel);
   write(newRoot, "etc/passwd", "root:new\n");
+  write(newRoot, ".zeros-private.json", "synthetic new volume record\n");
+  write(newRoot, ".zeros-private.json.cache", "synthetic new image cache\n");
   write(newRoot, ".zeros-meta.json", JSON.stringify({
     "/": { mode: 493, uid: 0, gid: 0 },
     "/home": { mode: 493, uid: 0, gid: 0 },
@@ -120,6 +135,8 @@ try {
   assert.equal(merged.merge, true);
   assert.equal(fs.readFileSync(path.join(newRoot, "kernel", "start"), "utf8"), newKernel.toString("utf8"));
   assert.equal(fs.readFileSync(path.join(newRoot, "etc", "passwd"), "utf8"), "root:new\n");
+  assert.equal(fs.readFileSync(path.join(newRoot, ".zeros-private.json"), "utf8"), "synthetic new volume record\n");
+  assert.equal(fs.readFileSync(path.join(newRoot, ".zeros-private.json.cache"), "utf8"), "synthetic new image cache\n");
   assert.equal(fs.readFileSync(path.join(newRoot, "home", "root", "notes.txt"), "utf8"), "root note\n");
   assert.equal(fs.readFileSync(path.join(newRoot, "home", "guest", "secret.txt"), "utf8"), "guest secret\n");
   const mergedMeta = JSON.parse(fs.readFileSync(path.join(newRoot, ".zeros-meta.json"), "utf8"));

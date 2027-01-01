@@ -51,7 +51,7 @@ export const ROLE_CONFIGS = {
     kind: "driver",
     inspectRole: "driver",
     runtimeRole: "driver",
-    supervisor: true,
+    supervisor: false,
     stackBytes: 65536,
     entrySymbol: "driver_entry",
     debugFile: "driver.obr",

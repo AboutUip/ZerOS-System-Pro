@@ -1,0 +1,70 @@
+/* Arena substitute for the isolated ZCP3 regression. The test bridge supplies
+   the physical RAM and checks platform operation 47. */
+import entry;
+import arena;
+import memory;
+
+const long Control = 65536L;
+const long Args = 69632L;
+const long Env = 86016L;
+const long FirstWindow = 262144L;
+const long SecondWindow = 2097152L;
+const long WindowSpan = 1572864L;
+
+deRfun fixtureRead(long offset): long {
+  return memory::load64((Control + offset));
+}
+
+deRfun fixtureWrite(long value, long offset): void {
+  memory::store64(value, (Control + offset));
+}
+
+deRfun kernelArenaAlloc(long bytes): long {
+  if (fixtureRead(40L) != 0L) { return 0L; }
+  fixtureWrite(bytes, 40L);
+  fixtureWrite(fixtureRead(48L) + 1L, 48L);
+  return 163840L;
+}
+
+deRfun kernelArenaFree(long base, long bytes): void {
+  if (base == 163840L && bytes == fixtureRead(40L)) { fixtureWrite(0L, 40L); }
+}
+
+deRfun main(): int {
+  long mode = fixtureRead(0L);
+  long plan = 0L;
+  if (mode == 0L) {
+    plan = procEntryFromWire(Args, fixtureRead(8L), Env, fixtureRead(16L));
+  } else if (mode == 2L) {
+    plan = procEntryFromLines("/os/login", "\n世界\n");
+  } else {
+    ProcLaunchInput input;
+    long op = mode == 4L ? 2L : 39L;
+    long decoded = procLaunchInput(op, Args, fixtureRead(8L), &input);
+    if (decoded != 0L) {
+      fixtureWrite(decoded, 0L);
+      return 0;
+    }
+    fixtureWrite(input.pathBytes, 96L);
+    fixtureWrite(input.inheritBytes, 104L);
+    if (input.inheritBytes > 0L) {
+      fixtureWrite(memory::load64(input.inherit), 112L);
+      fixtureWrite(memory::load64((input.inherit + 8L)), 120L);
+    }
+    plan = procEntryFromWire(input.args, input.argBytes, input.env, input.envBytes);
+  }
+  long status = plan;
+  if (plan > 0L) {
+    /* Publish from the validated snapshot even if the old source changes. */
+    memory::repeat(Args, 0L, 8192L);
+    memory::repeat(Env, 0L, 16384L);
+    fixtureWrite(procEntryCommandBytes(plan), 56L);
+    status = procEntryPublish(plan, 5L, FirstWindow, fixtureRead(24L));
+    if (status == 0L && fixtureRead(32L) == 1L) {
+      status = procEntryPublish(plan, 5L, SecondWindow, WindowSpan);
+    }
+    procEntryRelease(plan);
+  }
+  fixtureWrite(status, 0L);
+  return 0;
+}

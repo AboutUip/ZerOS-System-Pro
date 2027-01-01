@@ -1,6 +1,5 @@
 #VERSION 2
 import swaitq;
-import obr.proc.exit;
 
 /* Run the actual kernel registry in a disposable test process. Growing one
    family must preserve its old bindings and keep the others independent. */
@@ -35,7 +34,5 @@ deRfun checkEventMaps(): long {
 }
 
 deRfun main(): int {
-  long status = checkEventMaps();
-  obr::exit::once(status);
-  return (int)status;
+  return (int)checkEventMaps();
 }

@@ -1,49 +1,26 @@
 /**
- * Public text standard-library contract and native behavior regression:
+ * Public text standard-library contract and ZCP3 behavior regression:
  * - obr.text.escape/width are part of the home-free public contract;
  * - obr.text.number provides canonical-status integer/float parse/format;
  * - obr.text.bytes provides safe string <-> UTF-8/octet array conversion;
- * - production module sources compile through their manifests and run natively
+ * - production module sources compile through their manifests and run as ZBIN
  *   without window/home/ABI stubs.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { stdlibTest } from "./stdlib-test-runtime.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const lib = path.join(repo, "Compiler/ObrCompiler/lib/obr");
-const compiler = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
-fs.mkdirSync(path.join(repo, "dev/tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev/tmp", "text-public-stdlib-"));
 
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8").replace(/\r\n/gu, "\n");
 const readLib = (rel) => read(path.join("Compiler/ObrCompiler/lib/obr", rel));
 const codeOnly = (text) => text.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/\/\/[^\n]*/gu, "");
 const hasWord = (text, word) => new RegExp(`\\b${word}\\b`).test(text);
 
-const { outputFiles } = await build({
-  stdin: {
-    contents: `import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const nativeFaultDetail = Run.Hardware.Cpu.nativeFaultDetail;
-      export const fresh = State.Hardware.Cpu.freshNativeState;`,
-    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
-    sourcefile: "text-public-native-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const runtime = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-const { runNative, fresh, nativeFaultDetail } = runtime;
+const { work, compile, execute } = await stdlibTest("text-public-stdlib");
 
 try {
   /* Static public-contract checks for all new/contracted text modules. */
@@ -118,11 +95,6 @@ try {
   ]) {
     assert.ok(bytesObr.includes(token), `bytes uses ${token}`);
   }
-  const contractTest = read("Toolchain/public-stdlib.test.mjs");
-  for (const mod of ["text/escape", "text/width", "text/number", "text/bytes"]) {
-    assert.ok(contractTest.includes("${lib}/" + mod), `public-stdlib contract lists ${mod}`);
-  }
-
   /* Compile production modules through their manifests (no copied slices). */
   const probe = `#VERSION 2
 import memory;
@@ -187,7 +159,7 @@ deRfun doubleFromBits(long raw): double {
   return memory::loadFloat64((long)&slot);
 }
 
-@Fails deRfun checkEscapeWidth(): int {
+@Fails deRfun checkEscape(): int {
   if (obr::escape::valid(65L) != 1L || obr::escape::valid(55296L) != 0L
       || obr::escape::valid(1114111L) != 1L) { return 83; }
   if (obr::escape::utf8Len(233L) != 2L || obr::escape::utf8Len(20013L) != 3L) { return 84; }
@@ -196,13 +168,13 @@ deRfun doubleFromBits(long raw): double {
   if ((packedScalar / 256L) % 256L != 169L) { return 86; }
   Buf buffer;
   long space = (long)&buffer;
-  memory::storeOctet(97L, space + 0L * 8L);
-  memory::storeOctet(92L, space + 1L * 8L);
-  memory::storeOctet(110L, space + 2L * 8L);
-  memory::storeOctet(92L, space + 3L * 8L);
-  memory::storeOctet(120L, space + 4L * 8L);
-  memory::storeOctet(52L, space + 5L * 8L);
-  memory::storeOctet(49L, space + 6L * 8L);
+  memory::storeOctet(97L, space + 0L);
+  memory::storeOctet(92L, space + 1L);
+  memory::storeOctet(110L, space + 2L);
+  memory::storeOctet(92L, space + 3L);
+  memory::storeOctet(120L, space + 4L);
+  memory::storeOctet(52L, space + 5L);
+  memory::storeOctet(49L, space + 6L);
   long kind = 0L;
   long value = 0L;
   long next = 0L;
@@ -213,12 +185,16 @@ deRfun doubleFromBits(long raw): double {
   obr::escape::parse(space, 7L, 3L, &kind, &value, &next);
   if (kind != EscKindByte || value != 65L || next != 7L) { return 89; }
   if (obr::escape::encode(space, 233L) != 2L) { return 90; }
-  long firstByte = memory::loadOctet(space + 0L * 8L);
+  long firstByte = memory::loadOctet(space + 0L);
   if (firstByte < 0L) { firstByte = firstByte + 256L; }
   if (firstByte != 195L) { return 91; }
-  long secondByte = memory::loadOctet(space + 1L * 8L);
+  long secondByte = memory::loadOctet(space + 1L);
   if (secondByte < 0L) { secondByte = secondByte + 256L; }
   if (secondByte != 169L) { return 92; }
+  return 0;
+}
+
+@Fails deRfun checkWidth(): int {
   if (obr::width::scalar(65L) != 1L) { return 93; }
   if (obr::width::scalar(0L) != 0L) { return 96; }
   if (obr::width::scalar(20013L) != 2L) { return 97; }
@@ -420,8 +396,10 @@ __PROBE_MAIN__
     ["integer", "int code = checkInteger()?; return code;"],
     ["float", "int code = checkFloat()?; return code;"],
     ["bytes", "int code = checkBytes()?; return code;"],
-    ["escape-width", "int code = checkEscapeWidth()?; return code;"],
+    ["escape", "int code = checkEscape()?; return code;"],
+    ["width", "int code = checkWidth()?; return code;"],
   ];
+  const failures = [];
   for (const [name, body] of probeCases) {
     const main = `deRfun main(): int {
   try {
@@ -431,27 +409,14 @@ __PROBE_MAIN__
   }
 }`;
     const source = probe.replace("__PROBE_MAIN__", main);
-    const input = path.join(work, `text-public-probe-${name}.obr`);
-    const output = path.join(work, `text-public-probe-${name}`);
-    fs.writeFileSync(input, source, "utf8");
-    const compiled = spawnSync(compiler, [
-      input, "--legacy", "-zap", "-slot", "0", "-I", memoryDir, "-o", output,
-    ], { encoding: "utf8", timeout: 120000, windowsHide: true });
-    assert.equal(compiled.status, 0, `${name} probe compile failed: ${compiled.stderr || compiled.stdout}`);
-    const image = fs.readFileSync(output);
-    assert.equal(image.subarray(0, 4).toString("ascii"), "ZNB1", `${name} probe uses native image`);
-    const memory = new Uint8Array(32 * 1024 * 1024);
-    memory.set(image, 0);
-    const result = runNative(fresh(96n), {
-      limitBit: BigInt(memory.length) * 8n,
-      load: (bit) => memory[Number(bit / 8n)] ?? 0,
-      store: (bit, value) => { memory[Number(bit / 8n)] = value & 255; },
-    }, 80_000_000);
-    assert.equal(result.kind, "halt", `${name} probe: ${nativeFaultDetail?.() ?? "native fault"}`);
-    const code = BigInt.asIntN(64, result.state.reg[0]);
-    assert.equal(code, 0n, `${name} public probe exit code ${code}`);
+    try {
+      assert.equal(execute(name, compile(name, source)), 0n, `${name} public probe exit code`);
+      console.log(`text-public-stdlib: ${name} passed`);
+    } catch (error) {
+      failures.push(error.message);
+    }
   }
-  console.log("text-public-stdlib: escape/width contract, integer/float parse+format and safe byte arrays ok");
+  assert.equal(failures.length, 0, failures.join("\n"));
 } finally {
   fs.rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
 }

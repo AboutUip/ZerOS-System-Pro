@@ -17,7 +17,6 @@ import { fileURLToPath } from "node:url";
 import {
   I1_NETWORK_BASES,
   I1_NETWORK_BLOCKERS,
-  I1_NETWORK_CAPTURE,
   I1_NETWORK_CONTROLLED_LINK_CONSTANTS,
   I1_NETWORK_DRY_RUN_NOTE,
   I1_NETWORK_DRY_RUN_SCHEMA,
@@ -68,18 +67,46 @@ import {
   writeSha256Sums,
 } from "./i1-network-probe.mjs";
 import { getWorkloadById } from "./i1-workload-manifest.mjs";
+import { isolatedGuestRoot, nasArguments } from "./i1-guest-root.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, "i1-network-probe.mjs");
 const repoRoot = path.resolve(here, "..");
-const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
+assert.throws(() => isolatedGuestRoot(repoRoot, ""), /ZEROS_GUEST_ROOT/);
+assert.throws(() => isolatedGuestRoot(repoRoot, "relative-root"), /absolute path/);
+assert.throws(() => isolatedGuestRoot(repoRoot, path.join(repoRoot, "ZerOS-PRO", "Hardware", "Nas", "Root")), /must be isolated/);
+
+{
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "i1-isolated-nas-"));
+  try {
+    const guestRoot = path.join(temp, "isolated guest");
+    const server = path.join(temp, "mock product", "ZerOS-PRO", "Hardware", "Nas", "Server", "serve.mjs");
+    fs.mkdirSync(path.dirname(server), { recursive: true });
+    fs.writeFileSync(server, `export function startServer(root, port) {
+      process.stdout.write(JSON.stringify({ root, port }));
+    }`);
+    for (const relative of ["kernel/start", "os/sh"]) {
+      const file = path.join(guestRoot, relative);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "ZBIN");
+    }
+    const launch = spawnSync(process.execPath, nasArguments(server, guestRoot, I1_NETWORK_FIXED_PORTS.nas), {
+      encoding: "utf8", timeout: 30000, windowsHide: true,
+    });
+    assert.equal(launch.status, 0, launch.stderr);
+    assert.deepEqual(JSON.parse(launch.stdout), { root: guestRoot, port: I1_NETWORK_FIXED_PORTS.nas });
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
 
 /* manifest alignment + static constants */
 {
-  assert.equal(I1_NETWORK_FIXED_PORTS.preview, 5181);
-  assert.equal(I1_NETWORK_FIXED_PORTS.nas, 8765);
+  assert.equal(I1_NETWORK_FIXED_PORTS.preview, 15181);
+  assert.equal(I1_NETWORK_FIXED_PORTS.nas, 18765);
   assert.equal(I1_NETWORK_FIXED_PORTS.forbiddenPreview, 5173);
-  assert.equal(I1_NETWORK_FIXED_PORTS.nic, 8766);
+  assert.equal(I1_NETWORK_FIXED_PORTS.nic, 18766);
   assert.deepEqual({ ...I1_NETWORK_GATES }, { hotRoundsMin: 5, warmupPerRoundMin: 5, scoredPerRoundMin: 30 });
   assert.deepEqual({ ...I1_NETWORK_PROFILES.single }, { rounds: 1, warmup: 0, scored: 1 });
   assert.deepEqual({ ...I1_NETWORK_PROFILES.hot }, { rounds: 5, warmup: 5, scored: 30 });
@@ -89,8 +116,6 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
     "network-rtt20-100mbit-16mib",
     "network-silent-destination",
   ]);
-  assert.equal(I1_NETWORK_CAPTURE.capOut, 6144);
-  assert.equal(I1_NETWORK_CAPTURE.capErr, 2032);
   assert.equal(I1_NETWORK_CONTROLLED_LINK_CONSTANTS.payloadBytes, 16 * 1024 * 1024);
   assert.equal(I1_NETWORK_CONTROLLED_LINK_CONSTANTS.rttMs, 20);
   assert.equal(I1_NETWORK_CONTROLLED_LINK_CONSTANTS.linkMbit, 100);
@@ -101,9 +126,6 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
   assert.equal(I1_NETWORK_HARNESSES["nic-wire-znc2"].fixedEnvironmentEligible, true);
   assert.equal(I1_NETWORK_HARNESSES["guest-page"].real, true);
   assert.equal(I1_NETWORK_HARNESSES["controlled-link-detect"].real, true);
-  assert.equal(I1_NETWORK_HARNESSES["virtual-time-emulation"].real, false);
-  assert.equal(I1_NETWORK_HARNESSES["virtual-time-emulation"].realTime, false);
-  assert.equal(I1_NETWORK_HARNESSES["virtual-time-emulation"].fixedEnvironmentEligible, false);
   assert.equal(I1_NETWORK_BASES.hostControl.payloadBytes, 64 * 1024 * 1024);
   assert.equal(I1_NETWORK_BASES.hostControl.countedOnce, true);
   assert.equal(I1_NETWORK_BLOCKERS["controlled-link-impairment-unavailable"].code, "controlled-link-impairment-unavailable");
@@ -149,9 +171,9 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
 {
   const help = usage();
   for (const needle of [
-    "--out=<dir>", "--old-root=<dir>", "--variants=old,new", "--profile=single|hot",
-    "--plan-only", "--dry-run", "--nic-bin=<path>", "--controlled-link=detect|virtual-time",
-    "5181", "8765", "8766", "5173", "controlled-link-impairment-unavailable", "window-insufficient",
+    "--out=<dir>", "--profile=single|hot",
+    "--plan-only", "--dry-run", "--nic-bin=<path>", "--controlled-link=detect",
+    "15181", "18765", "18766", "5173", "controlled-link-impairment-unavailable", "window-insufficient",
     "TcpMaxWindow >= BDP 250000 B", "SHA256SUMS", "UTF-8 without NUL",
   ]) assert.ok(help.includes(needle), `usage mentions ${needle}`);
 
@@ -159,26 +181,26 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
     "--out=tmp-out",
     "--plan-only",
     "--workloads=network-internal-1mib-data,network-silent-destination",
-    "--variants=old,new",
-    "--first=new",
+
+
     "--profile=hot",
-    "--debug-port=9421",
+    "--debug-port=19421",
     "--controlled-link=detect",
   ], {});
   assert.equal(planArgs.planOnly, true);
   assert.equal(planArgs.first, "new");
-  assert.deepEqual(planArgs.variants, ["old", "new"]);
+  assert.deepEqual(planArgs.variants, ["new"]);
   assert.equal(planArgs.rounds, 5);
   assert.equal(planArgs.warmup, 5);
   assert.equal(planArgs.scored, 30);
-  assert.equal(planArgs.debugPort, 9421);
-  assert.deepEqual(planArgs.variants, ["old", "new"]);
+  assert.equal(planArgs.debugPort, 19421);
+  assert.deepEqual(planArgs.variants, ["new"]);
   assert.equal(planArgs.controlledLink, "detect");
 
-  for (const port of ["5181", "8765", "8766", "5173"]) {
+  for (const port of ["15181", "18765", "18766", "5173"]) {
     assert.throws(() => parseArgs(["--out=x", "--plan-only", `--debug-port=${port}`], {}), /collides/);
   }
-  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--first=sideways"], {}), /--first must be old or new/);
+  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--first=sideways"], {}), /unknown option --first/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--profile=bogus"], {}), /--profile/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--variants=old,old"], {}), /--variants/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--rounds=0"], {}), /--rounds/);
@@ -187,7 +209,7 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--controlled-link=magic"], {}), /--controlled-link/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--unknown=1"], {}), /unknown option/);
   assert.throws(() => parseArgs(["--plan-only"], {}), /--out=<dir> is required/);
-  assert.throws(() => parseArgs(["--out=x"], { ZEROS_I1_CHROME: "", ProgramFiles: "", "ProgramFiles(x86)": "", LOCALAPPDATA: "" }), /chrome executable not found/);
+  assert.throws(() => parseArgs(["--out=x"], { ZEROS_I1_CHROME: "", ProgramFiles: "", "ProgramFiles(x86)": "", LOCALAPPDATA: "" }), /ZEROS_GUEST_ROOT/);
 
   assert.deepEqual(resolveSelectedWorkloads("all"), [...I1_NETWORK_WORKLOAD_IDS]);
   assert.deepEqual(resolveSelectedWorkloads("network-silent-destination,network-internal-1mib-data"), ["network-silent-destination", "network-internal-1mib-data"]);
@@ -197,7 +219,7 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
   const singleNew = buildNetworkPlan({
     workloads: "network-internal-1mib-data",
     variants: ["new"],
-    first: "old",
+    first: "new",
     rounds: 1,
     warmup: 0,
     scored: 1,
@@ -215,28 +237,26 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
 
   const hotBoth = buildNetworkPlan({
     workloads: "all",
-    variants: ["old", "new"],
+    variants: ["new"],
     first: "new",
     rounds: 5,
     warmup: 5,
     scored: 30,
     profile: "hot",
-    controlledLink: "virtual-time",
+    controlledLink: "detect",
     width: 1280,
     height: 900,
   });
   assert.equal(hotBoth.order[0], "new");
-  assert.equal(hotBoth.order[1], "old");
-  assert.equal(hotBoth.runs.length, 10);
-  assert.equal(hotBoth.totalPlannedSamples, 10 * 4 * 35);
-  assert.equal(hotBoth.totalPlannedVerifications, 40);
+  assert.equal(hotBoth.runs.length, 5);
+  assert.equal(hotBoth.totalPlannedSamples, 5 * 4 * 35);
+  assert.equal(hotBoth.totalPlannedVerifications, 20);
   assert.equal(hotBoth.gates.hotProfileSatisfied, true);
-  assert.equal(hotBoth.workloads["network-rtt20-100mbit-16mib"].harness, "virtual-time-emulation");
-  assert.equal(hotBoth.runtime.rttActiveVirtualTime, true);
-  assert.equal(hotBoth.runtime.rttBlockedByDetect, false);
+  assert.equal(hotBoth.workloads["network-rtt20-100mbit-16mib"].harness, "controlled-link-detect");
+  assert.equal(hotBoth.runtime.rttBlockedByDetect, true);
   assert.equal(hotBoth.runs.every((run, index) => run.position === index), true);
   assert.equal(hotBoth.runs[0].variant, "new");
-  assert.equal(hotBoth.runs[1].variant, "old");
+  assert.equal(hotBoth.runs[1].variant, "new");
   assert.equal(hotBoth.runs[2].variant, "new");
 
   const detectPlan = buildNetworkPlan({
@@ -280,35 +300,51 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
   assert.deepEqual([...capability.blockers], []);
   assert.equal(capability.realControlledHarnessAvailable, true);
   assert.match(capability.honestVerdict, /preconditions detected/);
-  assert.equal(capability.virtualTimeHarnessBasis.real, false);
 
-  const dry = buildDryRunReport({
-    ...parseArgs(["--out=tmp-dry", "--dry-run", "--variants=new", "--profile=single", "--workloads=network-internal-1mib-data,network-rtt20-100mbit-16mib,network-silent-destination", "--controlled-link=detect"], {}),
-  });
-  assert.equal(dry.schema, I1_NETWORK_DRY_RUN_SCHEMA);
-  assert.equal(dry.note, I1_NETWORK_DRY_RUN_NOTE);
-  assert.equal(dry.checks.rootExists, true);
-  assert.equal(dry.checks.nasServerPresent, true);
-  assert.equal(dry.checks.viteCliPresent, true);
-  assert.equal(dry.checks.fixedPortsRecorded, true);
-  assert.equal(dry.checks.controlledLinkHonestyRecorded, true);
-  assert.equal(dry.checks.rttDetectBlockerRecorded, true);
-  assert.equal(dry.checks.windowConditionExplicit, true);
-  assert.equal(dry.roots[repoRoot].apps.netecho.present, true);
-  assert.equal(dry.roots[repoRoot].apps.ping.present, true);
-  assert.equal(dry.controlledLink.detected.maxWindowBytes, 524288);
-  assert.equal(dry.controlledLink.detected.bdpBytes, 250000);
-  assert.equal(dry.controlledLink.detected.windowSufficient, true);
-  assert.deepEqual(dry.blockers["network-rtt20-100mbit-16mib"].mode, "detect");
-  assert.deepEqual(dry.blockers["network-rtt20-100mbit-16mib"].blockers, []);
-  assert.match(dry.blockers["network-rtt20-100mbit-16mib"].note, /capability detection only/);
-
-  const virtualDry = buildDryRunReport({
-    ...parseArgs(["--out=tmp-dry2", "--dry-run", "--variants=new", "--profile=single", "--workloads=network-rtt20-100mbit-16mib", "--controlled-link=virtual-time"], {}),
-  });
-  assert.equal(virtualDry.blockers["network-rtt20-100mbit-16mib"].mode, "virtual-time");
-  assert.equal(virtualDry.blockers["network-rtt20-100mbit-16mib"].fixedEnvironmentEligible, false);
-  assert.equal(virtualDry.plan.workloads["network-rtt20-100mbit-16mib"].harness, "virtual-time-emulation");
+  const guestRoot = fs.mkdtempSync(path.join(os.tmpdir(), "i1-network-guest-"));
+  try {
+    const partialNicSource = path.join(guestRoot, "ZerOS-PRO", "Hardware", "Nic", "Server", "src", "main.rs");
+    fs.mkdirSync(path.dirname(partialNicSource), { recursive: true });
+    fs.writeFileSync(partialNicSource, 'match option { "--delay-ms" => (), _ => () }');
+    assert.equal(detectNicServerWireCapabilities(guestRoot).supportsRttLossRateImpairment, false);
+    const args = ["--out=tmp-dry", "--dry-run", "--profile=single", "--workloads=network-internal-1mib-data,network-rtt20-100mbit-16mib,network-silent-destination"];
+    const options = parseArgs(args, { ZEROS_GUEST_ROOT: guestRoot });
+    const missing = buildDryRunReport(options);
+    assert.equal(missing.checks.silentGuestAppsAvailableWhenNeeded, false);
+    assert.equal(missing.checks.guestImagesAvailable, false);
+    assert.equal(missing.ok, false);
+    for (const guestPath of ["kernel/start", "os/sh", "app/netecho", "bin/ping"]) {
+      const file = path.join(guestRoot, guestPath);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      // Header-only fixture checks discovery; it is not an executable image.
+      fs.writeFileSync(file, "ZBIN");
+    }
+    const dry = buildDryRunReport(options);
+    assert.equal(dry.schema, I1_NETWORK_DRY_RUN_SCHEMA);
+    assert.equal(dry.note, I1_NETWORK_DRY_RUN_NOTE);
+    assert.equal(dry.checks.rootExists, true);
+    assert.equal(dry.checks.fixedPortsRecorded, true);
+    assert.equal(dry.checks.controlledLinkHonestyRecorded, true);
+    assert.equal(dry.checks.rttDetectBlockerRecorded, true);
+    assert.equal(dry.checks.windowConditionExplicit, true);
+    assert.equal(dry.checks.guestImagesAvailable, true);
+    assert.equal(dry.checks.silentGuestAppsAvailableWhenNeeded, true);
+    assert.equal(dry.roots[repoRoot].apps.netecho.hostFile, path.join(guestRoot, "app", "netecho"));
+    assert.equal(dry.roots[repoRoot].apps.ping.hostFile, path.join(guestRoot, "bin", "ping"));
+    fs.writeFileSync(path.join(guestRoot, "bin", "ping"), "ZPB1");
+    const incompatible = buildDryRunReport(options);
+    assert.equal(incompatible.roots[repoRoot].apps.ping.present, true);
+    assert.equal(incompatible.checks.silentGuestAppsAvailableWhenNeeded, false);
+    assert.equal(dry.controlledLink.detected.maxWindowBytes, 524288);
+    assert.equal(dry.controlledLink.detected.bdpBytes, 250000);
+    assert.equal(dry.controlledLink.detected.windowSufficient, true);
+    assert.equal(dry.blockers["network-rtt20-100mbit-16mib"].mode, "detect");
+    assert.deepEqual(dry.blockers["network-rtt20-100mbit-16mib"].blockers, []);
+    assert.match(dry.blockers["network-rtt20-100mbit-16mib"].note, /capability detection only/);
+  } finally {
+    fs.rmSync(guestRoot, { recursive: true, force: true });
+  }
+  assert.throws(() => parseArgs(["--out=tmp-dry", "--dry-run", "--controlled-link=virtual-time"], {}), /--controlled-link must be detect/);
 }
 
 /* stats, nearest-rank, zero-fill audit helpers */
@@ -547,7 +583,6 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
     sessionErrors: [],
     fatalError: null,
     logs: {},
-    scratchCleanup: { dirsAttempted: [], removed: true },
     startedAt: "2026-12-23T00:00:00.000Z",
   });
   const detection = detectControlledLinkCapability({ controlledLink: "detect" }, [repoRoot]);
@@ -555,8 +590,8 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
   function buildSyntheticPlan(workloads, controlledLink = "detect", profile = { rounds: 1, warmup: 0, scored: 1 }) {
     return buildNetworkPlan({
       workloads,
-      variants: ["old", "new"],
-      first: "old",
+      variants: ["new"],
+      first: "new",
       rounds: profile.rounds,
       warmup: profile.warmup,
       scored: profile.scored,
@@ -575,7 +610,7 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
         round: planRun.round,
         variant: planRun.variant,
         label: planRun.label,
-        root: planRun.variant === "old" ? oldRoot : repoRoot,
+        root: repoRoot,
         samples: [],
         verifications: [],
         hostControls: [],
@@ -631,6 +666,7 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
         phase: "verify",
         slot: 0,
         resultSha256: "silentsha",
+        traceOffClean: true,
         explicitLongWait: { reportedSeparately: true, configuredWaitMs: 1500, totalMs: 1500, thresholdApplied: false },
         silentUdpMs: 1000,
         silentMs: 400,
@@ -640,7 +676,7 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
     const hostFactory = (meta) => ({ status: "ok", ...meta, value: 150, throughputMibS: 150, countedOnce: true });
     const runs = fullRuns(plan, samplesFactory, verificationsFactory, hostFactory);
     const report = buildNetworkReport(plan, {}, baseContext(plan, runs, detection));
-    assert.equal(report.schema, "zeros.zap-rewrite.i1-network-probe/1");
+    assert.equal(report.schema, "zeros.performance.i1-network-probe/1");
     assert.equal(report.workloads["network-internal-1mib-data"].targetPass, true);
     assert.equal(report.workloads["network-internal-1mib-data"].variants.new.stats.p95, 10);
     assert.equal(report.workloads["network-internal-64mib-throughput"].targetPass, true);
@@ -662,6 +698,15 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
     assert.equal(report.evidenceChecks.rttDetectBlockedExplicitly, true);
     assert.equal(report.evidenceChecks.hostControlMeasuredFor64MiB, true);
     assert.equal(report.probeOk, true);
+    assert.equal(report.evidenceComplete, false);
+    assert.equal(report.ok, false);
+
+    const verification = runs[0].verifications.find(item => item.workloadId === "network-silent-destination");
+    assert.ok(verification);
+    delete verification.traceOffClean;
+    const missingTrace = buildNetworkReport(plan, {}, baseContext(plan, runs, detection));
+    assert.equal(missingTrace.evidenceChecks.traceClosed, false);
+    assert.equal(missingTrace.probeOk, false);
   }
 
   // silent threshold failure (1000ms > 800ms) keeps positive measured/maxSuccess and fails honestly
@@ -670,7 +715,7 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
     const samples = fullRuns(
       plan,
       (meta) => ({ status: "ok", ...meta, value: 1000, totalMs: 1000, normalMs: 120, normalPromptNotFullBudget: true, traceOffClean: true }),
-      (meta) => ({ status: "ok", ...meta, phase: "verify", slot: 0, resultSha256: "sha", explicitLongWait: { reportedSeparately: true, configuredWaitMs: 1500, totalMs: 1500, thresholdApplied: false } }),
+      (meta) => ({ status: "ok", ...meta, phase: "verify", slot: 0, resultSha256: "sha", traceOffClean: true, explicitLongWait: { reportedSeparately: true, configuredWaitMs: 1500, totalMs: 1500, thresholdApplied: false } }),
     );
     const report = buildNetworkReport(plan, {}, baseContext(plan, samples, detection));
     const item = report.workloads["network-silent-destination"];
@@ -706,46 +751,12 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
     assert.equal(reportNoHost.workloads["network-internal-64mib-throughput"].variants.new.extra.ratioOfMedianP50, null);
   }
 
-  // virtual-time diagnostic: never claimed real; window-insufficient recorded
-  {
-    const plan = buildSyntheticPlan("network-rtt20-100mbit-16mib", "virtual-time");
-    const runs = fullRuns(
-      plan,
-      (meta) => ({
-        status: "ok",
-        ...meta,
-        value: 60,
-        throughputMbitS: 60,
-        preconditionMet: false,
-        windowSufficient: false,
-        windowBytes: 24576,
-        bdpBytes: 250000,
-        stopAndWait: false,
-        traceOffClean: null,
-      }),
-      (meta) => ({ status: "ok", ...meta, phase: "verify", slot: 0, resultSha256: "vsha" }),
-    );
-    const report = buildNetworkReport(plan, {}, baseContext(plan, runs, detection));
-    const item = report.workloads["network-rtt20-100mbit-16mib"];
-    assert.equal(item.targetPass, false);
-    assert.equal(item.variants.new.checks.realTimeFixedEnvironmentEvidence, false);
-    assert.equal(item.variants.new.checks.preconditionWindowSufficient, false);
-    assert.equal(item.variants.new.checks.effectiveAtLeast70, false);
-    assert.equal(item.variants.new.extra.fixedEnvironmentEligible, false);
-    assert.equal(item.variants.new.extra.windowSufficient, false);
-    assert.equal(item.variants.new.failure.code, "window-insufficient");
-    assert.equal(item.variants.new.maxSuccess, 60);
-    assert.equal(report.evidenceChecks.virtualTimeNotClaimedReal, true);
-  }
-
   // zero-fill and missing inventory are rejected honestly
   {
-    const plan = buildSyntheticPlan("network-internal-1mib-data", "detect");
+    const plan = buildSyntheticPlan("network-internal-1mib-data", "detect", { rounds: 1, warmup: 0, scored: 2 });
     const runs = fullRuns(
       plan,
-      (meta) => (meta.variant === "new"
-        ? { status: "failed", ...meta, value: 0, dataPhaseMs: 0, message: "synthetic failure" }
-        : { status: "ok", ...meta, value: 10, dataPhaseMs: 10, traceOffClean: true }),
+      (meta) => ({ status: "failed", ...meta, value: 0, dataPhaseMs: 0, message: "synthetic failure" }),
       (meta) => ({ status: "ok", ...meta, phase: "verify", slot: 0, resultSha256: "sha1", value: 10 }),
     );
     runs[0].samples.pop();
@@ -779,14 +790,13 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
       },
     });
     for (const needle of [
-      "virtual-time-emulation",
       "controlled-link-impairment-unavailable",
       "window-insufficient",
       "host control",
       "SHA256SUMS",
       "network-silent-destination",
       "ping -c 1 -W 1.5",
-      "5181",
+      "15181",
       "5173 forbidden",
     ]) assert.ok(notes.includes(needle), `notes mention ${needle}`);
     assert.equal(notes.includes("\u0000"), false);
@@ -822,30 +832,36 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
       `--out=${planOut}`,
       "--plan-only",
       "--workloads=network-internal-1mib-data,network-rtt20-100mbit-16mib",
-      "--variants=new",
+
       "--profile=single",
     ], { encoding: "utf8", timeout: 30000, windowsHide: true });
     assert.equal(planRun.status, 0, `plan-only exit ${String(planRun.status)}: ${planRun.stderr}`);
     const planFile = JSON.parse(fs.readFileSync(path.join(planOut, "plan.json"), "utf8"));
-    assert.equal(planFile.schema, "zeros.zap-rewrite.i1-network-plan/1");
+    assert.equal(planFile.schema, "zeros.performance.i1-network-plan/1");
     assert.deepEqual(planFile.selection, ["network-internal-1mib-data", "network-rtt20-100mbit-16mib"]);
     assert.equal(planFile.totalPlannedSamples, 2);
 
     const dryOut = path.join(temp, "dry-run");
+    const emptyGuest = path.join(temp, "guest-root");
+    fs.mkdirSync(emptyGuest);
     const dryRun = spawnSync(process.execPath, [
       script,
       `--out=${dryOut}`,
       "--dry-run",
       `--root=${repoRoot}`,
-      "--variants=new",
+
       "--profile=single",
       "--workloads=network-internal-1mib-data,network-rtt20-100mbit-16mib",
       "--controlled-link=detect",
-    ], { encoding: "utf8", timeout: 30000, windowsHide: true });
-    assert.equal(dryRun.status === 0 || dryRun.status === 1, true, `unexpected dry-run exit ${String(dryRun.status)}: ${dryRun.stderr}`);
+    ], { encoding: "utf8", timeout: 30000, windowsHide: true, env: { ...process.env, ZEROS_GUEST_ROOT: emptyGuest } });
+    assert.equal(dryRun.status, 1, `missing guest images must fail the preflight: ${dryRun.stderr}`);
     const dry = JSON.parse(fs.readFileSync(path.join(dryOut, "dry-run.json"), "utf8"));
     assert.equal(dry.schema, I1_NETWORK_DRY_RUN_SCHEMA);
     assert.equal(dry.note, I1_NETWORK_DRY_RUN_NOTE);
+    assert.equal(dry.options.guestRoot, emptyGuest);
+    assert.equal(dry.checks.guestImagesAvailable, false);
+    assert.equal(dry.ok, false);
+    assert.deepEqual(fs.readdirSync(emptyGuest), []);
     assert.equal(dry.controlledLink.detected.maxWindowBytes, 524288);
     assert.equal(dry.controlledLink.detected.bdpBytes, 250000);
     assert.equal(dry.controlledLink.detected.windowSufficient, true);
@@ -857,18 +873,6 @@ const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? "";
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
-}
-
-/* optional old-root read-only checks if present */
-if (fs.existsSync(oldRoot)) {
-  const oldWindow = detectTcpMaxWindow(oldRoot);
-  assert.equal(oldWindow.available, true);
-  assert.equal(oldWindow.maxWindowBytes, 24576);
-  const oldNic = detectNicServerWireCapabilities(oldRoot);
-  assert.equal(oldNic.impairmentOptionsSupported, false);
-  assert.ok(oldNic.wireModes.includes("virtual"));
-  assert.equal(fs.existsSync(path.join(oldRoot, "Tools", "nic", "zeros-nic.exe")), true);
-  assert.equal(fs.existsSync(path.join(oldRoot, "ZerOS-PRO", "Hardware", "Nas", "Root", "app", "netecho")), true);
 }
 
 console.log("i1-network-probe.test: all checks passed");

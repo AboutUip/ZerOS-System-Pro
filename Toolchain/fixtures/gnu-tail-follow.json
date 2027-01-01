@@ -1,0 +1,157 @@
+{
+  "follow 追加": {
+    "status": 0,
+    "stdout": "a\nb\nc\n",
+    "stderr": ""
+  },
+  "follow -n0 追加": {
+    "status": 0,
+    "stdout": "b\n",
+    "stderr": ""
+  },
+  "follow 多文件标题切换": {
+    "status": 0,
+    "stdout": "==> a <==\na1\n\n==> b <==\nb1\nb2\n\n==> a <==\na2\n\n==> b <==\nb3\n",
+    "stderr": ""
+  },
+  "follow 多文件 -v": {
+    "status": 0,
+    "stdout": "==> a <==\na1\n\n==> b <==\nb1\nb2\n\n==> a <==\na2\n",
+    "stderr": ""
+  },
+  "follow 多文件 -q": {
+    "status": 0,
+    "stdout": "a1\nb1\nb2\na2\n",
+    "stderr": ""
+  },
+  "follow 截断": {
+    "status": 0,
+    "stdout": "a\nb\nc\n",
+    "stderr": "tail: f: file truncated\n"
+  },
+  "follow 截断为空再追加": {
+    "status": 0,
+    "stdout": "a\nb\nc\n",
+    "stderr": "tail: f: file truncated\n"
+  },
+  "follow 截断后变长启发式": {
+    "status": 0,
+    "stdout": "a\nb\nXYZq\n",
+    "stderr": "tail: f: file truncated\n"
+  },
+  "follow=name 替换 max=1": {
+    "status": 0,
+    "stdout": "a\nb\n",
+    "stderr": "tail: 'f' has been replaced;  following new file\n"
+  },
+  "follow=name 替换默认 max": {
+    "status": 0,
+    "stdout": "a\nb\n",
+    "stderr": "tail: 'f' has been replaced;  following new file\n"
+  },
+  "follow=name 前缀缩写替换": {
+    "status": 0,
+    "stdout": "a\nb\n",
+    "stderr": "tail: 'f' has been replaced;  following new file\n"
+  },
+  "follow 描述符替换后仍跟旧文件": {
+    "status": 0,
+    "stdout": "a\n",
+    "stderr": ""
+  },
+  "follow -F 删除后重建": {
+    "status": 0,
+    "stdout": "a\nb\n",
+    "stderr": "tail: 'f' has become inaccessible: No such file or directory\ntail: 'f' has appeared;  following new file\n"
+  },
+  "follow=name 删除后无 retry 退出": {
+    "status": 0,
+    "stdout": "a\n",
+    "stderr": "tail: f: No such file or directory\ntail: no files remaining\n"
+  },
+  "follow=name --retry 删除后重建": {
+    "status": 0,
+    "stdout": "a\nb\n",
+    "stderr": "tail: 'f' has become inaccessible: No such file or directory\ntail: 'f' has appeared;  following new file\n"
+  },
+  "follow 描述符删除后不跟新文件": {
+    "status": 0,
+    "stdout": "a\n",
+    "stderr": ""
+  },
+  "follow -F 缺文件后创建": {
+    "status": 1,
+    "stdout": "b\n",
+    "stderr": "tail: cannot open 'f' for reading: No such file or directory\ntail: 'f' has appeared;  following new file\n"
+  },
+  "follow=name --retry 缺文件后创建": {
+    "status": 1,
+    "stdout": "b\n",
+    "stderr": "tail: cannot open 'f' for reading: No such file or directory\ntail: 'f' has appeared;  following new file\n"
+  },
+  "follow --retry 缺文件重试到 pid 死亡": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "tail: warning: --retry only effective for the initial open\ntail: cannot open 'f' for reading: No such file or directory\n"
+  },
+  "follow -f 缺文件": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "tail: cannot open 'f' for reading: No such file or directory\ntail: no files remaining\n"
+  },
+  "follow=name 缺文件无 retry": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "tail: cannot open 'f' for reading: No such file or directory\ntail: no files remaining\n"
+  },
+  "follow --pid 死亡后退出": {
+    "status": 0,
+    "stdout": "a\nb\n",
+    "stderr": ""
+  },
+  "follow --pid 起始即不存在": {
+    "status": 0,
+    "stdout": "a\n",
+    "stderr": ""
+  },
+  "follow --pid 任务表僵尸视为不存活": {
+    "status": 0,
+    "stdout": "a\n",
+    "stderr": ""
+  },
+  "follow=name 删除后无 retry 退出码": {
+    "status": 0,
+    "stdout": "a\n",
+    "stderr": "tail: f: No such file or directory\ntail: no files remaining\n"
+  },
+  "-F - 不能按名跟随": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "tail: cannot follow '-' by name\n"
+  },
+  "follow 描述符 --retry 警告": {
+    "status": 0,
+    "stdout": "a\nb\n",
+    "stderr": "tail: warning: --retry only effective for the initial open\n"
+  },
+  "-F --retry 无警告": {
+    "status": 0,
+    "stdout": "a\nb\n",
+    "stderr": ""
+  },
+  "follow=descriptor 缺文件无 retry": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "tail: cannot open 'f' for reading: No such file or directory\ntail: no files remaining\n"
+  },
+  "follow 目录": {
+    "status": 1,
+    "stdout": "",
+    "stderr": "tail: error reading 'd': Is a directory\ntail: d: cannot follow end of this type of file; giving up on this name\ntail: no files remaining\n"
+  },
+  "follow stdin 管道被忽略": {
+    "status": 0,
+    "stdout": "a\n",
+    "stderr": ""
+  }
+}

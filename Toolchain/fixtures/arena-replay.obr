@@ -1,0 +1,174 @@
+import arena;
+import machine;
+import memory;
+import pipe;
+import park;
+import obr.sys.os;
+
+deRfun parkDeviceChanged(): void {} /* The pipe's production rings and queues are linked. */
+
+private deRfun capacityRestored(): boolean {
+  long base = kernelArenaAlloc(MachineConsoleArenaBytes);
+  if (base != MachineConsoleArenaOriginBytes || kernelArenaAlloc(1L) != 0L) { return false; }
+  kernelArenaFree(base, MachineConsoleArenaBytes);
+  return true;
+}
+
+private deRfun trace(long count): int {
+  long origin = MachineConsoleArenaOriginBytes;
+  for (long i = 0L; i < count * 2L; i++) {
+    if (kernelArenaAlloc(80L) != origin + i * 80L) { return 1; }
+  }
+  /* Reserve the top so each hole is isolated, including during scratch frees. */
+  long remaining = MachineConsoleArenaBytes - count * 160L;
+  long top = kernelArenaAlloc(remaining);
+  if (top != origin + count * 160L) { return 2; }
+  for (long i = count; i > 0L; i--) { kernelArenaFree(origin + (i - 1L) * 160L, 80L); }
+  for (long i = 0L; i < 512L; i++) {
+    long size = 24L + i % 49L;
+    long slot = kernelArenaAlloc(size);
+    if (slot < origin || slot >= top || (slot - origin) % 160L != 0L) { return 3; }
+    memory::repeat(slot, 93L, size);
+    memory::repeat(slot, 0L, size);
+    kernelArenaFree(slot, size);
+  }
+  for (long i = 0L; i < count; i++) { kernelArenaFree(origin + i * 160L + 80L, 80L); }
+  kernelArenaFree(top, remaining);
+  return capacityRestored() ? 0 : 4;
+}
+
+private deRfun boundaries(): int {
+  long origin = MachineConsoleArenaOriginBytes;
+  if (kernelArenaAlloc(-1L) != 0L || kernelArenaAlloc(0L) != 0L
+      || kernelArenaAlloc(0x7FFFFFFFFFFFFFFFL) != 0L) { return 5; }
+  for (long i = 0L; i < 5L; i++) {
+    if (kernelArenaAlloc(63L) != origin + i * 64L) { return 6; }
+  }
+  long remaining = MachineConsoleArenaBytes - 320L;
+  long top = kernelArenaAlloc(remaining);
+  if (top != origin + 320L || kernelArenaAlloc(1L) != 0L) { return 7; }
+  kernelArenaFree(origin + 64L, 64L);
+  kernelArenaFree(origin + 192L, 64L);
+  kernelArenaFree(origin + 64L, 63L);       /* duplicate after rounding */
+  kernelArenaFree(origin + 56L, 16L);       /* overlap at right */
+  kernelArenaFree(origin + 120L, 16L);      /* overlap at left */
+  kernelArenaFree(origin + 128L, 72L);      /* overlap after otherwise valid gap */
+  kernelArenaFree(origin + 129L, 8L);       /* misaligned */
+  kernelArenaFree(origin - 8L, 8L);
+  kernelArenaFree(top, remaining + 1L);
+  if (kernelArenaAlloc(65L) != 0L) { return 8; }
+  kernelArenaFree(origin + 128L, 64L);      /* merge both neighbors */
+  if (kernelArenaAlloc(129L) != origin + 64L || kernelArenaAlloc(56L) != origin + 200L) { return 9; }
+  kernelArenaFree(origin + 64L, 64L + 128L);
+  kernelArenaFree(origin, 64L);             /* right only */
+  kernelArenaFree(origin + 256L, 64L);      /* left only */
+  kernelArenaFree(top, remaining);
+  if (!capacityRestored()) { return 10; }
+  long head = kernelArenaAlloc(8L);
+  long tail = kernelArenaAlloc(64L);
+  kernelArenaFree(tail, 64L);               /* combine with never-issued suffix */
+  kernelArenaFree(tail, 64L);
+  if (kernelArenaAlloc(MachineConsoleArenaBytes - 8L) != tail || kernelArenaAlloc(8L) != 0L) { return 11; }
+  kernelArenaFree(head, 8L);
+  kernelArenaFree(tail, MachineConsoleArenaBytes - 8L);
+  return capacityRestored() ? 0 : 12;
+}
+
+private deRfun nextRandom(long seed): long { return (seed * 48271L) % 2147483647L; }
+
+private deRfun randomCow(): int {
+  long origin = MachineConsoleArenaOriginBytes;
+  for (long i = 0L; i < 64L; i++) {
+    long base = kernelArenaAlloc(64L);
+    if (base != origin + i * 64L) { return 22; }
+    memory::repeat(base, 99L, 64L);
+  }
+  for (long i = 0L; i < 64L; i += 2L) { kernelArenaFree(origin + i * 64L, 64L); }
+  obr::os::yield();
+  long tag = memory::load64(4104L);
+  long seed = tag;
+  array[long, 32] order;
+  for (long i = 0L; i < 32L; i++) { order[i] = i; }
+  for (long i = 31L; i > 0L; i--) {
+    seed = nextRandom(seed);
+    long pick = seed % (i + 1L);
+    long swap = order[pick]; order[pick] = order[i]; order[i] = swap;
+  }
+  for (long i = 0L; i < 32L; i++) {
+    long base = origin + (order[i] * 2L + 1L) * 64L;
+    if (memory::span(base, 64L, 99L, 99L) != 64L) { return 23; }
+    memory::repeat(base, tag, 64L);
+  }
+  obr::os::yield();
+  for (long i = 0L; i < 32L; i++) {
+    long base = origin + (order[i] * 2L + 1L) * 64L;
+    if (memory::span(base, 64L, tag, tag) != 64L) { return 24; }
+    memory::repeat(base, 0L, 64L);
+    kernelArenaFree(base, 64L);
+  }
+  return capacityRestored() ? 0 : 25;
+}
+
+private deRfun randomIpc(long seed): int {
+  array[long, 37] blocks;
+  array[long, 37] sizes;
+  array[long, 37] ids;
+  array[long, 37] pending;
+  long src = kernelArenaAlloc(32768L);
+  long dst = kernelArenaAlloc(32768L);
+  if (src == 0L || dst == 0L) { return 13; }
+  for (long i = 0L; i < 1300L; i++) {
+    seed = nextRandom(seed);
+    long slot = seed % 37L;
+    seed = nextRandom(seed);
+    long tag = slot + 1L;
+    if (blocks[slot] == 0L) {
+      long n = 1L + seed % 3073L;
+      long base = kernelArenaAlloc(n);
+      if (base == 0L) { return 14; }
+      memory::repeat(base, tag, n);
+      blocks[slot] = base; sizes[slot] = n;
+    } else {
+      long base = blocks[slot]; long n = sizes[slot];
+      if (memory::span(base, n, tag, tag) != n) { return 15; }
+      memory::repeat(base, 0L, n);
+      kernelArenaFree(base, n);
+      blocks[slot] = 0L;
+    }
+    long pipe = ids[slot];
+    if (pipe == 0L) {
+      pipe = pipeAcquire();
+      if (pipe <= 0L) { return 16; }
+      ids[slot] = pipe;
+      pipeRef(pipe, 0L, 1L); pipeRef(pipe, 1L, 1L);
+      long n = 1L + seed % 19453L;
+      memory::repeat(src, tag, n);
+      if (pipeSend(pipe, src, n) != n) { return 17; }
+      pending[slot] = n;
+    } else {
+      long n = pending[slot];
+      if (pipeReceive(pipe, dst, 32768L) != n || memory::span(dst, n, tag, tag) != n) { return 18; }
+      pipeRef(pipe, 1L, -1L);
+      if (pipeReceive(pipe, dst, 1L) != 0L) { return 19; }
+      pipeRef(pipe, 0L, -1L); ids[slot] = 0L;
+    }
+  }
+  for (long slot = 0L; slot < 37L; slot++) {
+    if (blocks[slot] != 0L) {
+      long base = blocks[slot]; long n = sizes[slot];
+      if (memory::span(base, n, slot + 1L, slot + 1L) != n) { return 20; }
+      memory::repeat(base, 0L, n); kernelArenaFree(base, n);
+    }
+    if (ids[slot] != 0L) { pipeRef(ids[slot], 1L, -1L); pipeRef(ids[slot], 0L, -1L); }
+  }
+  kernelArenaFree(src, 32768L); kernelArenaFree(dst, 32768L);
+  return capacityRestored() ? 0 : 21;
+}
+
+deRfun main(): int {
+  long mode = memory::load64(4096L);
+  if (mode == 0L) { return boundaries(); }
+  if (mode == -1L) { return randomCow(); }
+  if (mode < 0L) { return randomIpc(0L - mode); }
+  return trace(mode);
+}

@@ -2,23 +2,22 @@
  * C1 ZCP3 tooling bridge regression.
  *
  * Exercises the product `zcp3-tool` built with ObrCompiler: registry wiring,
- * all-56 opcode assembly/disassembly round-trip, step/next-PC semantics,
+ * all-57 opcode assembly/disassembly round-trip, step/next-PC semantics,
  * source-site debug mapping and located errors (file/line/instruction/PC/field).
- * This is the new ZCP3 codec surface; the Obr compiler backend remains legacy
- * ZAP/ZNB1 (memory::* intrinsics are covered by the block-lowering corpus).
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { languageTestWork } from "./obr-language-test-work.mjs";
+import { resolveObrc } from "./Build/Plan.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const tool = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "zcp3-tool.exe" : "zcp3-tool");
+const tool = path.join(path.dirname(resolveObrc(repo)), process.platform === "win32" ? "zcp3-tool.exe" : "zcp3-tool");
 assert.ok(fs.existsSync(tool), `zcp3-tool is missing at ${tool}; build ObrCompiler first`);
-const work = path.join(repo, "dev", "tmp", `zcp3-tool-${String(process.pid)}`);
-fs.mkdirSync(work, { recursive: true });
+const work = languageTestWork("zcp3-tool");
 
 function run(args) {
   return spawnSync(tool, args, { encoding: "utf8", timeout: 60000, windowsHide: true });
@@ -40,6 +39,7 @@ function sampleLine(info) {
   let I = "0";
   if ((info.uses & 32) !== 0) {
     if (info.signedI) I = "16";
+    else if (info.name === "platform") I = "4294967295";
     else if (info.name === "const") I = "42";
     else {
       const low = Number(info.minI);
@@ -53,7 +53,7 @@ function sampleLine(info) {
 try {
   /* 1. Registry JSON matches InstructionRegistry.md rows and names. */
   const registry = JSON.parse(must(["registry", "--json"]));
-  assert.equal(registry.length, 56);
+  assert.equal(registry.length, 57);
   assert.ok(registry.every((item, index) => item.opcode === index));
   const registryMd = fs.readFileSync(
     path.join(repo, "Documents/Protocol/PhysicalHardware/Cpu/InstructionRegistry.md"), "utf8");
@@ -64,28 +64,28 @@ try {
     assert.ok(match, `cannot parse registry row: ${line}`);
     rows.push({ code: Number(match[2]), name: match[3], contract: match[4] });
   }
-  assert.equal(rows.length, 56);
-  for (let index = 0; index < 56; index += 1) {
+  assert.equal(rows.length, 57);
+  for (let index = 0; index < 57; index += 1) {
     assert.equal(registry[index].opcode, rows[index].code);
     assert.equal(registry[index].name, rows[index].name);
     assert.equal(registry[index].contract, rows[index].contract);
   }
-  for (const expected of ["move", "repeat", "movev", "compare", "locate", "scanv", "transcode", "spread", "span", "scan", "vector", "sum16", "f32op", "f128op"]) {
+  for (const expected of ["move", "repeat", "movev", "compare", "locate", "scanv", "transcode", "spread", "span", "scan", "vector", "sum16", "f32op", "f128op", "platform"]) {
     assert.ok(registry.some((item) => item.name === expected), `registry missing ${expected}`);
   }
 
-  /* 2. All 56 instructions assemble, disassemble and byte-round-trip. */
+  /* 2. All 57 instructions assemble, disassemble and byte-round-trip. */
   const sampleLines = registry.map(sampleLine);
   const asmPath = path.join(work, "all.zcp3");
   const binPath = path.join(work, "all.bin");
-  fs.writeFileSync(asmPath, `; all 56 registered opcodes\n${sampleLines.join("\n")}\n`, "utf8");
+  fs.writeFileSync(asmPath, `; all 57 registered opcodes\n${sampleLines.join("\n")}\n`, "utf8");
   const assembleOutput = must(["asm", asmPath, "--base-pc", "0x1000", "-o", binPath]);
-  assert.equal(assembleOutput.trim().split(/\r?\n/).length, 56);
+  assert.equal(assembleOutput.trim().split(/\r?\n/).length, 57);
   const binary = fs.readFileSync(binPath);
-  assert.equal(binary.length, 56 * 16);
+  assert.equal(binary.length, 57 * 16);
   const disassembled = JSON.parse(must(["disasm", binPath, "--base-pc", "0x1000", "--json"]));
-  assert.equal(disassembled.length, 56);
-  for (let index = 0; index < 56; index += 1) {
+  assert.equal(disassembled.length, 57);
+  for (let index = 0; index < 57; index += 1) {
     assert.equal(disassembled[index].instruction, index);
     assert.equal(disassembled[index].pc, 0x1000 + index * 16);
     assert.ok(disassembled[index].text.startsWith(registry[index].name), disassembled[index].text);
@@ -98,7 +98,7 @@ try {
 
   /* 3. Sites sidecar maps instruction index to source line/file/function. */
   const sitesPath = path.join(work, "all.sites.tsv");
-  const siteLines = Array.from({ length: 56 }, (_, index) => `${String(100 + index)}\tall.obr\tfn${String(index)}`);
+  const siteLines = Array.from({ length: 57 }, (_, index) => `${String(100 + index)}\tall.obr\tfn${String(index)}`);
   fs.writeFileSync(sitesPath, `${siteLines.join("\n")}\n`, "utf8");
   const annotated = JSON.parse(must(["disasm", binPath, "--base-pc", "0x1000", "--sites", sitesPath, "--json"]));
   assert.equal(annotated[34].file, "all.obr");
@@ -113,7 +113,7 @@ try {
   assert.match(missingLine.stderr, /no instruction for source line 999/);
 
   /* 4. Step every opcode plus explicit branch/link semantics. */
-  for (let index = 0; index < 56; index += 1) {
+  for (let index = 0; index < 57; index += 1) {
     const stepped = JSON.parse(must([
       "step", binPath, "--base-pc", "0x1000", "--pc", `0x${(0x1000 + index * 16).toString(16)}`,
       "--sites", sitesPath, "--json"
@@ -156,6 +156,14 @@ try {
   assert.match(badAsmResult.stderr, /pc=0x0000000000004020/);
   assert.match(badAsmResult.stderr, /field=W/);
 
+  for (const [fields, field] of [["r4,0,65537", "C"], ["0,8,65537", "W"], ["0,0,4294967296", "I"]]) {
+    fs.writeFileSync(badAsm, `nop\nplatform r1,r2,r3,${fields}\n`, "utf8");
+    const invalid = run(["asm", badAsm, "--base-pc", "0x4000"]);
+    assert.notEqual(invalid.status, 0);
+    assert.match(invalid.stderr, /instruction #1 \(line 2\).*pc=0x0000000000004010/);
+    assert.ok(invalid.stderr.includes(`field=${field}`), invalid.stderr);
+  }
+
   const corrupt = Buffer.from(binary);
   corrupt[34 * 16 + 7] = 1;
   const corruptPath = path.join(work, "corrupt.bin");
@@ -171,7 +179,7 @@ try {
   assert.match(badStep.stderr, /instruction #34 \(line 134\)/);
   assert.match(badStep.stderr, /field=reserved/);
 
-  console.log("zcp3-tool: registry 56 rows, all 56 asm/disasm/step round-trips, sites map and located errors ok");
+  console.log("zcp3-tool: registry 57 rows, all 57 asm/disasm/step round-trips, sites map and located errors ok");
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }

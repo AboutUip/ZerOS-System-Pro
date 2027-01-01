@@ -2,12 +2,9 @@
  * Linux/host curl differential compatibility test.
  *
  * Uses a local loopback Node HTTP server (ephemeral port) implementing the
- * same fixture routes as the virtual harness.  Runs the host curl (if present)
- * and the ZerOS guest curl (if merged) over the same option matrix and compares
- * stdout/exit codes plus the requests observed by the server.  No external
- * network or credentials are used.  When host curl is absent the test reports
- * skip; when the ZerOS curl is absent it still validates the fixture matrix
- * against the host curl as a baseline.
+ * same fixture routes as the virtual harness. Runs host curl and the ZBIN
+ * command over the same option matrix, comparing stdout, status and requests.
+ * The host binary is optional; all requests are local to the fixtures.
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -15,7 +12,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import {
-  compileCurlImage, curlSourcesAvailable, defaultResponder, makeScratch,
+  compileCurlImage, defaultResponder, makeScratch,
   removeScratch, runGuestScenario,
 } from "./curl-harness.mjs";
 
@@ -43,16 +40,12 @@ if (hostCurl === null) {
 const scratch = makeScratch("curl-compat-");
 const fakePeer = { net: { now: 0 }, counters: new Map(), events: [] };
 let server;
-let guestImage = null;
+let guestImage;
 let hostCurlVersion = "";
 try {
   hostCurlVersion = spawnSync(hostCurl, ["--version"], { encoding: "utf8", windowsHide: true })
     .stdout.split(/\r?\n/)[0].trim();
 } catch { /* ignore */ }
-if (await curlSourcesAvailable()) {
-  const compiled = await compileCurlImage(scratch, { name: "compat-curl" });
-  if (compiled !== null) guestImage = compiled.image;
-}
 
 const recorded = [];
 
@@ -152,7 +145,7 @@ function startServer() {
 function runHost(args, port) {
   const mapped = args.map((arg) => arg.replaceAll("{base}", `http://127.0.0.1:${port}`));
   return new Promise((resolve, reject) => {
-    const child = spawn(hostCurl, [...mapped, "--noproxy", "*", "--max-time", "10"], {
+    const child = spawn(hostCurl, ["--disable", "--proto", "=http", "--proto-redir", "=http", ...mapped, "--noproxy", "*", "--max-time", "10"], {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -204,23 +197,18 @@ const CASES = [
 ];
 
 try {
+  guestImage = compileCurlImage(scratch).image;
   const started = await startServer();
   server = started.server;
   const port = started.port;
-  const results = [];
   for (const testCase of CASES) {
     const hostArgs = testCase.args.map((arg) => arg === "{tmp}" ? path.join(scratch, "host-out.bin") : arg);
     recorded.length = 0;
     fakePeer.counters.clear();
+    const guestArgs = testCase.args.map((arg) => arg === "{tmp}" ? "/tmp/guest-out.bin" : arg);
+    const guest = await runGuest(guestArgs);
     const host = await runHost(hostArgs, port);
     const hostRequests = recorded.map((entry) => ({ ...entry }));
-    let guest = null;
-    if (guestImage !== null) {
-      const guestArgs = testCase.args.map((arg) => arg === "{tmp}" ? "/tmp/guest-out.bin" : arg);
-      guest = await runGuest(guestArgs);
-    }
-    results.push({ name: testCase.name, host, hostRequests, guest });
-    if (guest === null) continue;
     assert.equal(guest.status, host.status, `${testCase.name}: exit code host=${host.status} guest=${guest.status}`);
     if (!testCase.validator) {
       if (testCase.normalizeCrlf) {
@@ -242,11 +230,7 @@ try {
   }
   console.log(`curl-compat: host curl ${hostCurlVersion}`);
   console.log(`curl-compat: ${CASES.length} fixture cases ran against host curl`);
-  if (guestImage === null) {
-    console.log("curl-compat: guest curl not merged; differential comparison skipped (host baseline validated)");
-  } else {
-    console.log(`curl-compat ok: ${CASES.length} cases matched host curl stdout/exit/requests`);
-  }
+  console.log(`curl-compat ok: ${CASES.length} cases matched host curl stdout/exit/requests`);
 } finally {
   try { if (server !== undefined) await new Promise((resolve) => server.close(resolve)); } catch { /* ignore */ }
   removeScratch(scratch);

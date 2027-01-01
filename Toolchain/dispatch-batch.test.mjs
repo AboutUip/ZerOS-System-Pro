@@ -1,8 +1,10 @@
 /**
  * L34: the supervisor loop harvests a bounded batch of ready services per
  * outer round instead of one service per round, while keeping input polling,
- * console feed, and park/fault sweeps on every outer round.
+ * console feed and park service on every outer round. A wake can end a
+ * batch early; background fault discovery has its own bounded cadence.
  */
+import { diagnostic } from './d2-service-semantics.test.mjs';
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -28,20 +30,29 @@ assert.match(dispatch, /deRfun dispatchStat\(long which\): long \{[\s\S]*?if \(w
 const loopStart = dispatch.indexOf("deRfun dispatchLoop(): void {");
 assert.ok(loopStart >= 0);
 const loop = dispatch.slice(loopStart);
-assert.match(loop, /long io = 0L;\s*long batch = 0L;\s*while \(batch < DispatchBatchMax\) \{\s*long ready = obr::os::take\(&value\);\s*if \(ready != 1L\) \{ break; \}\s*batch = batch \+ 1L;/);
-assert.match(loop, /long result = dispatchUser\(core, service\);[\s\S]*?if \(result != userExited\(\) && result != userBlocked\(\)\) \{\s*obr::os::pass\(core, result\);\s*obr::os::schedule\(core\);\s*\}[\s\S]*?if \(feedPending\) \{ consoleFeed\(\); fed = 1L; \}/);
-assert.match(loop, /dispatchNoteBatch\(batch\);\s*parkPump\(0L, io\);/);
-assert.ok(loop.indexOf("while (batch < DispatchBatchMax)") > loop.indexOf("dispatchAttend();"), "input/attend before batch");
-assert.ok(loop.indexOf("dispatchNoteBatch(batch);") > loop.indexOf("dispatchUser(core, service)"), "metrics after batch");
-assert.ok(loop.includes("consolePoll()"), "outer round still polls input");
-assert.ok(loop.includes("dispatchBreak()"), "outer round still checks Ctrl+C");
-assert.ok(loop.includes("dispatchAttend()"), "outer round still services signals/faults");
-assert.ok(loop.includes("parkPump(input, 0L)") && loop.includes("parkPump(0L, io)"), "park pumping remains bounded around each round");
-
+assert.match(loop, /while \(haveEvent\) \{\s*batch\+\+;/);
+const ordered = ['consolePoll()', 'while (haveEvent)', 'schedTimerTick()', 'dispatchTimerSched()',
+  'dispatchWire(core)', 'consoleFeed()', 'parkWakePending()', 'dispatchNoteBatch(batch)', 'dispatchWallTick(&sample)',
+  'dispatchSignalPump()', 'parkEventServiceAt(sample)', 'dispatchSyncPollRound(', 'parkFaultSweep()', 'servicePump()', 'obr::os::take(&value)'];
+let pos = 0;
+for (const call of ordered) {
+  const next = loop.indexOf(call, pos);
+  assert.ok(next >= pos, `supervisor loop missing or reordered ${call}`);
+  pos = next + call.length;
+}
+assert.match(loop, /event == 0L && procCoreSchedulable\(core\) == 1L/);
+assert.match(loop, /if \(batch >= DispatchBatchMax \|\| parkWakePending\(\) \|\| query\(1L, 19L, gate\) != 1L\) \{ break; \}/);
+assert.match(loop, /if \(maintenance \|\| attentionChanged\) \{ parkFaultSweep\(\); \}/);
+assert.match(dispatch, /procThreadCtxCapture\(tid, core, 0L\)[^]*?procThreadCtxRestore\(picked, core\)[^]*?cpuRefundVtime\(picked\)[^]*?procThreadCtxRestore\(tid, core\)/);
+const wire = dispatch.slice(dispatch.indexOf('deRfun dispatchWire('), loopStart);
+assert.match(wire, /if \(result == UserBlocked\) \{\s*procAccountCore\(core, ProcBlocked\);\s*\}\s*else \{ obr::os::pass\(core, result\); \}/);
+assert.match(wire, /dispatchSignals\(core, pid, true\)[^]*?dispatchJobStop\(core, pid, stop\)[^]*?else if \(result == UserBlocked\) \{\s*if \(!dispatchDetach\(core, pid\)\) \{ dispatchBlockWindow\(core, pid\); \}\s*\}\s*else \{ procAccountCore\(core, ProcRunning\); obr::os::schedule\(core\); \}/);
 assert.match(dispatchMr, /deRfun dispatchResetStats\(\): void;/);
 assert.match(dispatchMr, /deRfun dispatchStat\(long which\): long;/);
 assert.match(bench, /import dispatch;/);
 assert.match(bench, /if \(mode >= 12L && mode <= 17L\) \{ return dispatchStat\(mode - 12L\); \}/);
 assert.match(bench, /if \(mode == 19L\) \{ dispatchResetStats\(\); return 0L; \}/);
 
+await diagnostic('rtcheck', ['Sched/rt']);
+await diagnostic('schedcheck', null, ['Test/probe', 'Test/affinity', 'Test/swqprodtest', 'Test/sldstress']);
 console.log("dispatch-batch: supervisor harvests bounded multi-service rounds with outer input/park sweep and real counters");

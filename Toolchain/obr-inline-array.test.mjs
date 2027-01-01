@@ -5,8 +5,6 @@
  * object, no GC, no header), elements are contiguous at their real layout byte
  * stride, the whole value is padded to 64-bit words, and indexing/for-in/copy/
  * arguments/returns/struct fields/collection elements follow value semantics.
- * Legacy rejects `array[T, N]` with a located diagnostic. Existing heap
- * collections `array[T]` are untouched.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -14,6 +12,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -27,8 +26,7 @@ for (const [label, tool] of [["obrc", compiler], ["obrld", linker], ["obrar", ar
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-inline-array-"));
+const work = languageTestWork("obr-inline-array");
 
 const { outputFiles } = await build({
   stdin: {
@@ -516,42 +514,38 @@ const negatives = [
   ["ternary", "#VERSION 2\ndeRfun main(): int { array[int, 2] a; array[int, 2] b; array[int, 2] c = true ? a : b; return 0; }\n", /三元表达式不能选定长数组值/],
   ["address-whole", "#VERSION 2\ndeRfun main(): int { array[int, 2] a; long* p = (long*)&a; return 0; }\n", /定长数组不能整体取址/],
   ["index-type", "#VERSION 2\ndeRfun main(): int { array[int, 2] a; long x = (long)a[1.5D]; return 0; }\n", /下标/],
-  ["legacy-local", "#VERSION 2\ndeRfun main(): int { array[int, 2] a; return 0; }\n", /定长数组 array\[T, N\] 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-param", "#VERSION 2\ndeRfun f(array[int, 2] a): int { return 0; }\ndeRfun main(): int { return 0; }\n", /定长数组 array\[T, N\] 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-struct-field", "#VERSION 2\nstruct S { array[int, 2] a; }\ndeRfun main(): int { return 0; }\n", /定长数组 array\[T, N\] 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-sizeof", "#VERSION 2\ndeRfun main(): int { long n = sizeof(array[int, 2]); return 0; }\n", /定长数组 array\[T, N\] 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
 ];
 
 try {
   /* Positive fixture + determinism + debug sidecar. */
-  const first = compile(arraySource, ["-zbin", "-debug"], "inline-array-a");
-  const second = compile(arraySource, ["-zbin", "-debug"], "inline-array-b");
+  const first = compile(arraySource, ["-debug"], "inline-array-a");
+  const second = compile(arraySource, ["-debug"], "inline-array-b");
   assert.deepEqual(fs.readFileSync(first.output), fs.readFileSync(second.output), "inline array binary deterministic");
   const debugText = fs.readFileSync(`${first.output}.debug`, "utf8");
   assert.ok(debugText.startsWith("obr-zbin-debug 1\n"), "inline array debug sidecar header");
   assert.ok(debugText.includes("main"), "inline array debug sidecar records main");
   assert.equal(executeZcp3(first.output, "inline array fixture"), 0n, "inline array fixture returns zero");
 
-  /* -pie compatibility layout and driver kind. */
-  const pie = compile(arraySource, ["-zbin", "-pie"], "inline-array-pie");
-  assert.equal(executeZcp3(pie.output, "inline array -pie"), 0n, "inline array fixture works with -pie");
-  const driver = compile(arraySource, ["-zbin", "-driver"], "inline-array-driver");
+  /* Default executable and driver kind. */
+  const executable = compile(arraySource, [], "inline-array-executable");
+  assert.equal(executeZcp3(executable.output, "inline array default executable"), 0n, "inline array fixture works with default executable");
+  const driver = compile(arraySource, ["-driver"], "inline-array-driver");
   assert.equal(fs.readFileSync(driver.output).subarray(0, 4).toString("ascii"), "ZBIN");
   assert.equal(fs.readFileSync(driver.output).readUInt16LE(6), 3, "inline array driver kind=3");
 
   /* Unhandled out-of-range follows the existing failure chain: halt with r0 = -1. */
-  const unhandled = compile(unhandledSource, ["-zbin"], "inline-array-unhandled");
+  const unhandled = compile(unhandledSource, [], "inline-array-unhandled");
   const unhandledRun = runZcp3(unhandled.output);
   assert.equal(unhandledRun.result.kind, "halt", "unhandled out-of-range halts");
   assert.equal(BigInt.asIntN(64, unhandledRun.core.getRegister(0)), -1n, "unhandled out-of-range r0=-1");
 
   /* Object -> archive -> link across separate compilation units. */
   fs.writeFileSync(path.join(work, "arr_link.mr"), linkHeader, "utf8");
-  compile(linkLibSource, ["-zbin", "-c"], "arr_link", 0, "arr_link.zlo");
-  compile(linkMainSource, ["-zbin", "-c"], "arr_main", 0, "arr_main.zlo");
+  compile(linkLibSource, ["-c"], "arr_link", 0, "arr_link.zlo");
+  compile(linkMainSource, ["-c"], "arr_main", 0, "arr_main.zlo");
   const archiveResult = spawnSync(
     archiver,
-    ["r", "arr_link.zla", "arr_link.zlo", "--zbin", "--sort", "name"],
+    ["r", "arr_link.zla", "arr_link.zlo", "--sort", "name"],
     { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(archiveResult.status, 0, `obrar inline array archive: ${archiveResult.stderr}`);
@@ -559,7 +553,7 @@ try {
   assert.equal(fs.readFileSync(archivePath).subarray(0, 4).toString("ascii"), "ZBIN");
   const linkResult = spawnSync(
     linker,
-    ["arr_main.zlo", path.basename(archivePath), "-zbin", "--entry", "main", "--stack", "65536", "-o", "inline-array-linked.zbin"],
+    ["arr_main.zlo", path.basename(archivePath), "--entry", "main", "--stack", "65536", "-o", "inline-array-linked.zbin"],
     { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(
@@ -569,8 +563,8 @@ try {
   );
   assert.equal(executeZcp3(path.join(work, "inline-array-linked.zbin"), "linked inline array"), 0n);
 
-  /* Explicit diagnostics with locations; legacy rejections keep file:line. */
-  for (const [name, source, pattern, extra = ["-zbin"]] of negatives) {
+  /* Explicit diagnostics with locations. */
+  for (const [name, source, pattern, extra = []] of negatives) {
     const compiled = compile(source, extra, `inline-neg-${name}`, 1);
     const text = `${compiled.result.stdout}\n${compiled.result.stderr}`;
     assert.match(text, pattern, `${name}: diagnostic ${pattern}`);

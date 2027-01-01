@@ -1,0 +1,114 @@
+import obr.proc.reap;
+import obr.proc.run;
+import obr.proc.live;
+import obr.proc.process;
+import obr.proc.signal;
+import obr.abi.core;
+import obr.fs.dir;
+import obr.fs.item;
+import obr.stat.stdev;
+import obr.stat.nlink;
+import obr.stat.stamp;
+import obr.stat.ctime;
+import obr.stat.blocks;
+import obr.term.win;
+import obr.sys.status;
+
+private @Fails deRfun childTests(): int {
+  if ((obr::reap::once()?) != 42L || (obr::reap::once()?) != 0L || (obr::reap::code()?) != 1792L) { return 1; }
+  try { obr::reap::code(); return 2; }
+  catch (fail error) { if (error.code != (long)obr::reap::Status::None) { return 3; } }
+  try { obr::reap::once(); return 4; }
+  catch (fail error) { if (error.code != (long)obr::reap::Status::None) { return 5; } }
+  try { obr::reap::once(); return 6; }
+  catch (fail error) { if (error.code != (long)obr::reap::Status::Denied) { return 7; } }
+  obr::process::WaitResult result = obr::process::wait(obr::process::AnyChild)?;
+  if (result.pid != 50L || result.code != 130L) { return 8; }
+  long code = 99L;
+  if (obr::abi::wait(0L, &code) != (long)obr::status::Status::Missing || code != 0L) { return 12; }
+  if (obr::abi::wait(0L, &code) != (long)obr::status::Status::Lost || code != 0L) { return 13; }
+  if (obr::abi::wait(0L, &code) != (long)obr::status::Status::Lost || code != 0L) { return 14; }
+  obr::process::clear(2L)?;
+  obr::signal::clear(2L)?;
+  array[string] args = new array[string](2);
+  args[0] = "合成";
+  args[1] = "";
+  if ((obr::run::status("/synthetic-child", args)?) != 19L) { return 9; }
+  try { obr::run::status("/synthetic-missing", args); return 10; }
+  catch (fail error) { if (error.code != (long)obr::run::Status::Missing) { return 11; } }
+  return 0;
+}
+
+private @Fails deRfun viewTests(): int {
+  if (obr::live::count() != 2L || (obr::live::pid(1L)?) != 42L
+      || (obr::live::parent(0L)?) != 0L || (obr::live::user(0L)?) != 0L) { return 20; }
+  try { obr::live::pid(2L); return 21; }
+  catch (fail error) { if (error.code != (long)obr::live::Status::Missing) { return 22; } }
+  try { obr::live::pid(0L); return 23; }
+  catch (fail error) { if (error.code != -116L) { return 24; } }
+  try { obr::live::core(0L); return 25; }
+  catch (fail error) { if (error.code != (long)obr::status::Status::NotImplemented) { return 26; } }
+  return 0;
+}
+
+private @Fails deRfun fileTests(): int {
+  string path = "/合成";
+  if ((obr::stdev::of(path)?) != 8L || (obr::nlink::of(path)?) != 2L
+      || (obr::stamp::of(path)?) != -1L || (obr::ctime::of(path)?) != 2L) { return 30; }
+  obr::item::rename(path, "/目标")?;
+  try { obr::item::rename(path, "/目标"); return 31; }
+  catch (fail error) { if (error.code != (long)obr::item::Status::Exists) { return 32; } }
+  try { obr::blocks::of(path); return 33; }
+  catch (fail error) { if (error.code != (long)obr::status::Status::NotImplemented) { return 34; } }
+  try { obr::dir::remove(path); return 37; }
+  catch (fail error) { if (error.code != (long)obr::status::Status::NotDirectory) { return 38; } }
+  obr::dir::remove("/空目录")?;
+  try { obr::dir::remove("/空目录"); return 42; }
+  catch (fail error) { if (error.code != (long)obr::dir::Create::Missing) { return 43; } }
+  try { obr::dir::remove("/非空"); return 44; }
+  catch (fail error) { if (error.code != (long)obr::dir::Create::NotEmpty) { return 45; } }
+  try { obr::dir::remove("/受保护"); return 46; }
+  catch (fail error) { if (error.code != (long)obr::dir::Create::Guarded) { return 47; } }
+  try { obr::dir::remove("/不支持"); return 48; }
+  catch (fail error) { if (error.code != (long)obr::status::Status::NotImplemented) { return 49; } }
+  return 0;
+}
+
+private deRfun checkedRemoval(): int {
+  string path = "/文件";
+  if (obr::abi::removeChecked(path, 13L, 642L, -15L) != 0L
+      || obr::abi::removeChecked(path, 6L, 643L, 0L) != (long)obr::status::Status::Stale
+      || obr::abi::removeChecked(path, 1L, 0L, 0L) != (long)obr::status::Status::IsDirectory) { return 51; }
+  long invalid = (long)obr::status::Status::Invalid;
+  if (obr::abi::removeChecked("", 2L, 0L, 0L) != invalid
+      || obr::abi::removeChecked(path, 0L, 0L, 0L) != invalid
+      || obr::abi::removeChecked(path, 3L, 0L, 0L) != invalid
+      || obr::abi::removeChecked(path, 18L, 0L, 0L) != invalid
+      || obr::abi::removeChecked(path, 10L, 0L, 0L) != invalid
+      || obr::abi::removeChecked(path, 2L, 1L, 0L) != invalid
+      || obr::abi::removeChecked(path, 6L, 1L, 1L) != invalid) { return 52; }
+  string component = "x";
+  for (int i = 0; i < 8; i++) { component = component + component; }
+  string segment = "/" + component.sub(0, 255);
+  for (int i = 0; i < 5; i++) { segment = segment + segment; }
+  if (obr::abi::removeChecked(segment, 2L, 0L, 0L) != 0L
+      || obr::abi::removeChecked(segment + "/", 2L, 0L, 0L) != (long)obr::status::Status::TooLong) { return 53; }
+  return 0;
+}
+
+deRfun main(): int {
+  if (obr::status::fromKernel(-8L) != -8L || obr::status::reason(-8L) != "Exec format error") { return 71; }
+  try {
+    int result = childTests()?;
+    if (result != 0) { return result; }
+    result = viewTests()?;
+    if (result != 0) { return result; }
+    result = fileTests()?;
+    if (result != 0) { return result; }
+    result = checkedRemoval();
+    if (result != 0) { return result; }
+    if ((obr::win::rows(9L)?) != 24L || (obr::win::cols(9L)?) != 80L) { return 40; }
+    obr::win::place(9L, 30L, 100L)?;
+    return 0;
+  } catch (fail error) { return 70; }
+}

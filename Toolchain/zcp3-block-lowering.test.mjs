@@ -8,6 +8,7 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -19,11 +20,10 @@ const suffix = process.platform === "win32" ? ".exe" : "";
 const obrc = process.env.OBRC
   ? path.resolve(process.env.OBRC)
   : path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
-const zbinTool = path.join(repo, "Compiler/ObrCompiler", `zbin-tool${suffix}`);
+const zbinTool = path.resolve(process.env.ZBIN_TOOL || path.join(path.dirname(obrc), `zbin-tool${suffix}`));
 const lib = path.join(repo, "Compiler/ObrCompiler/lib");
 const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
-const work = path.join(repo, "dev", "tmp", `zcp3-block-lowering-${String(process.pid)}`);
-fs.mkdirSync(work, { recursive: true });
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'zcp3-block-lowering-'));
 
 async function loadRuntime() {
   const { outputFiles } = await build({
@@ -51,11 +51,15 @@ const BUF_DECL = `struct Buf64 { ${BUF_FIELDS} }
 @Packed struct PackedBuf64 { ${BUF_FIELDS} }
 union UnionBuf64 { PackedBuf64 raw; }`;
 
-function compile(name, source, scalar) {
+function compile(name, source, scalar, hosted = false) {
   const input = path.join(work, `${name}.obr`);
-  const output = path.join(work, `${name}${scalar ? "-scalar" : "-opt"}.zbin`);
+  const output = path.join(work, `${name}${hosted ? '-hosted' : ''}${scalar ? "-scalar" : "-opt"}.zbin`);
   fs.writeFileSync(input, source, "utf8");
   const args = [input, "-zbin", "-I", lib, "-I", memoryDir];
+  // The process CRT copies the three-word binding before exit using move.
+  // Measure loop lowering on standalone entry points so even negative cases
+  // can require zero moves without subtracting an assumed runtime count.
+  if (!hosted) args.push('--freestanding');
   if (scalar) args.push("-no-block-lower");
   args.push("-o", output);
   const result = spawnSync(obrc, args, { encoding: "utf8", timeout: 120000, windowsHide: true });
@@ -85,7 +89,7 @@ function metrics(zbinPath) {
       peakFrameBytes = Math.max(peakFrameBytes, Number(frame[1]));
     }
   }
-  const blockOps = counts.move + counts.repeat + counts.span + counts.compare + counts.locate + counts.scan + counts.scanv + counts.vector + counts.spread;
+  const blockOps = Object.values(counts).reduce((a, b) => a + b, 0);
   return { instructionCount: instructions, blockOps, peakFrameBytes, ...counts };
 }
 
@@ -383,7 +387,7 @@ try {
     assert.equal(scalarMetrics.locate, 0, `${spec.label}: scalar locate is not lowered`);
     assert.equal(scalarMetrics.scan, 0, `${spec.label}: scalar scan is not lowered`);
     assert.equal(scalarMetrics.vector, 0, `${spec.label}: scalar vector is not lowered`);
-    assert.ok(optimizedMetrics.repeat >= 2, `${spec.label}: fill lowers to repeat`);
+    assert.ok(optimizedMetrics.repeat >= scalarMetrics.repeat + 2, `${spec.label}: fill lowers to repeat beyond local initialization`);
     assert.ok(optimizedMetrics.move >= 3, `${spec.label}: struct/packed/union copy lowers to move`);
     assert.ok(optimizedMetrics.span >= 1, `${spec.label}: prefix lowers to span`);
     assert.ok(optimizedMetrics.locate >= 2, `${spec.label}: struct/packed search lowers to locate`);
@@ -398,6 +402,17 @@ try {
     assert.equal(optimizedRun.r0, 0n, `${spec.label}: optimized returns 0`);
     const scalarMem = scalarRun.readLocal(LOCAL_START, LOCAL_WINDOW_BYTES);
     const optimizedMem = optimizedRun.readLocal(LOCAL_START, LOCAL_WINDOW_BYTES);
+    if (spec.len === 0) {
+      // Check the program with CRT too: r1=0 skips the service path, while
+      // the code and all observable loop results must still be valid.
+      for (const scalar of [true, false]) {
+        const hosted = compile(spec.label, source, scalar, true);
+        const info = metrics(path.join(work, `${spec.label}-hosted-${scalar ? 'scalar' : 'opt'}.zbin`));
+        const run = execute(hosted, `${spec.label}-hosted`, info.peakFrameBytes);
+        assert.equal(run.r0, 0n);
+        assert.deepEqual(run.readLocal(LOCAL_START, LOCAL_WINDOW_BYTES), scalarMem);
+      }
+    }
     for (let offset = 0; offset < scalarMem.length; offset += 1) {
       if (scalarMem[offset] !== optimizedMem[offset]) {
         assert.fail(`${spec.label}: local memory mismatch at buffer offset ${offset} scalar=${scalarMem[offset]} optimized=${optimizedMem[offset]}`);

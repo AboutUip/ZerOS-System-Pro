@@ -1,0 +1,149 @@
+/* Isolated supervisor probe. Its control page is not mapped in any driver. */
+import obr.zcp3;
+import memory;
+import proc;
+import devicebus;
+import inputhub;
+import console;
+import terminals;
+import ptty;
+import Share;
+import netchannel;
+import park;
+import arena;
+import devicegrid;
+import termface;
+import termtheme;
+
+deRfun procState(long pid): long { return pid > 0L ? 1L : 0L; }
+deRfun procIsRestrictedDriver(long pid): long { return pid == 88L ? 1L : 0L; }
+
+const long Control = 88750000L;
+const long BufferAddress = 88750064L;
+deRfun procGeneration(long pid): long {
+  return pid == memory::load64(Control - 56L) ? 2L : 1L;
+}
+deRfun terminalOwns(long pid): boolean {
+  return consoleOwnerAt(terminalOf(pid)) == pid && procGeneration(pid) == 1L;
+}
+/* Two bounded, disjoint supervisor replies for the kernel queues. */
+deRfun kernelArenaAlloc(long needBytes): long {
+  if (needBytes <= 0L || needBytes > 75000L) { return 0L; }
+  for (long i = 0L; i < 2L; i++) {
+    long at = Control - 16L - i * 8L;
+    if (memory::load64(at) == 0L) {
+      memory::store64(needBytes, at);
+      return Control + 100000L + i * 75000L;
+    }
+  }
+  return 0L;
+}
+deRfun kernelArenaFree(long base, long bytesIn): void {
+  for (long i = 0L; i < 2L; i++) {
+    long at = Control - 16L - i * 8L;
+    if (base == Control + 100000L + i * 75000L && memory::load64(at) == bytesIn) {
+      memory::store64(0L, at);
+    }
+  }
+}
+
+/* Stand-ins for the process/session and foreground properties only. */
+deRfun consoleVisible(long index): long {
+  long before = memory::load64(Control + 40L);
+  if (index < 0L || index == before) { return before; }
+  deviceChannelFocusChanged(before, true);
+  memory::store64(index, Control + 40L);
+  deviceChannelFocusChanged(index, true);
+  return index;
+}
+deRfun consoleRoute(long slot): long { return slot < 0L ? 0L : slot; }
+deRfun consoleOwnerAt(long slot): long { return slot == 0L ? 80L : (slot == 1L ? 87L : 0L); }
+deRfun consoleFgAt(long slot): long { return memory::load64(Control + 48L); }
+deRfun terminalOf(long pid): long { return pid == 89L ? -1L : (pid == 84L || pid == 87L ? 1L : 0L); }
+/* Mode 0 is a lone foreground process. Mode 1 adds a helper, higher modes
+   vary a single field while preserving the delivered subscription serial. */
+deRfun peerMode(): long { return memory::load64(Control - 88L); }
+deRfun procGroupFirst(long group): long { return group == 85L && peerMode() != 8L ? 85L : 0L; }
+deRfun procGroupNext(long pid): long { return pid == 85L && peerMode() > 0L ? 86L : 0L; }
+deRfun procUid(long pid): long { return pid == 86L && peerMode() == 2L ? 7L : 8L; }
+deRfun procEuid(long pid): long { return pid == 86L && peerMode() == 3L ? 0L : procUid(pid); }
+deRfun procGid(long pid): long { return pid == 86L && peerMode() == 4L ? 7L : 8L; }
+deRfun procEgid(long pid): long { return pid == 86L && peerMode() == 5L ? 0L : procGid(pid); }
+deRfun procSid(long pid): long { return pid == 83L || pid == memory::load64(Control - 32L) || (pid == 86L && peerMode() == 6L) ? 2L : 1L; }
+deRfun procCtty(long pid): long { return pid == 85L || (pid == 86L && peerMode() > 0L && peerMode() != 7L) ? PtyFirstNode + 3L : 7L; }
+deRfun procPgid(long pid): long { return pid == 86L && peerMode() > 0L ? 85L : (pid >= 81L && pid <= 84L ? 81L : pid); }
+deRfun pttyCreatedBy(long id, long pid): boolean { return id == 3L && pid == 80L; }
+deRfun pttyController(long id): long { return 1L; }
+deRfun pttyEvents(long id, long role): long { return memory::load64(Control - 40L) == 1L ? 5L : 2L; }
+deRfun pttyGetFg(long id): long { return memory::load64(Control + 56L); }
+deRfun parkDeviceChanged(): void {
+  long wake = Control - 8L;
+  memory::store64(memory::load64(wake) + 1L, wake);
+}
+
+/* Stand-in for the physical renderer. Grid validation and row updates use
+   the production devicegrid module, including its single present boundary. */
+const long GridStart = Control - 8192L;
+deRfun consoleScreenOwner(): long { return memory::load64(GridStart + 8L); }
+deRfun consoleEnsure(): void {}
+deRfun consoleGridAvailable(): boolean { return true; }
+deRfun consoleGridLease(long slot, long pid, boolean acquire): long {
+  if (consoleOwnerAt(slot) != pid) { return -13L; }
+  memory::store64(acquire ? pid : 0L, GridStart + 8L);
+  return 0L;
+}
+deRfun termSync(): void {}
+deRfun consoleOnScreen(): boolean { return consoleVisible(-1L) == 0L; }
+deRfun consoleScreenCols(): long { return 8L + memory::load64(GridStart); }
+deRfun consoleScreenRows(): long { return 4L; }
+deRfun termCellWidth(): long { return 9L; }
+deRfun termRowHeight(): long { return 18L; }
+deRfun consoleCells(long row): long { return GridStart + 128L + row * 256L; }
+deRfun consoleAttrs(long row): long { return consoleCells(row) + 64L; }
+deRfun consoleRowLen(long row): long { return memory::load64(consoleCells(row) - 8L); }
+deRfun consoleGridPaint(long row, long start, long end): void {
+  if (end > consoleRowLen(row)) { memory::store64(end, consoleCells(row) - 8L); }
+}
+deRfun consoleGridPosition(long row, long col, boolean show): void {
+  memory::store64(memory::load64(GridStart + 16L) + 1L, GridStart + 16L);
+  memory::store64(row, GridStart + 24L);
+  memory::store64(col, GridStart + 32L);
+  memory::store64(show ? 1L : 0L, GridStart + 40L);
+}
+
+deRfun probe(long command, long pid, long a, long b): long {
+  if (command == 1L) { return deviceBusBindTask(pid, a, b); }
+  if (command == 2L) { return deviceBusGrant(pid, a, b); }
+  if (command == 3L) { deviceBusRevokePid(pid); return 0L; }
+  if (command == 4L) { deviceBusRevokeSlot(a); return 0L; }
+  if (command == 5L) { return inputHubActiveCount(a); }
+  if (command == 9L) { return deviceBusBindingValid(pid, a, b); }
+  if (command == 10L) { return deviceChannelHandle(a); }
+  if (command == 13L) { return deviceChannelLimit(pid, a, b != 0L); }
+  if (command == 14L) { deviceChannelFocusChanged(0L, a != 0L); return 0L; }
+  if (command == 15L) { deviceChannelPtyChanged(a); return 0L; }
+  if (command == 16L) { return netChannelGrant(pid); }
+  if (command == 17L) { return inputHubReader(); }
+  if (command == 18L) { return deviceChannelReady(pid, a, b); }
+  if (command == 19L) { deviceGridChanged(a); return 0L; }
+  if (command == 20L) { return consolePoll(); }
+  if (command == 21L) { return consoleVisible(a); }
+  if (command == 23L) { deviceChannelOwnerChanged(a); return 0L; }
+  if (command == 26L) { deviceChannelNotify(pid); return 0L; }
+  if (command == 27L) { return deviceChannelCurrent(pid, a, b, memory::load64(Control - 48L)) ? 1L : 0L; }
+  if (command == 6L) { return deviceChannelClose(pid, a); }
+  if (command == 7L) { return deviceChannelRead(pid, a, BufferAddress, b); }
+  if (command == 8L) { return deviceChannelWrite(pid, a, BufferAddress, b); }
+  if (command == 22L) { return deviceChannelOpen(pid, a, b); }
+  return -22L;
+}
+
+deRfun main(): int {
+  while (true) {
+    long result = probe(memory::load64(Control), memory::load64(Control + 8L),
+                        memory::load64(Control + 16L), memory::load64(Control + 24L));
+    memory::store64(result, Control + 32L);
+    obr::zcp3::yield();
+  }
+  return 0;
+}

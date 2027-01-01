@@ -1,62 +1,47 @@
-/**
- * Real guest probe for safe binary xattr APIs (isolated NAS port 18779).
- * Requires the untracked dev/Debug/headless-boot support directory and build.
- */
+/* Boot the production ZBIN probe in an isolated copy of an explicitly provided guest. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { isolatedGuestRoot, requireGuestImages } from "./i1-guest-root.mjs";
+import { stdlibTest } from "./stdlib-test-runtime.mjs";
+import { seedVolumeMeta } from "../ZerOS-PRO/Hardware/Nas/Server/provision.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const suffix = process.platform === "win32" ? ".exe" : "";
-const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
-const rootDir = path.join(repo, "ZerOS-PRO/Hardware/Nas/Root");
-const rootBin = path.join(rootDir, "bin");
-const rootTemp = path.join(rootDir, "temp");
-const headless = path.join(repo, "dev/Debug/headless-boot");
-const srcBuild = path.join(headless, "build");
-const workerEntry = path.join(headless, "lib/worker-entry.mjs");
-const work = fs.mkdtempSync(path.join(repo, "dev/tmp", "xattr-guest-"));
-const createdRootFiles = [];
-const nasPort = 18779;
-const evidence = { ok: false, schema: "zeros.xattr-guest-probe/1", nasPort };
-let server = null;
-let session = null;
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-async function waitFor(predicate, label, timeout = 180000, interval = 500) {
-  const started = Date.now();
-  for (;;) {
-    if (await predicate()) return;
-    if (Date.now() - started > timeout) throw new Error(`timeout waiting ${label}`);
-    await sleep(interval);
-  }
-}
+const repo = fileURLToPath(new URL("../", import.meta.url));
+const sourceRoot = isolatedGuestRoot(repo);
+requireGuestImages(sourceRoot, ["/kernel/start", "/os/sh", "/bin/term", "/lib/obr.sys.print.zdll"]);
+const { stage, withBrowser } = await import("./terminal-browser.mjs");
+const { work, compile } = await stdlibTest("xattr-guest");
 
 const probeSource = `#VERSION 2
 import obr.fs.attr;
 import obr.mem.heap;
-import obr.sys.print;
-import obr.proc.proc;
+import obr.sys.stdout;
 import obr.proc.exit;
+import obr.text.num;
+import obr.fs.stream;
+import obr.abi.core;
 
 const string Target = "/temp/xattr-guest-target";
 
 deRfun finish(long code): int {
-  long home = obr::proc::home();
-  if (code == 0L) { obr::print::text(home, "XATTR_GUEST_OK\\n"); }
-  else { obr::print::text(home, "XATTR_GUEST_FAIL\\n"); }
-  obr::print::flush(home);
+  string result = code == 0L ? "XATTR_GUEST_OK\\n" : "XATTR_GUEST_FAIL " + obr::num::text(code) + "\\n";
+  long receipt = obr::stream::open("/tmp/xattr-guest-result", obr::stream::OpenWrite);
+  if (receipt >= 0L) { obr::stream::writeText(receipt, result); obr::stream::close(receipt); }
+  obr::stdout::text(result);
+  obr::stdout::flush();
   obr::exit::once(code);
   return 0;
 }
 
 deRfun main(): int {
   try {
+    int files = fileOperations();
+    if (files != 0) { return finish((long)files); }
     list[string] initial = obr::attr::names(Target);
-    if (length(initial) != 0) { return finish(10); }
+    for (string name in initial) {
+      if (name == "user.z_empty" || name == "user.z_binary" || name == "user.z_big") { return finish(10); }
+    }
 
     array[long] empty = new array[long](0);
     obr::attr::setBytes(Target, "user.z_empty", empty, obr::attr::Create);
@@ -107,7 +92,7 @@ deRfun main(): int {
       obr::attr::setBytes("/temp/xattr-no-such-file", "user.z_absent", replacement, obr::attr::Replace);
       return finish(25);
     } catch (fail e) {
-      if (e.code != -61L) { return finish(26); }
+      if (e.code != -2L) { return finish(26); }
     }
     try {
       array[long] absent = obr::attr::getBytes(Target, "user.z_absent");
@@ -169,95 +154,66 @@ deRfun main(): int {
     obr::attr::removeXattr(Target, "user.z_big");
     return finish(0);
   } catch (fail e) {
-    return finish(100);
+    return finish(100L - e.code);
   }
+}
+
+deRfun fileOperations(): int {
+  obr::abi::ExtendedMeta before;
+  if (obr::abi::statExtended(-1L, Target, &before) != 0L || before.basic.kind != 1L) return 51;
+  long fd = obr::abi::openAt(-1L, Target, 1L);
+  if (fd < 0L) return 52;
+  if (obr::abi::descriptorFlags(fd, 1L) != 0L || obr::abi::descriptorFlags(fd, 0L) != 1L) return 53;
+  if (obr::abi::updateMetadata(fd, 24L, 0L, 0L, 0L, 1704067200000000000L, 1704067200123000000L, "") != 0L) return 54;
+  obr::abi::ExtendedMeta after;
+  if (obr::abi::statExtended(fd, "", &after) != 0L || after.basic.object != before.basic.object
+      || after.basic.modified != 1704067200123000000L || after.accessed != 1704067200000000000L
+      || after.basic.mode != before.basic.mode || after.basic.uid != before.basic.uid || after.basic.gid != before.basic.gid) return 55;
+  if (obr::abi::openAt(fd, "child", 1L) != -20L) return 56;
+  if (obr::stream::close(fd) != 0L || obr::abi::descriptorFlags(fd, 0L) >= 0L) return 57;
+  long seq = obr::abi::watchSeq();
+  if (seq < 0L) return 58;
+  string from = "/temp/rename-check";
+  string to = "/temp/renamed";
+  fd = obr::abi::openAt(-1L, from, 22L);
+  if (fd < 0L || obr::stream::writeText(fd, "rename-check") != 12L) return 59;
+  if (obr::abi::renameChecked(from, Target, 5L, 0L, 0L) != -17L
+      || obr::abi::renameChecked(from, Target, 6L, before.basic.object, -3L) != -116L) return 60;
+  if (obr::abi::renameChecked(from, to, 5L, 0L, 0L) != 0L) return 61;
+  if (obr::abi::statExtended(fd, "", &before) != 0L || obr::abi::statExtended(-1L, to, &after) != 0L
+      || before.basic.object != after.basic.object || after.basic.size != 12L) return 62;
+  if (obr::stream::close(fd) != 0L || obr::abi::watchPoll(seq, to) <= seq) return 63;
+  long directory = obr::abi::openAt(-1L, "/temp", 1L);
+  if (directory < 0L) return 64;
+  long child = obr::abi::openAt(directory, "renamed", 1L);
+  if (child < 0L || obr::abi::statExtended(child, "", &before) != 0L || before.basic.object != after.basic.object) return 65;
+  if (obr::stream::close(child) != 0L || obr::stream::close(directory) != 0L) return 66;
+  string label = "";
+  if (obr::abi::getContext(Target, &label) != 0L || length(label) == 0) return 67;
+  if (obr::abi::setContext(Target, label) != 0L) return 68;
+  string labeled = "/temp/labeled";
+  if (obr::abi::makeDirectoryContext(labeled, 448L, 1L, label, 2L) != 0L) return 69;
+  if (obr::abi::statExtended(-1L, labeled, &after) != 0L || after.basic.kind != 2L
+      || after.basic.mode != 448L || after.context != label) return 70;
+  if (obr::abi::makeDirectoryContext(labeled, 448L, 1L, label, 2L) != -17L) return 71;
+  return 0;
 }
 `;
 
 try {
-  assert.ok(fs.existsSync(path.join(srcBuild, "Machine.mjs")), `missing headless build: ${srcBuild}`);
-  assert.ok(fs.existsSync(workerEntry), `missing headless worker entry: ${workerEntry}`);
-  fs.mkdirSync(rootBin, { recursive: true });
-  fs.mkdirSync(rootTemp, { recursive: true });
-  const probeFile = path.join(work, "xattr-guest.obr");
-  const probeBinary = path.join(rootBin, "xattrguest");
-  const targetFile = path.join(rootTemp, "xattr-guest-target");
-  fs.writeFileSync(probeFile, probeSource, "utf8");
-  fs.writeFileSync(targetFile, Buffer.alloc(0));
-  createdRootFiles.push(targetFile);
-  const compiled = spawnSync(obrc, [
-    probeFile, "--legacy",
-    path.join(repo, "Compiler/ObrCompiler/lib/obr/sys/print.obr"),
-    path.join(repo, "Compiler/ObrCompiler/lib/obr/proc/exit.obr"),
-    "-I", path.join(repo, "Compiler/ObrCompiler/lib"),
-    "-I", path.join(repo, "ZerOS-PRO/Hardware/Memory"),
-    "-I", path.join(repo, "ZerOS-PRO/Hardware/Motherboard"),
-    "-I", path.join(repo, "ZerOS-PRO/Kernel/Exec"),
-    "-I", path.join(repo, "ZerOS-PRO/Kernel/Mm"),
-    "-pie", "-slot", "0", "-o", probeBinary,
-  ], { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 });
-  assert.equal(compiled.status, 0, `guest probe compile failed:\n${compiled.stdout}\n${compiled.stderr}`);
-  createdRootFiles.push(probeBinary);
-
-  const outBuild = path.join(work, "headless");
-  fs.mkdirSync(outBuild, { recursive: true });
-  for (const name of fs.readdirSync(srcBuild)) {
-    const from = path.join(srcBuild, name);
-    if (!fs.statSync(from).isFile()) continue;
-    const to = path.join(outBuild, name);
-    if (name.endsWith(".mjs")) {
-      const text = fs.readFileSync(from, "utf8").split("ws://127.0.0.1:8765/fs").join(`ws://127.0.0.1:${nasPort}/fs`);
-      fs.writeFileSync(to, text);
-    } else {
-      fs.copyFileSync(from, to);
-    }
-  }
-  const manifestPath = path.join(outBuild, "manifest.json");
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  manifest.workerEntry = workerEntry;
-  manifest.outputDir = outBuild;
-  manifest.machine = path.join(outBuild, "Machine.mjs");
-  for (const key of Object.keys(manifest.bundles)) {
-    manifest.bundles[key] = path.join(outBuild, path.basename(manifest.bundles[key]));
-  }
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
-  globalThis.__zerosHeadless = {
-    workerEntry: manifest.workerEntry,
-    readyKind: manifest.readyKind,
-    faultKind: manifest.faultKind,
-    bundles: manifest.bundles,
-  };
-
-  const serve = await import(pathToFileURL(path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/serve.mjs")).href);
-  const provision = await import(pathToFileURL(path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/provision.mjs")).href);
-  provision.seedDisplay();
-  provision.seedDebug();
-  const started = await serve.startServer(rootDir, nasPort);
-  server = started.server;
-  const machine = await import(pathToFileURL(path.join(outBuild, "Machine.mjs")).href);
-  session = await machine.start({ width: 640, height: 480, hertz: 60, quietFrames: true });
-  await waitFor(() => session.bootMarks().some((mark) => mark.Name === "prompt"), "shell prompt", 150000, 1000);
-  await session.feed("xattrguest\n", 20);
-  await waitFor(async () => /XATTR_GUEST_(?:OK|FAIL)/u.test((await session.readGridText()).text), "xattr guest result", 90000, 400);
-  await sleep(400);
-  const grid = (await session.readGridText()).text;
-  evidence.grid = grid;
-  assert.ok(grid.includes("XATTR_GUEST_OK"), "real guest xattr probe failed");
-  evidence.ok = true;
-  process.stdout.write(`${JSON.stringify(evidence, null, 2)}\n`);
-} catch (error) {
-  evidence.error = error instanceof Error ? `${error.stack ?? error.message}` : String(error);
-  try { evidence.grid = (await session?.readGridText?.())?.text ?? null; } catch { /* no guest grid */ }
-  process.stderr.write(`${evidence.error}\n`);
-  process.stdout.write(`${JSON.stringify(evidence, null, 2)}\n`);
-  process.exitCode = 1;
+  const root = stage({ workspace: work });
+  const bin = path.join(root, "bin", "xattr-guest-probe");
+  fs.writeFileSync(bin, compile("xattr-guest-probe", probeSource), { flag: "wx" });
+  fs.writeFileSync(path.join(root, "temp", "xattr-guest-target"), "xattr guest fixture", { flag: "wx" });
+  fs.writeFileSync(path.join(root, "etc", "init.conf"),
+    "[xattr-guest-probe]\nexec=/bin/xattr-guest-probe\nuser=0\ngroup=0\nconsole=1\nrestart=never\nenabled=yes\n");
+  seedVolumeMeta(root);
+  const evidence = path.join(root, "tmp", "xattr-guest-result");
+  const receipt = () => fs.readFileSync(evidence, { encoding: "utf8", flag: "r" });
+  await withBrowser(async () => {
+    assert.equal(receipt().trim(), "XATTR_GUEST_OK");
+  }, { workspace: work, isolatedPorts: true, software: true, boot: () => fs.existsSync(evidence) && receipt().endsWith("\n") });
+  console.log("xattr-guest-probe: real isolated guest passed");
 } finally {
-  try { session?.stop?.(); } catch { /* already stopped */ }
-  try { server?.close?.(); } catch { /* already closed */ }
-  for (const file of createdRootFiles) {
-    try { fs.rmSync(file, { force: true }); } catch { /* best effort */ }
-  }
-  try { fs.rmSync(work, { recursive: true, force: true }); } catch { /* best effort */ }
-  await sleep(300);
-  process.exit(process.exitCode ?? 0);
+  fs.rmSync(work, { recursive: true, force: true });
 }

@@ -8,7 +8,7 @@
  * compound assignment, ++/--, signed comparisons, wrap-on-overflow contract,
  * divide-by-zero runtime failure, 64-bit layout/packed/union/span/pointer,
  * struct/array/list/map/generic/alias/namespace/fn/closure/interface/static,
- * object/archive/link, determinism/debug sidecar and located negatives/legacy rejects.
+ * object/archive/link, determinism/debug sidecar and located negative diagnostics.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -16,6 +16,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -31,8 +32,7 @@ for (const [label, tool] of [["obrc", compiler], ["obrld", linker], ["obrar", ar
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-fixed-"));
+const work = languageTestWork("obr-fixed");
 
 const { outputFiles } = await build({
   stdin: {
@@ -98,7 +98,7 @@ function runZcp3(file, label) {
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function compileNegative(name, source, pattern, flags = ["-zbin"]) {
+function compileNegative(name, source, pattern, flags = []) {
   const compiled = compileSource(source, flags, name, 1, `${name}.bad`);
   const text = `${compiled.result.stdout}\n${compiled.result.stderr}`;
   assert.match(text, pattern, `${name}: expected diagnostic ${pattern}\n${text}`);
@@ -334,51 +334,47 @@ const negatives = [
   ["index", "#VERSION 2\ndeRfun main(): int { fixed[16] a = fixed[16](1); long x = (long)a[0]; return 0; }\n", /fixed 是标量值类型，不能用下标/],
   ["const-local", "#VERSION 2\ndeRfun main(): int { const fixed[16] a = fixed[16](1); return 0; }\n", /fixed 不支持 const 变量/],
   ["new-fixed", "#VERSION 2\ndeRfun main(): int { fixed[16] a = new fixed[16](1); return 0; }\n", /缺少类型|缺少类名/],
-  ["legacy-decl", "#VERSION 2\ndeRfun main(): int { fixed[16] a = fixed[16](1); return 0; }\n", /定点 fixed\[F\] 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-param", "#VERSION 2\ndeRfun f(fixed[16] a): fixed[16] { return a; }\ndeRfun main(): int { return 0; }\n", /定点 fixed\[F\] 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-struct", "#VERSION 2\nstruct S { fixed[16] a; }\ndeRfun main(): int { return 0; }\n", /定点 fixed\[F\] 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-sizeof", "#VERSION 2\ndeRfun main(): int { long n = sizeof(fixed[16]); return 0; }\n", /定点 fixed\[F\] 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
 ];
 
 try {
-  const first = compileSource(source, ["-zbin", "-debug"], "fixed-a");
-  const second = compileSource(source, ["-zbin", "-debug"], "fixed-b");
+  const first = compileSource(source, ["-debug"], "fixed-a");
+  const second = compileSource(source, ["-debug"], "fixed-b");
   assert.deepEqual(fs.readFileSync(first.output), fs.readFileSync(second.output), "fixed binary deterministic");
   const debugText = fs.readFileSync(`${first.output}.debug`, "utf8");
   assert.ok(debugText.startsWith("obr-zbin-debug 1\n"), "fixed debug sidecar header");
   assert.ok(debugText.includes("main"), "fixed debug sidecar records main");
   assert.equal(runZcp3(first.output, "fixed fixture"), 0n, "fixed fixture returns zero");
 
-  const pieSource = `#VERSION 2
+  const executableSource = `#VERSION 2
 deRfun main(): int {
   fixed[16] a = fixed[16](1.5D);
   if (a * fixed[16](2) != fixed[16](3)) return 1;
   return 0;
 }
 `;
-  const pie = compileSource(pieSource, ["-zbin", "-pie"], "fixed-pie");
-  assert.equal(runZcp3(pie.output, "fixed -pie"), 0n, "fixed fixture works with -pie");
+  const executable = compileSource(executableSource, [], "fixed-executable");
+  assert.equal(runZcp3(executable.output, "fixed default executable"), 0n, "fixed fixture works with default executable");
 
   /* Divide by zero follows the existing ZCP3 integer-divide failure path. */
-  const dz = compileSource(divideZeroSource, ["-zbin"], "fixed-divzero");
+  const dz = compileSource(divideZeroSource, [], "fixed-divzero");
   const dzRun = runZcp3Raw(dz.output, "fixed divide by zero");
   assert.ok(dzRun.thrown !== undefined || (dzRun.result && dzRun.result.kind !== "halt"),
     "fixed divide by zero must fault/halt instead of returning a value");
 
   fs.writeFileSync(path.join(work, "fx_link.mr"), linkHeader, "utf8");
-  compileSource(linkLib, ["-zbin", "-c"], "fx_link", 0, "fx_link.zlo");
-  compileSource(linkMain, ["-zbin", "-c"], "fx_main", 0, "fx_main.zlo");
-  const archiveResult = spawnSync(archiver, ["r", "fx_link.zla", "fx_link.zlo", "--zbin", "--sort", "name"], {
+  compileSource(linkLib, ["-c"], "fx_link", 0, "fx_link.zlo");
+  compileSource(linkMain, ["-c"], "fx_main", 0, "fx_main.zlo");
+  const archiveResult = spawnSync(archiver, ["r", "fx_link.zla", "fx_link.zlo", "--sort", "name"], {
     cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000,
   });
   assert.equal(archiveResult.status, 0, `obrar fixed archive: ${archiveResult.stderr}`);
   const linkResult = spawnSync(linker, [
-    "fx_main.zlo", "fx_link.zla", "-zbin", "--entry", "main", "--stack", "65536", "-o", "fixed-linked.zbin",
+    "fx_main.zlo", "fx_link.zla", "--entry", "main", "--stack", "65536", "-o", "fixed-linked.zbin",
   ], { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 });
   assert.equal(linkResult.status, 0, `obrld fixed archive failed: ${linkResult.stdout}\n${linkResult.stderr}`);
   assert.equal(runZcp3(path.join(work, "fixed-linked.zbin"), "linked fixed"), 0n);
 
-  for (const [name, text, pattern, extra = ["-zbin"]] of negatives) {
+  for (const [name, text, pattern, extra = []] of negatives) {
     compileNegative(`fixed-neg-${name}`, text, pattern, extra);
   }
   console.log(

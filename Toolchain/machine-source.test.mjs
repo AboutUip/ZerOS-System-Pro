@@ -5,7 +5,7 @@
  * - MachineSpec/BringupSpec live source separation (protocol invariants,
  *   current resource config, example resource profiles, core example profile);
  * - spec hashes and layout values across every generated artifact;
- * - every generated artifact (9 files) fails --check when one value is tampered;
+ * - every generated artifact fails --check when one value is tampered;
  * - --write --root restores deterministic output;
  * - representative valid/invalid mutations of all four input files fail or
  *   stale-check as expected;
@@ -35,14 +35,12 @@ const mainOutputs = [
   "ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts",
   "ZerOS-PRO/Hardware/Machine/TrapCtl.generated.ts",
   "ZerOS-PRO/Hardware/Machine/ApBoot.generated.ts",
-  "Compiler/ObrCompiler/src/codegen/Layout.generated.hpp",
   "ZerOS-PRO/Kernel/Mm/machine.mr",
   "Compiler/ObrCompiler/lib/obr/sys/nas.obr",
 ];
 const coreOutputs = [
   "ZerOS-PRO/Hardware/Machine/MachineLayout.cores.generated.ts",
   "ZerOS-PRO/Hardware/Machine/ApBoot.cores.generated.ts",
-  "Compiler/ObrCompiler/src/codegen/Layout.cores.generated.hpp",
 ];
 
 /* Retired/old entries must not remain in the active source tree. */
@@ -62,8 +60,9 @@ assert.equal(profileDoc.schema, "zeros.machine.profiles/1");
 assert.equal("compiler" in coresSpec, false, "core example profile has no stale compiler section");
 assert.equal("ram" in coresSpec, false, "core example profile has no stale RAM mirror");
 assert.equal(read(coresSpecRel).includes("imageStageOctets"), false, "old 2 MiB image stage gone from core profile");
-assert.ok(machineSpec.compiler.imageStageOctets >= 67108864, "main image stage holds the 64 MiB image matrix");
-assert.ok(machineSpec.compiler.imageBudgetOctets >= 67108864, "effective imageBytes budget covers the 64 MiB matrix");
+assert.ok(machineSpec.kernel.imageStageOctets >= 67108864, "main image stage holds the 64 MiB image matrix");
+assert.ok(machineSpec.kernel.imageBudgetOctets >= 67108864, "effective imageBytes budget covers the 64 MiB matrix");
+assert.ok(!('compiler' in machineSpec) && !('compat' in machineSpec) && !('brkBaseBytes' in machineSpec.vm));
 for (const key of ["clock", "irq", "iommu", "mmioAperture", "entropy", "devices"]) {
   assert.ok(key in machineSpec, `protocol/platform invariant section present: ${key}`);
 }
@@ -85,18 +84,16 @@ assert.match(machineLayoutTs, new RegExp(`SpecHash = "${specHash}"`));
 assert.match(machineLayoutTs, new RegExp(`RamBytes = ${String(layout.ramBytes)};`));
 assert.match(machineLayoutTs, new RegExp(`CoreCount = ${String(layout.coreCount)};`));
 assert.match(machineLayoutTs, new RegExp(`AddressBits = ${String(layout.addressBits)};`));
-const layoutHpp = read(mainOutputs[3]);
-assert.match(layoutHpp, new RegExp(`spec hash ${specHash}`));
-assert.match(layoutHpp, new RegExp(`kCoreCount = ${String(layout.coreCount)};`));
-assert.match(layoutHpp, new RegExp(`kMaxCompilerSlot = ${String(layout.coreCount - 1)};`));
-assert.match(layoutHpp, new RegExp(`kRamBytes = ${String(layout.ramBytes)}LL;`));
-const machineMr = read(mainOutputs[4]);
+const machineMr = read(mainOutputs[3]);
 assert.match(machineMr, new RegExp(`MachineSpec ${specHash}`));
 assert.match(machineMr, new RegExp(`const long MachineRamBytes = ${String(layout.ramBytes)}L;`));
+assert.match(machineMr, new RegExp(`const long MachineLineBytes = ${String(layout.lineBytes)}L;`));
 assert.match(machineMr, new RegExp(`const long MachineCoreCount = ${String(layout.coreCount)}L;`));
-const nasObr = read(mainOutputs[5]);
+const nasObr = read(mainOutputs[4]);
 assert.match(nasObr, /\/\* @generated:begin nas-hold \*\/\s*return \d+L;\s*\/\* @generated:end nas-hold \*\//);
-assert.ok(nasObr.includes(`return ${String(layout.nasHoldBits)}L;`), "nas.obr generated nasHoldBits matches derive");
+const nasHoldBytes = layout.nasHoldBits / layout.bitsPerByte;
+assert.match(nasObr, new RegExp(`@generated:begin nas-hold \\*/\\s*return ${nasHoldBytes}L;`));
+assert.match(machineMr, new RegExp(`const long MachineNasHoldBytes = ${nasHoldBytes}L;`));
 const trapCtlTs = read(mainOutputs[1]);
 assert.match(trapCtlTs, new RegExp(`bringup spec ${bringupHash}`));
 assert.ok(trapCtlTs.includes(`TrapCtlBaseBits: ${String(trapCtl.absoluteBaseBits)}n`));
@@ -107,9 +104,8 @@ assert.ok(apBootTs.includes(`RecordBaseBytes: ${String(apBoot.recordBaseBytes)}n
 assert.ok(apBootTs.includes(`KcpuBaseBits: ${String(apBoot.kcpuBaseBits)}n`));
 assert.match(read(coreOutputs[0]), new RegExp(`spec ${coreSpecHash}`));
 assert.match(read(coreOutputs[1]), new RegExp(`spec ${coreBringupHash}`));
-assert.match(read(coreOutputs[2]), new RegExp(`specs ${coreSpecHash} / ${coreBringupHash}`));
-assert.ok(read(coreOutputs[2]).includes("kSlotBits = 268435456ULL"));
-assert.ok(read(coreOutputs[2]).includes("kKcpuReserveBits = 1048576ULL"));
+assert.ok(read(coreOutputs[0]).includes(`SlotBits: ${coresSpec.slotBits}n`));
+assert.ok(read(coreOutputs[0]).includes(`KcpuReserveBytes: ${coresBringup.apBoot.kcpu.reserveBytes}n`));
 
 /* Temp-root copy for artifact and source mutation checks. */
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-machine-source-"));
@@ -128,7 +124,9 @@ const run = (script, checkOnly = true) => spawnSync(process.execPath, [
   path.join(repo, "Toolchain", script),
   ...(checkOnly ? ["--check"] : []),
   `--root=${root}`,
-], { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 30000 });
+], { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 30000,
+  env: { ...process.env, ZEROS_DEV_ROOT: path.join(root, "dev") },
+});
 function mutateValue(text) {
   const numeric = /(=\s*)(\d+)/.exec(text);
   if (numeric !== null) {
@@ -189,7 +187,7 @@ try {
   }
 
   /* Missing artifact and --write recovery. */
-  const missingRel = mainOutputs[4];
+  const missingRel = mainOutputs[3];
   const missingOriginal = readTemp(missingRel);
   fs.rmSync(path.join(root, missingRel));
   const missing = run("gen-machine-layout.mjs");
@@ -211,6 +209,15 @@ try {
 
   /* Representative source mutations: valid change -> stale; invalid change -> reject. */
   const tempSpec = JSON.parse(readTemp(machineSpecRel));
+  const moved = structuredClone(tempSpec);
+  moved.taskWindow.entryOffsetBytes += 8;
+  writeTemp(machineSpecRel, JSON.stringify(moved));
+  assert.notEqual(run('gen-machine-layout.mjs').status, 0);
+  assert.equal(run('gen-machine-layout.mjs', false).status, 0);
+  assert.ok(readTemp(mainOutputs[0]).includes(`TaskEntryOffsetBytes = ${moved.taskWindow.entryOffsetBytes};`));
+  assert.ok(readTemp('ZerOS-PRO/Kernel/Mm/machine.mr').includes(`MachineTaskEntryOffsetBytes = ${moved.taskWindow.entryOffsetBytes}L;`));
+  writeTemp(machineSpecRel, read(machineSpecRel));
+  assert.equal(run('gen-machine-layout.mjs', false).status, 0);
   tempSpec.ram.unitCount += 1;
   writeTemp(machineSpecRel, `${JSON.stringify(tempSpec, null, 2)}\n`);
   const staleMain = run("gen-machine-layout.mjs");
@@ -248,14 +255,22 @@ try {
   writeTemp(coresBringupRel, read(coresBringupRel));
 
   const changedCore = JSON.parse(readTemp(coresSpecRel));
+  changedCore.dataFloorBits += 1;
+  writeTemp(coresSpecRel, `${JSON.stringify(changedCore, null, 2)}\n`);
+  const misaligned = run("gen-core-layout.mjs");
+  assert.notEqual(misaligned.status, 0);
+  assert.match(misaligned.stderr, /dataFloorBits must be 8-aligned/);
+  changedCore.dataFloorBits -= 1;
   changedCore.dataFloorBits += 8;
   writeTemp(coresSpecRel, `${JSON.stringify(changedCore, null, 2)}\n`);
   const staleCore = run("gen-core-layout.mjs");
   assert.notEqual(staleCore.status, 0, "core profile resource change must stale generated outputs");
   assert.match(staleCore.stderr, /stale:/);
   writeTemp(coresSpecRel, read(coresSpecRel));
+  assert.equal(fs.existsSync(path.join(root, "Compiler/ObrCompiler/src")), false,
+    "both generators work without a compiler source tree and do not create one");
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
-console.log("machine-source: 9 generated artifacts tampered individually (stale), missing artifact restored, 4 source mutation classes accepted/rejected, hashes and retired-entry guards verified");
+console.log(`machine-source: ${mainOutputs.length + coreOutputs.length} generated artifacts tampered individually, deterministic recovery, hashes and input validation verified`);

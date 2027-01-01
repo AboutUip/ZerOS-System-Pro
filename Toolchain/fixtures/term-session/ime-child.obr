@@ -1,0 +1,33 @@
+#VERSION 2
+import obr.abi.core;
+
+deRfun main(array[string] args): long {
+  if (length(args) != 1) return 9L;
+  string osc = "" + (char)27 + "]1337;TextInput=";
+  if (obr::abi::writeText(1L, osc + "text" + (char)7) <= 0L) return 10L;
+  array[long, 2] data;
+  byte* input = (byte*)&data[0];
+  long got = 0L;
+  string command = (char)27 + "[?0uecho one" + (char)13;
+  while (got < (long)length(command)) {
+    long n = obr::abi::read(0L, (long)input + got, (long)length(command) - got);
+    if (n <= 0L) return 11L;
+    got += n;
+  }
+  for (long at = 0L; at < got; at += 1L) {
+    if ((long)input[at] != (long)command[at]) return 11L;
+  }
+  if (obr::abi::writeText(1L, osc + "text" + (char)7) <= 0L) return 10L;
+  got = 0L;
+  while (got < 4L) {
+    long n = obr::abi::read(0L, (long)input + got, 4L - got);
+    if (n <= 0L) return 11L;
+    got += n;
+  }
+  if (input[0] != (byte)101L || input[1] != (byte)229L || input[2] != (byte)166L || input[3] != (byte)174L) return 12L;
+  if (obr::abi::writeText(1L, osc + "secret" + (char)7) <= 0L) return 13L;
+  if (obr::abi::read(0L, (long)input, 1L) != 1L || input[0] != (byte)122L) return 14L;
+  if (obr::abi::writeText(1L, osc + "off" + (char)7 + "ime finished\r\n") <= 0L) return 15L;
+  if (obr::abi::read(0L, (long)input, 1L) != 1L || input[0] != (byte)113L) return 16L;
+  return 41L;
+}

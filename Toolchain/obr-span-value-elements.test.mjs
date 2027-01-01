@@ -5,9 +5,7 @@
  *
  * ZCP3/ZBIN is the supported backend: element stride follows the real layout byte
  * width, `s[i]`/`s[i].field` read/write/compound/++/--/out-ref work, sub/for-in
- * copy values, and out-of-range fails with code 1. Legacy keeps scalar span
- * support unchanged and rejects the new aggregate value element shapes with a
- * located diagnostic.
+ * copy values, and out-of-range fails with code 1.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -15,6 +13,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -28,8 +27,7 @@ for (const [label, tool] of [["obrc", compiler], ["obrld", linker], ["obrar", ar
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-span-value-elements-"));
+const work = languageTestWork("obr-span-value-elements");
 
 const { outputFiles } = await build({
   stdin: {
@@ -474,7 +472,7 @@ deRfun main(): int {
 }
 `;
 
-const spanPieSource = `#VERSION 2
+const spanExecutableSource = `#VERSION 2
 struct P { long x; long y; }
 @Packed struct W { byte a; short b; int c; }
 deRfun main(): int {
@@ -536,41 +534,36 @@ const negatives = [
   ["span-forin-mismatch", "#VERSION 2\nstruct P { long x; }\ndeRfun main(): int { P p; span[P] s = span[P]((long)&p, 1L); for (long item in s) return 1; return 0; }\n", /for-in 变量类型和集合元素类型不一致/],
   ["span-struct-compare", "#VERSION 2\nstruct P { long x; }\ndeRfun main(): int { P p; span[P] s = span[P]((long)&p, 1L); if (s[0] == s[1]) return 1; return 0; }\n", /结构体不能比较/],
   ["span-struct-compound", "#VERSION 2\nstruct P { long x; }\ndeRfun main(): int { P p; span[P] s = span[P]((long)&p, 1L); s[0] += s[1]; return 0; }\n", /复合赋值的类型不合法/],
-  ["legacy-span-struct", "#VERSION 2\nstruct P { long x; }\ndeRfun main(): int { span[P] s = span[P](0L, 1L); return 0; }\n", /span 的 struct\/union 元素只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-span-union", "#VERSION 2\nunion U { long x; }\ndeRfun main(): int { span[U] s = span[U](0L, 1L); return 0; }\n", /span 的 struct\/union 元素只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-span-longdouble", "#VERSION 2\ndeRfun main(): int { span[long double] s = span[long double](0L, 1L); return 0; }\n", /long double 只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/, ["--legacy"]],
-  ["legacy-span-float32", "#VERSION 2\ndeRfun main(): int { span[float32] s = span[float32](0L, 1L); return 0; }\n", /float32 只在 ZCP3\/ZBIN 后端支持（-legacy 不支持）/, ["--legacy"]],
-  ["legacy-span-signature", "#VERSION 2\nstruct P { long x; }\ndeRfun f(span[P] s): long { return 0L; }\ndeRfun main(): int { return 0; }\n", /span 的 struct\/union 元素只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
 ];
 
 try {
   /* Positive fixture + determinism + debug sidecar. */
-  const first = compile(spanSource, ["-zbin", "-debug"], "span-values-a");
-  const second = compile(spanSource, ["-zbin", "-debug"], "span-values-b");
+  const first = compile(spanSource, ["-debug"], "span-values-a");
+  const second = compile(spanSource, ["-debug"], "span-values-b");
   assert.deepEqual(fs.readFileSync(first.output), fs.readFileSync(second.output), "span value binary deterministic");
   const debugText = fs.readFileSync(`${first.output}.debug`, "utf8");
   assert.ok(debugText.startsWith("obr-zbin-debug 1\n"), "span value debug sidecar header");
   assert.ok(debugText.includes("main"), "span value debug sidecar records main");
   assert.equal(executeZcp3(first.output, "span value fixture"), 0n, "span value fixture returns zero");
 
-  const pie = compile(spanPieSource, ["-zbin", "-pie"], "span-values-pie");
-  assert.equal(executeZcp3(pie.output, "span value -pie"), 0n, "span value fixture works with -pie");
-  const driver = compile(spanPieSource, ["-zbin", "-driver"], "span-values-driver");
+  const executable = compile(spanExecutableSource, [], "span-values-executable");
+  assert.equal(executeZcp3(executable.output, "span value default executable"), 0n, "span value fixture works with default executable");
+  const driver = compile(spanExecutableSource, ["-driver"], "span-values-driver");
   assert.equal(fs.readFileSync(driver.output).subarray(0, 4).toString("ascii"), "ZBIN");
   assert.equal(fs.readFileSync(driver.output).readUInt16LE(6), 3, "span value driver kind=3");
 
-  const unhandled = compile(unhandledSource, ["-zbin"], "span-values-unhandled");
+  const unhandled = compile(unhandledSource, [], "span-values-unhandled");
   const unhandledRun = runZcp3(unhandled.output);
   assert.equal(unhandledRun.result.kind, "halt", "unhandled span out-of-range halts");
   assert.equal(BigInt.asIntN(64, unhandledRun.core.getRegister(0)), -1n, "unhandled span out-of-range r0=-1");
 
   /* Object -> archive -> link across separate compilation units. */
   fs.writeFileSync(path.join(work, "span_link.mr"), linkHeader, "utf8");
-  compile(linkLibSource, ["-zbin", "-c"], "span_link", 0, "span_link.zlo");
-  compile(linkMainSource, ["-zbin", "-c"], "span_main", 0, "span_main.zlo");
+  compile(linkLibSource, ["-c"], "span_link", 0, "span_link.zlo");
+  compile(linkMainSource, ["-c"], "span_main", 0, "span_main.zlo");
   const archiveResult = spawnSync(
     archiver,
-    ["r", "span_link.zla", "span_link.zlo", "--zbin", "--sort", "name"],
+    ["r", "span_link.zla", "span_link.zlo", "--sort", "name"],
     { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(archiveResult.status, 0, `obrar span value archive: ${archiveResult.stderr}`);
@@ -578,7 +571,7 @@ try {
   assert.equal(fs.readFileSync(archivePath).subarray(0, 4).toString("ascii"), "ZBIN");
   const linkResult = spawnSync(
     linker,
-    ["span_main.zlo", path.basename(archivePath), "-zbin", "--entry", "main", "--stack", "65536", "-o", "span-values-linked.zbin"],
+    ["span_main.zlo", path.basename(archivePath), "--entry", "main", "--stack", "65536", "-o", "span-values-linked.zbin"],
     { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(
@@ -588,7 +581,7 @@ try {
   );
   assert.equal(executeZcp3(path.join(work, "span-values-linked.zbin"), "linked span values"), 0n);
 
-  for (const [name, source, pattern, extra = ["-zbin"]] of negatives) {
+  for (const [name, source, pattern, extra = []] of negatives) {
     const compiled = compile(source, extra, `span-neg-${name}`, 1);
     const text = `${compiled.result.stdout}\n${compiled.result.stderr}`;
     assert.match(text, pattern, `${name}: diagnostic ${pattern}`);

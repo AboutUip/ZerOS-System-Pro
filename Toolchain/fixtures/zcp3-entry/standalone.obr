@@ -1,0 +1,6 @@
+#VERSION 2
+deRfun main(): int {
+  long x = 6L;
+  for (long i = 1L; i <= 3L; i += 1L) x = x + i;
+  return (int)x;
+}

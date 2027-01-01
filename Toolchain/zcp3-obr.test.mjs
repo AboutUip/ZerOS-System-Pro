@@ -1,41 +1,42 @@
 /**
  * C1 ZCP3/ZBIN Obr compiler path regression.
  *
- * Exercises the new opt-in `obrc -zbin` / `obrld -zbin` / `obrar --zbin`
+ * Exercises the default `obrc` / `obrld` / `obrar`
  * vertical slice with real Obr sources: 64-register / 16-byte ZCP3
  * instructions, byte pointers, direct calls, ZBIN executable/object/archive
  * emission through ZbinEmitter, deterministic archive/link, ZBIN debug
- * sidecars consumed by zbin-tool/imageView/ObrLanguageTools codecs, and
+ * sidecars consumed by zbin-tool and the Obr Language Tools ZBIN codec, and
  * located negative diagnostics with no silent fallback.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";
+import { buildGuestImages } from "./Build/ZbinSupport.mjs";
+import { resolveObrc } from "./Build/Plan.mjs";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const suffix = process.platform === "win32" ? ".exe" : "";
-const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
-const obrld = path.join(repo, "Compiler/ObrCompiler", `obrld${suffix}`);
-const obrar = path.join(repo, "Compiler/ObrCompiler", `obrar${suffix}`);
-const zbinTool = path.join(repo, "Compiler/ObrCompiler", `zbin-tool${suffix}`);
-const zcp3Tool = path.join(repo, "Compiler/ObrCompiler", `zcp3-tool${suffix}`);
+const obrc = resolveObrc(repo);
+const obrld = process.env.OBRLD ?? path.join(path.dirname(obrc), `obrld${suffix}`);
+const obrar = process.env.OBRAR ?? path.join(path.dirname(obrc), `obrar${suffix}`);
+const zbinTool = process.env.ZBIN_TOOL ?? path.join(path.dirname(obrc), `zbin-tool${suffix}`);
+const zcp3Tool = process.env.ZCP3_TOOL ?? path.join(path.dirname(obrc), `zcp3-tool${suffix}`);
 for (const [label, tool] of [["obrc", obrc], ["obrld", obrld], ["obrar", obrar], ["zbin-tool", zbinTool], ["zcp3-tool", zcp3Tool]]) {
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 
 const require = createRequire(import.meta.url);
 const zbinView = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/zbinView.js"));
-const objectView = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/objectView.js"));
-const debugSidecar = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/debugSidecar.js"));
 
 const fixtures = path.join(repo, "Compiler/ObrCompiler/tests");
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "zcp3-obr-test-"));
+const work = languageTestWork("zcp3-obr");
+const compilerOverride = process.env.ZEROS_ZBIN_OBRC;
 
 function copyFixture(name) {
   fs.copyFileSync(path.join(fixtures, name), path.join(work, name));
@@ -85,12 +86,32 @@ function preview(file) {
 try {
   for (const name of ["zcp3-subset.obr", "zcp3lib.mr", "zcp3lib.obr", "zcp3main.obr"]) copyFixture(name);
 
+  // W35 exercises all eight scan modes. Check the emitted helper in the
+  // symbol table as well as the independently decoded debug sidecar.
+  copyFixture("zcp3-w35.obr");
+  run(obrc, ["zcp3-w35.obr", "-I", path.join(repo, "Compiler/ObrCompiler/lib"),
+    "-I", path.join(repo, "ZerOS-PRO/Hardware/Memory"), "-debug", "-o", "scan.zbin"]);
+  const scanImage = zbinView.parseZbin(readBytes("scan.zbin"));
+  assert.deepEqual(scanImage.symbols.filter(s => /^__zcp3_.*scan$/.test(s.name)).map(s => s.name), ["__zcp3_scan"]);
+  const scanDebug = zbinView.validateZbinDebug(readBytes("scan.zbin.debug"), scanImage);
+  const helper = scanImage.symbols.find(s => s.name === "__zcp3_scan");
+  assert.equal(helper.bindingName, "local");
+  assert.equal(helper.sectionName, "CODE");
+  assert.ok(helper.size > 0n);
+  // Generated helpers have no source function. Match their code range by offset.
+  const sites = scanDebug.entries.filter(site => BigInt(site.codeOffset) >= helper.offset &&
+    BigInt(site.codeOffset) < helper.offset + helper.size);
+  assert.equal(BigInt(sites.length) * 16n, helper.size);
+  assert.ok(sites.some(site => /^load .*?,1,0$/.test(site.text)));
+  assert.deepEqual(sites.filter(site => /^store .*?,8,/.test(site.text))
+    .map(site => Number(site.text.split(",").at(-1))), [0, 8, 16, 24, 32, 40, 48]);
+
   /* ---------------------------------------------------------------------- */
   /* 1. Full supported Obr subset -> ZCP3/ZBIN executable + debug map.       */
   /* ---------------------------------------------------------------------- */
-  run(obrc, ["zcp3-subset.obr", "-zbin", "-debug", "-o", "app.zbin"]);
+  run(obrc, ["zcp3-subset.obr", "-debug", "-o", "app.zbin"]);
   const appBytes = readBytes("app.zbin");
-  assert.equal(magic(appBytes), "ZBIN", "obrc -zbin writes ZBIN magic");
+  assert.equal(magic(appBytes), "ZBIN", "default obrc writes ZBIN magic");
   const appImage = zbinView.parseZbin(appBytes);
   assert.equal(appImage.kindName, "executable");
   assert.equal(appImage.formatVersion, 1);
@@ -113,7 +134,7 @@ try {
   const sidecarBytes = readBytes("app.zbin.debug");
   const sidecarText = assertUtf8NoNul(sidecarBytes, "ZBIN debug sidecar");
   assert.ok(sidecarText.startsWith("obr-zbin-debug 1\n"));
-  const debug = debugSidecar.parseDebug(sidecarBytes);
+  const debug = zbinView.parseZbinDebug(sidecarBytes);
   assert.equal(debug.format, "zbin");
   assert.equal(debug.version, 1);
   assert.equal(debug.kind, 1);
@@ -148,7 +169,7 @@ try {
   assert.ok(disasm.some((entry) => /\br63\b/.test(entry.text)), "frame/stack pointer r63 is used");
   assert.ok(disasm.some((entry) => /\br62\b/.test(entry.text)), "return PC r62 is used");
   assert.ok(disasm.some((entry) => /^call r62,r12/.test(entry.text)), "direct calls use r62 link + r12 target address");
-  assert.ok(disasm.some((entry) => /\br30\b/.test(entry.text)), "64-register file beyond legacy r0..r7 is used");
+  assert.ok(disasm.some((entry) => /\br30\b/.test(entry.text)), "code generation uses high registers");
 
   /* PC-line / error-location views and located negative debug queries. */
   const lineText = fs.readFileSync(path.join(work, "zcp3-subset.obr"), "utf8").split(/\r?\n/);
@@ -173,8 +194,8 @@ try {
   const errorMap = zbinView.formatZbinErrorMap(debug);
   assert.match(errorMap, new RegExp(`file=zcp3-subset\\.obr function=main: `));
 
-  /* imageView / objectView / preview consume the ZBIN + sibling sidecar. */
-  assert.equal(objectView.isZbin(appBytes), true);
+  /* The ZBIN codec and preview consume the ZBIN + sibling sidecar. */
+  assert.equal(zbinView.isZbin(appBytes), true);
   const previewText = zbinView.formatZbinText(appBytes, sidecarBytes);
   assert.match(previewText, /; ZBIN format=1 kind=1\(executable\)/);
   assert.match(previewText, new RegExp(`; debug #${returnEntry.instruction} .* line=${returnLine} file=zcp3-subset\\.obr function=main`));
@@ -189,15 +210,15 @@ try {
   );
 
   /* Determinism: bytes and sidecar are identical across runs. */
-  run(obrc, ["zcp3-subset.obr", "-zbin", "-debug", "-o", "app2.zbin"]);
+  run(obrc, ["zcp3-subset.obr", "-debug", "-o", "app2.zbin"]);
   assert.deepEqual(readBytes("app2.zbin"), appBytes, "ZBIN executable is deterministic");
   assert.deepEqual(readBytes("app2.zbin.debug"), sidecarBytes, "ZBIN sidecar is deterministic");
 
   /* ---------------------------------------------------------------------- */
   /* 2. Objects -> deterministic archive -> deterministic link + debug map.  */
   /* ---------------------------------------------------------------------- */
-  run(obrc, ["zcp3lib.obr", "-c", "-zbin", "-debug", "-I", ".", "-o", "lib.zlo"]);
-  run(obrc, ["zcp3main.obr", "-c", "-zbin", "-debug", "-I", ".", "-o", "main.zlo"]);
+  run(obrc, ["zcp3lib.obr", "-c", "-debug", "-I", ".", "-o", "lib.zlo"]);
+  run(obrc, ["zcp3main.obr", "-c", "-debug", "-I", ".", "-o", "main.zlo"]);
   const libObjectBytes = readBytes("lib.zlo");
   const mainObjectBytes = readBytes("main.zlo");
   assert.equal(magic(libObjectBytes), "ZBIN");
@@ -215,8 +236,8 @@ try {
   assert.equal(zbinView.validateZbinDebug(readBytes("lib.zlo.debug"), libObject).kind, 4);
   assert.equal(zbinView.validateZbinDebug(readBytes("main.zlo.debug"), mainObject).kind, 4);
 
-  run(obrar, ["r", "lib.zla", "lib.zlo", "--zbin", "--sort", "name"]);
-  run(obrar, ["r", "lib2.zla", "lib.zlo", "--zbin", "--sort", "name"]);
+  run(obrar, ["r", "lib.zla", "lib.zlo", "--sort", "name"]);
+  run(obrar, ["r", "lib2.zla", "lib.zlo", "--sort", "name"]);
   const archiveBytes = readBytes("lib.zla");
   assert.equal(magic(archiveBytes), "ZBIN");
   assert.deepEqual(readBytes("lib2.zla"), archiveBytes, "ZBIN archive is deterministic");
@@ -231,8 +252,8 @@ try {
   /* Archive --sort name is input-order independent. */
   fs.copyFileSync(path.join(work, "lib.zlo"), path.join(work, "b.zlo"));
   fs.copyFileSync(path.join(work, "lib.zlo"), path.join(work, "a.zlo"));
-  run(obrar, ["r", "pair1.zla", "b.zlo", "a.zlo", "--zbin", "--sort", "name"]);
-  run(obrar, ["r", "pair2.zla", "a.zlo", "b.zlo", "--zbin", "--sort", "name"]);
+  run(obrar, ["r", "pair1.zla", "b.zlo", "a.zlo", "--sort", "name"]);
+  run(obrar, ["r", "pair2.zla", "a.zlo", "b.zlo", "--sort", "name"]);
   assert.deepEqual(readBytes("pair1.zla"), readBytes("pair2.zla"));
   assert.equal(
     run(obrar, ["t", "pair1.zla"]).stdout,
@@ -241,8 +262,8 @@ try {
   );
   assert.match(run(obrar, ["t", "pair1.zla"]).stdout.split(/\r?\n/)[0], /^a\.zlo /);
 
-  run(obrld, ["main.zlo", "lib.zla", "-zbin", "--entry", "main", "--stack", "65536", "-debug", "-o", "linked.zbin"]);
-  run(obrld, ["main.zlo", "lib.zla", "-zbin", "--entry", "main", "--stack", "65536", "-debug", "-o", "linked2.zbin"]);
+  run(obrld, ["main.zlo", "lib.zla", "--entry", "main", "--stack", "65536", "-debug", "-o", "linked.zbin"]);
+  run(obrld, ["main.zlo", "lib.zla", "--entry", "main", "--stack", "65536", "-debug", "-o", "linked2.zbin"]);
   const linkedBytes = readBytes("linked.zbin");
   assert.equal(magic(linkedBytes), "ZBIN");
   assert.deepEqual(readBytes("linked2.zbin"), linkedBytes, "ZBIN link is deterministic");
@@ -277,7 +298,7 @@ try {
 
   /* Shared image path also produces a valid ZBIN kind=2 container. */
   fs.writeFileSync(path.join(work, "shared.obr"), "export deRfun twice(long x): long {\n  return x * 2L;\n}\n", "utf8");
-  run(obrc, ["shared.obr", "-zbin", "-shared", "-o", "libshared.zbin"]);
+  run(obrc, ["shared.obr", "-shared", "-o", "libshared.zbin"]);
   const shared = zbinView.parseZbin(readBytes("libshared.zbin"));
   assert.equal(shared.kindName, "shared");
   assert.ok(shared.symbols.some((symbol) => symbol.name === "twice" && symbol.bindingName === "export"));
@@ -285,77 +306,101 @@ try {
   /* ---------------------------------------------------------------------- */
   /* 3. Negative cases: no silent fallback, located errors, no output file. */
   /* ---------------------------------------------------------------------- */
-  const unsupported = "deRfun main(): int {\n  __zap__ {\n    place r1, 20\n  }\n  return 0;\n}\n";
-  fs.writeFileSync(path.join(work, "bad-unsupported.obr"), unsupported, "utf8");
-  const unsupportedResult = run(obrc, ["bad-unsupported.obr", "-zbin", "-o", "bad-unsupported.bin"], 1);
-  assert.match(unsupportedResult.stderr, /bad-unsupported\.obr:3: main: ZCP3 backend: __zap__: ZCP3 UnknownOpcode/);
-  assert.equal(fs.existsSync(path.join(work, "bad-unsupported.bin")), false, "failed compile writes no output");
-
   const badUnion = "union U { long x; }\ndeRfun main(): int {\n  set[U] s = new set[U]();\n  return 0;\n}\n";
   fs.writeFileSync(path.join(work, "bad-union.obr"), badUnion, "utf8");
-  const unionResult = run(obrc, ["bad-union.obr", "-zbin", "-o", "bad-union.bin"], 1);
+  const unionResult = run(obrc, ["bad-union.obr", "-o", "bad-union.bin"], 1);
   assert.match(unionResult.stderr, /bad-union\.obr:3: main:/);
   assert.equal(fs.existsSync(path.join(work, "bad-union.bin")), false);
 
   fs.writeFileSync(path.join(work, "bad-syntax.obr"), "deRfun main(): int {\n  return\n}\n", "utf8");
-  const syntaxResult = run(obrc, ["bad-syntax.obr", "-zbin", "-o", "bad-syntax.bin"], 1);
+  const syntaxResult = run(obrc, ["bad-syntax.obr", "-o", "bad-syntax.bin"], 1);
   assert.match(syntaxResult.stderr, /bad-syntax\.obr: line \d+:/);
   assert.equal(fs.existsSync(path.join(work, "bad-syntax.bin")), false);
 
-  const legacyFlags = [
-    [["-zap"], "bad-zap.bin"],
-    [["-const-base", "4096"], "bad-const-base.bin"],
-  ];
-  for (const [flags, out] of legacyFlags) {
-    const result = run(obrc, ["zcp3-subset.obr", "-zbin", ...flags, "-o", out], 1);
-    assert.match(result.stderr, /-zbin|-zap|-const-base/);
-    assert.equal(fs.existsSync(path.join(work, out)), false, `${flags.join(" ")} rejection writes no output`);
-  }
-  run(obrc, ["zcp3-subset.obr", "-zbin", "-pie", "-o", "pie-ok.zbin"]);
-  assert.equal(magic(readBytes("pie-ok.zbin")), "ZBIN", "-zbin accepts -pie executables");
-  run(obrc, ["zcp3-subset.obr", "-zbin", "-flat", "-o", "flat-ok.zbin"]);
-  assert.equal(magic(readBytes("flat-ok.zbin")), "ZBIN", "-zbin accepts compatibility -flat");
-  run(obrc, ["zcp3-subset.obr", "-zbin", "-slot", "1", "-o", "slot-ok.zbin"]);
-  assert.equal(magic(readBytes("slot-ok.zbin")), "ZBIN", "-zbin accepts compatibility nonzero -slot");
-  const badSlot = run(obrc, ["zcp3-subset.obr", "-zbin", "-slot", "16", "-o", "bad-slot.bin"], 1);
-  assert.match(badSlot.stderr, /-slot/);
-  assert.equal(fs.existsSync(path.join(work, "bad-slot.bin")), false, "out-of-range slot writes no output");
-  const sourceOnly = run(obrc, ["zcp3lib.obr", "-c", "-zbin", "-S", "-I", ".", "-o", "bad-source.zlo"], 1);
-  assert.match(sourceOnly.stderr, /-S|--source-object/);
-  assert.equal(fs.existsSync(path.join(work, "bad-source.zlo")), false);
-
-  const unresolved = run(obrld, ["main.zlo", "-zbin", "--entry", "main", "--stack", "65536", "-o", "unresolved.zbin"], 1);
+  const unresolved = run(obrld, ["main.zlo", "--entry", "main", "--stack", "65536", "-o", "unresolved.zbin"], 1);
   assert.match(unresolved.stderr, /triple/);
   assert.equal(fs.existsSync(path.join(work, "unresolved.zbin")), false);
 
-  const legacyInput = run(obrc, ["zcp3lib.obr", "-c", "--legacy", "-I", ".", "-o", "legacy.zlo"]);
-  assert.equal(legacyInput.status, 0);
-  assert.equal(magic(readBytes("legacy.zlo")), "ZLO1", "legacy -c stays ZLO1");
-  const legacyLinkInput = run(obrld, ["legacy.zlo", "-zbin", "--entry", "main", "--stack", "65536", "-o", "nope.zbin"], 1);
-  assert.match(legacyLinkInput.stderr, /ZLO1|旧/);
-  assert.equal(fs.existsSync(path.join(work, "nope.zbin")), false);
+  // Check both bare markers and otherwise valid containers with a foreign
+  // marker. A mixed link/archive must not publish an image or debug sidecar.
+  for (const marker of ["ZLO1", "ZLA1", "ZPB1", "ZNB1", "ZZAP"]) {
+    const disguised = Buffer.from(libObjectBytes);
+    disguised.write(marker, 0, "ascii");
+    for (const data of [Buffer.from(marker, "ascii"), disguised]) {
+      fs.writeFileSync(path.join(work, "old-format.zlo"), data);
+      const oldLink = run(obrld, ["main.zlo", "old-format.zlo", "-debug", "-o", "old-link.zbin"], 1);
+      assert.match(oldLink.stderr, /不是 ZBIN.*old-format\.zlo/u);
+      const oldArchive = run(obrar, ["r", "old-archive.zla", "lib.zlo", "old-format.zlo", "--debug"], 1);
+      assert.match(oldArchive.stderr, /不是 ZBIN.*old-format\.zlo/u);
+      const listing = run(obrar, ["t", "old-format.zlo"], 1);
+      assert.match(listing.stderr, /old-format\.zlo.*不是 ZBIN kind=5/u);
+      assert.equal(listing.stdout, "");
+      for (const file of ["old-link.zbin", "old-link.zbin.debug", "old-archive.zla", "old-archive.zla.debug"]) {
+        assert.equal(fs.existsSync(path.join(work, file)), false, `${marker}: unexpected ${file}`);
+      }
+    }
+  }
 
-  const legacyArchive = run(obrar, ["r", "legacy.zla", "legacy.zlo"], 1);
-  assert.equal(legacyArchive.status, 1, "legacy ZLO1 member is refused by default ZBIN archive");
-  assert.equal(fs.existsSync(path.join(work, "legacy.zla")), false);
-  run(obrar, ["r", "legacy.zla", "legacy.zlo", "--legacy"]);
-  assert.equal(magic(readBytes("legacy.zla")), "ZLA1", "legacy --legacy archive stays ZLA1");
-  const nestedArchive = run(obrar, ["r", "bad.zla", "lib.zla", "--zbin"], 1);
+  const nestedArchive = run(obrar, ["r", "bad.zla", "lib.zla"], 1);
   assert.match(nestedArchive.stderr, /kind=4|不是 ZBIN/);
+  assert.equal(fs.existsSync(path.join(work, "bad.zla")), false);
 
-  /* Default compile is ZBIN now; --legacy selects the old backend. */
-  run(obrc, ["zcp3-subset.obr", "-debug", "-o", "default.bin"]);
-  assert.equal(magic(readBytes("default.bin")), "ZBIN", "default obrc writes ZBIN");
-  assert.equal(debugSidecar.parseDebug(readBytes("default.bin.debug")).format, "zbin");
-  run(obrc, ["zcp3-subset.obr", "--legacy", "-debug", "-o", "legacy.bin"]);
-  const legacyMagic = magic(readBytes("legacy.bin"));
-  assert.ok(legacyMagic === "ZPB1" || legacyMagic === "ZNB1", `legacy --legacy magic changed: ${legacyMagic}`);
-  assert.equal(debugSidecar.parseDebug(readBytes("legacy.bin.debug")).format, "legacy");
-  const conflict = run(obrc, ["zcp3-subset.obr", "--legacy", "-zbin", "-o", "conflict.bin"], 1);
-  assert.match(conflict.stderr, /legacy|zbin/);
-  assert.equal(fs.existsSync(path.join(work, "conflict.bin")), false);
+  /* Exercise the former sibling special case and the same cache used by build-guest. */
+  // The compiler's bundled libraries contain obr.sys.math; use an isolated copy for this fixture.
+  const isolatedCompiler = path.join(work, `obrc${suffix}`);
+  fs.copyFileSync(obrc, isolatedCompiler);
+  if (process.platform === "win32") {
+    const compilerDir = path.dirname(obrc);
+    for (const name of fs.readdirSync(compilerDir).filter((file) => file.endsWith(".dll"))) {
+      fs.copyFileSync(path.join(compilerDir, name), path.join(work, name));
+    }
+  }
+  process.env.ZEROS_ZBIN_OBRC = isolatedCompiler;
+  const modules = path.join(work, "modules");
+  fs.mkdirSync(modules);
+  const write = (name, contents) => fs.writeFileSync(path.join(modules, name), contents);
+  write("main.obr", "import obr.sys.math;\ndeRfun main(): int { return fixtureValue(); }\n");
+  write("obr.sys.math.mr", "deRfun fixtureValue(): int;\n");
+  write("obr.sys.math.obr", "deRfun fixtureValue(): int { return 99; }\n");
+  const source = path.join(modules, "main.obr");
+  const implicit = run(isolatedCompiler, [source, "-o", "implicit.zbin"], 1);
+  assert.match(implicit.stderr, /fixtureValue/u);
+  assert.equal(fs.existsSync(path.join(work, "implicit.zbin")), false);
+  run(isolatedCompiler, [source, path.join(modules, "obr.sys.math.obr"), "-o", "explicit.zbin"]);
+  write("obr.sys.math.manifest", "module obr.sys.math\nimpl math-impl.obr\n");
+  write("math-impl.obr", "import fixtureleaf;\ndeRfun fixtureValue(): int { return fixtureLeaf(); }\n");
+  write("fixtureleaf.mr", "deRfun fixtureLeaf(): int;\n");
+  write("fixtureleaf.manifest", "module fixtureleaf\nimpl leaf-impl.obr\n");
+  write("leaf-impl.obr", "deRfun fixtureLeaf(): int { return 7; }\n");
+  const root = path.join(work, "guest");
+  const output = path.join(root, "bin", "fixture");
+  const build = () => buildGuestImages({
+    repoRoot: work, root, targets: [{ id: "bin/fixture", kind: 1, output, sources: [source], includes: [modules], flags: [] }],
+    incremental: true, cacheDir: path.join(work, "cache"), cacheMaxBytes: 0, jobs: 1,
+    validate: (stage) => {
+      const built = zbinView.parseZbin(fs.readFileSync(path.join(stage, "bin", "fixture")));
+      assert.equal(built.kindName, "executable");
+      assert.ok(built.symbols.every(({ bindingName }) => bindingName !== "import"));
+    },
+  });
+  assert.equal((await build()).misses, 1);
+  const original = fs.readFileSync(output);
+  write("obr.sys.math.obr", "deRfun fixtureValue(): int { return 100; }\n");
+  assert.equal((await build()).hits, 1, "undeclared sibling must not affect the cache");
+  assert.deepEqual(fs.readFileSync(output), original);
+  write("leaf-impl.obr", "deRfun fixtureLeaf(): int { return 8; }\n");
+  assert.equal((await build()).misses, 1, "transitive declared implementation must invalidate the cache");
+  const updated = fs.readFileSync(output);
+  assert.notDeepEqual(updated, original);
+  write("replacement.obr", "deRfun fixtureLeaf(): int { return 9; }\n");
+  write("fixtureleaf.manifest", "module fixtureleaf\nimpl replacement.obr\n");
+  assert.equal((await build()).misses, 1, "changing the transitive manifest must invalidate the cache");
+  assert.notDeepEqual(fs.readFileSync(output), updated);
+  assert.equal((await build()).hits, 1);
 
-  console.log("zcp3-obr: full/object/archive/link ZBIN, 64-reg ZCP3 disasm, debug map, determinism and located negatives ok");
+  console.log("zcp3-obr: full/object/archive/link ZBIN, 64-reg ZCP3 disasm, debug map, determinism, located negatives and manifest-only cache closure ok");
 } finally {
+  if (compilerOverride === undefined) delete process.env.ZEROS_ZBIN_OBRC;
+  else process.env.ZEROS_ZBIN_OBRC = compilerOverride;
   fs.rmSync(work, { recursive: true, force: true });
 }

@@ -1,158 +1,189 @@
-/* Native termio/syscall159/command regressions with recording ABI and kernel doubles.
-   No PTY is emulated here: the kernel fixture checks the production fd-to-node/path
-   helper directly, while the command fixture executes the real tty implementation. */
+/* Real termio and command entry points executed through terminal/ttyname Wire requests. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { counted, processService, stdlibTest, words } from "./stdlib-test-runtime.mjs";
+import { runSupervisorCapacity } from "./fixtures/capacity-runtime.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const lib = path.join(repo, "Compiler/ObrCompiler/lib/obr");
-const compiler = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
-const work = path.join(repo, "dev/tmp", `termio-native-${String(process.pid)}`);
-fs.mkdirSync(work, { recursive: true });
-
-const { outputFiles } = await build({
-  stdin: {
-    contents: `import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const nativeFaultDetail = Run.Hardware.Cpu.nativeFaultDetail;
-      export const fresh = State.Hardware.Cpu.freshNativeState;`,
-    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
-    sourcefile: "termio-native-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const runtime = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-const { runNative, fresh, nativeFaultDetail } = runtime;
-
-const read = (file) => fs.readFileSync(file, "utf8").replace(/\r\n/gu, "\n");
-const withoutImports = (text) => text.split("\n").filter((line) => !/^import\s/u.test(line.trim())).join("\n");
-const fixtureBody = (text) => withoutImports(text).replace(/^#VERSION 2\s*/u, "");
-const slice = (text, startMarker, endMarker) => {
-  const start = text.indexOf(startMarker);
-  const end = text.indexOf(endMarker, start + startMarker.length);
-  assert.ok(start >= 0 && end > start, `fixture source markers: ${startMarker}`);
-  return text.slice(start, end);
-};
-const compile = (name, source) => {
-  const input = path.join(work, `${name}.obr`);
-  const output = path.join(work, name);
-  fs.writeFileSync(input, source, "utf8");
-  const result = spawnSync(compiler, [
-    input, "--legacy", "-zap", "-slot", "0", "-I", memoryDir, "-o", output,
-  ], { encoding: "utf8", timeout: 120000, windowsHide: true });
-  assert.equal(result.status, 0, `${name}: ${result.stderr || result.stdout}`);
-  const image = fs.readFileSync(output);
-  assert.equal(image.subarray(0, 4).toString("ascii"), "ZNB1", `${name} uses the native executor`);
-  return image;
-};
-const execute = (name, image) => {
-  const memory = new Uint8Array(32 * 1024 * 1024);
-  memory.set(image, 0);
-  const result = runNative(fresh(96n), {
-    limitBit: BigInt(memory.length) * 8n,
-    load: (bit) => memory[Number(bit / 8n)] ?? 0,
-    store: (bit, value) => { memory[Number(bit / 8n)] = value & 255; },
-  }, 50_000_000);
-  assert.equal(result.kind, "halt", `${name}: ${nativeFaultDetail?.() ?? "native fault"}`);
-  return BigInt.asIntN(64, result.state.reg[0]);
-};
-
+const repo = fileURLToPath(new URL("../", import.meta.url));
+const { work, compile, execute, printLibrary, scratchMemory } = await stdlibTest("termio-native");
 try {
-  const termio = withoutImports(read(path.join(lib, "term/termio.obr")));
-  const publicSlice = slice(termio,
-    "@Fails deRfun obr::termio::isTerminal(",
-    "@Fails deRfun obr::termio::path():");
-  fs.writeFileSync(path.join(work, "fixture.mr"), [
-    read(path.join(lib, "sys/status.mr")),
-    read(path.join(lib, "term/termio.mr")),
-    "namespace obr { namespace abi {",
-    "deRfun termMode(long fd, long* mode): long;",
-    "deRfun termPath(string* out): long;",
-    "deRfun termPathAt(long fd, string* out): long;",
-    "} }",
-  ].join("\n"), "utf8");
-  const publicImage = compile("termio-public-native", [
-    "#VERSION 2\nimport memory;\nimport fixture;",
-    fixtureBody(read(path.join(here, "fixtures/termio-native.obr"))),
-    publicSlice,
-  ].join("\n"));
-  assert.equal(execute("termio-public-native", publicImage), 0n, "public termio recording ABI fixture exit code");
+  const image = compile("termio-wire", `#VERSION 2
+import obr.term.termio;
+import obr.sys.status;
+deRfun main(): int {
+  try {
+    if (!obr::termio::isTerminal(37L) || obr::termio::isTerminal(3L) || obr::termio::isTerminal(4L)
+        || obr::termio::isTerminal(5L) || obr::termio::isTerminal(6L) || obr::termio::isTerminal(-1L)) return 1;
+    if ((obr::termio::pathOf(0L)?) != "/dev/console" || (obr::termio::pathOf(37L)?) != "/dev/pts/37") return 2;
+    try { obr::termio::pathOf(3L); return 3; }
+    catch (fail bad) { if (bad.code != (long)obr::status::Status::NotTerminal) return 4; }
+    try { obr::termio::pathOf(5L); return 5; }
+    catch (fail bad) { if (bad.code != (long)obr::status::Status::BadHandle) return 6; }
+    try { obr::termio::pathOf(0L); return 7; }
+    catch (fail bad) { if (bad.code != (long)obr::status::Status::NoTerminal) return 8; }
+    try { obr::termio::isTerminal(37L); return 9; }
+    catch (fail bad) { if (bad.code != (long)obr::status::Status::Guarded) return 10; }
+    try { obr::termio::pathOf(37L); return 11; }
+    catch (fail bad) { if (bad.code != (long)obr::status::Status::Io) return 12; }
+    try { obr::termio::isTerminal(37L); return 14; }
+    catch (fail bad) { if (bad.code != (long)obr::status::Status::Io) return 15; }
+    if ((obr::termio::path()?) != "/dev/console") return 16;
+    try { obr::termio::path(); return 17; }
+    catch (fail bad) { if (bad.code != (long)obr::status::Status::NoTerminal) return 18; }
+  } catch (fail bad) { return 13; }
+  return 0;
+}
+`);
+  const calls = [
+    [46, 37, words(80, 24, 7, 9)], [46, 3, null, 21], [46, 4, null, 21],
+    [46, 5, null, 24], [46, 6, null, 30], [72, 0, counted("/dev/console")],
+    [72, 37, counted("/dev/pts/37")], [72, 3, null, 21], [72, 5, null, 24], [72, 0, null, 30],
+    [46, 37, null, 31], [72, 37, null, 14], [46, 37, null, 14],
+    [72, -1, counted("/dev/console")], [72, -1, null, 30], [4, 0],
+  ];
+  let index = 0;
+  const wire = processService([], ({ op, input }) => {
+    const [operation, fd, data, status] = calls[index++];
+    assert.equal(op, operation);
+    assert.deepEqual(input, words(fd));
+    return { data: data ?? undefined, status };
+  });
+  assert.equal(execute("termio-wire", image, wire.options, wire.load), 0n);
+  assert.equal(index, calls.length);
 
-  const syscall = read(path.join(repo, "ZerOS-PRO/Kernel/Sys/syscall.obr"));
-  const kernelSlice = slice(syscall,
-    "deRfun syscallTtyName(",
-    "deRfun syscallDispatch(");
-  assert.equal(kernelSlice.includes("pttyNumber"), false, "fd terminal path does not synthesize a PTY number");
-  assert.ok(syscall.includes("return syscallTtyName(procCurrentPid(), fdTable, a0, a1, a2);"),
-    "syscall159 forwards both the legacy selector and fd");
-  fs.writeFileSync(path.join(work, "fixture.mr"),
-    "deRfun syscallTtyName(long pid, long fdTable, long address, long fd, long byFd): long;\n", "utf8");
-  const kernelImage = compile("termio-kernel-native", [
-    "#VERSION 2\nimport memory;\nimport fixture;",
-    fixtureBody(read(path.join(here, "fixtures/termio-kernel-native.obr"))),
-    kernelSlice,
-  ].join("\n"));
-  assert.equal(execute("termio-kernel-native", kernelImage), 0n, "kernel syscall159 fixture exit code");
-
-  const signalSlice = slice(syscall,
-    "deRfun syscallPtySignal(",
-    "deRfun syscallGroupExists(");
-  fs.writeFileSync(path.join(work, "fixture.mr"),
-    "deRfun syscallPtySignal(long fdTable, long fd): void;\n", "utf8");
-  const signalImage = compile("pty-signal-native", [
-    "#VERSION 2\nimport memory;\nimport fixture;",
-    fixtureBody(read(path.join(here, "fixtures/pty-signal-native.obr"))),
-    signalSlice,
-  ].join("\n"));
-  assert.equal(execute("pty-signal-native", signalImage), 0n, "shared PTY signal helper fixture exit code");
-  const guestsvc = read(path.join(repo, "ZerOS-PRO/Kernel/Exec/guestsvc.obr"));
-  assert.ok(guestsvc.includes("syscallPtySignal(table, fd);"), "guest write services use the shared PTY signal helper");
-  assert.ok(syscall.includes("syscallPtySignal(fdTable, a0);"), "synchronous write uses the shared PTY signal helper");
-
-  const testCommand = read(path.join(repo, "ZerOS-PRO/Resource/Bin/test.obr"));
-  const terminalTest = slice(testCommand,
-    "@Fails deRfun terminalTest(",
-    "@Fails deRfun unary(");
-  assert.ok(testCommand.includes("return terminalTest(fd)?;"), "test -t forwards the parsed descriptor");
-  assert.ok(testCommand.includes("return stop(2L);"), "test keeps expression error exit status 2");
-  const ttyCommand = withoutImports(read(path.join(repo, "ZerOS-PRO/Resource/Bin/tty.obr")))
-    .replace(/^#VERSION 2\s*$/gmu, "")
-    .replace(/^#DYN\s*$/gmu, "")
-    .replace("deRfun main(", "deRfun ttyMain(");
-  fs.writeFileSync(path.join(work, "fixture.mr"), [
-    read(path.join(lib, "term/termio.mr")),
-    "@Fails deRfun terminalTest(long fd): long;",
-    "deRfun ttyMain(array[string] args): int;",
-    "namespace obr { namespace fd { @Fails deRfun write(long fd, string text): long; } }",
-    "namespace obr { namespace proc { deRfun home(): long; } }",
-    "namespace obr { namespace print { deRfun text(long home, string text): long; deRfun flush(long home): long; } }",
-    "namespace obr { namespace exit { deRfun once(long code): long; } }",
-  ].join("\n"), "utf8");
-  const commandImage = compile("termio-commands-native", [
-    "#VERSION 2\nimport memory;\nimport fixture;",
-    fixtureBody(read(path.join(here, "fixtures/termio-commands-native.obr"))),
-    terminalTest,
-    ttyCommand,
-  ].join("\n"));
-  assert.equal(execute("termio-commands-native", commandImage), 0n, "test/tty command fixture exit code");
-
-  const abi = read(path.join(lib, "abi/core.obr"));
-  assert.ok(abi.includes("abiSyscall(159L, bits / 8L, fd, byFd, 0L, 0L, 0L)"),
-    "private ABI passes fd and selector directly to syscall159");
-  assert.ok(abi.includes("return abiTermPath(0L, 0L, out);") && abi.includes("return abiTermPath(fd, 1L, out);"),
-    "legacy and fd-aware termPath forms remain distinct");
-  console.log("termio-native: fd>2, canonical paths/errors, shared PTY signal delivery for sync and guest writes, tty consumers ok");
+  const libraries = [printLibrary()];
+  const tty = "/dev/console\n";
+  const suites = {
+    tty: [
+      { args: [], status: 0, queries: [46, 72], stdout: tty },
+      { args: [], modeError: 21, status: 1, queries: [46], stdout: "not a tty\n" },
+      { args: [], pathError: 21, status: 1, queries: [46, 72], stdout: "not a tty\n" },
+      { args: ["-s"], pathError: 14, status: 0, queries: [46] },
+      { args: ["-s"], modeError: 14, status: 1, queries: [46] },
+      { args: ["-s"], modeError: 21, status: 1, queries: [46] },
+      { args: ["--quiet"], status: 0, queries: [46] },
+      { args: ["--quiet"], modeError: 21, status: 1, queries: [46] },
+      { args: ["--silent"], status: 0, queries: [46] },
+      { args: ["operand"], status: 2, stderr: "tty: too many operands\n" },
+      { args: ["--bad"], status: 1, stderr: "tty: invalid option\n" },
+      { args: ["--help"], status: 0, stdout: "usage: tty [-s] [--silent] [--quiet] [-h] [--help] [--]\n" },
+      { args: [], status: 1, queries: [46, 72], writeError: true, stdout: tty, stderr: "tty: write error\n" },
+    ],
+    test: [
+      { args: ["-t", "37"], status: 0, queries: [46] },
+      { args: ["-t", "3"], modeError: 21, status: 1, queries: [46] },
+      { args: ["-t", "37"], modeError: 14, status: 2, queries: [46], stderr: "test: invalid expression\n" },
+      { args: ["-t", "text"], status: 2, stderr: "test: invalid expression\n" },
+    ],
+  };
+  for (const [command, scenarios] of Object.entries(suites)) {
+    const source = fs.readFileSync(path.join(repo, "ZerOS-PRO/Resource/Bin", `${command}.obr`), "utf8");
+    const binary = compile(command, source.replace(/^#DYN\s*$/mu, ""));
+    for (const { args, status, queries = [], stdout = "", stderr = "", modeError, pathError, writeError } of scenarios) {
+      const output = [];
+      const errors = [];
+      const requested = [];
+      let writes = 0;
+      const peer = processService([command, ...args], ({ op, input }) => {
+        if (op === 46 || op === 72) {
+          requested.push(op);
+          assert.deepEqual(input, words(command === "tty" ? 0 : Number(args[1])));
+          const status = op === 46 ? modeError : pathError;
+          if (status) return { status };
+          return { data: op === 46 ? words(80, 24, 7, 9) : counted("/dev/console") };
+        }
+        if (op === 18) return memory.allocate(input);
+        if (op === 19) return memory.release(input);
+        if (op === 8) {
+          const bytes = input.subarray(16);
+          assert.equal(input.readBigUInt64LE(8), BigInt(bytes.length));
+          const fd = input.readBigUInt64LE();
+          if (fd === 1n) {
+            writes++;
+            // Fail the command flush; the normal exit flush then retries pending bytes.
+            if (writeError && writes === 1) return { status: 14 };
+            output.push(bytes);
+          } else {
+            assert.equal(fd, 2n);
+            errors.push(bytes);
+          }
+          return { data: words(bytes.length) };
+        }
+        assert.equal(op, 4);
+      });
+      const load = { ...peer.load, libraries };
+      const memory = scratchMemory(binary, peer.options, load, 1024 * 1024);
+      const label = `${command} ${args.join(" ")} (mode ${modeError ?? 0}, path ${pathError ?? 0}, write ${Boolean(writeError)})`;
+      execute(label, binary, peer.options, load);
+      assert.equal(peer.calls.at(-1)?.op, 4);
+      assert.deepEqual(peer.calls.at(-1).input, words(status), label);
+      assert.deepEqual(requested, queries);
+      assert.equal(Buffer.concat(output).toString("utf8"), stdout);
+      assert.equal(Buffer.concat(errors).toString("utf8"), stderr);
+      assert.equal(writes, writeError ? 2 : stdout ? 1 : 0);
+    }
+  }
+  const kernel = fs.readFileSync(path.join(repo, "ZerOS-PRO/Kernel/Sys/kabi.obr"), "utf8");
+  assert.match(kernel, /if \(!device && writing && actual > 0L\) \{ syscallPtySignal\(table, fd\); \}/u);
+  const syscall = fs.readFileSync(path.join(repo, "ZerOS-PRO/Kernel/Sys/syscall.obr"), "utf8");
+  const route = /^deRfun syscallPtySignal\([\s\S]*?^\}/mu.exec(syscall)?.[0];
+  assert.ok(route);
+  const signalProbe = fs.readFileSync(path.join(repo, "Toolchain/fixtures/pty-signal-native.obr"), "utf8");
+  assert.equal(runSupervisorCapacity(`import memory;\n${route}\n${signalProbe}`, { modules: [] }), 0,
+    "the kernel helper delivers only pending master signals to the foreground group");
+  console.log("termio-native: SDK and command Wire cases and PTY signal routing passed");
+  assert.equal(runSupervisorCapacity(`import cpu;
+import proc;
+import fd;
+import ptty;
+import vfs;
+import Share;
+import kabi;
+import memory;
+deRfun terminalReply(long pid, long handle, long room, long status, long size, string expected): boolean {
+  long sq = 100000L; long cq = 100128L; long iv = 100192L; long ov = 100224L;
+  long input = 100256L; long output = 100384L;
+  kabiStore(sq, 1L); kabiStore(sq + 8L, 1L); kabiStore(sq + 16L, 1L);
+  kabiStore(sq + 24L, kabiLoad(sq + 24L) + 1L); kabiStore(sq + 32L, 72L);
+  kabiStore(sq + 48L, iv); kabiStore(sq + 56L, 1L);
+  kabiStore(sq + 64L, ov); kabiStore(sq + 72L, 1L); kabiStore(sq + 88L, cq);
+  kabiStore(iv, input); kabiStore(iv + 8L, 8L); kabiStore(input, handle);
+  kabiStore(ov, output); kabiStore(ov + 8L, room);
+  memory::repeat(output, 90L, 64L);
+  long used = status == 0L ? size : 0L;
+  long detail = status == 11L ? size : 0L;
+  return kabiDispatch(procCore(pid), pid, sq) == status && kabiLoad(cq + 32L) == status
+      && kabiLoad(cq + 40L) == used && kabiLoad(cq + 48L) == detail
+      && memory::loadOctet(output + used) == 90L
+      && (used == 0L || (kabiLoad(output) == size - 8L && vfsCountedText(output) == expected));
+}
+deRfun main(): int {
+  if (cpuInit() != 0L || vfsInit() != 0L || fdTableAlloc() != 0L || procAlloc(0L) != 1L) return 1;
+  long pid = procAlloc(1L);
+  if (pid < 2L || procSetCurrent(pid) != 0L || procBindCore(pid, threadCore(threadPrimary(pid))) != 0L) return 2;
+  long table = procFdTable(pid);
+  if (procSetCtty(pid, 11L) != 0L) return 3;
+  long console = fdHandle(table, fdOpenNode(table, 11L, 0L));
+  long file = fdHandle(table, fdOpenNode(table, 6L, 0L));
+  long readFd = -1L; long writeFd = -1L;
+  if (fdPipe(table, &readFd, &writeFd) != 0L) return 4;
+  long pty = pttyOpenMaster(procEuid(pid), pid);
+  long slave = fdHandle(table, fdOpenPty(table, 11L, 0L, pty, 2L));
+  if (pty < 0L || slave < 0L || file < 0L || console < 0L) return 5;
+  if (!terminalReply(pid, -1L, 20L, 0L, 20L, "/dev/console")) return 6;
+  if (!terminalReply(pid, console, 19L, 11L, 20L, "")
+      || !terminalReply(pid, console, 20L, 0L, 20L, "/dev/console")) return 7;
+  string name = "/dev/pts/0";
+  if (pty != 0L) return 12;
+  if (!terminalReply(pid, slave, 64L, 0L, 8L + (long)length(name), name)) return 8;
+  if (!terminalReply(pid, file, 64L, 21L, 0L, "") || !terminalReply(pid, fdHandle(table, readFd), 64L, 21L, 0L, "")) return 9;
+  if (!terminalReply(pid, 9999L, 64L, 24L, 0L, "")) return 10;
+  if (procSetCtty(pid, -1L) != 0L || !terminalReply(pid, -1L, 64L, 30L, 0L, "")) return 11;
+  return 0;
+}`), 0, "real terminal-path Wire status, counted output and sentinel checks");
+  console.log("termio-native: kernel terminal-path Wire checks passed");
 } finally {
-  fs.rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
+  fs.rmSync(work, { recursive: true, force: true });
 }

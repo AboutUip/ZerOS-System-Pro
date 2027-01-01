@@ -1,0 +1,43 @@
+#VERSION 2
+#DYN
+import obr.mem.arena;
+import obr.mem.heap;
+import obr.text.json;
+import netlib;
+import memory;
+
+deRfun counter(): long {
+  static var[long] count = 75L;
+  count++;
+  return count;
+}
+
+deRfun main(): int {
+  ObrArena region;
+  if (obr::arena::init(&region, 2621440L) != 0L) { return 10; }
+  if (obr::arena::init(&region, 32L) == 0L) { return 11; }
+  if (counter() != 76L) { return 12; }
+  long ptr = obr::mem::alloc(131072L);
+  if (ptr == 0L || (ptr < region.address + region.capacity && region.address < ptr + 131072L)) { return 13; }
+  memory::store64(427L, ptr);
+  long persistent = obr::arena::take(&region, 8L);
+  if (persistent == 0L) { return 14; }
+  memory::store64(51L, persistent);
+  obr::arena::checkpoint(&region);
+  long size = obr::arena::remaining(&region);
+  for (int i = 0; i < 50; i++) {
+    long temp = obr::arena::take(&region, 64L);
+    if (temp == 0L || memory::load64(temp) != 0L) { return 15; }
+    memory::store64(98L, temp);
+    if (obr::json::parse("{\"a\":\"四\\n\"}") != 1L) { return 16; }
+    if (netlib::setOption(netlib::HttpOptInterruptMask, 32772L) != 0L) { return 17; }
+    string value = obr::json::text(obr::json::find(obr::json::root(), "a"));
+    string joined = "x" + value + "y";
+    obr::arena::reset(&region);
+    if (value != "四\n" || joined != "x四\ny" || memory::load64(ptr) != 427L) { return 18; }
+    if (obr::arena::remaining(&region) != size || memory::load64(persistent) != 51L) { return 19; }
+    if (counter() != 77L + (long)i) { return 20; }
+  }
+  if (obr::arena::finish(&region) != 0L || obr::mem::free(ptr, 131072L) != 0L) { return 21; }
+  return 0;
+}

@@ -1,0 +1,20 @@
+#VERSION 2
+#DYN
+import threadprobe;
+import obr.zcp3;
+deRfun main(array[string] args): long {
+  long address = obr::zcp3::threadBase();
+  if (address == 0L || address % 16L != 0L) return 1L;
+  if (length(args) == 0) return 42L;
+  if (args[0] == "exhausted") {
+    *(long*)(address + 8L) = -1L;
+    return 7L;
+  }
+  if (length(args) == 1) return observeThread(address, 1L);
+  if (length(args) != 3) return 2L;
+  if (args[0] != "aé中🚀" || length(args[0]) != 4) return 3L;
+  if (length(args[1]) != 0 || args[2] != "end") return 4L;
+  long result = observeThread(address, 0L);
+  if (*(long*)(address + 8L) != 36L) return 5L;
+  return result;
+}

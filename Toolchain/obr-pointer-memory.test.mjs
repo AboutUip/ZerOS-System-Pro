@@ -6,7 +6,7 @@
  * p[i] is assignable (including compound assignment / ++ / -- / out-ref arguments),
  * and memory::alloc/free provide a deterministic 16-byte-aligned explicit heap
  * that coexists with the compiler bump allocations (strings/collections/closures/fail).
- * Legacy rejects both features with a located diagnostic; -shared rejects the explicit heap.
+ * A shared image cannot use the executable's explicit heap.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -14,6 +14,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -27,8 +28,7 @@ for (const [label, tool] of [["obrc", compiler], ["obrld", linker], ["obrar", ar
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-pointer-memory-"));
+const work = languageTestWork("obr-pointer-memory");
 
 const { outputFiles } = await build({
   stdin: {
@@ -294,6 +294,40 @@ deRfun main(): int {
 }
 `;
 
+const checkpointSource = `#VERSION 2
+import memory;
+import obr.text.json;
+deRfun main(): int {
+  byte* kept = memory::alloc(16L);
+  byte* outer = memory::alloc(1024L);
+  if (kept == null || outer == null || memory::free(outer) != 0L) return 1;
+  kept[0] = (byte)52;
+  long room = memory::heapAvailable();
+  if (room <= 0L || memory::heapRewind(0L) != -22L) return 2;
+  long previous = 0L;
+  for (int round = 0; round < 40; round++) {
+    long mark = memory::heapMark();
+    if (mark <= previous || memory::heapRewind(previous) != -22L || memory::free(kept) != -22L) return 3;
+    byte* temp = memory::alloc(128L);
+    if (temp == null || temp == outer || temp[0] != (byte)0) return 4;
+    temp[0] = (byte)41;
+    long nested = memory::heapMark();
+    if (nested <= mark || memory::heapRewind(mark) != -22L || memory::free(temp) != -22L) return 5;
+    array[long] data = new array[long](8192);
+    if (data[8191] != 0L) return 6;
+    data[8191] = 922L;
+    if (obr::json::parse("[42]") != 1L || obr::json::number(obr::json::child(obr::json::root(), 0L)) != 42L) return 7;
+    obr::json::reset();
+    if (memory::heapRewind(nested) != 0L || memory::heapRewind(nested) != -22L) return 8;
+    if (temp[0] != (byte)41 || memory::free(temp) != 0L || memory::heapRewind(mark) != 0L) return 9;
+    if (memory::heapAvailable() != room || kept[0] != (byte)52) return 10;
+    previous = mark;
+  }
+  if (memory::alloc(1024L) != outer || memory::free(kept) != 0L) return 11;
+  return 0;
+}
+`;
+
 const linkHeader = `deRfun helper(long n): long;
 `;
 
@@ -327,7 +361,7 @@ deRfun main(): int {
 }
 `;
 
-const pieSource = `#VERSION 2
+const executableSource = `#VERSION 2
 import memory;
 
 deRfun main(): int {
@@ -338,23 +372,6 @@ deRfun main(): int {
   if ((long)(lp + 1L) - (long)lp != 8L) return 2;
   if (memory::free(p) != 0L) return 3;
   return 0;
-}
-`;
-
-const pointerLegacySource = `#VERSION 2
-deRfun main(): int {
-  long value = 3L;
-  long* p = &value;
-  long* q = p + 1L;
-  return q == p ? 0 : 1;
-}
-`;
-
-const memoryLegacySource = `#VERSION 2
-import memory;
-deRfun main(): int {
-  byte* p = memory::alloc(16L);
-  return memory::free(p) == 0L ? 0 : 1;
 }
 `;
 
@@ -422,54 +439,50 @@ const negatives = [
     diagnostic: /指针只支持 \+= 和 -= 整数/,
   },
   {
-    name: "pointer-legacy",
-    source: pointerLegacySource,
-    diagnostic: /\.obr:\d+: main: 指针算术\/下标只在 ZCP3\/ZBIN 后端支持/,
-    backend: "legacy",
-  },
-  {
-    name: "memory-legacy",
-    source: memoryLegacySource,
-    diagnostic: /\.obr:\d+: main: memory::alloc\/free 只在 ZCP3\/ZBIN 后端支持/,
-    backend: "legacy",
-  },
-  {
     name: "memory-shared",
     source: sharedHeapSource,
     diagnostic: /memory::alloc\/free 不跨映像/,
-    backend: "zcp3-shared",
+    flags: ["-shared"],
+  },
+  {
+    name: "checkpoint-shared",
+    source: "#VERSION 2\nimport memory;\nexport deRfun bad(): long { return memory::heapMark(); }\n",
+    diagnostic: /-shared/,
+    flags: ["-shared"],
   },
 ];
 
 try {
   /* Pointer arithmetic / subscript positive fixture + determinism. */
-  const first = compile(pointerArithmeticSource, ["-zbin", "-debug"], "pointer-arith-a");
-  const second = compile(pointerArithmeticSource, ["-zbin", "-debug"], "pointer-arith-b");
+  const first = compile(pointerArithmeticSource, ["-debug"], "pointer-arith-a");
+  const second = compile(pointerArithmeticSource, ["-debug"], "pointer-arith-b");
   assert.deepEqual(fs.readFileSync(first.output), fs.readFileSync(second.output), "pointer binary deterministic");
   assert.equal(executeZcp3(first.output), 0n, "pointer arithmetic/subscript fixture returns zero");
 
   /* Explicit memory alloc/free positive fixture + determinism. */
-  const memFirst = compile(memoryAllocFreeSource, ["-zbin"], "memory-alloc-a");
-  const memSecond = compile(memoryAllocFreeSource, ["-zbin"], "memory-alloc-b");
+  const memFirst = compile(memoryAllocFreeSource, [], "memory-alloc-a");
+  const memSecond = compile(memoryAllocFreeSource, [], "memory-alloc-b");
   assert.deepEqual(fs.readFileSync(memFirst.output), fs.readFileSync(memSecond.output), "memory binary deterministic");
   assert.equal(executeZcp3(memFirst.output), 0n, "memory alloc/free fixture returns zero");
+  const checkpoint = compile(checkpointSource, [], "memory-checkpoint");
+  assert.equal(executeZcp3(checkpoint.output), 0n, "nested heap scopes reject stale tokens and restore zeroed storage and free lists");
 
-  /* Default ZBIN -pie is the compatibility executable layout: explicit heap works. */
-  const pie = compile(pieSource, ["-zbin", "-pie"], "pointer-memory-pie");
-  assert.equal(executeZcp3(pie.output), 0n, "memory/pointer fixture works with default ZCP3 -pie");
+  /* Exercise pointer arithmetic on explicitly allocated heap memory. */
+  const executable = compile(executableSource, [], "pointer-memory-executable");
+  assert.equal(executeZcp3(executable.output), 0n, "heap allocation and pointer stepping work in the default executable");
 
   /* Driver image (kind=3) is supported in-image like an executable. */
-  const driver = compile(pieSource, ["-zbin", "-driver"], "pointer-memory-driver");
+  const driver = compile(executableSource, ["-driver"], "pointer-memory-driver");
   assert.equal(fs.readFileSync(driver.output).subarray(0, 4).toString("ascii"), "ZBIN");
   assert.equal(fs.readFileSync(driver.output).readUInt16LE(6), 3, "driver image kind=3");
 
   /* Object -> archive -> link path keeps pointer helpers and explicit heap data. */
   fs.writeFileSync(path.join(work, "pm_link.mr"), linkHeader, "utf8");
-  compile(linkLibSource, ["-zbin", "-c"], "pm_link", 0, "pm_link.zlo");
-  compile(linkMainSource, ["-zbin", "-c"], "pm_main", 0, "pm_main.zlo");
+  compile(linkLibSource, ["-c"], "pm_link", 0, "pm_link.zlo");
+  compile(linkMainSource, ["-c"], "pm_main", 0, "pm_main.zlo");
   const archiveResult = spawnSync(
     archiver,
-    ["r", "pm_link.zla", "pm_link.zlo", "--zbin", "--sort", "name"],
+    ["r", "pm_link.zla", "pm_link.zlo", "--sort", "name"],
     { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(archiveResult.status, 0, `obrar pointer/memory archive: ${archiveResult.stderr}`);
@@ -477,7 +490,7 @@ try {
   assert.equal(fs.readFileSync(archivePath).subarray(0, 4).toString("ascii"), "ZBIN");
   const linkResult = spawnSync(
     linker,
-    ["pm_main.zlo", path.basename(archivePath), "-zbin", "--entry", "main", "--stack", "65536", "-o", "pointer-memory-linked.zbin"],
+    ["pm_main.zlo", path.basename(archivePath), "--entry", "main", "--stack", "65536", "-o", "pointer-memory-linked.zbin"],
     { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(
@@ -491,12 +504,12 @@ try {
      (raw pointer subscript adds no hidden null/bounds check or new failure object). */
   const starNull = compile(
     "#VERSION 2\ndeRfun main(): int { long* p = null; long v = *p; return v == 0L ? 0 : 1; }\n",
-    ["-zbin"],
+    [],
     "pointer-null-star",
   );
   const indexNull = compile(
     "#VERSION 2\ndeRfun main(): int { long* p = null; long v = p[0]; return v == 0L ? 0 : 1; }\n",
-    ["-zbin"],
+    [],
     "pointer-null-index",
   );
   const starNullRun = runZcp3(starNull.output);
@@ -505,12 +518,7 @@ try {
   assert.equal(indexNullRun.core.getRegister(0), starNullRun.core.getRegister(0), "p[0] matches *p null-deref value");
 
   for (const item of negatives) {
-    const extra = item.backend === "legacy"
-      ? ["--legacy"]
-      : item.backend === "zcp3-shared"
-        ? ["-zbin", "-shared"]
-        : ["-zbin"];
-    const compiled = compile(item.source, extra, item.name, 1);
+    const compiled = compile(item.source, item.flags ?? [], item.name, 1);
     assert.match(
       `${compiled.result.stdout}\n${compiled.result.stderr}`,
       item.diagnostic,
@@ -519,7 +527,7 @@ try {
   }
 
   console.log(
-    `obr-pointer-memory: 6 positive checks (incl. determinism/object-archive-link/pie/driver) and ` +
+    `obr-pointer-memory: 7 positive checks (incl. nested checkpoints/determinism/object-archive-link/pie/driver) and ` +
       `${negatives.length} negative compiles ok`,
   );
 } finally {

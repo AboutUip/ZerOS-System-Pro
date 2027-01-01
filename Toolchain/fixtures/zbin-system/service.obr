@@ -1,0 +1,130 @@
+#VERSION 2
+#DYN
+import obr.abi.core;
+import obr.input;
+import obr.input.layout;
+import obr.sys.status;
+import obr.text.num;
+import obr.zcp3;
+import vstage;
+
+// ZKABI2 open flags accepted by the guest filesystem: read, and write/create/truncate.
+const long ReadOnly = 1L;
+const long WriteCreateTruncate = 22L;
+
+deRfun failed(string where): long {
+  obr::abi::writeText(2L, "V FAIL " + where + "\n");
+  // A fixture failure must not look like the deliberate exit 37 that triggers restart.
+  return 0L;
+}
+
+deRfun checkWire(): boolean {
+  array[long, 2] vec;
+  long untouched = 123456L;
+  long used = -1L;
+  long detail = -1L;
+  vec[0] = (long)&untouched;
+  vec[1] = 8L;
+  long result = obr::abi::request(1L, 0L, 0L, (long)&vec[0], 1L, 0L, &used, &detail);
+  if (result != 11L || used != 0L || detail != 40L || untouched != 123456L) return false;
+  result = obr::abi::request(65535L, 0L, 0L, 0L, 0L, 0L, &used, &detail);
+  return result == 2L && used == 0L && detail == 0L;
+}
+
+// This probe is itself the foreground input owner. The browser sends physical
+// keys only; require matching releases, including Enter, before publishing.
+deRfun readLine(long* listener, byte* data): boolean {
+  array[long, 5] event;
+  array[long, 8] key;
+  array[long, 2] layout;
+  array[long] batch = new array[long]((obr::input::maxRecordBytes() + 7L) / 8L);
+  long n = 0L;
+  long held = 0L;
+  long sequence = 0L;
+  while (true) {
+    long got = obr::input::readBatch(listener, (byte*)&batch[0], obr::input::maxRecordBytes());
+    if (got <= 0L) return false;
+    while (true) {
+      long kind = obr::input::next(listener, &event[0]);
+      if (kind == 0L) break;
+      if (kind == 2L || kind == 3L) continue;
+      if (kind != 1L || obr::input::keyboard(&event[0], &key[0]) != 0L) return false;
+      if (key[0] <= sequence || key[5] != 0L) return false;
+      sequence = key[0];
+      if (key[4] == 1L && held == 0L) { held = key[3]; continue; }
+      if (key[4] != 2L || key[3] != held) return false;
+      obr::input::layout::us(held, &layout[0]);
+      held = 0L;
+      if (layout[0] == 13L) {
+        if (n != 3L) return false;
+        data[3] = (byte)10;
+        return true;
+      }
+      if (n == 3L || layout[0] < 32L || layout[0] > 126L) return false;
+      data[n] = (byte)layout[0];
+      n++;
+    }
+  }
+  return false;
+}
+
+deRfun saveAndReadBack(string path, byte* data, byte* back): boolean {
+  long fd = obr::abi::open(path, WriteCreateTruncate);
+  if (fd < 0L) return false;
+  long written = obr::abi::writeAll(fd, (long)data, 4L);
+  if (obr::abi::close(fd) != 0L || written != 4L) return false;
+  fd = obr::abi::open(path, ReadOnly);
+  if (fd < 0L) return false;
+  long n = 0L;
+  while (n < 4L) {
+    long got = obr::abi::read(fd, (long)(back + n), 4L - n);
+    if (got <= 0L) { obr::abi::close(fd); return false; }
+    n = n + got;
+  }
+  if (obr::abi::close(fd) != 0L) return false;
+  for (long i = 0L; i < 4L; i = i + 1L) {
+    if (data[i] != back[i]) return false;
+  }
+  return true;
+}
+
+deRfun main(array[string] args): long {
+  if (length(args) != 3 || args[0] != "/bin/zbin-system"
+      || args[1] != "汉字 有空格" || args[2] != "second argument") return failed("argv");
+  if (vstageStartup(obr::zcp3::threadBase()) != 3L) return failed("shared library startup");
+  long pid = 0L;
+  long parent = 0L;
+  long tid = 0L;
+  long uid = 0L;
+  long gid = 0L;
+  if (obr::abi::identity(&pid, &parent, &tid, &uid, &gid) != 0L || pid <= 0L
+      || tid <= 0L || uid != 42001L || gid != 42002L) return failed("identity");
+  if (!checkWire()) return failed("wire status");
+  long denied = obr::abi::open("/etc/shadow", ReadOnly);
+  if (denied != (long)obr::status::Status::Guarded) return failed("permission " + obr::num::text(denied));
+
+  long previous = obr::abi::open("/tmp/v-1.ok", ReadOnly);
+  if (previous < 0L && previous != -2L) return failed("restart state");
+  boolean second = previous >= 0L;
+  if (second && obr::abi::close(previous) != 0L) return failed("restart close");
+  string id = (second ? "2 " : "1 ") + obr::num::text(pid);
+  string prefix = second ? "/tmp/v-2" : "/tmp/v-1";
+  array[long, 5] listener;
+  obr::input::init(&listener[0]);
+  long opened = obr::input::listen(&listener[0]);
+  if (opened != 0L) return failed("listener " + obr::num::text(opened));
+  if (obr::abi::writeText(1L, "V READY " + id + "\n") <= 0L) return failed("stdout");
+
+  array[long, 1] input;
+  array[long, 1] readback;
+  byte* data = (byte*)&input[0];
+  byte* back = (byte*)&readback[0];
+  if (!readLine(&listener[0], data)) return failed("input");
+  if (obr::input::close(&listener[0]) != 0L) return failed("close");
+  if (!saveAndReadBack(prefix + ".txt", data, back)) return failed("file readback");
+  long fd = obr::abi::open(prefix + ".ok", WriteCreateTruncate);
+  if (fd < 0L) return failed("receipt open");
+  long wrote = obr::abi::writeText(fd, id + "\n");
+  if (obr::abi::close(fd) != 0L || wrote != (long)length(id) + 1L) return failed("receipt write");
+  return second ? 0L : 37L;
+}

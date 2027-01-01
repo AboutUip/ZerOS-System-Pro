@@ -1,67 +1,23 @@
 /**
- * Executable native regressions for DirectoryOptions and mkdir wrappers.
+ * Executable ZCP3 regressions for DirectoryOptions and mkdir wrappers.
  * The production ops/status implementations run against a recording ABI double,
  * so validation and exact context forwarding are checked without guest services.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { counted, processService, stdlibTest, words } from "./stdlib-test-runtime.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const lib = path.join(repo, "Compiler/ObrCompiler/lib/obr");
-const compiler = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
-const work = path.join(repo, "dev/tmp", `mkdir-stdlib-${String(process.pid)}`);
-fs.mkdirSync(work, { recursive: true });
 
-const { outputFiles } = await build({
-  stdin: {
-    contents: `import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const nativeFaultDetail = Run.Hardware.Cpu.nativeFaultDetail;
-      export const fresh = State.Hardware.Cpu.freshNativeState;`,
-    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
-    sourcefile: "mkdir-native-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const runtime = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-const { runNative, fresh, nativeFaultDetail } = runtime;
+const { work, compile: compileZbin, execute } = await stdlibTest("mkdir-stdlib");
 
 const read = (file) => fs.readFileSync(file, "utf8").replace(/\r\n/gu, "\n");
 const withoutImports = (text) => text.split("\n").filter((line) => !/^import\s/u.test(line.trim())).join("\n");
-const compile = (name, source) => {
-  const input = path.join(work, `${name}.obr`);
-  const output = path.join(work, name);
-  fs.writeFileSync(input, source, "utf8");
-  const result = spawnSync(compiler, [
-    input, "--legacy", "-zap", "-slot", "0", "-I", memoryDir, "-o", output,
-  ], { encoding: "utf8", timeout: 120000, windowsHide: true });
-  assert.equal(result.status, 0, `${name}: ${result.stderr || result.stdout}`);
-  const image = fs.readFileSync(output);
-  assert.equal(image.subarray(0, 4).toString("ascii"), "ZNB1", `${name} uses the native executor`);
-  return image;
-};
-const execute = (name, image) => {
-  const memory = new Uint8Array(32 * 1024 * 1024);
-  memory.set(image, 0);
-  const result = runNative(fresh(96n), {
-    limitBit: BigInt(memory.length) * 8n,
-    load: (bit) => memory[Number(bit / 8n)] ?? 0,
-    store: (bit, value) => { memory[Number(bit / 8n)] = value & 255; },
-  }, 20_000_000);
-  assert.equal(result.kind, "halt", `${name}: ${nativeFaultDetail?.() ?? "native fault"}`);
-  return BigInt.asIntN(64, result.state.reg[0]);
-};
+const compile = (name, source) => compileZbin(name, source, { libraries: false });
 
 try {
   const statusHeader = read(path.join(lib, "sys/status.mr"));
@@ -83,14 +39,19 @@ try {
   const image = compile("mkdir-options-native", [
     "#VERSION 2\nimport memory;\nimport fixture;",
     statusImpl,
-    `const long FakeCalls = 134217728L;
-    const long FakeMode = FakeCalls + 64L;
-    const long FakeHasMode = FakeCalls + 128L;
-    const long FakeContextKind = FakeCalls + 192L;
-    const long FakeNextStatus = FakeCalls + 256L;
-    const long FakeBadText = FakeCalls + 320L;
-    deRfun fakeRead(long slot): long { return memory::load64(slot); }
-    deRfun fakeWrite(long slot, long value): void { memory::store64(value, slot); }
+    `const long FakeCalls = 0L;
+    const long FakeMode = FakeCalls + 1L;
+    const long FakeHasMode = FakeCalls + 2L;
+    const long FakeContextKind = FakeCalls + 3L;
+    const long FakeNextStatus = FakeCalls + 4L;
+    const long FakeBadText = FakeCalls + 5L;
+    deRfun fakeSlot(long index): long {
+      static long address = 0L;
+      if (address == 0L) { address = (long)memory::alloc(256L); }
+      return address + index * 8L;
+    }
+    deRfun fakeRead(long slot): long { return memory::load64(fakeSlot(slot)); }
+    deRfun fakeWrite(long slot, long value): void { memory::store64(value, fakeSlot(slot)); }
     deRfun checkCall(long call, long mode, long hasMode, long contextKind): int {
       if (fakeRead(FakeCalls) != call || fakeRead(FakeMode) != mode || fakeRead(FakeHasMode) != hasMode || fakeRead(FakeContextKind) != contextKind || fakeRead(FakeBadText) != 0L) { return 1; }
       return 0;
@@ -191,7 +152,36 @@ try {
     }`,
   ].join("\n"));
   assert.equal(execute("mkdir-options-native", image), 0n, "DirectoryOptions behavior fixture exit code");
-  console.log("mkdir-stdlib: native default/mode/context options, validation and failure propagation ok");
+  const wireImage = compileZbin("mkdir-wire", `#VERSION 2
+import obr.fs.ops;
+import obr.sys.status;
+deRfun main(): int {
+  try {
+    obr::ops::makeDirectory("/default");
+    obr::ops::makeDirectoryMode("/mode", 1533L);
+    try { obr::ops::makeDirectory("/default"); return 1; }
+    catch (fail bad) { if (bad.code != (long)obr::status::Status::Exists) return 2; }
+  } catch (fail bad) { return (int)(100L - bad.code); }
+  return 0;
+}
+`);
+  const expected = [
+    [32, Buffer.concat([words(511), counted("/default")]), 0],
+    [32, Buffer.concat([words(1533), counted("/mode")]), 0],
+    [32, Buffer.concat([words(511), counted("/default")]), 17],
+    [4, words(0), 0],
+  ];
+  let index = 0;
+  const peer = processService([], ({ op, input, outputs }) => {
+    const [operation, payload, status] = expected[index++] ?? [];
+    assert.equal(op, operation);
+    assert.deepEqual(input, payload);
+    assert.deepEqual(outputs, []);
+    return { status };
+  });
+  assert.equal(execute("mkdir-wire", wireImage, peer.options, peer.load), 0n);
+  assert.equal(index, expected.length);
+  console.log("mkdir-stdlib: options and error forwarding; ZKABI2 default mode, explicit mode and existing path passed");
 } finally {
   fs.rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
 }

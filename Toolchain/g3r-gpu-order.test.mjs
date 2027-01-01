@@ -127,10 +127,12 @@ assert.equal(fallbackFrame[0], 0x112233, "fallback copies current GPU target ins
 assert.equal(orderState.blitCurrentCalls, 1, "fallback uses current-target copy");
 assert.equal(orderState.blitCalls, 0, "fallback does not depend on legacy blit");
 
-/* Source-level guard for per-core font staging isolation. */
+/* Font bytes must be captured from the issuing installation before queuing. */
 const cpuSource = fs.readFileSync(path.resolve(here, "../ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts"), "utf8");
-assert.match(cpuSource, /const stagedFont = new Map<number, Uint8Array>\(\)/u, "font staging is per-core");
-assert.match(cpuSource, /operation === 42n \? takeStagedFont\(ordinal\)/u, "only FontDraw consumes staged glyphs");
+assert.match(cpuSource, /operation !== 40n && operation !== 42n\) return null;/u, 'only font selection and drawing accept font input');
+assert.match(cpuSource, /operation === 42n \? count \* 4 : count;/u, 'only FontDraw consumes four-byte glyphs');
+assert.match(cpuSource, /const staged = fontInput\(operation, a, b, c\);\s*const bytes = staged === null \? null : await nativeReadSpan\(ordinal, staged\.address, staged\.length\);[\s\S]*?queuePaint\(ordinal, [^\n]+\{ bytes \}/u, 'async paint captures a private snapshot from the issuing core');
+assert.match(cpuSource, /mounted\.zcp3 !== installation[\s\S]*?installation\.memory\.readRange\(input\.address, BigInt\(input\.length\)\);\s*queuePaint\(ordinal, [^\n]+\{ bytes \}/u, 'synchronous draw snapshots only the installed address space');
 
 /* -------------------------------------------------------------------------- */
 /* 2. GpuDispatch: one message handler at a time, replies echo requestId       */

@@ -38,13 +38,19 @@ function bodyOf(source, name) {
 
 /* Waitqueue storage: intrusive per-queue list + free stack + batch timers. */
 assert.ok(swaitq.includes("const long SWQ_SLOT_WORDS = 7L;"));
-assert.ok(swaitq.includes("const long SWQ_META_WORDS = 3L;"));
+assert.ok(swaitq.includes("const long SWQ_META_WORDS = 4L;"), "head, tail, waiter count and ready flag are distinct");
+assert.ok(swaitq.includes("const long SWQ_M_READY = 3L;"));
+assert.match(bodyOf(swaitq, "swqMarkReady"), /long flag = queue \* SWQ_META_WORDS \+ SWQ_M_READY;[^]*?if \(meta\[flag\] != 0L\) \{ return; \}[^]*?list\[tail\] = queue;[^]*?meta\[flag\] = 1L;/u,
+  "a queue with multiple ready members is published once");
+assert.ok(bodyOf(swaitq, "swqReadyNext").includes("[queue * SWQ_META_WORDS + SWQ_M_READY] = 0L;"),
+  "consuming a ready queue allows a later notification");
 for (const fn of ["swqMetaFor", "swqMetaRead", "swqMetaAdd", "swqFreeNextFor", "swqLinkTail", "swqUnlink", "swqFreeSlot", "swqClaimSlot", "swqExpireQueue", "swqFindSlot"]) {
   assert.ok(swaitq.includes(`deRfun ${fn}(`), `swaitq has ${fn}`);
 }
 assert.ok(swaitq.includes("deRfun swqTimerAll(long now): long"));
 assert.ok(swaitqMr.includes("deRfun swqTimerAll(long now): long;"));
-assert.ok(swaitq.includes("swqSeqsFor(queue + 1L)[queue] = swqSeq(queue) + 1L;"), "legacy sequence bump line retained");
+assert.match(bodyOf(swaitq, "swqBumpSeq"), /seqs = swqSeqsFor\(queue \+ 1L\);\s*long next = seqs\[queue\] \+ 1L;\s*seqs\[queue\] = next;\s*return next;/u,
+  "increment the generation of exactly the selected queue and return the new value");
 assert.ok(swaitq.includes("if (chosen < 0L) {\n    chosen = slots;\n    swqSlotsFor(slots + 1L);"), "capacity growth path retained");
 
 const wakeBody = bodyOf(swaitq, "swqWake");

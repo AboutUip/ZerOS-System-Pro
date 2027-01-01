@@ -1,16 +1,16 @@
 /**
  * I1 benchmark library regression tests:
  * nearest-rank quantiles, boundary sample sizes, sample gates, rejection of
- * missing/timeout/crash/environment-change samples, old/new alternation plans,
+ * missing/timeout/crash/environment-change samples, old/new sequence plans,
  * copy-once throughput metering, and stable report schema without zero fills.
  */
 import assert from "node:assert/strict";
 import {
   DEFAULT_GATES,
   GATE_PROFILES,
-  I1_ALTERNATION_SCHEMA,
+  I1_RUN_SEQUENCE_SCHEMA,
   I1_BENCH_SCHEMA,
-  buildAlternationPlan,
+  buildRunSequence,
   buildBenchmarkReport,
   canonicalJson,
   classifySample,
@@ -20,9 +20,8 @@ import {
   environmentFingerprint,
   mergeGates,
   quantileNearestRank,
-  speedupFromTimes,
   summarizeSamples,
-  validateAlternationPlan,
+  validateRunSequence,
   validateSampleGates,
   validateSampleIntegrity,
 } from "./i1-bench-lib.mjs";
@@ -80,10 +79,6 @@ import {
   assert.throws(() => summarizeSamples([1, Infinity]), /finite number/);
   assert.throws(() => summarizeSamples("not-array"), /must be an array/);
 
-  assert.equal(speedupFromTimes(300, 100), 3);
-  assert.equal(speedupFromTimes(100, 200), 0.5, "regression speedup is reported below 1, not clamped");
-  assert.throws(() => speedupFromTimes(0, 100), /> 0/);
-  assert.throws(() => speedupFromTimes(100, -1), /> 0/);
 }
 
 /* 2. Sample completeness gates and configurable thresholds. */
@@ -247,43 +242,37 @@ import {
 
 /* 4. Old/new alternating plan generation and validation. */
 {
-  const plan = buildAlternationPlan({ rounds: 5, first: "old" });
-  assert.equal(plan.schema, I1_ALTERNATION_SCHEMA);
+  const plan = buildRunSequence({ rounds: 5 });
+  assert.equal(plan.schema, I1_RUN_SEQUENCE_SCHEMA);
   assert.equal(plan.rounds, 5);
-  assert.equal(plan.first, "old");
-  assert.equal(plan.entries.length, 10);
+  assert.equal(plan.entries.length, 5);
   assert.deepEqual(plan.entries.map((entry) => entry.variant), [
-    "old", "new", "old", "new", "old", "new", "old", "new", "old", "new",
+    "new", "new", "new", "new", "new",
   ]);
-  assert.deepEqual(plan.entries.map((entry) => entry.round), [1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
-  assert.deepEqual(plan.entries.map((entry) => entry.position), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-  const valid = validateAlternationPlan(plan, { minRounds: 5 });
+  assert.deepEqual(plan.entries.map((entry) => entry.round), [1, 2, 3, 4, 5]);
+  assert.deepEqual(plan.entries.map((entry) => entry.position), [0, 1, 2, 3, 4]);
+  const valid = validateRunSequence(plan, { minRounds: 5 });
   assert.equal(valid.ok, true, JSON.stringify(valid.errors));
-  assert.deepEqual(valid.counts, { old: 5, new: 5, rounds: 5 });
+  assert.deepEqual(valid.counts, { rounds: 5 });
 
-  const newFirst = buildAlternationPlan({ rounds: 3, first: "new" });
-  assert.deepEqual(newFirst.entries.map((entry) => entry.variant), ["new", "old", "new", "old", "new", "old"]);
-  assert.equal(validateAlternationPlan(newFirst).ok, true);
-  assert.equal(validateAlternationPlan(newFirst, { first: "new", rounds: 3 }).ok, true);
 
   const tampered = structuredClone(plan);
   tampered.entries[1].variant = "old";
-  const tamperedResult = validateAlternationPlan(tampered);
+  const tamperedResult = validateRunSequence(tampered);
   assert.equal(tamperedResult.ok, false);
-  assert.ok(tamperedResult.errors.some((error) => error.code === "non-alternating" || error.code === "duplicate-round-variant"));
+  assert.equal(tamperedResult.errors[0].code, "invalid-variant");
+  const missing = structuredClone(plan);
+  missing.entries.pop();
+  assert.equal(validateRunSequence(missing).ok, false);
 
-  const missingNew = structuredClone(plan);
-  missingNew.entries.pop();
-  assert.equal(validateAlternationPlan(missingNew).ok, false);
 
   const swapped = structuredClone(plan);
   swapped.entries[0].position = 9;
-  assert.ok(validateAlternationPlan(swapped).errors.some((error) => error.code === "invalid-position"));
+  assert.ok(validateRunSequence(swapped).errors.some((error) => error.code === "invalid-position"));
 
-  assert.equal(validateAlternationPlan(buildAlternationPlan({ rounds: 4 }), { minRounds: 5 }).errors[0].code, "below-minimum-rounds");
-  assert.equal(validateAlternationPlan(null).ok, false);
-  assert.throws(() => buildAlternationPlan({ rounds: 0 }), />= 1/);
-  assert.throws(() => buildAlternationPlan({ first: "newer" }), /old.*new/);
+  assert.equal(validateRunSequence(buildRunSequence({ rounds: 4 }), { minRounds: 5 }).errors[0].code, "below-minimum-rounds");
+  assert.equal(validateRunSequence(null).ok, false);
+  assert.throws(() => buildRunSequence({ rounds: 0 }), />= 1/);
 }
 
 /* 5. Throughput uses effective payload bytes / wall clock; copy legs count once. */
@@ -352,7 +341,7 @@ const benchmark = {
 function hotInput(overrides = {}) {
   const rounds = Array.from({ length: 5 }, (_, roundIndex) => ({
     label: `round-${String(roundIndex + 1)}`,
-    variant: roundIndex % 2 === 0 ? "old" : "new",
+    variant: "new",
     warmup: [1, 2, 3, 4, 5],
     scored: Array.from({ length: 30 }, (_, sampleIndex) => sampleIndex + 1),
   }));
@@ -367,7 +356,7 @@ function hotInput(overrides = {}) {
 }
 
 {
-  const plan = buildAlternationPlan({ rounds: 5, first: "old" });
+  const plan = buildRunSequence({ rounds: 5 });
   const report = buildBenchmarkReport(hotInput({ plan }));
   assert.equal(report.schema, I1_BENCH_SCHEMA);
   assert.deepEqual(Object.keys(report), [
@@ -560,10 +549,9 @@ function hotInput(overrides = {}) {
   assert.equal(continuousShort.ok, false);
   assert.ok(continuousShort.gates.failures.some((failure) => failure.gate === "continuousEventsMin"));
 
-  const invalidPlan = hotInput({ plan: buildAlternationPlan({ rounds: 5 }) });
+  const invalidPlan = hotInput({ plan: buildRunSequence({ rounds: 5 }) });
   invalidPlan.plan.entries[0].variant = "new";
   invalidPlan.plan.entries[1].variant = "old";
-  // Swap the first pair: still each round has old/new, but sequence starts new and duplicates round 2 old.
   const planReport = buildBenchmarkReport(invalidPlan);
   assert.equal(planReport.ok, false);
   assert.equal(planReport.flags.planOk, false);
@@ -577,4 +565,4 @@ function hotInput(overrides = {}) {
   assert.equal(invalidContinuous.flags.invalidSamples, true);
 }
 
-console.log("i1-bench-lib: nearest-rank stats, gates, rejection flags, alternation plans, copy-once throughput and stable report schema ok");
+console.log("i1-bench-lib: nearest-rank stats, gates, rejection flags, sequence plans, copy-once throughput and stable report schema ok");

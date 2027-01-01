@@ -1,61 +1,46 @@
-/* Native openat(dirfd) regression: compile the real kernel helper and execute it. */
+/* Execute directory-relative opens through the production SDK and ZKABI2. */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
-import { kernelTarget, paths } from "./Build/Plan.mjs";
+import { counted, processService, stdlibTest, words } from "./stdlib-test-runtime.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const p = paths(repo);
-const outDir = path.join(repo, ".cache", "openat-dirfd");
-fs.mkdirSync(outDir, { recursive: true });
-const output = path.join(outDir, "openatcheck");
-const target = kernelTarget(repo);
-const sources = target.sources.filter((file) => path.basename(file) !== "start.obr");
-sources.push(path.join(repo, "ZerOS-PRO/Kernel/Test/openatcheck.obr"));
-const compiler = process.env.OBRC || path.join(p.compiler, process.platform === "win32" ? "obrc.exe" : "obrc");
-execFileSync(compiler, [
-  ...sources,
-  "--legacy",
-  ...target.linkFlags,
-  ...target.includes.flatMap((dir) => ["-I", dir]),
-  "-o", output,
-], { cwd: repo, stdio: "pipe", maxBuffer: 16 * 1024 * 1024 });
-
-const { outputFiles } = await build({
-  stdin: {
-    contents: `import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
-      export const run = Run.Hardware.Cpu.runNative;
-      export const fresh = State.Hardware.Cpu.freshNativeState;
-      export const detail = Run.Hardware.Cpu.nativeFaultDetail;`,
-    resolveDir: path.join(p.product, "Hardware/Cpu"),
-    sourcefile: "openat-dirfd-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const { run, fresh, detail } = await import(
-  "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
-);
-const image = fs.readFileSync(output);
-assert.equal(image.toString("ascii", 0, 4), "ZNB1", "openat fixture must use the native executor");
-const memory = new Uint8Array(256 * 1024 * 1024);
-memory.set(image);
-const port = {
-  limitBit: BigInt(memory.byteLength) * 8n,
-  codeBuffer: image,
-  codeBaseBit: 0,
-  load: (bit) => memory[Number(bit / 8n)],
-  store: (bit, value) => { memory[Number(bit / 8n)] = value; },
-};
-const result = run(fresh(96n), port, 1_000_000_000);
-assert.equal(result.kind, "halt", `openat native execution fault: ${detail?.() ?? "unknown"}; rip=${result.state.rip}; regs=${result.state.reg.join(",")}`);
-assert.equal(result.state.reg[0], 0n, `openatcheck case ${result.state.reg[0].toString()} failed`);
-console.log("openat-dirfd: native /a cwd + /b dirfd, absolute/AT_FDCWD/errors/create/truncate/keep/permission/NAS all pass");
+const { work, compile, execute } = await stdlibTest("openat-dirfd");
+try {
+  const image = compile("openat-dirfd", `#VERSION 2
+import obr.abi.core;
+import obr.fs.at;
+import obr.fs.rw;
+import obr.fs.mk;
+import obr.fs.keep;
+deRfun main(): int {
+  try {
+    if ((obr::at::open(20L, "leaf")?) != 31L || (obr::at::open(-100L, "leaf")?) != 32L) return 1;
+    if ((obr::at::open(999L, "/b/leaf")?) != 33L || (obr::rw::open(20L, "leaf")?) != 34L) return 2;
+    if ((obr::mk::file(20L, "new")?) != 35L || (obr::keep::open(20L, "leaf")?) != 36L) return 3;
+  } catch (fail bad) { return 4; }
+  if (obr::abi::openAt(31L, "leaf", 1L) != -20L || obr::abi::openAt(999L, "leaf", 1L) != -116L
+      || obr::abi::openAt(20L, "absent", 1L) != -2L || obr::abi::openAt(20L, "denied", 1L) != -13L
+      || obr::abi::openAt(20L, "malformed", 1L) != -67L || obr::abi::openAt(-3L, "leaf", 1L) != -9L) return 5;
+  return 0;
+}
+`);
+  const requests = [
+    [20, 1, "leaf", 31], [-1, 1, "leaf", 32], [-1, 1, "/b/leaf", 33],
+    [20, 3, "leaf", 34], [20, 22, "new", 35], [20, 6, "leaf", 36],
+    [31, 1, "leaf", 0, 18], [999, 1, "leaf", 0, 9], [20, 1, "absent", 0, 10],
+    [20, 1, "denied", 0, 31], [20, 1, "malformed", -1],
+  ];
+  let index = 0;
+  const wire = processService([], ({ op, input, outputs }) => {
+    if (op === 4) { assert.deepEqual(input, words(0)); return {}; }
+    assert.equal(op, 93);
+    const [directory, mode, name, handle, status = 0] = requests[index++];
+    assert.deepEqual(input, Buffer.concat([words(directory, mode), counted(name)]));
+    assert.deepEqual(outputs, [8]);
+    return status === 0 ? { data: words(handle) } : { status };
+  });
+  assert.equal(execute("openat-dirfd", image, wire.options, wire.load), 0n);
+  assert.equal(index, requests.length);
+  console.log("openat-dirfd: ZKABI2 explicit directory, cwd, absolute path, modes and error boundaries passed");
+} finally {
+  fs.rmSync(work, { recursive: true, force: true });
+}

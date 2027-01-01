@@ -71,4 +71,18 @@ assert.throws(() => Channel.executeSpanRead((1n << 64n) - 4n, new Uint8Array(8))
 assert.equal(controller.UnitsByOrdinal[2047].ResidentBytes, 4096n, "unit 2047 commits only its touched tail page");
 assert.equal(controller.UnitsByOrdinal[2048].ResidentBytes, 8192n, "unit 2048 commits only page0 (boundary) and page3 (4GiB+12345)");
 
+/* Physical bits share the byte map across a unit boundary without changing adjacent bits. */
+const unitStart = 4n * 1024n * 1024n * 1024n;
+Channel.executeChannelWrite(unitStart - 1n, 8, 0x35n);
+Channel.executeChannelWrite(unitStart, 8, 0xaan);
+Channel.executeChannelWrite(unitStart * 8n - 1n, 1, 1n);
+Channel.executeChannelWrite(unitStart * 8n, 1, 1n);
+assert.equal(Channel.executeChannelRead(unitStart - 1n, 8), 0xb5n);
+assert.equal(Channel.executeChannelRead(unitStart, 8), 0xabn);
+assert.equal(Channel.executeChannelRead(unitStart * 8n - 1n, 1), 1n);
+assert.equal(Channel.executeChannelRead(unitStart * 8n, 1), 1n);
+assert.throws(() => Channel.executeChannelRead(-1n, 1));
+assert.throws(() => Channel.executeChannelRead(2n * unitStart * 8n, 1), /越出/);
+assert.throws(() => Channel.executeChannelRead(1n << 64n, 1));
+
 console.log("memory-channel: width1 bit ok; width8/16/32/64 and span/move byte-u64 at 4GiB+12345 ok; unit sparse pages=4096/8192B");

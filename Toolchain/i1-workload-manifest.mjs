@@ -2,7 +2,7 @@
  * I1 workload manifest (read-only contract/registry metadata).
  *
  * Structures the workload names, categories, metrics, sample plans, targets and
- * evidence requirements from `dev/Plan/ZAP-Rewrite/ToDo-Plan.md` section I1
+ * evidence requirements for the current guest
  * (lines 91-101) for samplers, the benchmark runner and review indexes.
  *
  * This file contains NO measurements and NO pass results. Every workload's
@@ -11,8 +11,9 @@
  * entries are manual/verification contracts rather than timed sample plans.
  */
 import { DEFAULT_GATES } from "./i1-bench-lib.mjs";
+import { probePorts } from "./i1-vite.mjs";
 
-export const I1_WORKLOAD_MANIFEST_SCHEMA = "zeros.zap-rewrite.i1-workload-manifest/1";
+export const I1_WORKLOAD_MANIFEST_SCHEMA = "zeros.performance.i1-workload-manifest/1";
 
 export const I1_CATEGORIES = Object.freeze([
   "method",
@@ -23,7 +24,6 @@ export const I1_CATEGORIES = Object.freeze([
   "network",
   "graphics-input",
   "scaling-stability",
-  "decisive-gains",
 ]);
 
 const BASE_EVIDENCE = Object.freeze([
@@ -33,7 +33,7 @@ const BASE_EVIDENCE = Object.freeze([
 ]);
 
 const HOT_EVIDENCE = Object.freeze([
-  "old/new alternating order",
+  "independent current-guest rounds",
   "warmup >= 5, scored >= 30 per round, hot rounds >= 5",
   "per-round medians and overall nearest-rank p50/p95/p99/max",
 ]);
@@ -50,8 +50,8 @@ const CONTINUOUS_EVIDENCE = Object.freeze([
 ]);
 
 const FIXED_CONDITIONS = Object.freeze({
-  previewPort: 5181,
-  nasPort: 8765,
+  previewPort: probePorts().preview,
+  nasPort: probePorts().nas,
   forbiddenPreviewPort: 5173,
   singleNasInstance: true,
   foregroundBrowser: true,
@@ -66,24 +66,7 @@ const STRESS_POLICY = Object.freeze({
   mergeGate: false,
   requiresExplicitApproval: true,
   when: "only after all implementation is complete and before Release; explicitly ask the user whether to run it",
-  note: "Do not include the 60-minute mixed stress run in daily/merge gates. Keep the ToDo item unchecked until it is actually completed.",
-});
-
-const DECISIVE_TARGET = Object.freeze({
-  p50SpeedupMin: 3,
-  geometricMeanP50SpeedupMin: 3,
-  atLeastTwoRealCommandsSpeedupMin: 5,
-  otherPublicWorkloadsP95RegressionMax: 0.1,
-  unsupportedOldItems: Object.freeze({
-    fixedComparableSubsetMin: 5,
-    rule: "old-unsupported items become capacity evidence on a pre-fixed comparable subset of at least 5 items; collect any missing baseline before acceptance",
-  }),
-  noSilentDowngrade: true,
-  targetChangeRequires: Object.freeze([
-    "raw comparison",
-    "physical lower bound",
-    "owner approval",
-  ]),
+  note: "The 60-minute mixed stress run requires separate execution and resource-drain evidence.",
 });
 
 function deepFreeze(value) {
@@ -107,7 +90,7 @@ function evidence(kind, category, extra = []) {
   else if (kind === "cold") items.push(...COLD_EVIDENCE);
   else if (kind === "continuous") items.push(...CONTINUOUS_EVIDENCE);
   if (category === "storage") {
-    items.push("local NAS single instance on port 8765; record data phase separately from open+flush+close+reap");
+    items.push("local NAS single instance on port 18765; record data phase separately from open+flush+close+reap");
   }
   if (category === "commands") {
     items.push("submit-to-prompt timer for every normal command; explicit long runs report first real result, progress and total completion (first byte is not completion)");
@@ -122,10 +105,6 @@ function evidence(kind, category, extra = []) {
   if (category === "scaling-stability") {
     items.push("identical short-run loads with round-by-round order recorded");
   }
-  if (category === "decisive-gains") {
-    items.push("same-basis old/new p50 speedup; geometric mean >= 3x; at least two real commands >= 5x; other public workloads p95 regression <= 10%");
-    items.push("unsupported old items use fixed comparable subset >= 5 capacity evidence; never substitute 0 throughput or silently downgrade targets");
-  }
   return Object.freeze(uniqueRequirements(items));
 }
 
@@ -136,10 +115,9 @@ function samplePlan(profile, extra = {}) {
       warmupPerRound: DEFAULT_GATES.warmupPerRoundMin,
       scoredPerRound: DEFAULT_GATES.scoredPerRoundMin,
       hotRounds: DEFAULT_GATES.hotRoundsMin,
-      alternation: "old/new alternating order",
+      runOrder: "independent current-guest rounds",
     });
   }
-  if (profile === "comparison") plan.requiresBothVariants = true;
   if (profile === "continuous") plan.continuousEvents = DEFAULT_GATES.continuousEventsMin;
   if (profile === "cold") {
     plan.coldStarts = DEFAULT_GATES.coldStartsMin;
@@ -207,7 +185,6 @@ function makeWorkload(definition) {
     throughput: throughput === null ? null : deepFreeze({ ...throughput }),
     evidenceRequirements: evidence(kind, category, extra),
     planByDefault: definition.planByDefault ?? (collectionMode === "samples" && !(definition.executionPolicy?.requiresExplicitApproval === true)),
-    decisiveGain: definition.decisiveGain === true,
     realCommand: definition.realCommand === true,
     longRunning: definition.longRunning === true,
     executionPolicy: Object.freeze({ ...defaultPolicy(), ...(definition.executionPolicy ?? {}) }),
@@ -215,7 +192,6 @@ function makeWorkload(definition) {
   });
 }
 
-/* 2026-12-21 owner decision: human-acceptable command latency is p95 <= 500 ms (max still < 1 s). */
 const commandThresholds = Object.freeze({ p95MaxMs: 500, maxMs: 1000 });
 
 const definitions = [
@@ -242,7 +218,7 @@ const definitions = [
   {
     id: "contract-hot-sample-gates",
     category: "method",
-    title: "Hot-state sampling contract: old/new alternating, >=5 hot rounds, warmup>=5 and scored>=30 per round, retain all samples, nearest-rank p50/p95/p99/max and per-round medians",
+    title: "Hot-state sampling contract: independent current-guest rounds, >=5 hot rounds, warmup>=5 and scored>=30 per round, retain all samples, nearest-rank p50/p95/p99/max and per-round medians",
     collectionMode: "attestation",
     kind: "custom",
     metric: "samples",
@@ -250,7 +226,7 @@ const definitions = [
     sampleUnit: "count",
     load: {
       gates: { ...DEFAULT_GATES },
-      alternation: "old/new alternating order",
+      runOrder: "independent current-guest rounds",
       reportPerRoundMedian: true,
       reportOverallQuantiles: ["p50", "p95", "p99", "max"],
     },
@@ -289,23 +265,23 @@ const definitions = [
     contractRefs: ["I1.93"],
   },
   {
-    id: "old-limit-boundary-probe",
+    id: "capacity-boundary-probe",
     category: "method",
-    title: "Old-system out-of-range boundary probe: record the failure error and highest successful value; never record zero throughput to create a fake ratio",
+    title: "Out-of-range capacity probe: record the failure error and highest successful value; never record zero throughput to create a fake ratio",
     collectionMode: "attestation",
     kind: "custom",
     metric: "max-success",
     unit: "mixed",
     sampleUnit: "mixed",
     load: {
-      probe: "increase workload size/limit until the old system fails; record failure and maxSuccess with its own load/unit",
+      probe: "increase workload size/limit until the current guest fails; record failure and maxSuccess with its own load/unit",
     },
     samplePlan: samplePlan("verification"),
     thresholds: { maxSuccessPositiveWhenPresent: true, zeroThroughputPlaceholderAllowed: false },
     contractRefs: ["I1.101"],
     evidenceRequirements: [
       "failed oversized case is status=failed with a non-empty failure and optional positive maxSuccess; measured remains null",
-      "must actually launch the sealed old system on the same machine; never fabricate a result",
+      "must actually execute the workload on the current guest; never fabricate a result",
     ],
   },
 
@@ -328,7 +304,6 @@ const definitions = [
         "device-empty-roundtrip",
       ],
       throughput: "effective payload bytes / wall clock; copy counted once, not read+write twice",
-      speedup: "same-load old duration / new duration",
     },
     samplePlan: samplePlan("hot"),
     thresholds: {
@@ -507,7 +482,7 @@ const definitions = [
     thresholds: { reportAllSizesAndModes: true, zeroThroughputPlaceholderAllowed: false },
     contractRefs: ["I1.96"],
     evidenceRequirements: [
-      "512 MiB may exceed old limits; record failed item with error and positive maxSuccess instead of zero throughput",
+      "if 512 MiB exceeds a resource limit, record failed item with error and positive maxSuccess instead of zero throughput",
     ],
   },
 
@@ -716,9 +691,10 @@ const definitions = [
     kind: "continuous",
     metric: "duration-ms",
     unit: "ms",
-    load: { path: "host key to first correct glyph", events: 1000, immediateProcessing: true },
+    load: { path: "host key to presentation of the first correct glyph", events: 1000, immediateProcessing: true },
     samplePlan: samplePlan("continuous"),
     thresholds: { p95MaxMs: 33, p99MaxMs: 50, maxMs: 1000 },
+    evidenceRequirements: ["correlate the correct glyph with browser compositor or display presentation feedback; backing-canvas pixels alone are diagnostic"],
     contractRefs: ["I1.99"],
   },
   {
@@ -745,7 +721,7 @@ const definitions = [
     metric: "scaling-ratio",
     unit: "ratio",
     sampleUnit: "ms",
-    load: { cores: [1, 4, 7], load: "identical short run", alternation: "round-by-round order recorded" },
+    load: { cores: [1, 4, 7], load: "identical short run", runOrder: "round-by-round order recorded" },
     samplePlan: samplePlan("comparison"),
     thresholds: {
       averageRatio7To1Min: 3,
@@ -792,120 +768,11 @@ const definitions = [
     evidenceRequirements: [
       "after drain, live handles/timers/leases/queue credits/GPU resources return to baseline; caches bounded; any added residency explained",
       "not a daily/merge gate; run only after all implementation is complete and before Release after explicit user approval",
-      "keep ToDo-Plan item unchecked until actually completed",
+      "keep soak acceptance pending until completed and verified",
     ],
   },
 
-  /* ---------------------------- decisive-gains ---------------------------- */
-  {
-    id: "decisive-move-1mib",
-    category: "decisive-gains",
-    title: "Decisive gain: 1 MiB move p50 speedup vs old system",
-    kind: "comparison",
-    metric: "p50-speedup-ratio",
-    unit: "ratio",
-    load: { workload: "1 MiB move", oldMachineSupported: "probe; if unsupported use capacity evidence" },
-    samplePlan: samplePlan("comparison"),
-    thresholds: DECISIVE_TARGET,
-    decisiveGain: true,
-    contractRefs: ["I1.101"],
-  },
-  {
-    id: "decisive-cp-1mib",
-    category: "decisive-gains",
-    title: "Decisive gain: 1 MiB cp p50 speedup vs old system (real command)",
-    kind: "comparison",
-    metric: "p50-speedup-ratio",
-    unit: "ratio",
-    load: { workload: "1 MiB cp", realCommand: true },
-    samplePlan: samplePlan("comparison"),
-    thresholds: DECISIVE_TARGET,
-    decisiveGain: true,
-    realCommand: true,
-    contractRefs: ["I1.101"],
-  },
-  {
-    id: "decisive-wc-1mib",
-    category: "decisive-gains",
-    title: "Decisive gain: 1 MiB wc p50 speedup vs old system (real command)",
-    kind: "comparison",
-    metric: "p50-speedup-ratio",
-    unit: "ratio",
-    load: { workload: "1 MiB wc", realCommand: true },
-    samplePlan: samplePlan("comparison"),
-    thresholds: DECISIVE_TARGET,
-    decisiveGain: true,
-    realCommand: true,
-    contractRefs: ["I1.101"],
-  },
-  {
-    id: "decisive-head-1mib",
-    category: "decisive-gains",
-    title: "Decisive gain: 1 MiB head p50 speedup vs old system (real command)",
-    kind: "comparison",
-    metric: "p50-speedup-ratio",
-    unit: "ratio",
-    load: { workload: "1 MiB head", realCommand: true },
-    samplePlan: samplePlan("comparison"),
-    thresholds: DECISIVE_TARGET,
-    decisiveGain: true,
-    realCommand: true,
-    contractRefs: ["I1.101"],
-  },
-  {
-    id: "decisive-file-6.3mib",
-    category: "decisive-gains",
-    title: "Decisive gain: 6.3 MiB file p50 speedup vs old system (real command)",
-    kind: "comparison",
-    metric: "p50-speedup-ratio",
-    unit: "ratio",
-    load: { workload: "6.3 MiB file", realCommand: true },
-    samplePlan: samplePlan("comparison"),
-    thresholds: DECISIVE_TARGET,
-    decisiveGain: true,
-    realCommand: true,
-    contractRefs: ["I1.101"],
-  },
-  {
-    id: "decisive-ls-1000",
-    category: "decisive-gains",
-    title: "Decisive gain: 1000-entry ls p50 speedup vs old system (real command)",
-    kind: "comparison",
-    metric: "p50-speedup-ratio",
-    unit: "ratio",
-    load: { workload: "1000-entry ls", realCommand: true },
-    samplePlan: samplePlan("comparison"),
-    thresholds: DECISIVE_TARGET,
-    decisiveGain: true,
-    realCommand: true,
-    contractRefs: ["I1.101"],
-  },
-  {
-    id: "decisive-loopback-transfer",
-    category: "decisive-gains",
-    title: "Decisive gain: controlled loopback transfer p50 speedup vs old system",
-    kind: "comparison",
-    metric: "p50-speedup-ratio",
-    unit: "ratio",
-    load: { workload: "controlled loopback transfer" },
-    samplePlan: samplePlan("comparison"),
-    thresholds: DECISIVE_TARGET,
-    decisiveGain: true,
-    contractRefs: ["I1.101"],
-  },
-  {
-    id: "decisive-2k-scroll",
-    category: "decisive-gains",
-    title: "Decisive gain: 2K scroll p50 speedup vs old system",
-    kind: "comparison",
-    metric: "p50-speedup-ratio",
-    unit: "ratio",
-    load: { workload: "2K scroll" },
-    samplePlan: samplePlan("comparison"),
-    thresholds: DECISIVE_TARGET,
-    decisiveGain: true,
-    contractRefs: ["I1.101"],
-  },
+
 ];
 
 export const I1_WORKLOADS = Object.freeze(definitions.map(makeWorkload));
@@ -935,27 +802,15 @@ export const I1_DEFAULT_PLAN_SELECTION = Object.freeze(
   I1_WORKLOADS.filter((workload) => workload.planByDefault).map((workload) => workload.id),
 );
 
-export const I1_DECISIVE_GAIN_IDS = Object.freeze(
-  I1_WORKLOADS.filter((workload) => workload.decisiveGain).map((workload) => workload.id),
-);
-
 export const I1_WORKLOAD_MANIFEST = deepFreeze({
   schema: I1_WORKLOAD_MANIFEST_SCHEMA,
   generatedBy: "Toolchain/i1-workload-manifest.mjs",
   authority: "Contract/registry metadata only; contains no measurements or acceptance results.",
-  todo: {
-    section: "I1",
-    lines: "91-101",
-    note: "Release targets that must be demonstrated by real captured samples in the fixed release environment; nothing here is a measurement.",
-  },
+  measurementGuide: "Toolchain/i1-measurement.md",
   fixedRunConditions: FIXED_CONDITIONS,
   sampleGates: { ...DEFAULT_GATES },
   categories: [...I1_CATEGORIES],
   defaultSelection: [...I1_DEFAULT_PLAN_SELECTION],
-  decisiveGains: {
-    items: [...I1_DECISIVE_GAIN_IDS],
-    target: DECISIVE_TARGET,
-  },
   longRunningPolicy: STRESS_POLICY,
   workloads: I1_WORKLOADS,
 });

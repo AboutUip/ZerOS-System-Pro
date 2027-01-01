@@ -1,77 +1,47 @@
-/* rename phase-1 runtime gate: real native VFS + real NAS store + syscall wiring. */
+/* Checked rename Wire contract and isolated production NAS rename behavior. */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
-import { kernelTarget, paths } from "./Build/Plan.mjs";
+import { counted, processService, stdlibTest, words } from "./stdlib-test-runtime.mjs";
 import { createStore } from "../ZerOS-PRO/Hardware/Nas/Server/nas-fs.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const p = paths(repo);
-const outDir = path.join(repo, ".cache", "rename-runtime");
-fs.mkdirSync(outDir, { recursive: true });
-const output = path.join(outDir, "renamecheck");
-const target = kernelTarget(repo);
-const sources = target.sources.filter((file) => path.basename(file) !== "start.obr");
-sources.push(path.join(repo, "ZerOS-PRO/Kernel/Test/renamecheck.obr"));
-const compiler = process.env.OBRC || path.join(p.compiler, process.platform === "win32" ? "obrc.exe" : "obrc");
-execFileSync(compiler, [
-  ...sources,
-  "--legacy",
-  ...target.linkFlags,
-  ...target.includes.flatMap((dir) => ["-I", dir]),
-  "-o", output,
-], { cwd: repo, stdio: "pipe", maxBuffer: 16 * 1024 * 1024 });
-
-const { outputFiles } = await build({
-  stdin: {
-    contents: `import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
-      export const run = Run.Hardware.Cpu.runNative;
-      export const fresh = State.Hardware.Cpu.freshNativeState;
-      export const detail = Run.Hardware.Cpu.nativeFaultDetail;`,
-    resolveDir: path.join(p.product, "Hardware/Cpu"),
-    sourcefile: "rename-runtime-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const { run, fresh, detail } = await import(
-  "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
-);
-const image = fs.readFileSync(output);
-assert.equal(image.toString("ascii", 0, 4), "ZNB1", "rename fixture must use the native executor");
-const memory = new Uint8Array(256 * 1024 * 1024);
-memory.set(image);
-const port = {
-  limitBit: BigInt(memory.byteLength) * 8n,
-  codeBuffer: image,
-  codeBaseBit: 0,
-  load: (bit) => memory[Number(bit / 8n)],
-  store: (bit, value) => { memory[Number(bit / 8n)] = value; },
-};
-const result = run(fresh(96n), port, 1_000_000_000);
-assert.equal(result.kind, "halt", `rename native execution fault: ${detail?.() ?? "unknown"}; rip=${result.state.rip}; regs=${result.state.reg.join(",")}`);
-if (result.state.reg[0] !== 0n) {
-  for (const base of [630400000, 630466000, 644431168, 644496896]) {
-    const byte = base / 8;
-    const count = Number(Buffer.from(memory.buffer, byte, 8).readBigUInt64LE());
-    const needDir = Number(Buffer.from(memory.buffer, byte - 8, 8).readBigUInt64LE());
-    let text = "";
-    if (count >= 0 && count <= 8192) {
-      for (let index = 0; index < count; index += 1) text += String.fromCharCode(memory[byte + 8 + index]);
-    }
-    console.error(`rename scratch ${base}: count=${count}, needDir=${needDir}, text=${JSON.stringify(text)}`);
-  }
+const { work, compile, execute } = await stdlibTest("rename-runtime");
+try {
+  const image = compile("rename-checked", `#VERSION 2
+import obr.abi.core;
+deRfun main(): int {
+  if (obr::abi::renameChecked("/?", "/?", 0L, 0L, 0L) != 0L
+      || obr::abi::renameChecked("/?", "/dst", 1L, 0L, 0L) != -17L
+      || obr::abi::renameChecked("/?", "/dst", 2L, 42L, -5L) != -116L
+      || obr::abi::renameChecked("/?", "/dst", 6L, 42L, 50L) != 0L
+      || obr::abi::renameChecked("/dir", "/new", 4L, 0L, 0L) != -21L
+      || obr::abi::renameChecked("/denied", "/new", 4L, 0L, 0L) != -13L
+      || obr::abi::renameChecked("/?", "/dst", 3L, 0L, 0L) != -22L
+      || obr::abi::renameChecked("/?", "/dst", 1L, 42L, 0L) != -22L) return 1;
+  return 0;
 }
-assert.equal(result.state.reg[0], 0n, `renamecheck case ${result.state.reg[0].toString()} failed`);
+`);
+  const cases = [
+    [0, 0, 0, "/?", "/?", 0], [1, 0, 0, "/?", "/dst", 17],
+    [2, 42, -5, "/?", "/dst", 9], [6, 42, 50, "/?", "/dst", 0],
+    [4, 0, 0, "/dir", "/new", 19], [4, 0, 0, "/denied", "/new", 31],
+  ];
+  let index = 0;
+  const wire = processService([], ({ op, input, outputs }) => {
+    if (op === 4) { assert.deepEqual(input, words(0)); return {}; }
+    assert.equal(op, 98);
+    const [flags, object, modified, from, to, status] = cases[index++];
+    assert.deepEqual(input, Buffer.concat([words(flags, object, modified), counted(from), counted(to)]));
+    assert.deepEqual(outputs, []);
+    return { status };
+  });
+  assert.equal(execute("rename-checked", image, wire.options, wire.load), 0n);
+  assert.equal(index, cases.length);
+  console.log("rename-runtime: checked rename frames and failure boundaries passed");
+} finally {
+  fs.rmSync(work, { recursive: true, force: true });
+}
 
 /* NAS evidence uses the actual host-backed store, including stable identity and open handles. */
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-rename-runtime-"));
@@ -126,12 +96,4 @@ try {
   }
 }
 
-/* The native matrix covers VFS; these assertions pin the second backend's syscall route. */
-const syscall = fs.readFileSync(path.join(repo, "ZerOS-PRO/Kernel/Sys/syscall.obr"), "utf8");
-const fd = fs.readFileSync(path.join(repo, "ZerOS-PRO/Kernel/Fs/fd.obr"), "utf8");
-assert.ok(syscall.includes("long result = syscallRename(pid, a0, a1);"), "syscall 78 uses shared rename route");
-assert.ok(syscall.includes("obr::nas::renameAt(oldCounted, newCounted)"), "NAS receives normalized counted paths");
-assert.ok(syscall.includes("if (oldPath == newPath)"), "same canonical path is handled before NAS rename");
-assert.ok(syscall.includes("return -18L;"), "mixed VFS/NAS routes return EXDEV");
-assert.ok(fd.includes("deRfun fdNasRenamePaths(string oldPath, string newPath): void"), "open NAS hashes follow source subtree");
-console.log("rename-runtime: native VFS path/type/permission/OFD/cwd/metadata/events + NAS identity/no-op/overwrite + syscall routing pass");
+console.log("rename-runtime: production NAS identity, no-op, xattr and overwritten handle behavior passed");

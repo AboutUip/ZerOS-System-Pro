@@ -13,6 +13,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: `import { ZerOS as Perf } from "./Host/PerfProbePage";
       import { ZerOS as Trace } from "./Host/TracePage";
+      import { ZerOS as TraceOpRoot } from "./Enum/TraceOp";
       import { ZerOS as Config } from "./Config/PerfProbeConfig";
       import { ZerOS as TraceConfigRoot } from "./Config/TraceConfig";
       import { ZerOS as Entry } from "./Structure/TraceEntry";
@@ -29,6 +30,7 @@ const { outputFiles } = await build({
       export const report = Report.Hardware.Diagnostics;
       export const perf = Perf.Hardware.Diagnostics;
       export const trace = Trace.Hardware.Diagnostics;
+      export const events = TraceOpRoot.Hardware.Diagnostics;
       export const config = Config.Hardware.Diagnostics.PerfProbeConfig;
       export const traceConfig = TraceConfigRoot.Hardware.Diagnostics.TraceConfig;
       export const traceEntry = Entry.Hardware.Diagnostics;
@@ -132,16 +134,15 @@ const { perf, trace, config, traceConfig, traceEntry, fault, picture, debugMap, 
   perf.closePerfProbePage();
 }
 
-/* TracePage: prompt status/records, ring overwrite, full 64-bit A0/A1 and request id. */
+/* TracePage: pending calls and full 64-bit A0/A1 and request id. */
 {
-  trace.openTracePage(false);
-  trace.tracePromptStatus(3);
-  trace.tracePromptStatus(0);
+  trace.openTracePage();
   trace.traceInstant(1, 0, -1, 11, 22);
+  assert.equal(trace.traceStatus().Pending, 1);
   trace.traceSpanBegin(2, 1, 3, 0, 0x123456789abn, -2n, 0x123456789abcdef0n);
   const status = trace.traceStatus();
-  assert.equal(status.Prompts, 2);
-  assert.equal(status.Status, 0);
+  assert.equal(status.Pending, 0);
+  assert.deepEqual(Object.keys(status).sort(), ["Audit", "Capacity", "Dropped", "Overwritten", "PageBytes", "Pending", "Records", "Rejected", "Written"]);
   assert.equal(status.Records, 2);
   assert.ok(status.Capacity > 0);
   const entries = trace.readTrace();
@@ -160,18 +161,40 @@ const { perf, trace, config, traceConfig, traceEntry, fault, picture, debugMap, 
   trace.closeTracePage();
 }
 
-/* TracePage status-only mode must still update prompt status without writing records. */
+/* ZKABI2 operation numbers and request identity remain independent of shell status. */
 {
-  trace.openTracePage(true);
-  trace.tracePromptStatus(1);
-  assert.equal(trace.traceStatus().Prompts, 1);
+  const { TraceOp, traceServiceName } = module.events;
+  assert.equal(traceServiceName(4), "exit");
+  assert.equal(traceServiceName(35), "resize");
+  assert.equal(traceServiceName(36), "setmeta");
+  trace.openTracePage({ capacity: 256 });
+  trace.traceInstant(TraceOp.Svc, 4, 3, 4, 0);
+  trace.traceInstant(TraceOp.Svc, 4, 3, 4n, 0);
+  assert.equal(trace.traceStatus().Pending, 0, "exit receives no reply");
+  const request = 0x123456789abcdef0n;
+  const span = trace.traceSpanBegin(TraceOp.Svc, 4, 3, 0, 35, 0, request);
+  assert.equal(trace.traceStatus().Pending, 1);
+  assert.match(report.reportTrace(), /pending: 1/u);
+  trace.traceSpanEnd(TraceOp.SvcReply, 4, 3, span, 0, 0, request);
+  assert.equal(trace.traceStatus().Pending, 0);
+  assert.deepEqual(trace.readTrace().slice(-2).map(traceEntry.traceEntryRequest), [request, request]);
+  assert.match(report.reportTrace(), /resize/u);
+  trace.traceInstant(TraceOp.SvcReply, 4, 3, 0, 0);
+  assert.equal(trace.traceStatus().Pending, 0, "unpaired reply must not underflow");
+  trace.traceInstant(TraceOp.Svc, 4, 3, 28, 0);
+  assert.equal(trace.traceStatus().Pending, 1, "operation 28 is not ZKABI2 exit");
+  trace.clearTrace();
+  assert.equal(trace.traceStatus().Pending, 0);
   assert.equal(trace.traceStatus().Records, 0);
   trace.closeTracePage();
+  trace.traceInstant(TraceOp.Svc, 4, 3, 35, 0);
+  assert.equal(trace.traceStatus().Records, 0);
+  assert.equal(trace.traceStatus().Pending, 0);
 }
 
 /* TracePage ring overflow must count overwritten/dropped records and keep the newest ring. */
 {
-  trace.openTracePage(false);
+  trace.openTracePage();
   for (let index = 0; index < traceConfig.Capacity + 5; index += 1) {
     trace.traceInstant(1, 0, -1, index, 0);
   }
@@ -191,7 +214,7 @@ const { perf, trace, config, traceConfig, traceEntry, fault, picture, debugMap, 
 
 /* TracePage v4 audit mode/scalable capacity: never overwrite old audit records silently. */
 {
-  const buffer = trace.openTracePage(false, { capacity: 512, audit: true });
+  const buffer = trace.openTracePage({ capacity: 512, audit: true });
   assert.equal(buffer.byteLength, traceConfig.HeaderBytes + 512 * traceConfig.RecordBytes);
   assert.equal(trace.traceCapacity(), 512);
   assert.equal(trace.traceAuditMode(), true);
@@ -215,7 +238,7 @@ const { perf, trace, config, traceConfig, traceEntry, fault, picture, debugMap, 
   trace.closeTracePage();
 
   /* Ring mode with explicit capacity and memory-budget scaling. */
-  trace.openTracePage(false, { capacity: 512 });
+  trace.openTracePage({ capacity: 512 });
   assert.equal(trace.traceAuditMode(), false);
   for (let index = 0; index < 514; index += 1) {
     trace.traceInstant(1, 0, -1, index, 0);
@@ -230,7 +253,7 @@ const { perf, trace, config, traceConfig, traceEntry, fault, picture, debugMap, 
   trace.closeTracePage();
 
   assert.ok(trace.traceCapacityForMemory(1024 * 1024 * 1024) > traceConfig.Capacity);
-  const scaled = trace.openTracePage(false, { memoryBytes: 128 * 1024 * 1024 });
+  const scaled = trace.openTracePage({ memoryBytes: 128 * 1024 * 1024 });
   assert.equal(trace.traceCapacity(), trace.traceCapacityForMemory(128 * 1024 * 1024));
   assert.equal(trace.tracePageBytes(), scaled.byteLength);
   trace.closeTracePage();
@@ -343,7 +366,7 @@ const { perf, trace, config, traceConfig, traceEntry, fault, picture, debugMap, 
 
 /* TraceReport includes capacity/overwrite counters, full request/address fields and source-mapped faults. */
 {
-  trace.openTracePage(false, { capacity: 256 });
+  trace.openTracePage({ capacity: 256 });
   trace.traceInstant(1, 4, 3, 0x100000007n, 2, 0xabc);
   debugLog.clearFaultLog();
   const withRequest = fault.faultFromWire({

@@ -1,0 +1,96 @@
+#VERSION 2
+#DYN
+import obr.ime;
+import obr.keymap;
+import obr.abi.core;
+import memory;
+
+deRfun roundTrip(obr::ime::Client* client, long op, long context, long epoch, long arg, long extra): long {
+    long deadline = 1000000000L;
+    long status = obr::ime::send(client, op, context, epoch, arg, extra, deadline);
+    if (status != 0L) return status;
+    return obr::ime::receive(client, context, epoch, true, deadline);
+}
+
+deRfun keyStroke(obr::ime::Client* client, long context, long epoch, long key, long mods): long {
+    return roundTrip(client, 3L, context, epoch, obr::keymap::event(key, mods, 1L), 0L);
+}
+
+deRfun revision(obr::ime::Client* client): long { return memory::load64(client.frame + 48L); }
+
+deRfun ordinary(obr::ime::Client* client): int {
+    if (roundTrip(client, 1L, 10L, 1L, 1L, 0L) != 1L) return 10;
+    obr::ime::UpdateView view;
+    if (obr::ime::updateView(client, &view) != 0L || view.flags != 3L ||
+        view.toggle != obr::keymap::event(32L, 4L, 1L) || view.dictionary != obr::keymap::event(100L, 3L, 1L)) return 11;
+    if (keyStroke(client, 10L, 1L, 110L, 0L) != 1L || keyStroke(client, 10L, 1L, 105L, 0L) != 1L) return 12;
+    long n = 0L;
+    long got = obr::ime::candidate(client, 0L, &n);
+    long octet = memory::loadOctet(got) & 255L;
+    if (n != 3L || octet != 228L) return 13;
+    if (roundTrip(client, 6L, 10L, 1L, 0L, 0L) != 1L) return 14;
+    long pageRevision = revision(client);
+    if (roundTrip(client, 7L, 10L, 1L, 0L, 0L) != 1L) return 15;
+    if (roundTrip(client, 4L, 10L, 1L, 0L, pageRevision) != -116L) return 16;
+    if (keyStroke(client, 10L, 1L, 105L, 0L) != 1L) return 17;
+    if (keyStroke(client, 10L, 1L, 127L, 0L) != 1L) return 18;
+    long selected = revision(client);
+    if (roundTrip(client, 4L, 10L, 1L, 0L, selected) != 2L) return 19;
+    long word = 0L;
+    if (obr::ime::takeCommit(client, 10L, 1L, true, (long)&word, 1L) != -34L ||
+        obr::ime::takeCommit(client, 10L, 1L, true, (long)&word, 8L) != 3L) return 20;
+    octet = memory::loadOctet((long)&word + 1L) & 255L;
+    if (octet != 189L || obr::ime::takeCommit(client, 10L, 1L, true, (long)&word, 8L) != -22L) return 22;
+    if (roundTrip(client, 4L, 10L, 1L, 0L, selected) != -22L) return 21;
+    return 0;
+}
+
+/* Modal editor uses the same capability and explicitly enables only its insert
+   context. A focus notification can intervene between sending/receiving. */
+deRfun modal(obr::ime::Client* client): int {
+    if (roundTrip(client, 1L, 20L, 2L, 0L, 0L) != 0L) return 30;
+    if (keyStroke(client, 20L, 2L, 110L, 0L) != -116L) return 31;
+    if (roundTrip(client, 1L, 20L, 3L, 1L, 0L) != 1L) return 32;
+    if (keyStroke(client, 20L, 3L, 110L, 0L) != 1L || keyStroke(client, 20L, 3L, 105L, 0L) != 1L) return 33;
+    long selected = revision(client);
+    if (obr::ime::send(client, 4L, 20L, 3L, 0L, selected, 1000000000L) != 0L) return 34;
+    /* Local switched/sensitive context: discard the in-flight Commit. */
+    obr::ime::invalidate(client);
+    if (obr::ime::receive(client, 20L, 3L, true, 1000000000L) != -116L) return 35;
+    long word = 0L;
+    if (obr::ime::takeCommit(client, 20L, 3L, true, (long)&word, 8L) != -22L || word != 0L) return 36;
+    if (roundTrip(client, 2L, 0L, 4L, 0L, 0L) != 0L) return 37;
+    if (keyStroke(client, 20L, 3L, 110L, 0L) != -116L) return 38;
+    if (roundTrip(client, 1L, 30L, 5L, 1L, 0L) != 1L) return 39;
+    if (keyStroke(client, 30L, 5L, 32L, 4L) != 1L) return 40;
+    if (keyStroke(client, 30L, 5L, 110L, 0L) != 0L) return 41;
+    if (keyStroke(client, 30L, 5L, 115L, 5L) != 1L) return 42;
+    if (keyStroke(client, 30L, 5L, 100L, 3L) != 1L) return 43;
+    if (keyStroke(client, 30L, 5L, 110L, 0L) != 1L || keyStroke(client, 30L, 5L, 105L, 0L) != 1L) return 44;
+    long n = 0L;
+    long at = obr::ime::candidate(client, 0L, &n);
+    long octet = memory::loadOctet(at + 1L) & 255L;
+    if (n != 6L || octet != 143L) return 45;
+    if (roundTrip(client, 5L, 30L, 5L, 0L, 0L) != 1L || memory::load64(client.frame + 64L) != 0L) return 46;
+    return 0;
+}
+
+deRfun main(): int {
+    long scratch = (long)memory::alloc(obr::ime::FrameBytes);
+    if (scratch == 0L) return 1;
+    obr::ime::Client client;
+    if (obr::ime::launch(&client, scratch, "") != 0L) return 2;
+    if (roundTrip(&client, 16L, 0L, 0L, 0L, 0L) != 0L) return 3;
+    long alias = 0L; long aliasBytes = 0L;
+    if (obr::ime::serviceState(&client, &alias, &aliasBytes) != 3L || aliasBytes != 5L || memory::loadOctet(alias) != 102L) return 7;
+    int status = ordinary(&client);
+    if (status != 0) return status;
+    status = modal(&client);
+    if (status != 0) return status;
+    if (roundTrip(&client, 17L, 0L, 0L, 0L, 0L) != 0L) return 4;
+    if (roundTrip(&client, 18L, 0L, 0L, 0L, 0L) != 0L) return 5;
+    obr::ime::disconnect(&client);
+    long code = -1L;
+    if (obr::abi::wait(client.child, &code) != client.child || code != 0L) return 6;
+    return 0;
+}

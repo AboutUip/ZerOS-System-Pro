@@ -1,0 +1,77 @@
+/* Platform-adjacent dependencies for the isolated supervisor. The linked
+   thread, module and memory handlers are the production Obr implementations. */
+import kabi;
+deRfun kabiHardware(long core,long pid,long op,long sq,long input,long room,long buf,long* used): long {
+  *used = 0L;
+  return 2L;
+}
+deRfun kabiVolume(long pid,long op,long sq,long input,long room,long buf,long* used): long {
+  long need = op == 104L ? 32L : 8L;
+  if (room < need) { *used = need; return 11L; }
+  return 14L;
+}
+deRfun kabiQuery(long pid,long op,long sq,long input,long room,long buf,long* used): long {
+  if (input != (op == 106L ? 8L : 16L)) { return 1L; }
+  long need = op == 106L ? 48L : 64L;
+  if (room < need) { *used = need; return 11L; }
+  return 14L;
+}
+deRfun kabiPolicy(long pid,long op,long sq,long input,long room,long buf,long* used): long {
+  long need = op == 108L ? 16L : 8L;
+  if (room < need) { *used = need; return 11L; }
+  return 14L;
+}
+/* Boundaries for the dispatch probe. Dedicated subtree and NAS tests link
+   the actual services. These intentionally supply malformed success frames. */
+deRfun managedPermit(long pid,long op,long sq,long input): boolean { return false; }
+deRfun kabiManaged(long core,long pid,long op,long sq,long input,long room,long buf,long* used): long {
+  *used = op == 101L ? 16L : 24L;
+  return 0L;
+}
+deRfun kabiPrivate(long core,long pid,long sq,long input,long room,long buf,long* used): long {
+  if (room < 8L) { *used = 8L; return 11L; }
+  *used = 8L; kabiStore(buf, 4096L);
+  return 0L;
+}
+deRfun procGeneration(long p): long { return p + 17L; }
+deRfun procGroupGeneration(long sid, long group): long { return sid == 1L && group == 1L ? 18L : 0L; }
+deRfun procGroupHold(long sid, long group, long generation, long delta): long {
+  static long holds = 0L;
+  if (generation <= 0L || generation != procGroupGeneration(sid, group)) { return -116L; }
+  if ((delta != 1L && delta != -1L) || holds + delta < 0L) { return -22L; }
+  holds += delta;
+  return 0L;
+}
+deRfun procSignalGroup(long group, long signal): long {
+  if (group != 1L || signal < 1L || signal > 31L) { return -3L; }
+  kabiStore(67000760L, kabiLoad(67000760L) | (1L << signal));
+  return 1L;
+}
+deRfun schedRunning(long core): long { return kabiLoad(67000824L) == 0L ? 7L : 8L; }
+deRfun procWindowBase(long p): long { return 65536L; }
+deRfun procSetCaps(long p,long permitted,long effective): long { return 0L; }
+deRfun procWindowAddRef(long base,long span,long owned): long { return 1L; }
+deRfun procSetWindow(long p,long base,long span,long owned,long loaded): long { return 0L; }
+deRfun procFork(long parent): long { return 12L; }
+deRfun procForkAbortNew(long child): long { return 0L; }
+deRfun threadPrimary(long p): long { return 9L; }
+deRfun threadCreate(long p): long { return 8L; }
+deRfun threadExit(long tid): long { return 0L; }
+deRfun procDequeueThread(long tid): long { return 0L; }
+deRfun procCtxSlotAlloc(long tid): long { return tid + 100L; }
+deRfun procCtxSlotOwner(long slot): long { return slot - 100L; }
+deRfun procCtxSlotRelease(long slot): void {}
+deRfun procBranchPublish(long p,long tid,long slot): long {
+  if (p == 2L) { kabiStore(67000832L, 1L); }
+  return 0L;
+}
+deRfun procBranchFinish(long p,long tid,long core): void { kabiStore(67000832L, 0L); }
+deRfun terminalInherit(long p,long parent): void {}
+deRfun loaderImageAt(): long { return 68000000L; }
+deRfun loaderReadModule(long pid,long path,long dest,long* size): long { *size = 128L; return 0L; }
+deRfun dynbindPlan(long core,long size,long base,long role,boolean trusted,long pid): long { return 0L; }
+deRfun dynbindAttach(long core,long count): long { return 0L; }
+deRfun dynbindCache(long count): void {}
+deRfun loaderCacheCommit(long base,long size,long role): void {}
+deRfun imagecheckModuleName(long base,long at,long n): long { return n == 3L ? 1L : 0L; }
+deRfun procEntryTextOk(long addr,long n): long { return n == 3L ? 1L : 0L; }

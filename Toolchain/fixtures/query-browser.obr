@@ -1,0 +1,72 @@
+#VERSION 2
+import obr.abi.core;
+
+private deRfun checkShortReplies(): boolean {
+  array[long, 2] in; array[long, 2] iv; array[long, 2] ov;
+  long sink = 123456L; long used = 0L; long detail = 0L;
+  iv[0] = (long)&in[0]; iv[1] = 8L;
+  ov[0] = (long)&sink; ov[1] = 8L;
+  in[0] = 0L;
+  if (obr::abi::request(106L, (long)&iv[0], 1L, (long)&ov[0], 1L, 0L, &used, &detail) != 11L
+      || used != 0L || detail != 48L || sink != 123456L) return false;
+  in[0] = 1L; in[1] = -1L; iv[1] = 16L;
+  return obr::abi::request(107L, (long)&iv[0], 1L, (long)&ov[0], 1L, 0L, &used, &detail) == 11L
+      && used == 0L && detail == 64L && sink == 123456L;
+}
+
+private deRfun checkRemoval(): int {
+  string path = "/tmp/ordinary";
+  obr::abi::ExtendedMeta meta;
+  if (obr::abi::statExtended(-1L, path, &meta) != 0L || meta.basic.kind != 1L) return 31;
+  if (obr::abi::removeChecked(path, 2L, 0L, 0L) != -20L) return 32;
+  if (obr::abi::removeChecked(path, 13L, meta.basic.object, meta.basic.modified + 1L) != -116L) return 33;
+  if (obr::abi::removeChecked(path, 5L, meta.basic.object + 1L, 0L) != -116L) return 34;
+  if (obr::abi::removeChecked("/tmp/nonempty", 2L, 0L, 0L) != -39L) return 35;
+  if (obr::abi::removeChecked("/tmp/nonempty", 1L, 0L, 0L) != -21L) return 36;
+  path = "/tmp/nonempty/文件";
+  if (obr::abi::statExtended(-1L, path, &meta) != 0L) return 37;
+  if (obr::abi::removeChecked(path, 13L, meta.basic.object, meta.basic.modified) != 0L) return 38;
+  if (obr::abi::removeChecked(path, 1L, 0L, 0L) != -2L) return 39;
+  return 0;
+}
+
+/* Test real descriptor/mapping limits on a private process. No inherited
+   account data, arguments or process names are exposed in the result. */
+deRfun main(): int {
+  if (!checkShortReplies()) return 30;
+  int deletion = checkRemoval();
+  if (deletion != 0) return deletion;
+  long self = obr::abi::pid();
+  long count = obr::abi::procCount();
+  if (self <= 0L || count < 1L) return 11;
+  boolean seen = false;
+  for (long i = 0L; i < count; i++) {
+    long pid = 0L; long parent = 0L; long user = 0L;
+    long state = 0L; long core = 0L; long code = 0L;
+    if (obr::abi::procRead(i, &pid, &parent, &user, &state, &core, &code) != 0L) return 12;
+    if (pid == self) {
+      if (seen || user != obr::abi::uid() || state != 1L || code != 0L) return 13;
+      seen = true;
+    }
+  }
+  if (!seen) return 14;
+  array[long, 7] fields;
+  for (long table = 1L; table <= 3L; table++) {
+    long total = -1L;
+    if (obr::abi::accountingRecord(table, -1L, &total, &fields[0]) != 0L || total < 0L) return 15;
+    for (int i = 0; i < 7; i++) { if (fields[i] != 0L) return 16; }
+  }
+  long mask = 0L;
+  if (obr::abi::threadAffinity(0L, 0L, &mask) != 0L || mask <= 0L) return 17;
+  long old = mask;
+  if (obr::abi::threadAffinity(0L, 1L, &mask) != 0L || mask != old) return 18;
+  long current = 0L; long maximum = 0L;
+  if (obr::abi::resourceLimit(7L, 0L, &current, &maximum) != 0L || current <= 4L) return 19;
+  current = 4L; maximum = 4L;
+  if (obr::abi::resourceLimit(7L, 1L, &current, &maximum) != 0L || current != 4L || maximum != 4L) return 20;
+  current = 5L; maximum = 5L;
+  if (obr::abi::resourceLimit(7L, 1L, &current, &maximum) != -1L) return 21;
+  long reader = 0L; long writer = 0L;
+  if (obr::abi::pipePair(&reader, &writer) >= 0L) return 22;
+  return 0;
+}

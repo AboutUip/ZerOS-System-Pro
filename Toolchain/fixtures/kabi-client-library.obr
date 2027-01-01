@@ -1,0 +1,6 @@
+#VERSION 2
+import obr.abi.core;
+
+export deRfun kabi_client_peer(long fd, long address, long bytes): long {
+  return obr::abi::write(fd, address, bytes);
+}

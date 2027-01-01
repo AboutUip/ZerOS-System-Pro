@@ -1,0 +1,84 @@
+#VERSION 2
+/* Cross-process acceptance uses synthetic binary data only. The operation
+   number and exit status are the only diagnostics exposed to the host. */
+import obr.abi.core;
+import obr.proc.job;
+
+private deRfun checkRecords(boolean save): int {
+  long scope = 0x008100720053L;
+  long sample = 0x7F0004FFL;
+  long result = 0L;
+  long name = (long)&scope;
+  long data = (long)&result;
+  if (obr::abi::privateRecord(0L, 0L, 0L, 0L, 0L, 0L, 0L) != 0L) { return 11; }
+  if (save) {
+    if (obr::abi::privateRecord(1L, name, 6L, 0L, 0L, data, 8L) != -2L) { return 12; }
+    if (obr::abi::privateRecord(2L, name, 6L, (long)&sample, 4L, 0L, 0L) != 0L) { return 13; }
+  }
+  if (obr::abi::privateRecord(1L, name, 5L, 0L, 0L, data, 8L) != -2L) { return 14; }
+  if (obr::abi::privateRecord(1L, name, 6L, 0L, 0L, data, 2L) != -34L) { return 15; }
+  if (obr::abi::privateRecord(1L, name, 6L, 0L, 0L, data, 8L) != 4L || result != sample) { return 16; }
+  if (save) { return 0; }
+  if (obr::abi::privateRecord(3L, name, 6L, 0L, 0L, 0L, 0L) != 0L) { return 17; }
+  if (obr::abi::privateRecord(1L, name, 6L, 0L, 0L, data, 8L) != -2L || result != 0L) { return 18; }
+  return 0;
+}
+
+private deRfun checkTree(string self): int {
+  array[string] denied = new array[string](2);
+  denied[0] = "/tmp/guarded.txt";
+  denied[1] = "/tmp/not-created.txt";
+  array[string] child = new array[string](2);
+  child[0] = self; child[1] = "child";
+  obr::job::Job job;
+  obr::job::init(&job);
+  if (!obr::job::protect(&job, denied)) { return 21; }
+  obr::job::run(&job, self, child, "", 15000L);
+  if (job.pid != 0L || job.object != 0L || job.master != -1L || job.slave != -1L) { return 22; }
+  if (job.code != 37L) { return job.code > 0L && job.code < 128L ? (int)job.code : 23; }
+  // The default PTY's output processing translates LF to CRLF.
+  if (job.error != "" || job.output != "limited-ok\r\n") { return 24; }
+  array[string] argv = new array[string](3);
+  argv[0] = "/os/sh"; argv[1] = "-c"; argv[2] = "echo approved-output";
+  obr::job::run(&job, argv[0], argv, "", 15000L);
+  if (job.code != 0L || job.error != "" || job.output != "approved-output\r\n") { return 25; }
+  if (job.pid != 0L || job.object != 0L || job.master != -1L || job.slave != -1L) { return 26; }
+  argv[2] = "/bin/echo external-output";
+  obr::job::run(&job, argv[0], argv, "", 15000L);
+  if (job.code != 0L || job.error != "" || job.output != "external-output\r\n") { return 27; }
+  argv[2] = "read pending";
+  obr::job::run(&job, argv[0], argv, "", 1200L);
+  if (job.code != 124L || job.object != 0L || job.pid != 0L || job.master != -1L || job.slave != -1L) { return 28; }
+  argv[2] = "ls -1 /bin | grep '^ls$'";
+  obr::job::run(&job, argv[0], argv, "", 15000L);
+  if (job.code != 0L || job.output != "ls\r\n" || job.object != 0L || job.master != -1L) { return 29; }
+  return 0;
+}
+
+deRfun main(array[string] argv): int {
+  if (length(argv) != 2) { return 1; }
+  if (argv[1] == "save") { return checkRecords(true); }
+  if (argv[1] == "read") { return checkRecords(false); }
+  if (argv[1] == "job") { return checkTree(argv[0]); }
+  if (argv[1] != "child") { return 2; }
+  if (obr::abi::privateRecord(0L, 0L, 0L, 0L, 0L, 0L, 0L) != -1L) { return 31; }
+  if (obr::abi::open("/tmp/guarded.txt", 1L) >= 0L) { return 32; }
+  if (obr::abi::open("/tmp/not-created.txt", 14L) >= 0L) { return 33; }
+  long state = 0L; long code = 0L;
+  if (obr::abi::managedControl(0L, 0L, 0L, &state, &code) != -1L) { return 34; }
+  array[long, 7] fields;
+  for (int i = 0; i < 7; i++) fields[i] = 77L;
+  long count = 77L;
+  if (obr::abi::volumeUsage(&fields[0], &fields[1], &fields[2], &fields[3]) != -1L) return 41;
+  if (obr::abi::allocatedBlocks("/tmp/guarded.txt") != -1L) return 42;
+  if (obr::abi::procRead(0L, &fields[0], &fields[1], &fields[2], &fields[3], &fields[4], &fields[5]) != -1L) return 43;
+  if (obr::abi::accountingRecord(1L, -1L, &count, &fields[0]) != -1L || count != 77L) return 44;
+  if (obr::abi::resourceLimit(7L, 0L, &fields[0], &fields[1]) != -1L) return 45;
+  if (obr::abi::threadAffinity(0L, 0L, &fields[0]) != -1L) return 46;
+  if (obr::abi::removeChecked("/tmp/guarded.txt", 1L, 0L, 0L) != -1L) return 47;
+  if (obr::abi::hardwareInfo(1L, 0L, 0L, &fields[0]) != -1L) return 49;
+  if (obr::abi::displayMode(1L, 0L, 0L) != -1L) return 50;
+  for (int i = 0; i < 7; i++) { if (fields[i] != 77L) return 48; }
+  if (obr::abi::writeText(1L, "limited-ok\n") < 0L) { return 35; }
+  return 37;
+}

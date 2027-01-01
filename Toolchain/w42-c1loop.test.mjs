@@ -4,7 +4,7 @@
  * multi-byte pattern fills onto registered ZCP3 transcode/scan/spread
  * instructions.
  *
- * Real Obr sources are compiled with `-zbin` and `-zbin -no-block-lower`,
+ * Real Obr sources are compiled freestanding with and without `-no-block-lower`,
  * decoded/disassembled through `zbin-tool debug --text`, and executed on
  * ZbinRuntime/Zcp3Core. Scalar and optimized images are compared for return
  * code and byte-exact local memory over valid/invalid UTF-8, truncated
@@ -18,22 +18,23 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { compilerTool } from "./Build/CheckRuntime.mjs";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const suffix = process.platform === "win32" ? ".exe" : "";
-const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
-const zbinTool = path.join(repo, "Compiler/ObrCompiler", `zbin-tool${suffix}`);
+const obrc = compilerTool("obrc");
+const zbinTool = compilerTool("zbin-tool");
 const lib = path.join(repo, "Compiler/ObrCompiler/lib");
 const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "w42-c1loop-"));
+const work = languageTestWork("w42-c1loop");
 
 async function loadRuntime() {
   const { outputFiles } = await build({
     stdin: {
       contents: `import { ZerOS as CoreRoot } from "./Native/Zcp3Core";
         import { ZerOS as RuntimeRoot } from "./Native/ZbinRuntime";
+        export const repeatOpcode = CoreRoot.Hardware.Cpu.Zcp3Opcodes.find(op => op.name === "repeat").opcode;
         export const Runtime = RuntimeRoot.Hardware.Cpu;`,
       resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
       sourcefile: "w42-c1loop-entry.ts",
@@ -42,7 +43,7 @@ async function loadRuntime() {
   });
   return await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 }
-const { Runtime } = await loadRuntime();
+const { Runtime, repeatOpcode } = await loadRuntime();
 
 const BUF64_FIELDS = Array.from({ length: 64 }, (_, index) => `long w${String(index)};`).join(" ");
 const DECLS = `struct Buf64 { ${BUF64_FIELDS} }
@@ -63,7 +64,8 @@ function compile(name, source, scalar) {
   const input = path.join(work, `${name}.obr`);
   const output = path.join(work, `${name}${scalar ? "-scalar" : "-opt"}.zbin`);
   fs.writeFileSync(input, source, "utf8");
-  const args = [input, "-zbin", "-I", lib, "-I", memoryDir];
+  // Keep CRT binding copies out of the loop instruction counts.
+  const args = [input, "--freestanding", "-I", lib, "-I", memoryDir];
   if (scalar) args.push("-no-block-lower");
   args.push("-o", output);
   const result = spawnSync(obrc, args, { encoding: "utf8", timeout: 120000, windowsHide: true });
@@ -949,7 +951,7 @@ deRfun main(): int { return 0; }
 `, ["scan"]);
 
   runGuardCase("guard-decode-mmio-literal", guardWrapper("", decodeLoop("src", "dst", "i", "o", "end"))
-    .replace("(long)&src", "(long)68719476736L"), ["scan"]);
+    .replaceAll("(long)&src", "(long)8589934592L"), ["scan"]);
   runGuardCase("guard-decode-overlap-same-buffer", `#VERSION 2
 import memory;
 ${DECLS}
@@ -1054,7 +1056,7 @@ export deRfun probe(long n): long {
   long i = 0L;
   long o = 0L;
   while (i < n) {
-    long cp = memory::load32(68719476736L + i * 4L);
+    long cp = memory::load32(8589934592L + i * 4L);
     if (cp < 128L) {
       memory::storeOctet(cp, (long)&dst + o);
       o = o + 1L;
@@ -1103,7 +1105,7 @@ export deRfun probe(long n): long {
   long i = 0L;
   long acc = 0L;
   while (i < n) {
-    long b = memory::loadOctet(68719476736L + i) & 255L;
+    long b = memory::loadOctet(8589934592L + i) & 255L;
     if (b < 128L || b >= 192L) { acc = acc + 1L; }
     i = i + 1L;
   }
@@ -1133,7 +1135,7 @@ export deRfun probe(long n): long {
   Buf64 dst;
   long i = 0L;
   while (i < n) {
-    memory::storeOctet(memory::loadOctet(68719476736L + (i % 3L)), (long)&dst + i);
+    memory::storeOctet(memory::loadOctet(8589934592L + (i % 3L)), (long)&dst + i);
     i = i + 1L;
   }
   return i;
@@ -1153,6 +1155,47 @@ ${spreadLoop("buf", "buf", "i", "end", 3)}
 deRfun main(): int { return 0; }
 `, ["scan"]);
 
+  // Observe individual writes across the RAM boundary. A block write would
+  // bypass device callbacks or fault before committing the RAM prefix.
+  const ramEnd = 8n << 30n;
+  for (const [name, base, address, repeats] of [
+    ["ram-tail", ramEnd - 4n, `${ramEnd - 4n}L`, 1],
+    ["literal-cross", ramEnd - 2n, `${ramEnd - 2n}L`, 0],
+    ["span-cross", ramEnd - 2n, "dst.data + 1L", 1],
+    ["device-only", 9663709184n, "dst.data + 1L", 1],
+  ]) {
+    const source = `import memory;
+deRfun main(): long {
+  span[byte] dst = span[byte](${base - 1n}L, 5L);
+  long i = 0L;
+  while (i < 4L) { memory::storeOctet(65L, ${address} + i); i = i + 1L; }
+  return i;
+}`;
+    for (const scalar of [true, false]) {
+      const bytes = compile(name, source, scalar);
+      const image = path.join(work, `${name}-${scalar ? "scalar" : "opt"}.zbin`);
+      assert.equal(metrics(image).repeat, scalar ? 0 : repeats, name);
+      const writes = [];
+      const device = base > ramEnd ? base : ramEnd;
+      const runtime = new Runtime.ZbinRuntime({ extraMappings: [
+        { start: ramEnd - 4n, memory: new Uint8Array(4), readable: true, writable: true, executable: false },
+        { kind: "device", start: device, length: 4n, readable: false, writable: true,
+          write: (offset, value, width) => writes.push([offset, value, width]) },
+      ] });
+      const installed = runtime.loadExecutable(bytes);
+      let executed = 0;
+      const result = installed.runSlice(100000, { onStep({ instruction }) {
+        if (instruction?.opcode === repeatOpcode) executed++;
+      } });
+      assert.equal(result.kind, "halt", `${name}: ${result.fault?.message ?? result.kind}`);
+      assert.equal(installed.core.getRegister(0), 4n);
+      const prefix = Number(device - base);
+      assert.equal(executed, !scalar && prefix === 4 ? 1 : 0, `${name}: executed repeat`);
+      if (prefix) assert.deepEqual([...installed.readMemory(base, prefix)], Array(prefix).fill(65));
+      assert.deepEqual(writes, Array.from({ length: 4 - prefix }, (_, i) => [BigInt(i), 65n, 1]), name);
+    }
+  }
+
   assert.ok(stats.cases >= 35, `expected broad corpus, got ${stats.cases}`);
   assert.ok(stats.guardNegative >= 12, `expected guard negatives, got ${stats.guardNegative}`);
   assert.ok(stats.transcode >= 15, `expected transcode lowering coverage, got ${stats.transcode}`);
@@ -1160,7 +1203,7 @@ deRfun main(): int { return 0; }
   assert.ok(stats.scan >= 5, `expected scan lowering coverage, got ${stats.scan}`);
 
   console.log(
-    `w42-c1loop: cases=${String(stats.cases)} guardNegatives=${String(stats.guardNegative)} ` +
+    `w42-c1loop: cases=${String(stats.cases)} guardNegatives=${String(stats.guardNegative)} ramDeviceCases=4 ` +
     `decode=${String(stats.decode)} encode=${String(stats.encode)} count=${String(stats.count)} ` +
     `spreadCases=${String(stats.spreadCases)} ` +
     `scalarInsns=${String(stats.scalarInstructions)} optimizedInsns=${String(stats.optimizedInstructions)} ` +

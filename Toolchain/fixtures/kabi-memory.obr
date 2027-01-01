@@ -1,0 +1,275 @@
+/* Supervisor integration probe. The kernel dispatches every request against
+   real VFS/OFD objects; taskTransfer also acts as a guest store/load probe. */
+import kabi;
+import kabimem;
+import proc;
+import fd;
+import memory;
+import machine;
+import charge;
+import loader;
+import vm;
+import probe;
+import user;
+import vfs;
+import Share;
+import park;
+import obr.sys.os;
+import obr.zcp3;
+
+deRfun mapping(long sq, long handle, long off, long bytes, long rights, long priv, long expected): long {
+  probePrepare(sq, 18L, 40L, 8L, handle, off, bytes);
+  kabiStore(sq + 280L, rights); kabiStore(sq + 288L, priv);
+  if (!probeResult(sq, expected, expected == 0L ? 8L : 0L, 0L)) { return -1L; }
+  return expected == 0L ? kabiLoad(sq + 384L) : 0L;
+}
+
+deRfun memResult(long sq, long op, long address, long value, long expected): boolean {
+  return probeCall(sq, op, 16L, 8L, address, value, 0L, 0L, 8L) && kabiLoad(sq + 384L) == expected;
+}
+
+deRfun memStore(long core, long address, long temp, long value): boolean {
+  kabiStore(temp, value);
+  return obr::os::taskTransfer(core, 2L, address, temp, 8L) == 8L;
+}
+
+deRfun memRead(long core, long address, long temp, long value): boolean {
+  return obr::os::taskTransfer(core, 1L, address, temp, 8L) == 8L && kabiLoad(temp) == value;
+}
+
+deRfun retire(long sq, long base, long bytes): boolean {
+  return probeCall(sq, 19L, 16L, 0L, base, bytes, 0L, 0L, 0L);
+}
+
+deRfun pendingWord(long sq, long base, long tag, long expected): boolean {
+  probePrepare(sq, 50L, 16L, 8L, base, expected, 0L);
+  kabiStore(sq + 24L, tag);
+  long pid = procCurrentPid();
+  long core = procCore(pid);
+  return kabiDispatch(core, pid, sq) == UserBlocked && kabiDispatch(core, pid, sq) == UserBlocked
+    && kabiLoad(sq + 120L) == 0L;
+}
+
+deRfun capacityReport(long sq, long configured, long remaining, long free): boolean {
+  if (!probeCall(sq, 53L, 16L, 16L, 1L, 10L, 0L, 0L, 16L)
+      || kabiLoad(sq + 384L) != configured || kabiLoad(sq + 392L) != remaining) { return false; }
+  return probeCall(sq, 75L, 0L, 16L, 0L, 0L, 0L, 0L, 16L)
+      && kabiLoad(sq + 384L) == MachineRamBytes && kabiLoad(sq + 392L) == free * MachineVmPageBytes
+      && chargePages() + free == vmTotalPages();
+}
+
+deRfun capacityCheck(long sq, long pid, long before): int {
+  long page = MachineVmPageBytes;
+  long initial = chargeAvailable();
+  long pool = (MachineTaskPoolLimitBytes - MachineTaskPoolUsableOriginBytes) / page;
+  if (initial != pool || MachineTaskPoolUsableOriginBytes < MachineImageStageOriginBytes + MachineImageStageBytes
+      || MachineTaskPoolUsableOriginBytes < MachineLoaderCacheOriginBytes + MachineLoaderCacheBytes) { return 64; }
+  long unit = 8388608L;
+  long all = loaderWindowCapacity() * unit;
+  long tail = initial - all / page;
+  long need = 2621440L + 131072L + 6291456L;
+  if (procLimitWrite(pid, 9L, need - 1L, need) != 0L || !capacityReport(sq, need / page - 1L, need / page - 1L, initial)) { return 65; }
+  /* op 23 is longer than the probe's normal 128-byte output. */
+  long config = kabiAlloc(544L);
+  if (config == 0L) { return 94; }
+  defer kabiFree(config, 544L);
+  kabiStore(config + 24L, 0L);
+  if (!probeCall(config, 23L, 8L, 142L, 1L, 0L, 0L, 0L, 142L)
+      || kabiLoad(config + 384L + 110L) != need / page - 1L) { return 95; }
+  if (!probeCall(sq, 99L, 7L, 64L, 0L, 0L, 0L, 1L, 0L)) { return 96; }
+  if (mapping(sq, 0L, 0L, 17L * page, 3L, 1L, 6L) != 0L || chargeAvailable() != initial
+      || kabiMappingCount(pid) != 0L || procCommitted(pid) != before) { return 92; }
+  long a = mapping(sq, 0L, 0L, 2621440L, 3L, 1L, 0L);
+  long b = mapping(sq, 0L, 0L, 131072L, 3L, 1L, 0L);
+  if (a != 0x1000000000L || b <= a || mapping(sq, 0L, 0L, 6291456L, 3L, 1L, 6L) != 0L) { return 66; }
+  if (procLimitWrite(pid, 9L, need, need) != 0L) { return 67; }
+  long c = mapping(sq, 0L, 0L, 6291456L, 3L, 1L, 0L);
+  if (c <= b || c + 6291456L > 0x2000000000L || procCommitted(pid) != before + need
+      || !capacityReport(sq, need / page, 0L, initial - need / page)
+      || mapping(sq, 0L, 0L, 1L, 3L, 1L, 6L) != 0L) { return 68; }
+  if (procLimitWrite(pid, 9L, page, need) != 0L || !capacityReport(sq, 1L, 0L, initial - need / page)
+      || mapping(sq, 0L, 0L, 1L, 3L, 1L, 6L) != 0L || procLimitWrite(pid, 9L, need, need) != 0L) { return 93; }
+  if (!probeCall(sq, 44L, 0L, 24L, 0L, 0L, 0L, 0L, 24L) || kabiLoad(sq + 400L) != before + need) { return 69; }
+  if (!retire(sq, c, 6291456L) || !retire(sq, b, 131072L) || !retire(sq, a, 2621440L) || chargeAvailable() != initial) { return 70; }
+  /* Fill every whole quantum first. The residual pages are still usable. */
+  long held = loaderWindowAlloc(all);
+  if (held <= 0L || tail <= 0L || tail >= need / page || !capacityReport(sq, need / page, tail, tail)) { return 71; }
+  if (loaderWindowFree(held, unit) != -22L || mapping(sq, 0L, 0L, tail * page + 1L, 3L, 1L, 6L) != 0L) { return 72; }
+  long exact = mapping(sq, 0L, 0L, tail * page, 3L, 1L, 0L);
+  if (exact <= 0L || !capacityReport(sq, need / page, 0L, 0L) || !retire(sq, exact, tail * page)
+      || loaderWindowFree(held, all) != 0L || loaderWindowFree(held, all) != -22L || chargeAvailable() != initial) { return 73; }
+  /* Reverse order: the bitmap is empty but one extra mapped page prevents
+     a full-pool reservation. Failure must not mark any quantum. */
+  long bytes = (tail + 1L) * page;
+  long first = mapping(sq, 0L, 0L, bytes, 3L, 1L, 0L);
+  if (first <= 0L || loaderWindowAlloc(all) != 0L || loaderWindowUsedQuanta() != 0L) { return 74; }
+  held = loaderWindowAlloc(all - unit);
+  if (held <= 0L || chargeAvailable() != unit / page - 1L || loaderWindowAlloc(1L) != 0L) { return 75; }
+  if (!retire(sq, first, bytes)) { return 76; }
+  long last = loaderWindowAlloc(1L);
+  if (last <= 0L || loaderWindowFree(last, unit) != 0L || loaderWindowFree(held, all - unit) != 0L) { return 77; }
+  long run = vmAllocRun(3L);
+  if (run < 0L || chargeAvailable() != initial - 3L || vmFreeRun(run, 3L) != 0L || chargeAvailable() != initial) { return 78; }
+  if (procCommitted(pid) != before || procLimitWrite(pid, 9L, 4L * page, 8L * page) != 0L) { return 79; }
+  /* The fork ledger precharges a private COW copy. Simulate a failure on
+     the second view, then exit the successful child without explicit unmap. */
+  long left = mapping(sq, 0L, 0L, page, 3L, 1L, 0L);
+  long right = mapping(sq, 0L, 0L, page, 3L, 1L, 0L);
+  long child = procFork(pid);
+  if (left <= 0L || right <= 0L || child <= 0L || chargeAvailable() != initial - 2L) { return 84; }
+  held = loaderWindowAlloc(all);
+  if (held <= 0L) { return 85; }
+  long vm = vmAllocRun(tail - 3L);
+  if (vm < 0L || chargeAvailable() != 1L || kabiForkMemory(pid, child) != -12L || chargeAvailable() != 1L
+      || procCommitted(child) != before || kabiMappingCount(child) != 0L) { return 86; }
+  if (vmFreeRun(vm, tail - 3L) != 0L || loaderWindowFree(held, all) != 0L || kabiForkMemory(pid, child) != 0L
+      || chargeAvailable() != initial - 4L || procCommitted(child) != before + 2L * page) { return 87; }
+  if (procExit(child, 0L) != 0L || chargeAvailable() != initial - 2L || kabiMappingCount(child) != 0L
+      || procCommitted(child) != 0L || procWaitFor(pid, child) != child) { return 88; }
+  if (!retire(sq, left, page) || !retire(sq, right, page) || chargeAvailable() != initial) { return 89; }
+  /* A reserved carrier remains charged across publication and shared fork
+     references. Only the last owner's exit releases the bitmap and pages. */
+  long carrier = loaderWindowAlloc(unit);
+  long parent = procAlloc(pid);
+  long peer = procAlloc(parent);
+  if (carrier <= 0L || parent <= 0L || peer <= 0L || procWindowAddRef(carrier, unit, 1L) < 0L
+      || procSetWindow(parent, carrier, unit, 1L, 1L) != 0L || procWindowAddRef(carrier, unit, 0L) < 0L
+      || procSetWindow(peer, carrier, unit, 0L, 1L) != 0L || procWindowPages() != unit / page
+      || chargeAvailable() != initial - unit / page) { return 97; }
+  if (procExit(peer, 0L) != 0L || procWaitFor(parent, peer) != peer || chargeAvailable() != initial - unit / page
+      || procExit(parent, 0L) != 0L || procWaitFor(pid, parent) != parent || chargeAvailable() != initial
+      || procWindowPages() != 0L || loaderWindowUsedQuanta() != 0L) { return 98; }
+  return 0;
+}
+
+deRfun main(): int {
+  long sq = probeStart();
+  if (sq == 0L) { return 1; }
+  long pid = procCurrentPid(); long core = procCore(pid);
+  long table = procFdTable(pid);
+  long page = MachineVmPageBytes;
+  long temp = kabiAlloc(128L);
+  long a = kabiAlloc(512L); long b = kabiAlloc(512L); long c = kabiAlloc(512L);
+  if (temp == 0L || a == 0L || b == 0L || c == 0L) { return 2; }
+  memory::repeat(a, 0L, 512L); memory::repeat(b, 0L, 512L); memory::repeat(c, 0L, 512L);
+  if (procSetWindow(pid, 0L, 8L * page, 0L, 0L) != 0L || procLimitWrite(pid, 9L, page * 4L, page * 8L) != 0L) { return 3; }
+  long before = procCommitted(pid);
+  long initial = chargeAvailable();
+  if (mapping(sq, 0L, 1L, 32L, 3L, 0L, 1L) != 0L || mapping(sq, 0L, 0L, 32L, 7L, 0L, 3L) != 0L) { return 4; }
+  if (mapping(sq, 0L, 0L, 0L, 3L, 0L, 1L) != 0L || mapping(sq, 0L, 0L, -1L, 3L, 0L, 5L) != 0L) { return 5; }
+  long base = mapping(sq, 0L, 0L, page + 1L, 3L, 0L, 0L);
+  if (base <= 0L || kabiMappingCount(pid) != 2L || procCommitted(pid) != before + 2L * page) { return 6; }
+  if (mapping(sq, 0L, 0L, 3L * page, 3L, 0L, 6L) != 0L) { return 7; }
+  if (!memRead(core, base, temp, 0L) || !memStore(core, base, temp, 42L) || !memResult(sq, 50L, base, 0L, 42L)) { return 8; }
+  if (!probeCall(sq, 50L, 16L, 8L, base + 1L, 0L, 0L, 1L, 0L)
+      || !probeCall(sq, 50L, 16L, 8L, base + page, 0L, 0L, 9L, 0L)) { return 9; }
+  if (!pendingWord(a, base, 101L, 42L) || !pendingWord(b, base, 102L, 42L) || !pendingWord(c, base, 103L, 42L)) { return 10; }
+  if (kabiCancel(b) != 12L || kabiLoad(b + 128L) != 12L) { return 11; }
+  if (!pendingWord(b, base, 111L, 42L)) { return 61; }
+  if (!memResult(sq, 51L, base + 8L, 3L, 0L) || !memResult(sq, 51L, base, 0L, 0L)) { return 12; }
+  if (!memStore(core, base, temp, 43L) || !memResult(sq, 51L, base, 1L, 1L)) { return 13; }
+  if (kabiDispatch(core, pid, c) != UserBlocked || !probeResult(a, 0L, 8L, 0L) || kabiLoad(a + 384L) != 43L) { return 14; }
+  if (!memResult(sq, 51L, base, 1L, 1L) || !probeResult(c, 0L, 8L, 0L) || kabiLoad(c + 384L) != 43L) { return 15; }
+  if (kabiDispatch(core, pid, b) != UserBlocked || !memResult(sq, 51L, base, 8L, 1L)
+      || !probeResult(b, 0L, 8L, 0L) || kabiLoad(b + 384L) != 43L) { return 62; }
+  if (!pendingWord(a, base, 104L, 43L) || !memResult(sq, 51L, base, 1L, 1L) || !probeResult(a, 0L, 8L, 0L)) { return 16; }
+  /* Expire the head while it is still registered. A single wake must reach
+     the next waiter even before dispatch has settled the expired SQ. */
+  probePrepare(a, 50L, 16L, 8L, base, 43L, 0L);
+  kabiStore(a + 24L, 105L); kabiStore(a + 80L, 1000001L);
+  if (kabiDispatch(core, pid, a) != UserBlocked || !pendingWord(c, base, 112L, 43L)) { return 17; }
+  obr::zcp3::yield();
+  if (!memResult(sq, 51L, base, 1L, 1L) || !probeResult(c, 0L, 8L, 0L) || kabiLoad(c + 384L) != 43L) { return 63; }
+  if (!probeResult(a, 13L, 0L, 0L) || !memResult(sq, 51L, base, 1L, 0L)) { return 18; }
+  if (!probeCall(sq, 20L, 24L, 0L, base, page + 1L, 1L, 0L, 0L) || memStore(core, base, temp, 1L)) { return 19; }
+  if (!probeCall(sq, 20L, 24L, 0L, base, page + 1L, 3L, 3L, 0L) || !pendingWord(b, base, 106L, 43L)) { return 20; }
+  if (!probeCall(sq, 19L, 16L, 0L, base, 2L * page, 0L, 1L, 0L)) { return 21; }
+  if (!probeCall(sq, 19L, 16L, 0L, base, page + 1L, 0L, 8L, 0L) || chargeAvailable() != initial - 2L
+      || kabiMappingCount(pid) != 2L || kabiDispatch(core, pid, b) != UserBlocked || !retire(sq, base, page + 1L)) { return 43; }
+  long reused = mapping(sq, 0L, 0L, 8L, 3L, 0L, 0L);
+  if (reused != base || !probeResult(b, 9L, 0L, 0L) || !memResult(sq, 51L, reused, 1L, 0L)) { return 22; }
+  if (!retire(sq, reused, 8L) || procCommitted(pid) != before) { return 23; }
+  long node = vfsCreateUser(0L, vfsSelfPath("/memfile"), 438L, 0L, 0L, procRootCaps());
+  if (node <= 0L) { return 24; }
+  long file = fdOpenNode(table, node, 2L);
+  long handle = fdHandle(table, file);
+  kabiStore(temp, 0x0807060504030201L); kabiStore(temp + 8L, 0x100f0e0d0c0b0a09L);
+  if (file < 3L || fdWriteUser(table, file, temp, 16L) != 16L || fdSeek(table, file, 3L, 0L) != 3L) { return 25; }
+  long readOnly = fdOpenNode(table, node, 0L);
+  long ro = fdHandle(table, readOnly);
+  if (mapping(sq, ro, 0L, 16L, 3L, 0L, 3L) != 0L || mapping(sq, handle, 0x7fffffffffffffffL, 16L, 3L, 0L, 5L) != 0L
+      || mapping(sq, handle, 1L, 16L, 3L, 0L, 1L) != 0L) { return 26; }
+  if (mapping(sq, handle, 0L, 13L, 3L, 0L, 4L) != 0L || kabiMappingCount(pid) != 0L
+      || procCommitted(pid) != before || fdSeek(table, file, 0L, 1L) != 3L) { return 44; }
+  if (mapping(sq, handle, 0L, 15L, 3L, 0L, 9L) != 0L || kabiMappingCount(pid) != 0L
+      || procCommitted(pid) != before || fdSeek(table, file, 0L, 1L) != 3L) { return 55; }
+  if (chargeAvailable() != initial) { return 80; }
+  if (mapping(sq, handle, 0L, 14L, 3L, 0L, 14L) != 0L || !capacityReport(sq, 4L, 3L, initial - 1L)
+      || procCommitted(pid) != before + page || fdSeek(table, file, 0L, 1L) != 3L) { return 99; }
+  long priv = mapping(sq, ro, 8L, 16L, 3L, 1L, 0L);
+  if (chargeAvailable() != initial - 1L || kabiMappingCount(pid) != 1L || procCommitted(pid) != before + page) { return 100; }
+  if (priv <= 0L || !memRead(core, priv, temp, 0x100f0e0d0c0b0a09L) || !memRead(core, priv + 8L, temp, 0L)) { return 27; }
+  if (!memStore(core, priv, temp, 99L) || !memResult(sq, 21L, priv, 16L, 0L)
+      || !probeCall(sq, 50L, 16L, 8L, priv, 99L, 0L, 3L, 0L) || !retire(sq, priv, 16L)) { return 28; }
+  if (fdPositioned(table, readOnly, false, 8L, temp, 8L) != 8L || kabiLoad(temp) != 0x100f0e0d0c0b0a09L) { return 29; }
+  long shared = mapping(sq, handle, 0L, 16L, 3L, 0L, 0L);
+  long alias = mapping(sq, ro, 0L, 16L, 1L, 0L, 0L);
+  if (shared <= 0L || alias <= 0L || memStore(core, alias, temp, 1L) || fdSeek(table, file, 0L, 1L) != 3L) { return 30; }
+  if (!pendingWord(a, alias, 107L, 0x0807060504030201L) || !memResult(sq, 51L, shared, 1L, 1L) || !probeResult(a, 0L, 8L, 0L)) { return 31; }
+  if (!capacityReport(sq, 4L, 2L, initial - 1L) || procCommitted(pid) != before + 2L * page) { return 81; }
+  if (fdClose(table, file) != 0L || mapping(sq, handle, 0L, 8L, 3L, 0L, 9L) != 0L) { return 32; }
+  long replacement = fdOpenNode(table, vfsLookup("/etc/motd"), 0L);
+  if (replacement != file || !memStore(core, shared, temp, 0x0807060504033300L)) { return 33; }
+  if (!memRead(core, alias, temp, 0x0807060504033300L)) { return 48; }
+  if (!probeCall(sq, 21L, 16L, 8L, shared, 16L, 0L, 8L, 0L)
+      || fdPositioned(table, readOnly, false, 0L, temp, 8L) != 8L || kabiLoad(temp) != 0x0807060504030201L) { return 45; }
+  kabiStore(temp, 0x1234L);
+  if (vfsWriteUser(node, 8L, temp, 8L) != 8L) { return 46; }
+  if (!memResult(sq, 21L, shared + 1L, 7L, 1L) || !memResult(sq, 21L, shared, 16L, 1L) || !memResult(sq, 21L, shared, 16L, 0L)) { return 34; }
+  if (fdPositioned(table, readOnly, false, 0L, temp, 8L) != 8L || kabiLoad(temp) != 0x0807060504033300L) { return 35; }
+  if (fdPositioned(table, readOnly, false, 8L, temp, 8L) != 8L || kabiLoad(temp) != 0x1234L) { return 47; }
+  if (!probeCall(sq, 21L, 16L, 8L, shared + 15L, 2L, 0L, 9L, 0L)) { return 36; }
+  long child = procFork(pid);
+  /* A one-page resource limit cannot hold both views. Keep the same small
+     physical window on retry; only resource 9 changes. */
+  if (child <= 0L || procSetWindow(child, 0L, page, 0L, 0L) != 0L || procLimitWrite(child, 9L, page, 8L * page) != 0L) { return 37; }
+  if (kabiForkMemory(pid, child) != -12L || kabiMappingCount(child) != 0L) { return 38; }
+  if (chargeAvailable() != initial - 1L || procCommitted(child) != before) { return 82; }
+  if (procLimitWrite(child, 9L, 8L * page, 8L * page) != 0L || kabiForkMemory(pid, child) != 0L
+      || kabiMappingCount(child) != 2L || kabiForkMemory(pid, child) != -16L) { return 39; }
+  if (chargeAvailable() != initial - 1L || procCommitted(child) != before + 2L * page) { return 83; }
+  long childCore = threadCore(threadPrimary(child));
+  if (childCore == core || procBindCore(child, childCore) != 0L || procSetCurrent(child) != 0L) { return 49; }
+  if (!pendingWord(a, alias, 108L, 0x0807060504033300L) || procSetCurrent(pid) != 0L) { return 50; }
+  if (!memStore(core, shared, temp, 0x0807060504033301L) || !memResult(sq, 51L, shared, 1L, 1L)) { return 51; }
+  if (procSetCurrent(child) != 0L || !probeResult(a, 0L, 8L, 0L) || kabiLoad(a + 384L) != 0x0807060504033301L) { return 52; }
+  if (!memResult(sq, 21L, shared, 16L, 1L) || !retire(sq, shared, 16L) || !retire(sq, alias, 16L)) { return 53; }
+  if (procSetCurrent(pid) != 0L || !memResult(sq, 21L, shared, 16L, 0L)) { return 54; }
+  kabiForgetMemory(child);
+  if (kabiMappingCount(child) != 0L || kabiMappingCount(pid) != 2L || procExit(child, 0L) != 0L || procWaitFor(pid, child) != child) { return 40; }
+  if (!retire(sq, shared, 16L) || !retire(sq, alias, 16L) || fdClose(table, readOnly) != 0L || fdClose(table, replacement) != 0L) { return 41; }
+  if (kabiMappingCount(pid) != 0L || procCommitted(pid) != before) { return 42; }
+  /* Views [0,2) and [1,3) use four pages of process budget but three
+     backing pages. Releasing the first leaves both pages of the second. */
+  long wideFd = fdOpenNode(table, node, 0L);
+  long wide = fdHandle(table, wideFd);
+  long low = mapping(sq, wide, 0L, 2L * page, 1L, 0L, 0L);
+  long high = mapping(sq, wide, page, 2L * page, 1L, 0L, 0L);
+  if (low <= 0L || high <= 0L || !capacityReport(sq, 4L, 0L, initial - 3L)
+      || procCommitted(pid) != before + 4L * page) { return 90; }
+  if (!retire(sq, low, 2L * page) || !capacityReport(sq, 4L, 2L, initial - 2L)
+      || !retire(sq, high, 2L * page) || chargeAvailable() != initial || fdClose(table, wideFd) != 0L) { return 91; }
+  long ofd = ofdAlloc(0L, 2L, 0L);
+  if (ofd < 0L) { return 56; }
+  fdNasSet(ofd, 71L);
+  long nas = fdTakeSlot(table, ofd);
+  if (nas < 0L) { return 57; }
+  long view = mapping(sq, fdHandle(table, nas), page, 16L, 3L, 0L, 0L);
+  if (view <= 0L || fdClose(table, nas) != 0L || !memRead(core, view, temp, 0x6867666564636261L)) { return 58; }
+  if (!memStore(core, view, temp, 0x3837363534333231L) || !memResult(sq, 21L, view, 16L, 8L)) { return 59; }
+  if (!retire(sq, view, 16L) || kabiMappingCount(pid) != 0L || procCommitted(pid) != before) { return 60; }
+  int capacity = capacityCheck(sq, pid, before);
+  if (capacity != 0) { return capacity; }
+  kabiFree(a, 512L); kabiFree(b, 512L); kabiFree(c, 512L); kabiFree(temp, 128L); kabiFree(sq, 512L);
+  return 0;
+}

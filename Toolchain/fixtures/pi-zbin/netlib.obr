@@ -1,0 +1,163 @@
+/* Synthetic HTTP transport. It has no board, network, or filesystem imports. */
+import netlib;
+import obr.text.text;
+import obr.text.json;
+import memory;
+
+// Optional RAM-only script supplied by pi-zbin.test.mjs. One record per
+// expected POST: request capacity, response length, request size, read cursor,
+// close disposition, read chunk size, then request and response byte spans.
+const long FixtureWire = 0x75000000L;
+
+private deRfun fixturePost(long body, long bytes, HttpResult* out): long {
+  long record = memory::load64(FixtureWire);
+  if (record == 0L || bytes <= 0L || bytes > memory::load64(record) || memory::load64(record + 16L) != 0L) { return netlib::ErrArg; }
+  memory::move(record + 48L, body, bytes);
+  memory::store64(bytes, record + 16L);
+  out.status = 200L;
+  return record;
+}
+
+private deRfun fixtureClose(long record, long disposition): long {
+  if (record != memory::load64(FixtureWire)) { return netlib::ErrArg; }
+  memory::store64(disposition, record + 32L);
+  long next = record + 48L + memory::load64(record) + memory::load64(record + 8L);
+  memory::store64((next + 7L) / 8L * 8L, FixtureWire);
+  return 0L;
+}
+
+private deRfun fixtureState(): array[long] {
+  static array[long] state = new array[long](4);
+  return state;
+}
+
+export deRfun netlib::start(long timeout): long { return 0L; }
+export deRfun netlib::snapshot(NetState* snapshot): long { snapshot.stage = 5L; return 0L; }
+export deRfun netlib::reset(): long {
+  array[long] state = fixtureState(); state[0] = 0L; state[1] = 0L; state[2] = 0L; state[3] = 0L;
+  return 0L;
+}
+export deRfun netlib::setOption(long option, long value): long {
+  if (option == netlib::HttpOptVerifyTls) { array[long] state = fixtureState(); state[0] = value; }
+  return 0L;
+}
+export deRfun netlib::setTextOption(long option, string value): long { return length(value) == 0 ? 0L : netlib::ErrArg; }
+export deRfun netlib::clearHeaders(): long { return 0L; }
+export deRfun netlib::header(string name, string value): long { return 0L; }
+export deRfun netlib::httpOpenEx(string method, string url, string keyName, string keyValue, long body, long bytes, long timeout, HttpResult* out): long {
+  array[long] state = fixtureState();
+  if (url == "https://script.invalid/chat/completions" && method == "POST" && state[0] == 1L &&
+      ((keyName == "Authorization" && keyValue == "fixture-SENSITIVE-123") || (keyName == "" && keyValue == ""))) {
+    return fixturePost(body, bytes, out);
+  }
+  if (state[0] != 1L || state[3] != 0L || method != "POST" || url != "https://synthetic.invalid/chat/completions"
+      || !((keyName == "Authorization" && keyValue == "fixture-SENSITIVE-123") || (keyName == "" && keyValue == ""))) { return netlib::ErrArg; }
+  long ok = 0L;
+  string request = obr::text::decode(body, bytes, &ok);
+  if (ok != 1L || obr::json::parseLimited(request, 128L) != 1L) { return netlib::ErrFormat; }
+  string token = "fixture-SENSITIVE-123";
+  for (int at = 0; at + length(token) <= length(request); at++) {
+    if (request[at] == token[0] && obr::text::same(request.sub(at, length(token)), token) == 1L) { return netlib::ErrFormat; }
+  }
+  long root = obr::json::root();
+  boolean tools = obr::json::find(root, "tools") >= 0L;
+  if (obr::json::text(obr::json::find(root, "model")) != "synthetic") { return netlib::ErrFormat; }
+  long messages = obr::json::find(root, "messages");
+  long count = obr::json::count(messages);
+  string prompt = obr::json::text(obr::json::find(obr::json::child(messages, count - 1L), "content"));
+  long scenario = 0L;
+  if (prompt == "你好") { scenario = 1L; }
+  else if (prompt == "reflection") { scenario = 2L; }
+  else if (prompt == "bad TLS") { scenario = 3L; }
+  else if (prompt == "forced tool") { scenario = 4L; }
+  else if (prompt == "after errors") { scenario = 5L; }
+  else if (prompt == "plain") { scenario = 6L; }
+  else if (prompt == "redirect") { scenario = 7L; }
+  else if (prompt == "truncated") { scenario = 8L; }
+  else if (prompt == "approved fixture") { scenario = 9L; }
+  else if (prompt == "expired fixture" && keyValue == token) { scenario = 11L; }
+  else if (obr::json::text(obr::json::find(obr::json::child(messages, count - 1L), "role")) == "tool") {
+    if (count != 4L || obr::json::text(obr::json::find(obr::json::child(messages, 3L), "tool_call_id")) != "approved") { return netlib::ErrFormat; }
+    if (obr::json::parseLimited(prompt, 32L) != 1L || obr::json::raw(obr::json::find(obr::json::root(), "exit_code")) != "19") { return netlib::ErrFormat; }
+    scenario = 10L;
+  }
+  if (scenario == 0L) { return netlib::ErrFormat; }
+  if (((scenario == 9L || scenario == 10L) && !tools) || (scenario != 9L && scenario != 10L && tools)) { return netlib::ErrFormat; }
+  if ((scenario >= 2L && scenario <= 5L) || scenario == 8L) {
+    if (count != 4L || obr::json::text(obr::json::find(obr::json::child(messages, 1L), "content")) != "你好"
+        || obr::json::text(obr::json::find(obr::json::child(messages, 2L), "content")) != "合成🚀") { return netlib::ErrFormat; }
+  } else if (scenario != 10L && count != 2L) { return netlib::ErrFormat; }
+  state[1] = 0L;
+  state[2] = scenario;
+  state[3] = 1L;
+  out.status = scenario == 7L ? 302L : (scenario == 11L ? 401L : 200L);
+  return scenario;
+}
+export deRfun netlib::httpHeaderGet(long handle, string name, long out, long cap): long {
+  if (handle > FixtureWire) { return 0L; }
+  if (name == "Content-Type") { return obr::text::encode(out, cap, handle == 6L ? "application/json" : "text/event-stream"); }
+  return 0L;
+}
+export deRfun netlib::httpRead(long handle, long out, long cap, long timeout): long {
+  if (handle > FixtureWire) {
+    long pos = memory::load64(handle + 24L);
+    long size = memory::load64(handle + 8L) - pos;
+    long chunk = memory::load64(handle + 40L);
+    if (size > chunk) { size = chunk; }
+    if (size > cap) { size = cap; }
+    if (size > 0L) { memory::move(out, handle + 48L + memory::load64(handle) + pos, size); }
+    memory::store64(pos + size, handle + 24L);
+    return size;
+  }
+  array[long] state = fixtureState();
+  long step = state[1];
+  state[1] = step + 1L;
+  if (handle == 1L) {
+    if (step == 0L) {
+      long n = obr::text::encode(out, cap - 1L, "data: {\"choices\":[{\"delta\":{\"content\":\"");
+      memory::storeOctet(229L, out + n); /* first byte of 合 */
+      return n + 1L;
+    }
+    if (step == 1L) {
+      memory::storeOctet(144L, out); memory::storeOctet(136L, out + 1L);
+      return 2L + obr::text::encode(out + 2L, cap - 2L, "成🚀\"}}]}\r\n\r\n");
+    }
+  } else if (handle == 2L) {
+    if (step == 0L) { return obr::text::encode(out, cap, "data: {\"choices\":[{\"delta\":{\"content\":\"fixture-SENSITIVE-\"}}]}\n\n"); }
+    if (step == 1L) { return obr::text::encode(out, cap, "data: {\"choices\":[{\"delta\":{\"content\":\"123\"}}]}\n\n"); }
+  } else if (handle == 3L && step == 0L) { return netlib::ErrVerify; }
+  else if (handle == 4L && step == 0L) {
+    return obr::text::encode(out, cap, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"forced\",\"function\":{\"name\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"echo SYNTHETIC\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n");
+  } else if (handle == 5L && step == 0L) {
+    return obr::text::encode(out, cap, "data: {\"choices\":[{\"delta\":{\"content\":\"history intact\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+  } else if (handle == 6L && step == 0L) {
+    return obr::text::encode(out, cap, "{\"choices\":[{\"message\":{\"content\":\"plain 中文\"},\"finish_reason\":\"stop\"}]}");
+  } else if (handle == 8L && step == 0L) {
+    return obr::text::encode(out, cap, "data: {\"choices\":[{\"delta\":{\"content\":\"incomplete body\"}}]}\n\n");
+  }
+  if (handle == 9L && step == 0L) {
+    return obr::text::encode(out, cap, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"approved\",\"function\":{\"name\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"echo SYNTHETIC\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n");
+  }
+  if (handle == 10L && step == 0L) {
+    return obr::text::encode(out, cap, "data: {\"choices\":[{\"delta\":{\"content\":\"managed fixture complete\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+  }
+  if ((handle == 2L || handle == 1L) && step == 2L) {
+    return obr::text::encode(out, cap, "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+  }
+  return 0L;
+}
+export deRfun netlib::httpAbort(long handle): long {
+  if (handle > FixtureWire) { return fixtureClose(handle, 2L); }
+  array[long] state = fixtureState();
+  if (handle != state[2] || state[3] != 1L || handle == 1L || handle == 5L || handle == 6L) { return netlib::ErrArg; }
+  state[3] = 0L;
+  return 0L;
+}
+export deRfun netlib::httpClose(long handle): long {
+  if (handle > FixtureWire) { return fixtureClose(handle, 1L); }
+  array[long] state = fixtureState();
+  if (handle != state[2] || state[3] != 1L || !(handle == 1L || handle == 2L || handle == 5L || handle == 6L || handle == 9L || handle == 10L)) { return netlib::ErrArg; }
+  state[3] = 0L;
+  return 0L;
+}
+export deRfun netlib::httpReused(long handle): long { return 0L; }

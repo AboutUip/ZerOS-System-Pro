@@ -6,64 +6,17 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { counted, processService, stdlibTest, words } from "./stdlib-test-runtime.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const lib = path.join(repo, "Compiler/ObrCompiler/lib/obr");
-const compiler = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
-const work = path.join(repo, "dev/tmp", `xattr-stdlib-${String(process.pid)}`);
-fs.mkdirSync(work, { recursive: true });
-
-const { outputFiles } = await build({
-  stdin: {
-    contents: `import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const nativeFaultDetail = Run.Hardware.Cpu.nativeFaultDetail;
-      export const fresh = State.Hardware.Cpu.freshNativeState;`,
-    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
-    sourcefile: "xattr-native-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const runtime = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-const { runNative, fresh, nativeFaultDetail } = runtime;
+const lib = path.resolve(here, "../Compiler/ObrCompiler/lib/obr");
+const { work, compile: build, execute } = await stdlibTest("xattr-stdlib");
+const compile = (name, source) => build(name, source, { libraries: false });
 
 const read = (file) => fs.readFileSync(file, "utf8").replace(/\r\n/gu, "\n");
 const withoutImports = (text) => text.split("\n").filter((line) => !/^import\s/u.test(line.trim())).join("\n");
 const fixtureBody = (text) => withoutImports(text).replace(/^#VERSION 2\s*/u, "");
-const compile = (name, source) => {
-  const input = path.join(work, `${name}.obr`);
-  const output = path.join(work, name);
-  fs.writeFileSync(input, source, "utf8");
-  const result = spawnSync(compiler, [
-    input, "--legacy", "-zap", "-slot", "0", "-I", memoryDir, "-o", output,
-  ], { encoding: "utf8", timeout: 120000, windowsHide: true });
-  assert.equal(result.status, 0, `${name}: ${result.stderr || result.stdout}`);
-  const image = fs.readFileSync(output);
-  assert.equal(image.subarray(0, 4).toString("ascii"), "ZNB1", `${name} uses the native executor`);
-  return image;
-};
-const execute = (name, image) => {
-  const memory = new Uint8Array(32 * 1024 * 1024);
-  memory.set(image, 0);
-  const result = runNative(fresh(96n), {
-    limitBit: BigInt(memory.length) * 8n,
-    load: (bit) => memory[Number(bit / 8n)] ?? 0,
-    store: (bit, value) => { memory[Number(bit / 8n)] = value & 255; },
-  }, 20_000_000);
-  assert.equal(result.kind, "halt", `${name}: ${nativeFaultDetail?.() ?? "native fault"}`);
-  return BigInt.asIntN(64, result.state.reg[0]);
-};
-
 try {
   const statusHeader = read(path.join(lib, "sys/status.mr"));
   const statusImpl = withoutImports(read(path.join(lib, "sys/status.obr")));
@@ -90,66 +43,41 @@ try {
   ].join("\n"));
   assert.equal(execute("xattr-native", behavior), 0n, "safe xattr behavior fixture exit code");
 
-  const core = read(path.join(lib, "abi/core.obr"));
-  const getStart = core.indexOf("deRfun obr::abi::getXattr(");
-  const setStart = core.indexOf("deRfun obr::abi::setXattr(", getStart);
-  const listStart = core.indexOf("deRfun obr::abi::listXattr(", setStart);
-  const removeStart = core.indexOf("deRfun obr::abi::removeXattr(", listStart);
-  assert.ok(getStart >= 0 && setStart > getStart && listStart > setStart && removeStart > listStart);
-  const xattrAbi = [
-    core.slice(getStart, setStart),
-    core.slice(setStart, listStart),
-    core.slice(listStart, removeStart),
-  ].join("\n");
-  fs.writeFileSync(path.join(work, "abifixture.mr"), [
-    statusHeader,
-    `namespace obr { namespace proc {
-      deRfun home(): long;
-      deRfun getXattr(long home, string path, string name, long outBits, long outCap, long* got): long;
-      deRfun setXattr(long home, string path, string name, long valueBits, long valueLen, long flags): long;
-      deRfun listXattr(long home, string path, long outBits, long outCap, long* got): long;
-    }
-    namespace abi {
-      deRfun getXattr(string path, string name, long outBits, long capacity, long* got): long;
-      deRfun setXattr(string path, string name, long valueBits, long valueLen, long flags): long;
-      deRfun listXattr(string path, long outBits, long capacity, long* got): long;
-    } }`,
-  ].join("\n"), "utf8");
-  const abiMapping = compile("xattr-abi-status", [
-    "#VERSION 2\nimport memory;\nimport abifixture;",
-    `deRfun obr::proc::home(): long { return 0L; }
-    deRfun obr::proc::getXattr(long home, string path, string name, long outBits, long outCap, long* got): long {
-      *got = 0L; return 7L;
-    }
-    deRfun obr::proc::setXattr(long home, string path, string name, long valueBits, long valueLen, long flags): long {
-      return -2L;
-    }
-    deRfun obr::proc::listXattr(long home, string path, long outBits, long outCap, long* got): long {
-      *got = 0L; return 7L;
-    }
-    deRfun obr::abi::home(): long { return obr::proc::home(); }`,
-    statusImpl,
-    xattrAbi,
-    `deRfun main(): int {
-      long got = 99L;
-      if (obr::abi::getXattr("/tmp/a", "user.a", 65536L, 1L, &got) != -34L || got != 0L) { return 1; }
-      got = 99L;
-      if (obr::abi::listXattr("/tmp/a", 65536L, 1L, &got) != -34L || got != 0L) { return 2; }
-      if (obr::abi::setXattr("/tmp/a", "user.absent", 65536L, 1L, 2L) != -61L) { return 3; }
-      if (obr::abi::setXattr("/tmp/absent", "user.a", 65536L, 1L, 2L) != -61L) { return 4; }
-      if (obr::abi::setXattr("/tmp/absent", "user.a", 65536L, 1L, 0L) != -2L) { return 5; }
-      if (obr::abi::setXattr("/tmp/absent", "user.a", 65536L, 1L, 1L) != -2L) { return 6; }
-      if (obr::status::fromLegacy(7L) != -23L) { return 7; }
-      if (obr::status::fromKernel(-61L) != -61L) { return 8; }
-      if (obr::status::reason(-61L) != "No data available") { return 9; }
-      if (obr::status::fromKernel(-18L) != -18L) { return 10; }
-      if (obr::status::reason(-18L) != "Invalid cross-device link") { return 11; }
-      return 0;
-    }`,
-  ].join("\n"));
-  assert.equal(execute("xattr-abi-status", abiMapping), 0n, "xattr-only legacy status mapping");
-
-  console.log("xattr-stdlib: native binary/NUL/non-UTF-8/4096B APIs, flags, NoData/Range, malformed names and alloc/free paths ok");
+  const api = build("xattr-wire-errors", `#VERSION 2
+import obr.abi.core;
+deRfun main(): int {
+  long slot = 0L;
+  long got = 99L;
+  if (obr::abi::getXattr("/a", "user.a", (long)&slot, 1L, &got) != -34L || got != 0L) return 1;
+  got = 99L;
+  if (obr::abi::listXattr("/a", (long)&slot, 1L, &got) != -34L || got != 0L) return 2;
+  if (obr::abi::setXattr("/a", "user.absent", (long)&slot, 1L, 2L) != -61L) return 3;
+  if (obr::abi::setXattr("/absent", "user.a", (long)&slot, 1L, 2L) != -2L) return 4;
+  if (obr::abi::removeXattr("/a", "trusted.a") != -13L) return 5;
+  if (obr::abi::getXattr("/a", "user.bad", (long)&slot, 1L, &got) != -67L) return 6;
+  if (obr::abi::setXattr("/a", "user.a", 0L, 1L, 0L) != -22L) return 7;
+  return 0;
+}
+`);
+  const cases = [
+    [1, 0, "/a", "user.a", Buffer.alloc(0), { status: 11, detail: 20 }],
+    [3, 0, "/a", "", Buffer.alloc(0), { status: 11, detail: 20 }],
+    [2, 2, "/a", "user.absent", Buffer.alloc(1), { status: 26 }],
+    [2, 2, "/absent", "user.a", Buffer.alloc(1), { status: 10 }],
+    [4, 0, "/a", "trusted.a", Buffer.alloc(0), { status: 31 }],
+    [1, 0, "/a", "user.bad", Buffer.alloc(0), { data: words(1) }],
+  ];
+  let index = 0;
+  const wire = processService([], ({ op, input }) => {
+    if (op === 4) { assert.deepEqual(input, words(0)); return {}; }
+    assert.equal(op, 94);
+    const [action, flags, file, name, bytes, reply] = cases[index++];
+    assert.deepEqual(input, Buffer.concat([words(action, flags), counted(file), counted(name), counted(bytes)]));
+    return reply;
+  });
+  assert.equal(execute("xattr-wire-errors", api, wire.options, wire.load), 0n);
+  assert.equal(index, cases.length);
+  console.log("xattr-stdlib: binary values, NUL, 4096-byte boundaries, name decoding, cleanup and ZKABI2 errors passed");
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }

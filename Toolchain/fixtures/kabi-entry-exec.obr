@@ -1,0 +1,64 @@
+/* Isolated failure injection for the real exec-launch module, with simulated
+   loader, process table and platform context ownership. */
+import user;
+import terminals;
+import proc;
+import sched;
+import loader;
+import vfs;
+import Share;
+import memory;
+
+const long ExecControl = 65536L;
+const long ExecOld = 2097152L;
+const long ExecNew = 4194304L;
+const long ExecSpan = 8388608L;
+
+deRfun execRead(long offset): long { return memory::load64((ExecControl + offset)); }
+deRfun execWrite(long offset, long value): void { memory::store64(value, (ExecControl + offset)); }
+deRfun procWindowBase(long pid): long { return ExecOld; }
+deRfun procWindowSpan(long pid): long { return ExecSpan; }
+deRfun spawnProgramToken(long address, long len): long { return 71L; }
+deRfun schedRunning(long core): long { return 21L; }
+deRfun threadPrimary(long pid): long { return 22L; }
+deRfun procCtxSlotAlloc(long tid): long { return execRead(0L) == 1L ? -11L : 9L; }
+deRfun procCtxSlotRelease(long slot): void { execWrite(24L, slot); }
+deRfun procUnbound(long core): void { execWrite(40L, 0L); }
+deRfun procBound(long core, long origin, long span): void { execWrite(40L, origin); }
+deRfun loaderInstallTrusted(long core, long path, long* size): long { return loaderInstall(core, path, size); }
+deRfun loaderInstall(long core, long path, long* size): long {
+  if (execRead(0L) == 2L) { return -8L; }
+  procBound(core, ExecNew, ExecSpan);
+  *size = 64L;
+  return 0L;
+}
+deRfun procCoreHome(long core): long { return execRead(40L); }
+deRfun procCoreSpan(long core): long { return ExecSpan; }
+deRfun loaderWindowFree(long origin, long span): long {
+  execWrite(16L, origin);
+  return 0L;
+}
+deRfun procExecSwitch(long pid, long oldCore, long newCore, long base, long span, long image, long token, long plan,
+                    long discardSlot): long {
+  if (pid != 10L || oldCore != 5L || newCore != 5L || image != 31L || token != 71L || plan != 41L
+      || base != ExecNew || span != ExecSpan || discardSlot != 9L || execRead(40L) != ExecNew) { return -22L; }
+  if (execRead(0L) == 3L) { return -14L; }
+  /* Model the commit dropping the old saved context. The test asserts the
+     transaction supplied the right slot and didn't roll it back on success. */
+  execWrite(32L, discardSlot);
+  return 0L;
+}
+deRfun terminalExec(long pid): void { execWrite(48L, pid); }
+deRfun vfsMode(long node): long { return 0L; }
+deRfun vfsOwnerUid(long node): long { return 0L; }
+deRfun vfsOwnerGid(long node): long { return 0L; }
+deRfun vfsFileCaps(long node): long { return 0L; }
+deRfun procExecSetIds(long pid, long mode, long uid, long gid): long { return 0L; }
+deRfun procInstallFileCaps(long pid, long caps): void { execWrite(56L, pid); }
+
+deRfun main(): int {
+  execWrite(40L, ExecOld);
+  long result = execLaunchPrepared(10L, 5L, 41L, -1L, 31L, ExecControl);
+  execWrite(8L, result);
+  return 0;
+}

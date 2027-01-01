@@ -1,0 +1,7 @@
+#VERSION 2
+import obr.zcp3;
+deRfun main(): void {
+  long current = obr::zcp3::threadBase();
+  if (current != 0L) return;
+  panic("missing thread header");
+}

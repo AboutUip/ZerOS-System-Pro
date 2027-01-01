@@ -2,7 +2,7 @@
  * Machine resource profile regression (A1-machine-source).
  *
  * Proves the layout derivation accepts variable resources (1/4/7/8/16 cores
- * and non-power-of-two RAM) while treating address-line, compiler windows,
+ * and non-power-of-two RAM) while treating address-line, task windows,
  * slot distance, protocol invariants and platform/device sections as shared
  * contracts. Every profile is checked by real spec-check.mjs on a temporary
  * MachineSpec copy.
@@ -62,32 +62,32 @@ try {
     assert.equal(layout.coreCount, spec.coreCount, `${item.name}: coreCount`);
     assert.deepEqual(layout.userCores, spec.userCores, `${item.name}: userCores`);
     assert.deepEqual(layout.userCores, [...new Set(layout.userCores)], `${item.name}: unique userCores`);
-    assert.ok(layout.mapArenaOriginBits < layout.mapEndBits, `${item.name}: map arena inside RAM`);
+    assert.ok(layout.mapArenaOriginBits < layout.ramBits, `${item.name}: map arena inside RAM`);
     assert.equal(layout.coreWindowEndBits, layout.dataFloorBits + layout.coreCount * layout.slotBits, `${item.name}: core window end`);
     assert.equal(layout.mapArenaOriginBits, layout.coreWindowEndBits, `${item.name}: core/map intervals contiguous`);
     assert.equal(layout.mapArenaEndBits, layout.mapArenaOriginBits + layout.mapReserveOctets * 8, `${item.name}: map reserve measured`);
     assert.equal(layout.taskPoolOriginBits, layout.mapArenaEndBits, `${item.name}: pool starts at map arena end`);
-    assert.equal(layout.taskPoolLimitBits, layout.mapEndBits, `${item.name}: pool ends at compat tail`);
+    assert.equal(layout.taskPoolLimitBits, layout.ramBits, `${item.name}: task pool ends at RAM end`);
     assert.equal(layout.taskPoolBits, layout.taskPoolLimitBits - layout.taskPoolOriginBits, `${item.name}: pool size measured`);
     assert.ok(layout.taskPoolUsableOriginBits <= layout.taskPoolLimitBits, `${item.name}: image stage inside pool`);
-    assert.equal(layout.compatTailBits, layout.compatSpaceBytes * 8, `${item.name}: compat tail measured`);
-    assert.equal(layout.mapEndBits + layout.compatTailBits, layout.ramBits, `${item.name}: compat tail ends at RAM end`);
+    assert.equal(layout.taskPoolBits + layout.taskPoolOriginBits, layout.ramBits);
+    assert.ok(layout.taskPoolLimitBits - layout.taskPoolUsableOriginBits >= layout.taskWindowQuantumBytes * 8);
+    assert.equal(layout.taskWindowCapacity, Math.floor((ramBytes - layout.taskPoolUsableOriginBits / 8) / layout.taskWindowQuantumBytes));
     assert.ok(layout.taskPoolBits >= layout.largeRegionBits, `${item.name}: pool holds large region`);
     assert.ok(layout.consoleArenaOriginBits >= layout.vfsEndBits, `${item.name}: console arena after VFS`);
     assert.equal(layout.consoleArenaEndBits, layout.consoleArenaOriginBits + layout.consoleArenaBits, `${item.name}: console arena measured`);
-    assert.ok(layout.consoleArenaEndBits <= layout.supervisorOriginBits + layout.residentCore * layout.slotBits + layout.slotBits, `${item.name}: console arena stays inside supervisor slot`);
+    assert.ok(layout.consoleArenaEndBits <= layout.supervisorSlotEndBits, `${item.name}: arena inside supervisor slot`);
     assert.ok(Number.isSafeInteger(layout.ramBits), `${item.name}: ramBits safe integer`);
-    assert.ok(Number.isSafeInteger(layout.mapEndBits), `${item.name}: mapEndBits safe integer`);
+    assert.ok(Number.isSafeInteger(layout.taskPoolLimitBits));
     assert.ok(Number.isSafeInteger(layout.taskPoolBits), `${item.name}: taskPoolBits safe integer`);
 
-    /* Variable resources change RAM/cores only; shared compiler/window contracts stay fixed. */
+    /* Variable resources preserve byte offsets within each reservation. */
     assert.equal(layout.dataFloorBits, current.dataFloorBits, `${item.name}: dataFloorBits`);
     assert.equal(layout.slotBits, current.slotBits, `${item.name}: slotBits`);
-    assert.equal(layout.compilerSpAtBits, current.compilerSpAtBits, `${item.name}: compilerSpAtBits`);
-    assert.equal(layout.compilerStackAtBits, current.compilerStackAtBits, `${item.name}: compilerStackAtBits`);
-    assert.equal(layout.compilerHeapAtBits, current.compilerHeapAtBits, `${item.name}: compilerHeapAtBits`);
-    assert.equal(layout.compatTailBits, current.compatTailBits, `${item.name}: compatTailBits`);
-    assert.equal(layout.windowPerCore, current.windowPerCore, `${item.name}: windowPerCore`);
+    for(const field of ['taskEntryOffsetBytes','taskEntryLimitBytes','taskImageOffsetBytes','taskWindowQuantumBytes']) {
+      assert.equal(layout[field],current[field],`${item.name}: ${field}`);
+    }
+    assert.equal(layout.userStackStrideBytes, current.userStackStrideBytes, `${item.name}: user stack bytes`);
 
     /* Each shallow block remains within the transport's Uint32 implementation limit. */
     const maxBlockBits = Math.ceil(layout.ramBits / layout.shallowDimension);
@@ -118,8 +118,8 @@ const one = derive(applyProfile(profiles.find((item) => item.name === "1c-768mib
 assert.equal(one.coreCount, 1);
 assert.deepEqual(one.userCores, [0]);
 assert.equal(one.supervisorOriginBits, one.dataFloorBits);
-assert.equal(one.compilerSpAtBits, current.compilerSpAtBits);
-assert.equal(one.windowPerCore, current.windowPerCore);
+assert.equal(one.consoleArenaBits,current.consoleArenaBits);
+assert.equal(one.userStackStrideBytes, current.userStackStrideBytes);
 assert.equal(four.coreCount, 4);
 assert.equal(four.userCores.length, 1);
 assert.equal(seven.coreCount, 7);
@@ -128,6 +128,7 @@ assert.equal(seven.ramBytes, 1554 * 1024 * 1024);
 assert.notEqual(eight.ramBits, sixteenLarge.ramBits);
 assert.equal(eight.ramBits, sixteen.ramBits);
 assert.equal(eight.addressBits, sixteenLarge.addressBits);
+assert.ok(sixteenLarge.taskWindowCapacity > 1024, 'the reservation bitmap scales past the previous fixed size');
 assert.equal(eight.slotBits, sixteenLarge.slotBits);
 assert.notEqual(sixteenLarge.ramBits, base.ram.unitCount * base.ram.unitSizeBytes * 8);
 

@@ -8,7 +8,7 @@
  * robust scaled Smith division (NaN/Inf/zero/overflow), layout/ABI, struct
  * fields, arrays/lists/maps/tuples/Option/pointers/spans, generics, aliases,
  * namespace/using, fn/closure/interface signatures, object/archive/link,
- * determinism/debug sidecar and located negative/legacy diagnostics.
+ * determinism/debug sidecar and located negative diagnostics.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -16,6 +16,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -31,8 +32,7 @@ for (const [label, tool] of [["obrc", compiler], ["obrld", linker], ["obrar", ar
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-complex-"));
+const work = languageTestWork("obr-complex");
 
 const { outputFiles } = await build({
   stdin: {
@@ -89,7 +89,7 @@ function runZcp3(file, label) {
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function compileNegative(name, source, pattern, flags = ["-zbin"]) {
+function compileNegative(name, source, pattern, flags = []) {
   const compiled = compileSource(source, flags, name, 1, `${name}.bad`);
   const text = `${compiled.result.stdout}\n${compiled.result.stderr}`;
   assert.match(text, pattern, `${name}: expected diagnostic ${pattern}\n${text}`);
@@ -316,44 +316,41 @@ const negatives = [
   ["bad-ctor-arg", "#VERSION 2\ndeRfun main(): int { complex[double] z = complex[double](\"x\", 1.0D); return 0; }\n", /complex 的分量必须是数值、char 或 boolean/],
   ["bad-index", "#VERSION 2\ndeRfun main(): int { complex[double] z = complex[double](1.0D, 2.0D); double x = z[0]; return 0; }\n", /下标只能用于/],
   ["bad-condition", "#VERSION 2\ndeRfun main(): int { complex[double] z = complex[double](1.0D, 2.0D); if (z) return 1; return 0; }\n", /条件不能是 complex 值/],
-  ["legacy-decl", "#VERSION 2\ndeRfun main(): int { complex[double] z = complex[double](1.0D, 2.0D); return 0; }\n", /complex 复数值类型只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-float32", "#VERSION 2\ndeRfun main(): int { complex[float32] z = complex[float32](1.0F32, 2.0F32); return 0; }\n", /float32 只在 ZCP3\/ZBIN 后端支持|complex 复数值类型只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-longdouble", "#VERSION 2\ndeRfun main(): int { complex[long double] z = complex[long double](1.0LD, 2.0LD); return 0; }\n", /long double 只在 ZCP3\/ZBIN 后端支持|complex 复数值类型只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
 ];
 
 try {
-  const first = compileSource(source, ["-zbin", "-debug"], "complex-a");
-  const second = compileSource(source, ["-zbin", "-debug"], "complex-b");
+  const first = compileSource(source, ["-debug"], "complex-a");
+  const second = compileSource(source, ["-debug"], "complex-b");
   assert.deepEqual(fs.readFileSync(first.output), fs.readFileSync(second.output), "complex binary deterministic");
   const debugText = fs.readFileSync(`${first.output}.debug`, "utf8");
   assert.ok(debugText.startsWith("obr-zbin-debug 1\n"), "complex debug sidecar header");
   assert.ok(debugText.includes("main"), "complex debug sidecar records main");
   assert.equal(runZcp3(first.output, "complex fixture"), 0n, "complex fixture returns zero");
 
-  const pieSource = `#VERSION 2
+  const executableSource = `#VERSION 2
 deRfun main(): int {
   complex[double] z = complex[double](1.0D, 2.0D);
   if (z.re + z.im != 3.0D) return 1;
   return 0;
 }
 `;
-  const pie = compileSource(pieSource, ["-zbin", "-pie"], "complex-pie");
-  assert.equal(runZcp3(pie.output, "complex -pie"), 0n, "complex fixture works with -pie");
+  const executable = compileSource(executableSource, [], "complex-executable");
+  assert.equal(runZcp3(executable.output, "complex default executable"), 0n, "complex fixture works with default executable");
 
   fs.writeFileSync(path.join(work, "cx_link.mr"), linkHeader, "utf8");
-  compileSource(linkLib, ["-zbin", "-c"], "cx_link", 0, "cx_link.zlo");
-  compileSource(linkMain, ["-zbin", "-c"], "cx_main", 0, "cx_main.zlo");
-  const archiveResult = spawnSync(archiver, ["r", "cx_link.zla", "cx_link.zlo", "--zbin", "--sort", "name"], {
+  compileSource(linkLib, ["-c"], "cx_link", 0, "cx_link.zlo");
+  compileSource(linkMain, ["-c"], "cx_main", 0, "cx_main.zlo");
+  const archiveResult = spawnSync(archiver, ["r", "cx_link.zla", "cx_link.zlo", "--sort", "name"], {
     cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000,
   });
   assert.equal(archiveResult.status, 0, `obrar complex archive: ${archiveResult.stderr}`);
   const linkResult = spawnSync(linker, [
-    "cx_main.zlo", "cx_link.zla", "-zbin", "--entry", "main", "--stack", "65536", "-o", "complex-linked.zbin",
+    "cx_main.zlo", "cx_link.zla", "--entry", "main", "--stack", "65536", "-o", "complex-linked.zbin",
   ], { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 });
   assert.equal(linkResult.status, 0, `obrld complex archive failed: ${linkResult.stdout}\n${linkResult.stderr}`);
   assert.equal(runZcp3(path.join(work, "complex-linked.zbin"), "linked complex"), 0n);
 
-  for (const [name, text, pattern, extra = ["-zbin"]] of negatives) {
+  for (const [name, text, pattern, extra = []] of negatives) {
     compileNegative(`complex-neg-${name}`, text, pattern, extra);
   }
   console.log(

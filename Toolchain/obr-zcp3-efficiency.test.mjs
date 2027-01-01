@@ -20,6 +20,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -27,7 +28,7 @@ const suffix = process.platform === "win32" ? ".exe" : "";
 const obrc = process.env.OBRC ?? path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
 const obrld = process.env.OBRLD ?? path.join(path.dirname(obrc), `obrld${suffix}`);
 const obrar = process.env.OBRAR ?? path.join(path.dirname(obrc), `obrar${suffix}`);
-const zbinTool = path.join(repo, "Compiler/ObrCompiler", `zbin-tool${suffix}`);
+const zbinTool = path.join(path.dirname(obrc), `zbin-tool${suffix}`);
 const libInclude = path.join(repo, "Compiler/ObrCompiler/lib");
 const memoryInclude = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 for (const [label, tool] of [["obrc", obrc], ["obrld", obrld], ["obrar", obrar], ["zbin-tool", zbinTool]]) {
@@ -52,8 +53,7 @@ const { outputFiles } = await build({
 });
 const { Runtime } = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-zcp3-efficiency-"));
+const work = languageTestWork("obr-zcp3-efficiency");
 
 function writeSource(name, text) {
   const target = path.join(work, name);
@@ -123,8 +123,8 @@ function compilePair(tag, source, extra = []) {
   writeSource(sourceName, source);
   const nooptName = `${tag}-noopt.zbin`;
   const optName = `${tag}-opt.zbin`;
-  run(obrc, [sourceName, "-zbin", "-debug", ...extra, "--no-zcp3-opt", "-o", nooptName]);
-  run(obrc, [sourceName, "-zbin", "-debug", ...extra, "-o", optName]);
+  run(obrc, [sourceName, "-debug", ...extra, "--no-zcp3-opt", "-o", nooptName]);
+  run(obrc, [sourceName, "-debug", ...extra, "-o", optName]);
   return {
     sourceName,
     noopt: { name: nooptName, bytes: readBytes(nooptName), metrics: metrics(nooptName) },
@@ -156,9 +156,9 @@ deRfun bigUnusedTwo(long a, long b): long {
 deRfun kept(long x): long { return x + 1L; }
 deRfun main(): int { return kept(41L) == 42L ? 0 : 1; }
 `);
-  run(obrc, ["dead-unused.obr", "-zbin", "-debug", "-o", "dead-noopt.zbin", "--no-zcp3-opt"]);
-  run(obrc, ["dead-unused.obr", "-zbin", "-debug", "-o", "dead-opt.zbin"]);
-  run(obrc, ["dead-unused.obr", "-zbin", "-debug", "-o", "dead-opt2.zbin"]);
+  run(obrc, ["dead-unused.obr", "-debug", "-o", "dead-noopt.zbin", "--no-zcp3-opt"]);
+  run(obrc, ["dead-unused.obr", "-debug", "-o", "dead-opt.zbin"]);
+  run(obrc, ["dead-unused.obr", "-debug", "-o", "dead-opt2.zbin"]);
   const deadNoopt = metrics("dead-noopt.zbin");
   const deadOpt = metrics("dead-opt.zbin");
   assert.ok(
@@ -190,7 +190,7 @@ deRfun main(): int { return kept(41L) == 42L ? 0 : 1; }
 export deRfun exportedProbe(): int { return 7; }
 deRfun main(): int { return 0; }
 `);
-  rootCases.push(["root-export", ["root-export.obr", "-zbin", "-debug", "-o", "root-export.zbin"],
+  rootCases.push(["root-export", ["root-export.obr", "-debug", "-o", "root-export.zbin"],
     { symbols: ["exportedProbe"], check: (image) => image.symbols.some((s) => s.name === "exportedProbe" && s.bindingName === "export") }]);
 
   writeSource("root-fnaddr.obr", `#VERSION 2
@@ -201,7 +201,7 @@ deRfun main(): int {
   return 0;
 }
 `);
-  rootCases.push(["root-fnaddr", ["root-fnaddr.obr", "-zbin", "-debug", "-o", "root-fnaddr.zbin"],
+  rootCases.push(["root-fnaddr", ["root-fnaddr.obr", "-debug", "-o", "root-fnaddr.zbin"],
     { symbols: ["targetFn"], check: (image) => image.symbols.some((s) => s.name === "targetFn") }]);
 
   writeSource("root-interface.obr", `#VERSION 2
@@ -223,7 +223,7 @@ deRfun main(): int {
   return 0;
 }
 `);
-  rootCases.push(["root-interface", ["root-interface.obr", "-zbin", "-debug", "-o", "root-interface.zbin"],
+  rootCases.push(["root-interface", ["root-interface.obr", "-debug", "-o", "root-interface.zbin"],
     { symbols: ["Alpha_value", "Beta_value"], check: (image) => {
       const names = image.symbols.map((s) => s.name);
       return names.includes("Alpha_value") && names.includes("Beta_value");
@@ -253,7 +253,7 @@ deRfun main(): int {
   return 0;
 }
 `);
-  rootCases.push(["root-virtual", ["root-virtual.obr", "-zbin", "-debug", "-o", "root-virtual.zbin"],
+  rootCases.push(["root-virtual", ["root-virtual.obr", "-debug", "-o", "root-virtual.zbin"],
     { symbols: ["Base_v", "Sub_v", "SubSub_v"], check: (image) => {
       const names = image.symbols.map((s) => s.name);
       return names.includes("Base_v") && names.includes("Sub_v") && names.includes("SubSub_v");
@@ -276,7 +276,7 @@ deRfun main(): int {
   return 0;
 }
 `);
-  rootCases.push(["root-closure", ["root-closure.obr", "-zbin", "-debug", "-o", "root-closure.zbin"],
+  rootCases.push(["root-closure", ["root-closure.obr", "-debug", "-o", "root-closure.zbin"],
     { symbols: ["__obr_closure_"], check: (image) => {
       const names = image.symbols.map((s) => s.name);
       return names.some((name) => name.includes("__obr_closure_")) && names.includes("Counter_add");
@@ -306,7 +306,7 @@ deRfun main(): int {
   return 0;
 }
 `);
-  rootCases.push(["root-dtor", ["root-dtor.obr", "-zbin", "-debug", "-o", "root-dtor.zbin"],
+  rootCases.push(["root-dtor", ["root-dtor.obr", "-debug", "-o", "root-dtor.zbin"],
     { symbols: ["Base_kill", "Sub_cleanup"], check: (image) => {
       const names = image.symbols.map((s) => s.name);
       return names.includes("Base_kill") && names.includes("Sub_cleanup");
@@ -340,20 +340,21 @@ deRfun main(): int {
   return 0;
 }
 `);
-  rootCases.push(["root-iterable", ["root-iterable.obr", "-zbin", "-debug", "-o", "root-iterable.zbin"],
+  rootCases.push(["root-iterable", ["root-iterable.obr", "-debug", "-o", "root-iterable.zbin"],
     { symbols: ["Range_hasNext", "Range_next"], check: (image) => {
       const names = image.symbols.map((s) => s.name);
       return names.includes("Range_hasNext") && names.includes("Range_next");
     } }]);
 
   for (const [label, args, expectation] of rootCases) {
-    const { image } = compile(args[4], args);
+    const output = args.at(-1);
+    const { image } = compile(output, args);
     const names = image.symbols.map((symbol) => symbol.name);
     for (const expected of expectation.symbols) {
       assert.ok(names.some((name) => name.includes(expected)), `${label}: missing kept symbol ${expected}: ${names}`);
     }
     assert.ok(expectation.check(image), `${label}: reachability root contract failed: ${names}`);
-    const result = execute(args[4]);
+    const result = execute(output);
     assertSuccessRun(result, label);
   }
 
@@ -526,8 +527,7 @@ deRfun main(): int {
     `peephole corpus reduction too small: instr ${peepholeInstrReduction.toFixed(1)}% bytes ${peepholeByteReduction.toFixed(1)}%`,
   );
 
-  /* --bit-address-memory enables simple-function inlining; volatile callees
-     must stay out-of-line so the optimizer cannot fold away their accesses. */
+  /* The optimizer must preserve volatile pointer accesses in byte-addressed code. */
   const volatileInlineSource = `#VERSION 2
 deRfun touch(volatile long* p): long {
   long a = *p;
@@ -546,8 +546,7 @@ deRfun main(): int {
   return 0;
 }
 `;
-  const volatileInlinePair = compilePair("volatile-inline", volatileInlineSource,
-    ["--heap-bytes", "2097152", "--bit-address-memory"]);
+  const volatileInlinePair = compilePair("volatile-inline", volatileInlineSource);
   const volatileInlineNooptRun = execute(volatileInlinePair.noopt.name);
   const volatileInlineOptRun = execute(volatileInlinePair.opt.name);
   assertSuccessRun(volatileInlineNooptRun, "volatile inline no-opt");
@@ -560,7 +559,7 @@ deRfun main(): int {
 
   /* Explicit --zcp3-opt equals the default; debug source lines survive. */
   const loopPair = compilePair("line-map", peepholeCorpus.loopTemps);
-  run(obrc, ["line-map.obr", "-zbin", "-debug", "--zcp3-opt", "-o", "line-map-explicit.zbin"]);
+  run(obrc, ["line-map.obr", "-debug", "--zcp3-opt", "-o", "line-map-explicit.zbin"]);
   assert.deepEqual(readBytes("line-map-explicit.zbin"), loopPair.opt.bytes, "explicit --zcp3-opt equals default");
   const lineMapImage = zbinView.parseZbin(loopPair.opt.bytes);
   const lineMapDebug = zbinView.validateZbinDebug(readBytes("line-map-opt.zbin.debug"), lineMapImage);
@@ -593,8 +592,8 @@ deRfun main(): int {
     assert.ok(fs.existsSync(sourcePath), `missing fixture ${relative}`);
     const nooptName = `existing-${index}-noopt.zbin`;
     const optName = `existing-${index}-opt.zbin`;
-    run(obrc, [sourcePath, "-zbin", ...extra, "--no-zcp3-opt", "-o", nooptName]);
-    run(obrc, [sourcePath, "-zbin", ...extra, "-o", optName]);
+    run(obrc, [sourcePath, ...extra, "--no-zcp3-opt", "-o", nooptName]);
+    run(obrc, [sourcePath, ...extra, "-o", optName]);
     const nooptMetrics = metrics(nooptName);
     const optMetrics = metrics(optName);
     existingInstrOff += nooptMetrics.instructions;
@@ -631,23 +630,23 @@ deRfun unusedLong(long x): long {
 import mod;
 deRfun main(): int { return libDouble(21L) == 42L ? 0 : 1; }
 `);
-  run(obrc, ["mod.obr", "-c", "-zbin", "-debug", "-I", ".", "-o", "mod.zlo"]);
+  run(obrc, ["mod.obr", "-c", "-debug", "-I", ".", "-o", "mod.zlo"]);
   const modImage = zbinView.parseZbin(readBytes("mod.zlo"));
   assert.equal(modImage.kindName, "object", "object output kind preserved");
   assert.ok(modImage.symbols.some((s) => s.name === "libDouble" && s.bindingName === "export"), "exported object symbol kept");
   assert.ok(modImage.symbols.some((s) => s.name === "helperDouble"), "called local helper kept in object");
   assert.ok(
     modImage.symbols.some((s) => s.name.includes("unusedLong")),
-    "object keeps every eligible local function (legacy -c keepAll_ compatibility)",
+    "object keeps every eligible local function",
   );
   const modDebug = zbinView.validateZbinDebug(readBytes("mod.zlo.debug"), modImage);
   assert.equal(modDebug.entries.length, modImage.code.data.length / 16, "object debug sidecar aligns");
-  run(obrc, ["use-mod.obr", "-c", "-zbin", "-debug", "-I", ".", "-o", "use-mod.zlo"]);
-  run(obrar, ["r", "mod.zla", "mod.zlo", "--zbin", "--sort", "name"]);
-  run(obrar, ["r", "mod2.zla", "mod.zlo", "--zbin", "--sort", "name"]);
+  run(obrc, ["use-mod.obr", "-c", "-debug", "-I", ".", "-o", "use-mod.zlo"]);
+  run(obrar, ["r", "mod.zla", "mod.zlo", "--sort", "name"]);
+  run(obrar, ["r", "mod2.zla", "mod.zlo", "--sort", "name"]);
   assert.deepEqual(readBytes("mod2.zla"), readBytes("mod.zla"), "archive deterministic");
-  run(obrld, ["use-mod.zlo", "mod.zla", "-zbin", "--entry", "main", "--stack", "65536", "-debug", "-o", "linked.zbin"]);
-  run(obrld, ["use-mod.zlo", "mod.zla", "-zbin", "--entry", "main", "--stack", "65536", "-debug", "-o", "linked2.zbin"]);
+  run(obrld, ["use-mod.zlo", "mod.zla", "--entry", "main", "--stack", "65536", "-debug", "-o", "linked.zbin"]);
+  run(obrld, ["use-mod.zlo", "mod.zla", "--entry", "main", "--stack", "65536", "-debug", "-o", "linked2.zbin"]);
   assert.deepEqual(readBytes("linked2.zbin"), readBytes("linked.zbin"), "linked image deterministic");
   assert.deepEqual(readBytes("linked2.zbin.debug"), readBytes("linked.zbin.debug"), "linked debug sidecar deterministic");
   const linkedImage = zbinView.parseZbin(readBytes("linked.zbin"));
@@ -663,7 +662,7 @@ deRfun unusedShared(long x): long {
   return s;
 }
 `);
-  const shared = compile("shared-mod.zbin", ["shared-mod.obr", "-shared", "-zbin", "-debug", "-o", "shared-mod.zbin"]);
+  const shared = compile("shared-mod.zbin", ["shared-mod.obr", "-shared", "-debug", "-o", "shared-mod.zbin"]);
   assert.equal(shared.image.kindName, "shared", "shared kind preserved");
   assert.ok(shared.image.symbols.some((s) => s.name === "sharedAdd" && s.bindingName === "export"), "shared export kept");
   assert.ok(shared.image.symbols.some((s) => s.name === "helperAdd"), "shared local helper kept");
@@ -671,8 +670,8 @@ deRfun unusedShared(long x): long {
   zbinView.validateZbinDebug(readBytes("shared-mod.zbin.debug"), shared.image);
 
   writeSource("driver-main.obr", "#VERSION 2\ndeRfun main(): int { return 0; }\n");
-  run(obrc, ["driver-main.obr", "-zbin", "-driver", "-debug", "-o", "driver.zbin"]);
-  run(obrc, ["driver-main.obr", "-zbin", "-driver", "-debug", "-o", "driver2.zbin"]);
+  run(obrc, ["driver-main.obr", "-driver", "-debug", "-o", "driver.zbin"]);
+  run(obrc, ["driver-main.obr", "-driver", "-debug", "-o", "driver2.zbin"]);
   assert.deepEqual(readBytes("driver2.zbin"), readBytes("driver.zbin"), "driver deterministic");
   assert.deepEqual(readBytes("driver2.zbin.debug"), readBytes("driver.zbin.debug"), "driver debug deterministic");
   const driver = zbinView.parseZbin(readBytes("driver.zbin"));

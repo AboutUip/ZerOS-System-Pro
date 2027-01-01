@@ -11,7 +11,8 @@
  * - Install media verification rejects a corrupted image and preserves the
  *   active release and install state (atomic install/rollback semantics).
  * - Real product CpuDispatch Worker/CpuRuntime path loads and runs the W31
- *   2/16/32/64 MiB kernel/user/library/driver/AP payloads, checks readonly
+ *   2/16/32/64 MiB kernel/user/library/AP payloads, rejects restricted driver
+ *   images at the host exec entry (driver-role execution is in L60), checks readonly
  *   mappings/no W+X/output/expected retirement, and exercises atomic rollback,
  *   library replacement, reverse/missing dependency, duplicate symbol,
  *   cross-section relocation, permission, budget, sandbox exhaustion and debug
@@ -28,6 +29,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { firmwareTargets } from "./Build/Plan.mjs";
+import { compilerTool } from "./Build/CheckRuntime.mjs";
 import {
   IMAGE_BUDGET_OCTETS,
   MATRIX_SIZES_MIB,
@@ -41,7 +43,6 @@ import {
   buildLibraryPayload,
   buildLibraryReplacement,
   buildRoleExecutable,
-  createFixtureContext,
 } from "./zbin-load-fixtures.mjs";
 import { imageBudgetOctets, inspectImageBytes } from "./image-contract-host.mjs";
 import {
@@ -57,8 +58,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const require = createRequire(import.meta.url);
 const zbinView = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/zbinView.js"));
-const debugSidecar = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/debugSidecar.js"));
-const work = fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMP || os.tmpdir(), "w34-boot-prov-"));
+const work = fs.mkdtempSync(path.join(process.env.ZEROS_BUILD_TEST_TMP || os.tmpdir(), "w34-boot-prov-"));
 
 function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
@@ -135,10 +135,6 @@ function rightsBytes(bytes, rights) {
   writeU64(copy, 64 + 40, BigInt(rights));
   return copy;
 }
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 try {
   /* ---------------------------------------------------------------------- */
   /* 1. Boot three stages share ImageContract/effective imageBytes.          */
@@ -149,16 +145,16 @@ try {
   for (const target of bootTargets) {
     assert.ok(target.sources.length >= 2, `${target.id} has Boot sources`);
     assert.equal(target.imageRole, "exec");
+    assert.ok(target.flags.includes("--freestanding"));
   }
-  assert.equal(bootTargets.find((item) => item.id === "Load").slot, 3, "Boot/Load targets core 3 slot");
   assert.ok(bootTargets.find((item) => item.id === "Load").sources.some((file) => file.endsWith(path.join("Kernel", "Exec", "imagecheck.obr"))),
     "Boot/Load links shared imagecheck");
   const bootDir = path.join(work, "boot-roms");
   fs.mkdirSync(bootDir, { recursive: true });
-  const obrc = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
+  const obrc = compilerTool("obrc");
   for (const target of bootTargets) {
     const out = path.join(bootDir, target.id);
-    const compiled = spawnSync(obrc, [...target.sources, "--legacy", ...target.flags, "-o", out], {
+    const compiled = spawnSync(obrc, [...target.sources, ...target.flags, "-I", path.join(repo, "Compiler/ObrCompiler/lib"), "-o", out], {
       cwd: repo,
       encoding: "utf8",
       windowsHide: true,
@@ -168,9 +164,10 @@ try {
   }
   const bootImages = validateBootRomImages(bootDir);
   assert.equal(bootImages.checked, 3);
-  assert.equal(Object.values(bootImages.formats).reduce((sum, count) => sum + count, 0), 3);
+  assert.deepEqual(bootImages.formats, { ZBIN: 3 });
   for (const name of ["Logo", "Bios", "Load"]) {
     assert.ok(bootImages.images[name] !== undefined, `${name} validated`);
+    assert.equal(bootImages.images[name].kind, 1);
     assert.ok(BigInt(bootImages.images[name].effectiveImageBytes) > 0n);
     assert.ok(BigInt(bootImages.images[name].effectiveImageBytes) <= BigInt(imageBudgetOctets()));
   }
@@ -190,7 +187,8 @@ try {
   /* ---------------------------------------------------------------------- */
 
   const fixtureDir = path.join(work, "fixtures");
-  const ctx = createFixtureContext(repo, fixtureDir);
+  fs.mkdirSync(fixtureDir);
+  const ctx = { repo, workDir: fixtureDir, tool: compilerTool("zbin-tool"), counter: 0 };
   const roleFixtures = new Map();
   const libraryFixtures = new Map();
   for (const mib of MATRIX_SIZES_MIB) {
@@ -218,10 +216,9 @@ try {
   const requiredExec = kernel2.bytes;
   const requiredLibrary = libraryFixtures.get(2).bytes;
   writeFile(root, "kernel/start", kernel2.bytes);
-  writeFile(root, "kernel/init", requiredExec);
   writeFile(root, "os/sh", requiredExec);
-  writeFile(root, "os/display", requiredExec);
-  writeFile(root, "os/session", requiredExec);
+  const terminalImage = "bin/term";
+  writeFile(root, terminalImage, user2.bytes);
   writeFile(root, "bin/ls", requiredExec);
   writeFile(root, "bin/true", requiredExec);
   writeFile(root, "lib/nic.zdll", requiredLibrary);
@@ -323,13 +320,7 @@ try {
   /* ZBIN install media: shared ImageContract + dependency-aware closure. */
   const zbinStage = makeReleaseStage(path.join(installWork, "stage-zbin"), "1.1.0", { tag: "w39-zbin" });
   const zbinRoot = path.join(zbinStage, "ZerOS-PRO/Hardware/Nas/Root");
-  const zbinUser = roleFixtures.get("user:2").bytes;
   const zbinLib = libraryFixtures.get(2).bytes;
-  for (const relative of ["kernel/start", "kernel/init", "os/sh", "os/display", "os/session", "bin/ls", "bin/true"]) {
-    writeFile(zbinRoot, relative, zbinUser);
-  }
-  writeFile(zbinRoot, "lib/nic.zdll", zbinLib);
-  writeFile(zbinRoot, "lib/time.zdll", zbinLib);
   writeFile(zbinRoot, "lib/matlib.zdll", zbinLib);
   writeFile(zbinRoot, "bin/w39-mainlib", mainStub.bytes);
   writeManifest(zbinStage, "1.1.0");
@@ -343,11 +334,6 @@ try {
 
   const zbinBadTrail = makeReleaseStage(path.join(installWork, "stage-zbin-trail"), "1.1.1", { tag: "w39-zbin-trail" });
   const trailRoot = path.join(zbinBadTrail, "ZerOS-PRO/Hardware/Nas/Root");
-  for (const relative of ["kernel/start", "kernel/init", "os/sh", "os/display", "os/session", "bin/ls", "bin/true"]) {
-    writeFile(trailRoot, relative, zbinUser);
-  }
-  writeFile(trailRoot, "lib/nic.zdll", zbinLib);
-  writeFile(trailRoot, "lib/time.zdll", zbinLib);
   writeFile(trailRoot, "lib/matlib.zdll", zbinLib);
   writeFile(trailRoot, "bin/w39-mainlib", mainStub.bytes);
   writeFile(trailRoot, "bin/w39-bad", concatBytes(mainStub.bytes, Uint8Array.of(0)));
@@ -355,11 +341,6 @@ try {
   assert.throws(() => install(zbinBadTrail, zbinInstallRoot, "1.1.1"), /verification failed/u);
   const zbinBadDep = makeReleaseStage(path.join(installWork, "stage-zbin-dep"), "1.1.2", { tag: "w39-zbin-dep" });
   const depRoot = path.join(zbinBadDep, "ZerOS-PRO/Hardware/Nas/Root");
-  for (const relative of ["kernel/start", "kernel/init", "os/sh", "os/display", "os/session", "bin/ls", "bin/true"]) {
-    writeFile(depRoot, relative, zbinUser);
-  }
-  writeFile(depRoot, "lib/nic.zdll", zbinLib);
-  writeFile(depRoot, "lib/time.zdll", zbinLib);
   writeFile(depRoot, "lib/matlib.zdll", zbinLib);
   writeFile(depRoot, "bin/w39-mainlib", mainStub.bytes);
   writeManifest(zbinBadDep, "1.1.2");
@@ -464,23 +445,22 @@ parentPort.postMessage({ kind: "ready" });
   }
 
   const cpu = openWorker(path.join(workerWork, "CpuDispatch.mjs"), "ZerOS.Hardware.Cpu.acceptCpuMessage");
-  const core = openWorker(path.join(workerWork, "CoreDispatch.mjs"), "ZerOS.Hardware.Cpu.acceptCoreMessage");
+  const cores = [0, 3].map(() => openWorker(path.join(workerWork, "CoreDispatch.mjs"), "ZerOS.Hardware.Cpu.acceptCoreMessage"));
   try {
     await cpu.wait((m) => m.kind === "ready", "cpu ready");
-    await core.wait((m) => m.kind === "ready", "core ready");
-    const boardChannel = new MessageChannel();
-    const cpuChannel = new MessageChannel();
-    boardChannel.port1.onmessage = () => undefined;
-    boardChannel.port1.start();
-    core.post({
-      kind: "core",
-      ordinal: 0,
-      boardPort: boardChannel.port2,
-      cpuPort: cpuChannel.port2,
-    }, [boardChannel.port2, cpuChannel.port2]);
     cpu.post({ kind: "bind", supported: ["ZCP3"], clockOrigin: performance.now() });
     await cpu.wait((m) => m.kind === "seated", "seated");
-    cpu.post({ kind: "mount", ordinal: 0, port: cpuChannel.port1 }, [cpuChannel.port1]);
+    for (const [index, ordinal] of [0, 3].entries()) {
+      const core = cores[index];
+      await core.wait((m) => m.kind === "ready", `core ${ordinal} ready`);
+      const boardChannel = new MessageChannel();
+      const cpuChannel = new MessageChannel();
+      boardChannel.port1.onmessage = () => undefined;
+      boardChannel.port1.start();
+      core.post({ kind: "core", ordinal, boardPort: boardChannel.port2, cpuPort: cpuChannel.port2 },
+        [boardChannel.port2, cpuChannel.port2]);
+      cpu.post({ kind: "mount", ordinal, port: cpuChannel.port1 }, [cpuChannel.port1]);
+    }
     let ticket = 1;
     async function query(extra = {}) {
       const id = ticket;
@@ -492,15 +472,15 @@ parentPort.postMessage({ kind: "ready" });
       cpu.post({ kind: "run", binary, ...(libraries === undefined ? {} : { libraries }) });
       return await cpu.wait((m) => m.kind === expected || (expected === "ok" && m.kind === "fault"), "run result");
     }
-    async function seatBinary(binary, libraries = undefined) {
-      cpu.post({ kind: "seat", ordinal: 0, binary, ...(libraries === undefined ? {} : { libraries }) });
+    async function seatBinary(binary, libraries = undefined, ordinal = 0) {
+      cpu.post({ kind: "seat", ordinal, binary, ...(libraries === undefined ? {} : { libraries }) });
       return await cpu.wait((m) => m.kind === "ok" || m.kind === "fault", "seat result");
     }
-    async function readExportWord(symbol, length = 32) {
-      const located = await query({ symbol });
+    async function readExportWord(symbol, length = 32, ordinal = 0) {
+      const located = await query({ symbol, ordinal });
       assert.equal(located.ok, true, `symbol ${symbol} query: ${located.message ?? ""}`);
       assert.equal(typeof located.exportAddress, "string", `symbol ${symbol} exported`);
-      const memory = await query({ address: BigInt(located.exportAddress), length });
+      const memory = await query({ address: BigInt(located.exportAddress), length, ordinal });
       assert.equal(memory.ok, true, `memory query ${symbol}: ${memory.message ?? ""}`);
       return memory.memoryHex;
     }
@@ -525,11 +505,21 @@ parentPort.postMessage({ kind: "ready" });
     const matrix = [];
     for (const mib of MATRIX_SIZES_MIB) {
       const target = BigInt(mib) * MIB;
-      for (const roleId of ["kernel", "user", "driver", "ap"]) {
+      for (const roleId of ["kernel", "user", "ap"]) {
         const fixture = roleFixtures.get(`${roleId}:${mib}`);
-        const outcome = await runBinary(fixture.bytes);
+        const ordinal = roleId === "ap" ? 3 : 0;
+        let outcome;
+        if (ordinal === 3) {
+          assert.equal((await seatBinary(fixture.bytes, undefined, ordinal)).kind, "ok");
+          const id = ticket++;
+          cpu.post({ kind: "zbin-schedule", ordinal, ticket: id });
+          const scheduled = await cpu.wait((m) => m.kind === "zbin-scheduled" && m.ticket === id, "AP run");
+          outcome = { kind: scheduled.ok ? "ok" : "fault", message: scheduled.message };
+        } else {
+          outcome = await runBinary(fixture.bytes);
+        }
         assert.equal(outcome.kind, "ok", `${roleId} ${mib} MiB real CpuDispatch run failed: ${outcome.message ?? ""}`);
-        const result = await query();
+        const result = await query({ ordinal });
         assert.equal(result.ok, true);
         const report = result.report;
         assert.equal(report.halted, true, `${roleId} ${mib} MiB halted`);
@@ -539,10 +529,14 @@ parentPort.postMessage({ kind: "ready" });
         assert.ok(mappings.some((item) => item.label === "main:CODE" && item.rights === "r-x"));
         assert.ok(mappings.some((item) => item.label === "main:DATA" && item.rights === "rw-"));
         assert.ok(mappings.every((item) => item.rights !== "rwx"));
-        const output = await readExportWord("data_out", 32);
+        const output = await readExportWord("data_out", 32, ordinal);
         assert.equal(output, expectedRoleHex(fixture), `${roleId} ${mib} MiB DATA output`);
         matrix.push({ role: roleId, mib, effectiveImageBytes: fixture.target.toString(), output });
       }
+      const beforeDriver = (await query()).report;
+      const driver = await runBinary(roleFixtures.get(`driver:${mib}`).bytes);
+      assert.equal(driver.kind, "fault", "ordinary CPU run rejects a restricted driver");
+      assert.deepEqual((await query()).report, beforeDriver, "wrong role preserves installed space");
       const lib = libraryFixtures.get(mib);
       const libOutcome = await runBinary(mainStub.bytes, [{ name: "matlib", bytes: lib.bytes }]);
       assert.equal(libOutcome.kind, "ok", `library ${mib} MiB real CpuDispatch run failed: ${libOutcome.message ?? ""}`);
@@ -559,7 +553,7 @@ parentPort.postMessage({ kind: "ready" });
       assert.equal(libOutput, expectedLibraryHex(lib), `library ${mib} MiB DATA output`);
       matrix.push({ role: "library", mib, effectiveImageBytes: lib.target.toString(), output: libOutput });
     }
-    assert.equal(matrix.length, 20, "5 roles x 4 sizes loaded through real CpuDispatch/CpuRuntime");
+    assert.equal(matrix.length, 16, "four executable/library roles x four sizes through CpuDispatch; four kind-3 negatives");
 
     // Library next-launch replacement and failed replacement preserve old space.
     const lib64 = libraryFixtures.get(64);
@@ -643,7 +637,6 @@ parentPort.postMessage({ kind: "ready" });
     assert.equal(validatedDebug.entries[1].function, "execFromData");
     const location = zbinView.debugErrorLocationAtPc(execData.debugBytes, 0x1010);
     assert.equal(location, "pc=0x0000000000001010 instruction #1 (line 41) file=execdata.obr function=execFromData");
-    assert.equal(typeof debugSidecar.parseDebug(execData.debugBytes), "object");
 
     // Debug source-location runtime path with source maps attached.
     const { outputFiles: sandboxOut } = await build({
@@ -696,12 +689,12 @@ parentPort.postMessage({ kind: "ready" });
     console.log(
       "w34-boot-provisioning: Boot Logo/Bios/Load shared ImageContract validated; provisioning 5-role 2/16/32/64 MiB " +
         "ZBIN closure/corruption checks + immutable failure tree; install-media corrupt image rejected with active release preserved; " +
-        "real CpuDispatch/CpuRuntime 20-cell matrix + library replacement/rollback + reverse/missing dependency + cross-section " +
+        "real CpuDispatch/CpuRuntime 16 executions, 4 wrong-role rejects + library replacement/rollback + reverse/missing dependency + cross-section " +
         "relocation + ABI permission/budget/sandbox/debug location failures ok",
     );
   } finally {
     try { await cpu.worker.terminate(); } catch { /* closed */ }
-    try { await core.worker.terminate(); } catch { /* closed */ }
+    await Promise.allSettled(cores.map(({ worker }) => worker.terminate()));
   }
 } finally {
   try { fs.rmSync(work, { recursive: true, force: true }); } catch { /* ignore */ }

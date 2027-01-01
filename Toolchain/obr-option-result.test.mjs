@@ -14,9 +14,7 @@
  *   span/fixed array/fn/closure and nested Option/Result;
  * - variables/parameters/returns/struct fields/arrays/lists/maps values,
  *   generics, aliases, namespaces, classes/interfaces/fn/closure signatures;
- * - both backends (legacy ordinary aggregate subset; legacy rejects float32/
- *   long double and aggregate interface/fn/closure with located diagnostics);
- * - determinism/debug/object/archive/link/-pie/driver;
+ * - determinism/debug/object/archive/link/driver;
  * - 20+ located negative diagnostics and runtime unhandled failure codes.
  */
 import assert from "node:assert/strict";
@@ -25,6 +23,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -40,17 +39,12 @@ for (const [label, tool] of [["obrc", compiler], ["obrld", linker], ["obrar", ar
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-option-result-"));
+const work = languageTestWork("obr-option-result");
 
 const { outputFiles } = await build({
   stdin: {
     contents: `
-      import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
       import { ZerOS as Zbin } from "./Native/ZbinRuntime";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const freshNativeState = State.Hardware.Cpu.freshNativeState;
       export const ZbinRuntime = Zbin.Hardware.Cpu.ZbinRuntime;
     `,
     resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
@@ -62,7 +56,7 @@ const { outputFiles } = await build({
   platform: "node",
   target: "es2022",
 });
-const { runNative, freshNativeState, ZbinRuntime } = await import(
+const { ZbinRuntime } = await import(
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
 );
 
@@ -102,27 +96,10 @@ function runZcp3(file, label) {
   assert.equal(result.kind, "halt", `${label}: did not halt: ${JSON.stringify(result.fault)}`);
   return installed.core.getRegister(0);
 }
-function runLegacy(file, label) {
-  const image = fs.readFileSync(file);
-  assert.equal(image.subarray(0, 4).toString("ascii"), "ZNB1", `${label}: ZNB1 magic`);
-  const memory = new Uint8Array(32 * 1024 * 1024);
-  memory.set(image);
-  const result = runNative(
-    freshNativeState(96n),
-    {
-      limitBit: BigInt(memory.length) * 8n,
-      load: (bit) => memory[Number(bit / 8n)],
-      store: (bit, value) => { memory[Number(bit / 8n)] = value & 0xff; },
-    },
-    20_000_000,
-  );
-  assert.equal(result.kind, "halt", `${label}: legacy did not halt`);
-  return result.state.reg[0];
-}
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function compileNegative(name, source, pattern, flags = ["-zbin"]) {
+function compileNegative(name, source, pattern, flags = []) {
   const sourcePath = write(`${name}.obr`, source);
   const compiled = compile([sourcePath], flags, name, 1, `${name}.bad`);
   const text = `${compiled.result.stdout}\n${compiled.result.stderr}`;
@@ -145,7 +122,7 @@ function runTool(tool, args, expectedStatus, label) {
   return result;
 }
 
-const bothSource = `#VERSION 2
+const aggregateSource = `#VERSION 2
 using Maybe = Option[long];
 using Res = Result[long, string];
 struct Pair { long a; long b; }
@@ -399,7 +376,7 @@ deRfun makePair(): Pair {
 }
 `;
 
-const pieSource = `#VERSION 2
+const executableSource = `#VERSION 2
 deRfun main(): int {
   Option[long] o = some(9L);
   Result[long, string] r = Result[long, string]::Ok(4L);
@@ -479,39 +456,27 @@ const negatives = [
   ["option_class_field", "#VERSION 2\nclass C { Option[long] o; }\ndeRfun main(): int { return 0; }\n", /类字段不能内嵌结构体/],
   ["option_propagation_no_route", "#VERSION 2\ndeRfun main(): int { Option[long] o = none[long](); long v = o.unwrap()?; return 0; }\n", /失败没有归宿/],
   ["unwrap_version1", "#VERSION 1\ndeRfun main(): int { Option[long] o = none[long](); return (int)o.unwrap(); }\n", /失败取值需要 #VERSION 2/],
-  ["legacy_float_payload", "#VERSION 2\ndeRfun main(): int { Option[float32] o; return 0; }\n", /float32 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy_ld_payload", "#VERSION 2\ndeRfun main(): int { Result[long, long double] r; return 0; }\n", /long double 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy_interface_option", "#VERSION 2\ninterface I { deRfun get(): Option[long]; }\nclass C implements I { deRfun get(): Option[long] { return some(1L); } }\ndeRfun main(): int { return 0; }\n", /接口方法不能返回结构体/, ["--legacy"]],
-  ["legacy_fn_option", "#VERSION 2\ndeRfun f(Option[long] o): long { return o.unwrapOr(0L); }\ndeRfun main(): int { var[fn(Option[long]): long] p = &f; return 0; }\n", /fn 的签名只接受单字类型/, ["--legacy"]],
 ];
 
 try {
-  /* Both backends: aggregate Option/Result fixture + determinism/debug. */
-  write("both.obr", bothSource);
-  const za = compile(["both.obr"], ["-zbin", "-debug"], "opt-z-a", 0, "opt-z-a.zbin");
-  const zb = compile(["both.obr"], ["-zbin", "-debug"], "opt-z-b", 0, "opt-z-b.zbin");
+  /* Aggregate Option/Result fixture + determinism/debug. */
+  write("aggregate.obr", aggregateSource);
+  const za = compile(["aggregate.obr"], ["-debug"], "opt-z-a", 0, "opt-z-a.zbin");
+  const zb = compile(["aggregate.obr"], ["-debug"], "opt-z-b", 0, "opt-z-b.zbin");
   assert.deepEqual(fs.readFileSync(za.output), fs.readFileSync(zb.output), "option/result ZBIN deterministic");
   const zdebug = fs.readFileSync(`${za.output}.debug`, "utf8");
   assert.ok(zdebug.startsWith("obr-zbin-debug 1\n"), "option/result ZCP3 debug header");
   assert.ok(zdebug.includes("main"), "option/result ZCP3 debug records main");
-  assert.equal(runZcp3(za.output, "option both ZCP3"), 0n, "Option/Result both fixture returns 0 on ZCP3");
+  assert.equal(runZcp3(za.output, "option aggregate"), 0n, "Option/Result aggregate fixture returns 0 on ZCP3");
 
-  const la = compile(["both.obr"], ["--legacy", "-debug"], "opt-l-a", 0, "opt-l-a.bin");
-  const lb = compile(["both.obr"], ["--legacy", "-debug"], "opt-l-b", 0, "opt-l-b.bin");
-  assert.deepEqual(fs.readFileSync(la.output), fs.readFileSync(lb.output), "option/result ZNB1 deterministic");
-  assert.ok(fs.readFileSync(`${la.output}.debug`, "utf8").startsWith("obr-debug 2\n"), "option legacy debug header");
-  assert.equal(runLegacy(la.output, "option both legacy"), 0n, "Option/Result both fixture returns 0 on legacy");
-
-  /* ZCP3-only multiword/closure/fn/interface payloads + -pie + driver. */
+  /* ZCP3-only multiword/closure/fn/interface payloads, default executable and driver. */
   write("zcp3.obr", zcp3Source);
-  const zcp3 = compile(["zcp3.obr"], ["-zbin"], "opt-zcp3", 0, "opt-zcp3.zbin");
+  const zcp3 = compile(["zcp3.obr"], [], "opt-zcp3", 0, "opt-zcp3.zbin");
   assert.equal(runZcp3(zcp3.output, "option zcp3"), 0n, "ZCP3 Option/Result payload fixture returns 0");
-  write("pie.obr", pieSource);
-  const pie = compile(["pie.obr"], ["-zbin", "-pie"], "opt-pie", 0, "opt-pie.zbin");
-  assert.equal(runZcp3(pie.output, "option -pie"), 0n);
-  const pieLegacy = compile(["pie.obr"], ["--legacy", "-debug"], "opt-pie-l", 0, "opt-pie-l.bin");
-  assert.equal(runLegacy(pieLegacy.output, "option -pie legacy"), 0n);
-  const driver = compile(["pie.obr"], ["-zbin", "-driver"], "opt-driver", 0, "opt-driver.zbin");
+  write("executable.obr", executableSource);
+  const executable = compile(["executable.obr"], [], "opt-executable", 0, "opt-executable.zbin");
+  assert.equal(runZcp3(executable.output, "option default executable"), 0n);
+  const driver = compile(["executable.obr"], ["-driver"], "opt-driver", 0, "opt-driver.zbin");
   const driverBytes = fs.readFileSync(driver.output);
   assert.equal(driverBytes.subarray(0, 4).toString("ascii"), "ZBIN");
   assert.equal(driverBytes.readUInt16LE(6), 3, "option driver kind=3");
@@ -519,29 +484,21 @@ try {
   /* Unhandled unwrap/unwrapErr follow existing failure chain: halt rax=-5/-6/-7. */
   for (const [name, source, expected] of unhandledSources) {
     write(`${name}.obr`, source);
-    const z = compile([`${name}.obr`], ["-zbin"], `${name}-z`, 0, `${name}.zbin`);
+    const z = compile([`${name}.obr`], [], `${name}-z`, 0, `${name}.zbin`);
     assert.equal(BigInt.asIntN(64, runZcp3(z.output, `${name} ZCP3`)), expected, `${name}: ZCP3 rax`);
-    const l = compile([`${name}.obr`], ["--legacy"], `${name}-l`, 0, `${name}.bin`);
-    assert.equal(BigInt.asIntN(64, runLegacy(l.output, `${name} legacy`)), expected, `${name}: legacy rax`);
   }
 
-  /* Object -> archive -> link on ZCP3 and legacy with .mr Option/Result aliases. */
+  /* Object -> archive -> link with .mr Option/Result aliases. */
   write("opt_link.mr", linkHeader);
   write("opt_lib.obr", linkLibSource);
   write("opt_main.obr", linkMainSource);
-  compile(["opt_lib.obr"], ["-zbin", "-c"], "opt_lib", 0, "opt_lib.zlo");
-  compile(["opt_main.obr"], ["-zbin", "-c"], "opt_main", 0, "opt_main.zlo");
-  runTool(archiver, ["r", "opt_link.zla", "opt_lib.zlo", "--zbin", "--sort", "name"], 0, "obrar option zbin");
-  runTool(linker, ["opt_main.zlo", "opt_link.zla", "-zbin", "--entry", "main", "--stack", "65536", "-o", "opt-linked.zbin"], 0, "obrld option zbin");
+  compile(["opt_lib.obr"], ["-c"], "opt_lib", 0, "opt_lib.zlo");
+  compile(["opt_main.obr"], ["-c"], "opt_main", 0, "opt_main.zlo");
+  runTool(archiver, ["r", "opt_link.zla", "opt_lib.zlo", "--sort", "name"], 0, "obrar option zbin");
+  runTool(linker, ["opt_main.zlo", "opt_link.zla", "--entry", "main", "--stack", "65536", "-o", "opt-linked.zbin"], 0, "obrld option zbin");
   assert.equal(runZcp3(path.join(work, "opt-linked.zbin"), "option linked zcp3"), 0n);
-  compile(["opt_lib.obr"], ["--legacy", "-c"], "opt_lib_l", 0, "opt_lib_l.zlo");
-  compile(["opt_main.obr"], ["--legacy", "-c"], "opt_main_l", 0, "opt_main_l.zlo");
-  runTool(archiver, ["r", "opt_link_l.zla", "opt_lib_l.zlo", "--legacy"], 0, "obrar option legacy");
-  runTool(linker, ["opt_main_l.zlo", "opt_link_l.zla", "--legacy", "-o", "opt-linked-legacy.bin"], 0, "obrld option legacy");
-  assert.equal(runLegacy(path.join(work, "opt-linked-legacy.bin"), "option linked legacy"), 0n);
-
   for (const [name, source, pattern, flags] of negatives) {
-    compileNegative(`opt-neg-${name}`, source, pattern, flags ?? ["-zbin"]);
+    compileNegative(`opt-neg-${name}`, source, pattern, flags ?? []);
   }
 
   console.log(

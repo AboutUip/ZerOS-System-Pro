@@ -1,0 +1,8 @@
+/* The test process table supplies only its device capability policy. */
+import proc;
+import memory;
+
+deRfun procCap(long pid, long bit): long {
+  if (bit != CapDevGpu || pid == 90L || pid == memory::load64(88750000L - 80L)) { return 0L; }
+  return 1L;
+}

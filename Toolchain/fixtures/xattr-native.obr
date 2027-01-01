@@ -5,49 +5,51 @@ import obr.sys.status;
 import obr.text.text;
 import memory;
 
-const long FakeBlock = 134217728L;
-const long FakeCapture = FakeBlock + 65536L;
-const long FakeState = FakeBlock + 131072L;
+deRfun fakeStorage(): long {
+  static long address = 0L;
+  if (address == 0L) { address = (long)memory::alloc(8304L); }
+  return address;
+}
 const long FakeGetStatus = 0L;
-const long FakeListStatus = 64L;
-const long FakeSetStatus = 128L;
-const long FakeGetLength = 192L;
-const long FakeListLength = 256L;
-const long FakeAllocCalls = 320L;
-const long FakeFreeCalls = 384L;
-const long FakeFreeError = 448L;
-const long FakeAllocError = 512L;
-const long FakeLastFlags = 576L;
-const long FakeLastSetLength = 640L;
+const long FakeListStatus = 8L;
+const long FakeSetStatus = 16L;
+const long FakeGetLength = 24L;
+const long FakeListLength = 32L;
+const long FakeAllocCalls = 40L;
+const long FakeFreeCalls = 48L;
+const long FakeFreeError = 56L;
+const long FakeAllocError = 64L;
+const long FakeLastFlags = 72L;
+const long FakeLastSetLength = 80L;
 
 deRfun fakeRead(long slot): long {
-  return memory::load64(FakeState + slot);
+  return memory::load64(fakeStorage() + 8192L + slot);
 }
 
 deRfun fakeWrite(long slot, long value): void {
-  memory::store64(value, FakeState + slot);
+  memory::store64(value, fakeStorage() + 8192L + slot);
 }
 
 deRfun fakeReset(): void {
   long at = 0L;
   while (at <= FakeLastSetLength) {
     fakeWrite(at, 0L);
-    at = at + 64L;
+    at = at + 8L;
   }
 }
 
 deRfun fakeCapture(long at, long value): void {
-  memory::storeOctet(value, FakeCapture + at * 8L);
+  memory::storeOctet(value, fakeStorage() + 4096L + at);
 }
 
 deRfun obr::mem::alloc(long size): long {
   if (fakeRead(FakeAllocError) == 1L) { return 0L; }
   fakeWrite(FakeAllocCalls, fakeRead(FakeAllocCalls) + 1L);
-  return FakeBlock;
+  return fakeStorage();
 }
 
 deRfun obr::mem::free(long block, long size): long {
-  if (block != FakeBlock || size < 8L) { return -22L; }
+  if (block != fakeStorage() || size <= 0L) { return -22L; }
   fakeWrite(FakeFreeCalls, fakeRead(FakeFreeCalls) + 1L);
   return fakeRead(FakeFreeError);
 }
@@ -73,7 +75,7 @@ deRfun obr::abi::getXattr(string path, string name, long outBits, long capacity,
   if (count > capacity) { return -34L; }
   long at = 0L;
   while (at < count) {
-    memory::storeOctet(memory::loadOctet(FakeCapture + at * 8L), outBits + at * 8L);
+    memory::storeOctet(memory::loadOctet(fakeStorage() + 4096L + at), outBits + at);
     at = at + 1L;
   }
   *got = count;
@@ -85,7 +87,7 @@ deRfun obr::abi::setXattr(string path, string name, long valueBits, long valueLe
   fakeWrite(FakeLastSetLength, valueLen);
   long at = 0L;
   while (at < valueLen) {
-    fakeCapture(at, memory::loadOctet(valueBits + at * 8L));
+    fakeCapture(at, memory::loadOctet(valueBits + at));
     at = at + 1L;
   }
   return fakeRead(FakeSetStatus);
@@ -99,7 +101,7 @@ deRfun obr::abi::listXattr(string path, long outBits, long capacity, long* got):
   if (count > capacity) { return -34L; }
   long at = 0L;
   while (at < count) {
-    memory::storeOctet(memory::loadOctet(FakeCapture + at * 8L), outBits + at * 8L);
+    memory::storeOctet(memory::loadOctet(fakeStorage() + 4096L + at), outBits + at);
     at = at + 1L;
   }
   *got = count;
@@ -108,7 +110,10 @@ deRfun obr::abi::listXattr(string path, long outBits, long capacity, long* got):
 
 deRfun main(): int {
   if (obr::status::fromKernel(-61L) != -61L) { return 1; }
-  if (obr::status::fromLegacy(7L) != -23L) { return 2; }
+  if (obr::status::fromKernel(-23L) != (long)obr::status::Status::Full
+      || obr::status::fromKernel(7L) != 7L
+      || obr::status::fromKernel(-8L) != (long)obr::status::Status::ExecFormat
+      || obr::status::reason(-8L) != "Exec format error") { return 2; }
   if (obr::status::reason(-61L) != "No data available") { return 3; }
 
   /* Empty values allocate and release a real temporary block. */
@@ -227,14 +232,14 @@ deRfun main(): int {
   fakeWrite(FakeGetLength, 2L);
   long got = 99L;
   try {
-    obr::attr::getXattr("/tmp/a", "user.binary", FakeCapture, 1L, got);
+    obr::attr::getXattr("/tmp/a", "user.binary", fakeStorage() + 4096L, 1L, got);
     return 70;
   } catch (fail e) {
     if (e.code != -34L || got != 99L) { return 71; }
   }
   fakeWrite(FakeListLength, 2L);
   try {
-    obr::attr::listXattr("/tmp/a", FakeCapture, 1L, got);
+    obr::attr::listXattr("/tmp/a", fakeStorage() + 4096L, 1L, got);
     return 72;
   } catch (fail e) {
     if (e.code != -34L || got != 99L) { return 73; }
@@ -250,7 +255,7 @@ deRfun main(): int {
   }
   fakeCapture(6L, 0L);
   string unicode = "user.é";
-  long encoded = obr::text::encode(FakeCapture + 7L * 8L, 7L, unicode);
+  long encoded = obr::text::encode(fakeStorage() + 4096L + 7L, 7L, unicode);
   if (encoded != 7L) { return 80; }
   fakeCapture(14L, 0L);
   fakeWrite(FakeListLength, 15L);

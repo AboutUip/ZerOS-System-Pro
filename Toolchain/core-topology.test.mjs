@@ -1,5 +1,5 @@
 /**
- * 16 核拓扑回归：机器规格、生成物、编译器槽和内核边界必须一致。
+ * 16 核拓扑回归：机器规格、生成物与内核边界一致。
  *
  * 只读文件，不启动浏览器，不构建客机。
  */
@@ -16,7 +16,6 @@ const machine = JSON.parse(fs.readFileSync(machinePath, "utf8"));
 const cores = JSON.parse(fs.readFileSync(coresPath, "utf8"));
 
 const read = (relative) => fs.readFileSync(path.join(repo, relative), "utf8");
-const numbers = (text) => [...text.matchAll(/\d+/g)].map((match) => Number(match[0]));
 
 assert.equal(machine.coreCount, 16, "MachineSpec coreCount");
 assert.equal(cores.coreCount, 16, "MachineSpec.cores coreCount");
@@ -38,14 +37,11 @@ const machineMr = read("ZerOS-PRO/Kernel/Mm/machine.mr");
 const machineConstants = new Map([...machineMr.matchAll(/^const long Machine(\w+) = (\d+)L;/gm)].map((match) => [match[1], Number(match[2])]));
 assert.equal(machineConstants.get("CoreCount"), 16, "machine.mr core count");
 assert.equal(machineConstants.get("UserCoreMask"), machine.userCores.reduce((mask, core) => mask + 2 ** core, 0), "machine.mr user core mask matches MachineSpec");
-assert.equal(machineConstants.get("CoreWindowEndBits"), machineConstants.get("DataFloorBits") + 16 * machineConstants.get("SlotBits"), "core window end");
-assert.ok(machineConstants.get("CoreWindowEndBits") < machineConstants.get("RamBits"), "core windows fit in RAM");
-
-const compilerLayout = read("Compiler/ObrCompiler/src/codegen/Layout.generated.hpp");
-assert.match(compilerLayout, /constexpr int kCoreCount = 16;/, "compiler core count");
-assert.match(compilerLayout, /constexpr int kMaxCompilerSlot = 15;/, "compiler slot count");
-assert.match(read("Compiler/ObrCompiler/src/codegen/Layout.hpp"), /inline std::int64_t kSp/, "compiler windows are 64-bit");
-assert.match(read("Compiler/ObrCompiler/src/image/ObjectLink.cpp"), /std::map<int64_t, int64_t> rebase;/, "linker rebase is 64-bit");
+const coreEnd = machineConstants.get("CoreWindowEndBytes");
+assert.equal(coreEnd, machineConstants.get("DataFloorBytes") + 16 * machineConstants.get("SlotBytes"), "core window end");
+assert.equal(coreEnd * 8, machine.dataFloorBits + machine.coreCount * machine.slotBits, "same physical core window");
+assert.ok(coreEnd < machineConstants.get("RamBytes"), "core windows fit in RAM");
+assert.ok(machineConstants.get("RamBytes") > 2 ** 32, "physical RAM still exercises byte addresses above u32");
 
 /* 内核里不能再有 8 核边界的字面值。注释和技术用途的 8L 不在这些模式里。 */
 const kernelFiles = [
@@ -54,7 +50,7 @@ const kernelFiles = [
   "ZerOS-PRO/Kernel/Sched/sched.obr",
   "ZerOS-PRO/Kernel/Sched/park.obr",
   "ZerOS-PRO/Kernel/Sys/dispatch.obr",
-  "ZerOS-PRO/Kernel/Sys/syscall.obr",
+  "ZerOS-PRO/Kernel/Sys/service.obr",
   "ZerOS-PRO/Kernel/Exec/spawn.obr",
 ];
 const forbidden = [
@@ -73,5 +69,4 @@ for (const file of kernelFiles) {
   assert.match(text, /MachineCoreCount/, `${file} reads MachineCoreCount`);
 }
 
-assert.ok(numbers(machineMr).length > 0, "machine.mr parsed");
-console.log("core-topology: 16 cores, slots 0..15, kernel bounds dynamic");
+console.log("core-topology: 16 cores, slots 0..15, byte-addressed supervisor bounds and RAM above 4 GiB");

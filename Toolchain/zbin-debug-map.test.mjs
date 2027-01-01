@@ -8,26 +8,25 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { Worker } from "node:worker_threads";
+import { languageTestWork } from "./obr-language-test-work.mjs";
+import { resolveObrc } from "./Build/Plan.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const tool = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "zbin-tool.exe" : "zbin-tool");
+const tool = path.join(path.dirname(resolveObrc(repo)), process.platform === "win32" ? "zbin-tool.exe" : "zbin-tool");
 const debuggerTool = path.join(repo, "Compiler/Debugger/Tools/ztrace-zbin-map.mjs");
 assert.ok(fs.existsSync(tool), `zbin-tool is missing at ${tool}; build ObrCompiler first`);
 assert.ok(fs.existsSync(debuggerTool), `ztrace-zbin-map.mjs is missing at ${debuggerTool}`);
 
 const require = createRequire(import.meta.url);
 const zbinView = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/zbinView.js"));
-const objectView = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/objectView.js"));
-const debugSidecar = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/debugSidecar.js"));
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "zbin-debug-map-test-"));
+const work = languageTestWork("zbin-debug-map");
 
 function runTool(args, expectedStatus = 0) {
   const result = spawnSync(tool, args, { cwd: work, encoding: "utf8", windowsHide: true, timeout: 60000 });
@@ -116,7 +115,7 @@ try {
   assert.match(sidecarText, /"schema": "zeros\.zbin\.debug\/1"/);
   assert.match(sidecarText, /"codeHash": "fnv1a64:[0-9a-f]{16}"/);
 
-  const debug = debugSidecar.parseDebug(sidecarBytes);
+  const debug = zbinView.parseZbinDebug(sidecarBytes);
   assert.equal(debug.format, "zbin");
   assert.equal(debug.version, 1);
   assert.equal(debug.formatVersion, 1);
@@ -134,14 +133,11 @@ try {
   assert.equal(debug.entries[2].pc, 0x1020);
   assert.equal(debug.codeHash, zbinView.zbinCodeHash(zbinView.parseZbin(sampleBytes).code.data));
 
-  /* Legacy debug sidecar compatibility is preserved. */
-  const legacy = debugSidecar.parseDebug("obr-debug 2\n0\tmain.obr\t1\tmain\n");
-  assert.equal(legacy.version, 2);
-  assert.equal(legacy.sites.length, 1);
-  assert.equal(debugSidecar.formatSite(debug.entries[0]), "sample.obr:10  main");
-  assert.equal(debugSidecar.parseDebug(""), null);
+  assert.throws(() => zbinView.parseZbinDebug(""), /header/);
+  assert.throws(() => zbinView.parseZbinDebug("obr-debug 2\n0\tmain.obr\t1\tmain\n"), /header/);
 
   /* ZBIN structure + preview codecs. */
+  assert.equal(zbinView.isZbin(sampleBytes), true);
   const image = zbinView.parseZbin(sampleBytes);
   assert.equal(image.kindName, "object");
   assert.equal(image.sections.length, 6);
@@ -166,9 +162,6 @@ try {
   assert.match(previewText, /RELOC 0 section=CODE offset=8 symbol=3 kind=address addend=0/);
   assert.match(previewText, /; debug format=obr-zbin-debug\/1 kind=4 basePc=0x0000000000001000 codeBytes=48/);
   assert.match(previewText, /; debug #1 pc=0x0000000000001010 line=11 file=sample\.obr function=main: mov r2,r1,0,0,0,0/);
-  assert.equal(objectView.isZbin(sampleBytes), true);
-  assert.equal(objectView.isLinkProduct(sampleBytes), true);
-  assert.equal(objectView.formatObjectText(sampleBytes, sidecarBytes), previewText);
 
   /* PC / line / error-map views. */
   const entry11 = zbinView.debugEntryAtPc(debug, 0x1010);
@@ -259,19 +252,19 @@ try {
   /* ---------------------------------------------------------------------- */
   /* 2. Sidecar truncation / mismatch / NUL / invalid UTF-8 rejection.       */
   /* ---------------------------------------------------------------------- */
-  assert.throws(() => debugSidecar.parseZbinDebug(sidecarText.slice(0, sidecarText.length - 24)),
+  assert.throws(() => zbinView.parseZbinDebug(sidecarText.slice(0, sidecarText.length - 24)),
     /truncated|invalid JSON/);
-  assert.throws(() => debugSidecar.parseZbinDebug("obr-zbin-debug 1"),
+  assert.throws(() => zbinView.parseZbinDebug("obr-zbin-debug 1"),
     /truncated.*header/);
-  assert.throws(() => debugSidecar.parseZbinDebug(`obr-zbin-debug 1\n${Buffer.from([0x00]).toString("latin1")}`),
+  assert.throws(() => zbinView.parseZbinDebug(`obr-zbin-debug 1\n${Buffer.from([0x00]).toString("latin1")}`),
     /NUL/);
   const nulBuffer = Buffer.concat([sidecarBytes.subarray(0, 30), Buffer.from([0x00]), sidecarBytes.subarray(30)]);
-  assert.throws(() => debugSidecar.parseZbinDebug(nulBuffer), /NUL/);
+  assert.throws(() => zbinView.parseZbinDebug(nulBuffer), /NUL/);
   const badUtf8 = Buffer.from(sidecarBytes);
   const fileAt = badUtf8.indexOf(Buffer.from("sample.obr", "utf8"));
   assert.ok(fileAt > 0);
   badUtf8[fileAt] = 0xff;
-  assert.throws(() => debugSidecar.parseZbinDebug(badUtf8), /invalid UTF-8/);
+  assert.throws(() => zbinView.parseZbinDebug(badUtf8), /invalid UTF-8/);
 
   assert.throws(() => zbinView.validateZbinDebug(sidecarWithBody(sidecarText, (body) => {
     body.codeBytes = 32;
@@ -284,16 +277,16 @@ try {
   assert.throws(() => zbinView.validateZbinDebug(sidecarWithBody(sidecarText, (body) => {
     body.codeHash = "fnv1a64:0000000000000000";
   }), image), /codeHash mismatch/);
-  assert.throws(() => debugSidecar.parseZbinDebug(sidecarWithBody(sidecarText, (body) => {
+  assert.throws(() => zbinView.parseZbinDebug(sidecarWithBody(sidecarText, (body) => {
     body.basePc = 0x1004;
   })), /invalid basePc/);
-  assert.throws(() => debugSidecar.parseZbinDebug(sidecarWithBody(sidecarText, (body) => {
+  assert.throws(() => zbinView.parseZbinDebug(sidecarWithBody(sidecarText, (body) => {
     body.entries[1].pc += 16;
   })), /pc mismatch/);
-  assert.throws(() => debugSidecar.parseZbinDebug(sidecarWithBody(sidecarText, (body) => {
+  assert.throws(() => zbinView.parseZbinDebug(sidecarWithBody(sidecarText, (body) => {
     body.entries[1].instruction = 2;
   })), /instruction mismatch/);
-  assert.throws(() => debugSidecar.parseZbinDebug(sidecarWithBody(sidecarText, (body) => {
+  assert.throws(() => zbinView.parseZbinDebug(sidecarWithBody(sidecarText, (body) => {
     body.instructions = 3;
     delete body.instructionCount;
   })), /instructionCount mismatch/);
@@ -345,7 +338,7 @@ try {
   fs.writeFileSync(path.join(work, "utf8.sites.tsv"), Buffer.from([0x31, 0x30, 0x09, 0xff, 0x0a, 0x09, 0x66, 0x0a]));
   const badSitesUtf8 = runTool(["build", "sample.zasm", "-o", "utf8.zlo", "--sites", "utf8.sites.tsv"], 1);
   assert.match(badSitesUtf8.stderr, /invalid UTF-8/);
-  assert.throws(() => debugSidecar.parseZbinDebug(
+  assert.throws(() => zbinView.parseZbinDebug(
     sidecarWithBody(sidecarText, (body) => { body.entries[0].file = "bad\u0000name"; }),
   ), /NUL/);
 
@@ -380,7 +373,7 @@ try {
   assert.equal(archive.members.length, 1);
   assert.equal(archive.members[0].name, "helper.zlo");
   assert.match(zbinView.formatZbinText(fs.readFileSync(path.join(work, "lib.zla"))),
-    /; ZBIN format=1 kind=5\(archive\).*MEMBER 0 name=helper\.zlo/s);
+    /; ZBIN format=1 kind=5\(archive\).*MEMBER 0 name="helper\.zlo"/s);
   const linkedBytes = fs.readFileSync(path.join(work, "app.zbin"));
   const linked = zbinView.parseZbin(linkedBytes);
   assert.equal(linked.kindName, "executable");

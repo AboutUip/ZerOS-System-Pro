@@ -180,8 +180,12 @@ const { createZxd2Device, Reg, Field, Config, Slot } = deviceModule;
   let calls = 0;
   const device = createZxd2Device({
     nowNs: () => now.value,
-    queue: async () => {
+    queue: async (queue, op, object, inputs, outputs) => {
       calls += 1;
+      if (op === 30) {
+        assert.deepEqual([queue, object, inputs, outputs], [1, 0, [], [16]]);
+        return {status:0, detail:0, result:new Uint8Array(16)};
+      }
       return { status: 0, detail: 0, result: Uint8Array.from([1, 2, 3, 4]) };
     },
   });
@@ -189,7 +193,7 @@ const { createZxd2Device, Reg, Field, Config, Slot } = deviceModule;
     const result = device.write(offset, 32, value >>> 0);
     assert.equal(result.ok, true, `write ${offset.toString(16)} failed: ${result.fault}`);
   };
-  const writeSq = (index, tag, deadline) => {
+  const writeSq = (index, tag, deadline, options = {}) => {
     const bytes = encodeSq({
       endpoint: 1n,
       generation: 1n,
@@ -203,6 +207,7 @@ const { createZxd2Device, Reg, Field, Config, Slot } = deviceModule;
       outCount: 8n,
       deadline,
       reply: 0n,
+      ...options,
     });
     const at = Reg.SqRing + Reg.SqRingStride + index * 96;
     for (let word = 0; word < 24; word += 1) {
@@ -246,6 +251,18 @@ const { createZxd2Device, Reg, Field, Config, Slot } = deviceModule;
   assert.equal(full.ok, false, "batch doorbell past credit returns FULL");
   assert.equal(full.fault, "SQ/CQ ring is full");
   assert.equal(device.write(queueReg(1, Field.SqTail), 32, 3).ok, true, "idempotent doorbell accepted");
+  writeWord(queueReg(1, Field.CqHead), 3);
+  const usage = {op:30n, inPtr:0n, inCount:0n, outCount:16n};
+  writeSq(3, 4n, 0n, usage);
+  writeSq(0, 5n, 0n, {...usage, op:31n});
+  writeSq(1, 6n, 0n, {...usage, object:1n});
+  writeSq(2, 7n, 0n, {...usage, inCount:4n, inPtr:BigInt(Reg.InputRing)});
+  writeWord(queueReg(1, Field.SqTail), 7);
+  await device.settle();
+  assert.equal(calls, 3, 'only the canonical empty usage request reaches NAS');
+  assert.equal(readU64(cqAt(1, 3) + 32), 0n);
+  assert.equal(readU64(cqAt(1, 3) + 40), 16n);
+  for (const index of [0, 1, 2]) assert.equal(readU64(cqAt(1, index) + 32), 1n);
 }
 
 /* 6. Expansion port has no whole-port busy and no legacy 4096 B payload window. */
@@ -303,7 +320,7 @@ const { createZxd2Device, Reg, Field, Config, Slot } = deviceModule;
   assert.ok(serve.includes("flow.submit(queueNum,"), "remote SQ data requests enter the flow model");
   assert.ok(serve.includes("flow.finish(ticket.queue, ticket.tag, status") && serve.includes("flow.reap(ticket.queue, ticket.tag)"), "remote queue terminal is single and reaped");
   assert.ok(!serve.includes("Buffer.from(inputs[0])"), "remote queue payload uses bounded view without extra copy");
-  assert.ok(serve.includes("flow.recordCopy(0)"), "zero-copy view is accounted");
+  assert.ok(serve.includes("flow.recordCopy(inputs.length === 1 ? 0 : inputLength)"), "only split vectors are copied");
 }
 
 console.log("zxd2-transport: batch SQ/CQ + doorbell credits, control full-release, cancel OK/BUSY/NOTFOUND, absolute deadline TIMEOUT, one terminal, remote binary, BAR batch/deadline ok");

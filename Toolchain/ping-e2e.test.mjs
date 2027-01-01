@@ -1,67 +1,11 @@
-/**
- * Phase 3 ping 命令端到端回归（原生 CPU 执行器 + 虚拟以太网/虚拟文件系统/虚拟时钟）。
- *
- * 真实编译 ZerOS-PRO/Resource/Bin/ping.obr（和 netlib 源码静态链接以便在原生 CPU
- * 夹具里执行），覆盖：
- * - iputils 风格 CLI：粘写/组合短旗标、--opt=value、-- 终止、选项在操作数前后、
- *   多操作数只取第一个、帮助/版本；
- * - 参数校验与明确拒绝：未知/不支持的短长选项、缺失参数、越界/非法值、无效组合；
- * - netlib 高层链路：默认/显式配置初始化、radio→DHCP→DNS、域名解析及回退、
- *   解析失败/初始化失败退出码 2；
- * - 输出与统计：头部、逐包回显、DUP、不可达、-q/-D/-a/-O/-v、统计与退出码；
- * - 选项语义：-c -i -W -w -s -t -p -M do/dont -l -f -A -4 -n；
- * - 调度：事件驱动精确毫秒等待（10 次 10ms interval 只需 ~90ms 虚拟时间，
- *   等待记录为 10ms 而非 100ms 粗轮询）；
- * - Ctrl+C：SIGINT pending 位 + 等待提前返回（got=0），统计已发送/收到并退出 0/1。
- *
- * 不访问宿主 WiFi/Npcap/真实网络。
- */
+/* Real ping command with an in-memory ICMP/DNS/DHCP peer. */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { compileCommand, compileLibrary, compileNetlib, expect, importsOf, makeScratch, removeScratch, repo, runGuestScenario } from "./curl-harness.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const obrc = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-const nicDir = path.join(repo, "Driver/Nic");
-const includeDirs = [
-  nicDir,
-  path.join(repo, "ZerOS-PRO/Hardware/Memory"),
-  path.join(repo, "ZerOS-PRO/Hardware/Motherboard"),
-  path.join(repo, "Compiler/ObrCompiler/lib"),
-];
-
-const { outputFiles } = await build({
-  stdin: {
-    contents: `export { ZerOS as Native } from "./Native/NativeRun";
-      export { ZerOS as State } from "./Structure/NativeState";`,
-    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
-    sourcefile: "ping-e2e-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const nativeModule = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-const stepNative = nativeModule.Native.Hardware.Cpu.stepNative;
-const nativeFaultDetail = nativeModule.Native.Hardware.Cpu.nativeFaultDetail;
-const freshNativeState = nativeModule.State.Hardware.Cpu.freshNativeState;
-
-mkdirSync(path.join(repo, ".tmp-cx"), { recursive: true });
-const scratch = mkdtempSync(path.join(repo, ".tmp-cx", "ping-e2e-"));
-const bufferBytes = 20_000_000;
-const homeBit = 40000000n; // 5 MB bytes: keep home/arg/heap clear of the ~2.4 MB probe image
-const entryBit = 96n;
-const argBlockBits = 4194304n;
-const epochBaseMs = 1700000000000n; // 1700000000.000000 s
-const wordMask = (1n << 64n) - 1n;
-const signBit = 1n << 63n;
-
+const scratch = makeScratch('ping-e2e-');
+let image;
+const fail = message => assert.fail(message);
 const clientMac = 2199023255553n; // 02:00:00:00:00:01
 const peerMac = 35184372088833n; // 20:00:00:00:00:01
 const clientIp = 167772162; // 10.0.0.2
@@ -70,86 +14,6 @@ const offeredIp = 167772180; // 10.0.0.20
 const dhcpDnsIp = 167772211; // 10.0.0.51
 const publicDnsIp = 134744072; // 8.8.8.8
 
-function fail(message) {
-  throw new Error(message);
-}
-function expect(condition, message) {
-  if (!condition) fail(message);
-}
-function signed(value) {
-  const bits = BigInt(value) & wordMask;
-  return bits >= signBit ? bits - (wordMask + 1n) : bits;
-}
-function readI64(memory, bit) {
-  const at = Number(bit / 8n);
-  let value = 0n;
-  for (let index = 0; index < 8; index += 1) {
-    value |= BigInt(memory[at + index] ?? 0) << BigInt(index * 8);
-  }
-  return signed(value);
-}
-function writeI64(memory, bit, value) {
-  const at = Number(bit / 8n);
-  let bits = signed(value) & wordMask;
-  for (let index = 0; index < 8; index += 1) {
-    memory[at + index] = Number(bits & 255n);
-    bits >>= 8n;
-  }
-}
-function readBytes(memory, bit, length) {
-  const at = Number(bit / 8n);
-  return Uint8Array.from(memory.subarray(at, at + Number(length)));
-}
-function writeBytes(memory, bit, bytes) {
-  memory.set(bytes, Number(bit / 8n));
-}
-function makePort(memory) {
-  return {
-    limitBit: BigInt(memory.length) * 8n,
-    load(bit) {
-      return memory[Number(bit / 8n)] ?? 0;
-    },
-    store(bit, value) {
-      const index = Number(bit / 8n);
-      if (index < 0 || index >= memory.length) fail(`write out of range ${bit.toString()}`);
-      memory[index] = value & 255;
-    },
-    loadNumber(bit) {
-      return memory[bit >> 3] ?? 0;
-    },
-    storeNumber(bit, value) {
-      const index = Number(bit >> 3);
-      if (index < 0 || index >= memory.length) fail(`write out of range ${bit}`);
-      memory[index] = value & 255;
-    },
-  };
-}
-function compileProbe() {
-  const output = path.join(scratch, "ping-probe");
-  const sources = [
-    path.join(repo, "ZerOS-PRO/Resource/Bin/ping.obr"),
-    path.join(nicDir, "netlib.obr"),
-    path.join(nicDir, "net.obr"),
-    path.join(nicDir, "niclocal.obr"),
-    path.join(nicDir, "dhcp.obr"),
-    path.join(nicDir, "dns.obr"),
-    path.join(nicDir, "tcp.obr"),
-    path.join(nicDir, "http.obr"),
-    path.join(nicDir, "httpreq.obr"),
-    path.join(nicDir, "x509.obr"),
-    path.join(nicDir, "tls.obr"),
-    path.join(nicDir, "https.obr"),
-    path.join(repo, "Compiler/ObrCompiler/lib/obr/proc/proc.obr"),
-    path.join(repo, "Compiler/ObrCompiler/lib/obr/sys/print.obr"),
-    path.join(repo, "Compiler/ObrCompiler/lib/obr/proc/exit.obr"),
-  ];
-  const args = [...sources, "--legacy", ...includeDirs.flatMap((dir) => ["-I", dir]), "-o", output];
-  const result = spawnSync(obrc, args, { cwd: repo, encoding: "utf8", windowsHide: true });
-  if (result.status !== 0) fail(`ping probe compile failed\n${result.stdout ?? ""}${result.stderr ?? ""}`);
-  return output;
-}
-
-/* ---------------- virtual Ethernet helpers ---------------- */
 function put8(bytes, offset, value) { bytes[offset] = value & 255; }
 function put16(bytes, offset, value) {
   bytes[offset] = (value >>> 8) & 255;
@@ -404,70 +268,6 @@ function makeNet(rttMs = 0) {
     },
   };
 }
-function makeGuest(imageBytes) {
-  const bytes = checkImage(imageBytes);
-  const memory = new Uint8Array(bufferBytes);
-  memory.set(bytes, 0);
-  return {
-    memory,
-    port: makePort(memory),
-    state: freshNativeState(entryBit),
-    halted: false,
-    exitCode: null,
-    rax: 0n,
-    waiting: false,
-    wakeAt: 0,
-    pendingWaitMs: 0,
-    deferredReg: null,
-    rxQueue: [],
-    wireKind: 2,
-    files: new Map(),
-    openFile: null,
-    heap: homeBit + 16777216n,
-    freeBlocks: [],
-    pendingSignals: 0n,
-    signalAt: null,
-    signalInjected: false,
-    signalHandlers: new Map(),
-    waitLog: [],
-    sentFrames: [],
-    stdout: [],
-    stderr: [],
-    decodedArgv: [],
-  };
-}
-function checkImage(bytes) {
-  if (bytes.length < 16 || bytes[0] !== 0x5a || bytes[1] !== 0x4e || bytes[2] !== 0x42 || bytes[3] !== 0x31) {
-    fail("ping probe is not a native ZNB1 image");
-  }
-  if (bytes.length > bufferBytes) fail("ping probe too large");
-  return bytes;
-}
-function setGuestArgs(guest, args) {
-  const argv = ["ping", ...args];
-  const argBaseBit = homeBit + argBlockBits;
-  const baseByte = Number(argBaseBit / 8n);
-  const view = new DataView(guest.memory.buffer, baseByte, 16384);
-  view.setBigUint64(0, BigInt(argv.length), true);
-  view.setBigUint64(64 / 8, 0n, true);
-  let total = 0;
-  const encoded = [];
-  for (let index = 0; index < argv.length; index += 1) {
-    const bytes = Buffer.from(argv[index], "utf8");
-    if (index < 128) view.setBigUint64(32 + index * 8, BigInt(bytes.length), true);
-    encoded.push(bytes);
-    total += bytes.length;
-  }
-  view.setBigUint64(128 / 8, BigInt(total), true);
-  view.setBigUint64(192 / 8, 0n, true);
-  let at = 0;
-  for (const bytes of encoded) {
-    guest.memory.set(bytes, baseByte + 2080 + at);
-    at += bytes.length;
-  }
-  guest.argv = argv;
-}
-
 function scheduleToGuest(net, guest, frame, at) {
   guest.rxQueue.push({ frame: Uint8Array.from(frame), at, order: net.order++ });
   guest.rxQueue.sort((left, right) => left.at - right.at || left.order - right.order);
@@ -483,7 +283,7 @@ function replyFromPeer(net, guest, frame) {
 }
 function handleGuestFrame(net, guest, frame) {
   const copy = Uint8Array.from(frame);
-  guest.sentFrames.push({ frame: copy, at: net.now });
+  guest.frames.push(copy);
   net.frames.push({ direction: "guest->peer", frame: copy, at: net.now });
   if (frame.length < 14) return;
   const type = get16(frame, 12);
@@ -571,350 +371,14 @@ function handleGuestFrame(net, guest, frame) {
   }
 }
 
-function handleSvc(net, guest, service) {
-  const memory = guest.memory;
-  if (service === 5n) {
-    const len = Number(readI64(memory, homeBit + 16384n));
-    const pathText = Buffer.from(readBytes(memory, homeBit + 16448n, len)).toString("utf8");
-    if (!guest.files.has(pathText)) return 2n;
-    guest.openFile = pathText;
-    writeI64(memory, homeBit + 192n, 3n);
-    return 0n;
-  }
-  if (service === 6n) {
-    guest.openFile = null;
-    return 0n;
-  }
-  if (service === 7n) {
-    const fd = readI64(memory, homeBit + 128n);
-    const offset = Number(readI64(memory, homeBit + 192n));
-    const count = Number(readI64(memory, homeBit + 256n));
-    const address = readI64(memory, homeBit + 384n);
-    if (fd !== 3n || guest.openFile === null) return 2n;
-    const text = guest.files.get(guest.openFile) ?? "";
-    const bytes = Buffer.from(text, "utf8");
-    if (offset > bytes.length) {
-      writeI64(memory, homeBit + 320n, 0n);
-      return 0n;
-    }
-    const take = Math.min(count, bytes.length - offset);
-    writeBytes(memory, address, bytes.subarray(offset, offset + take));
-    writeI64(memory, homeBit + 320n, BigInt(take));
-    return 0n;
-  }
-  if (service === 8n || service === 79n) {
-    const fd = Number(readI64(memory, homeBit + 128n));
-    const count = Number(readI64(memory, homeBit + 256n));
-    const address = readI64(memory, homeBit + 384n);
-    if (count < 0 || count > 16777216 || address < 0n) return -7n;
-    const bytes = readBytes(memory, address, count);
-    if (fd === 1) {
-      guest.stdout.push(Buffer.from(bytes));
-    } else if (fd === 2) {
-      guest.stderr.push(Buffer.from(bytes));
-    } else {
-      return -9n;
-    }
-    writeI64(memory, homeBit + 320n, BigInt(count));
-    return 0n;
-  }
-  if (service === 16n) {
-    const nr = Number(readI64(memory, homeBit));
-    const a0 = readI64(memory, homeBit + 448n);
-    const a1 = readI64(memory, homeBit + 384n);
-    let result = 0n;
-    if (nr === 137) { // sigaction
-      guest.signalHandlers.set(Number(a0), Number(a1));
-      result = 0n;
-    } else if (nr === 138) { // sigpending
-      result = guest.pendingSignals;
-    } else if (nr === 139) { // sigclear
-      const sig = Number(a0);
-      if (sig >= 1 && sig <= 62) {
-        guest.pendingSignals &= ~(1n << BigInt(sig));
-      }
-      result = 0n;
-    } else if (nr === 94) { // times
-      result = BigInt(net.now);
-    } else if (nr === 91) { // clock_gettime -> epoch ms
-      const abs = epochBaseMs + BigInt(net.now);
-      writeI64(memory, homeBit + 131072n, abs / 1000n);
-      writeI64(memory, homeBit + 131072n + 64n, (abs % 1000n) * 1000000n);
-      result = 0n;
-    } else {
-      return -38n;
-    }
-    writeI64(memory, homeBit, result);
-    writeI64(memory, homeBit + 1152n, result < 0n ? -result : 0n);
-    return result;
-  }
-  if (service === 30n) {
-    writeI64(memory, homeBit + 128n, epochBaseMs + BigInt(net.now));
-    return 0n;
-  }
-  if (service === 28n) {
-    guest.exitCode = Number(readI64(memory, homeBit + 128n));
-    guest.halted = true;
-    return 0n;
-  }
-  if (service === 65n) return homeBit;
-  if (service === 41n) {
-    writeI64(memory, homeBit + 192n, 262144n);
-    writeI64(memory, homeBit + 256n, 8n);
-    writeI64(memory, homeBit + 320n, BigInt(guest.wireKind));
-    return 0n;
-  }
-  if (service === 45n) {
-    const marker = Number(readI64(memory, homeBit + 256n));
-    if (marker === 77) {
-      const count = Number(readI64(memory, homeBit + 192n));
-      const text = Buffer.from(readBytes(memory, homeBit + 131072n, count)).toString("utf8");
-      net.events.push({ at: net.now, peer: "config", text });
-      if (text === "radio" || text === "radio:link" || text === "radio:scan") {
-        guest.wireKind = 3;
-        if (text === "radio:link") {
-          const station = new Uint8Array(8);
-          station[0] = 4;
-          station[1] = 0;
-          putMac(station, 2, net.peer.stationMac);
-          guest.rxQueue.push({ frame: station, at: net.now, order: net.order++ });
-        }
-        return 0n;
-      }
-      if (text.startsWith("virtual:")) {
-        guest.wireKind = 2;
-        return 0n;
-      }
-      return 7n;
-    }
-    const word = BigInt.asUintN(64, readI64(memory, homeBit + 128n));
-    const mode = Number((word / 256n) % 256n);
-    if (mode === 0) guest.wireKind = 0;
-    else if (mode === 1) guest.wireKind = 1;
-    else if (mode === 2) guest.wireKind = 2;
-    else return 7n;
-    net.events.push({ at: net.now, peer: "config-word", mode });
-    return 0n;
-  }
-  if (service === 42n) {
-    const length = Number(readI64(memory, homeBit + 128n));
-    const address = readI64(memory, homeBit + 192n);
-    if (length < 1 || length > 262144 || address < 0n) return -7n;
-    handleGuestFrame(net, guest, readBytes(memory, address, length));
-    return 0n;
-  }
-  if (service === 43n) {
-    const capacity = Number(readI64(memory, homeBit + 128n));
-    const address = readI64(memory, homeBit + 192n);
-    if (capacity < 0 || capacity > 262144 || address < 0n) return -7n;
-    while (guest.rxQueue.length > 0 && guest.rxQueue[0].at <= net.now) {
-      const item = guest.rxQueue.shift();
-      if (item.frame.length > capacity) return -4n;
-      writeBytes(memory, address, item.frame);
-      return BigInt(item.frame.length);
-    }
-    const waitRaw = Number(readI64(memory, homeBit + 384n));
-    const waitMs = Number.isFinite(waitRaw) && waitRaw > 0 ? waitRaw : 0;
-    guest.pendingWaitMs = waitMs;
-    return -1n;
-  }
-  if (service === 2n) {
-    const size = readI64(memory, homeBit);
-    if (size < 1n || size > 268435456n) return 0n;
-    let aligned = size;
-    if (aligned % 64n !== 0n) aligned += 64n - aligned % 64n;
-    const found = guest.freeBlocks.findIndex((entry) => entry.cap >= aligned);
-    if (found >= 0) {
-      const [entry] = guest.freeBlocks.splice(found, 1);
-      writeI64(memory, entry.head, entry.cap);
-      writeI64(memory, entry.head + 64n, -1n);
-      return entry.head + 128n;
-    }
-    const head = guest.heap;
-    const payload = head + 128n;
-    if (payload + aligned > BigInt(memory.length) * 8n) return 0n;
-    writeI64(memory, head, aligned);
-    writeI64(memory, head + 64n, -1n);
-    guest.heap = payload + aligned;
-    return payload;
-  }
-  if (service === 3n) {
-    const block = readI64(memory, homeBit);
-    const head = block - 128n;
-    if (head < homeBit + 16777216n || head + 128n > BigInt(memory.length) * 8n) return 1n;
-    const cap = readI64(memory, head);
-    if (cap < 64n || cap > 268435456n) return 1n;
-    if (readI64(memory, head + 64n) !== -1n) return 1n;
-    writeI64(memory, head + 64n, 0n);
-    guest.freeBlocks.push({ head, cap });
-    return 0n;
-  }
-  if (service === 78n) {
-    return 0n;
-  }
-  fail(`unimplemented service ${service}`);
-}
-function handleEscape(net, guest, escape) {
-  const regs = escape.regs;
-  if (escape.opcode === 1) {
-    guest.state.reg[regs[0]] = 0n;
-    return "cont";
-  }
-  if (escape.opcode === 5) {
-    const service = signed(guest.state.reg[regs[1]] ?? 0n);
-    const result = handleSvc(net, guest, service);
-    guest.state.reg[regs[0]] = result;
-    if (service === 43n && result === -1n) {
-      const waitMs = guest.pendingWaitMs ?? 0;
-      guest.pendingWaitMs = 0;
-      if (waitMs > 0) {
-        guest.waitLog.push(waitMs);
-        guest.waiting = true;
-        guest.wakeAt = net.now + waitMs;
-        if (guest.rxQueue.length > 0 && guest.rxQueue[0].at < guest.wakeAt) guest.wakeAt = guest.rxQueue[0].at;
-        if (guest.signalAt !== null && !guest.signalInjected && guest.signalAt < guest.wakeAt) {
-          guest.wakeAt = Math.max(net.now, guest.signalAt);
-        }
-        guest.deferredReg = regs[0];
-        return "yield";
-      }
-      guest.deferredReg = null;
-      return "cont";
-    }
-    if (service === 28n && guest.halted) {
-      return "halt";
-    }
-    return "cont";
-  }
-  if (escape.opcode === 11) {
-    const seat = signed(guest.state.reg[regs[1]] ?? 0n);
-    const field = signed(guest.state.reg[regs[2]] ?? 0n);
-    guest.state.reg[regs[0]] = seat === 1n && field === 8n ? homeBit : 0n;
-    return "cont";
-  }
-  if (escape.opcode === 27) {
-    const ms = Number(signed(guest.state.reg[regs[0]] ?? 0n));
-    const wait = Math.max(0, Math.min(1000, Number.isFinite(ms) ? ms : 0));
-    if (wait > 0) {
-      guest.waiting = true;
-      guest.wakeAt = net.now + wait;
-      if (guest.signalAt !== null && !guest.signalInjected && guest.signalAt < guest.wakeAt) {
-        guest.wakeAt = Math.max(net.now, guest.signalAt);
-      }
-      return "yield";
-    }
-    return "cont";
-  }
-  fail(`unimplemented escape opcode ${escape.opcode}`);
-}
-function slice(net, guest, limit = 20_000_000) {
-  let steps = 0;
-  while (steps < limit) {
-    steps += 1;
-    let outcome;
-    try {
-      outcome = stepNative(guest.state, guest.port);
-    } catch (error) {
-      fail(`guest fault rip=${guest.state.rip.toString()} ${nativeFaultDetail()} ${error instanceof Error ? error.message : ""}`);
-    }
-    if (outcome === "cont") continue;
-    if (outcome === "halt") {
-      guest.halted = true;
-      guest.rax = signed(guest.state.reg[0] ?? 0n);
-      return;
-    }
-    if (outcome === "fault" || outcome === "syscall" || typeof outcome === "string") {
-      fail(`guest stopped ${String(outcome)} rip=${guest.state.rip.toString()} ${nativeFaultDetail()}`);
-    }
-    if (outcome.kind !== "escape") fail(`unknown stop ${JSON.stringify(outcome)}`);
-    const action = handleEscape(net, guest, outcome);
-    guest.state.rip = outcome.next;
-    if (action === "yield") return;
-    if (action === "halt") return;
-  }
-  fail("guest step guard");
-}
-function fireDueTimers(net) {
-  let fired = 0;
-  for (;;) {
-    let best = -1;
-    for (let index = 0; index < net.timers.length; index += 1) {
-      const timer = net.timers[index];
-      if (timer.at > net.now) continue;
-      if (best < 0 || timer.at < net.timers[best].at
-        || (timer.at === net.timers[best].at && timer.order < net.timers[best].order)) {
-        best = index;
-      }
-    }
-    if (best < 0) return fired;
-    const [timer] = net.timers.splice(best, 1);
-    net.now = Math.max(net.now, timer.at);
-    timer.run();
-    fired += 1;
-    if (fired > 100000) fail("timer guard");
-  }
-}
-function runNet(net, guest) {
-  let guard = 0;
-  while (!guest.halted) {
-    if (guest.signalAt !== null && !guest.signalInjected && net.now >= guest.signalAt) {
-      guest.pendingSignals |= 1n << 2n;
-      guest.signalInjected = true;
-    }
-    fireDueTimers(net);
-    if (guest.halted) break;
-    if (!guest.waiting || guest.wakeAt <= net.now) {
-      if (guest.waiting) {
-        if (guest.deferredReg !== null && ((guest.pendingSignals / 4n) % 2n) === 1n) {
-          /* Simulate host carry cancellation: the wait returns 0 instead of -1. */
-          guest.state.reg[guest.deferredReg] = 0n;
-        }
-        guest.deferredReg = null;
-        guest.waiting = false;
-      }
-      slice(net, guest);
-      guard += 1;
-      if (guard > 500000) fail("slice guard");
-      continue;
-    }
-    let next = guest.wakeAt;
-    if (guest.rxQueue.length > 0 && guest.rxQueue[0].at < next) next = guest.rxQueue[0].at;
-    for (const timer of net.timers) {
-      if (timer.at < next) next = timer.at;
-    }
-    if (guest.signalAt !== null && !guest.signalInjected && guest.signalAt < next) {
-      next = Math.max(net.now, guest.signalAt);
-    }
-    if (!Number.isFinite(next)) {
-      fail(`virtual time deadlock now=${net.now},wait=${guest.waiting},wake=${guest.wakeAt},rx=${guest.rxQueue.length}`);
-    }
-    net.now = Math.max(net.now, next);
-  }
-  if (guest.exitCode === null) guest.exitCode = Number(guest.rax);
-}
-
-let probeImageBytes = null;
-function runScenario(name, args, options = {}) {
-  const guest = makeGuest(probeImageBytes);
+async function runScenario(name, args, options = {}) {
   const net = makeNet(options.rttMs ?? 0);
-  if (options.peer !== undefined) Object.assign(net.peer, options.peer);
-  if (options.signalAt !== undefined) guest.signalAt = options.signalAt;
-  guest.files.set("/etc/network.conf", options.config ?? "wire=virtual\nmac=02:00:00:00:00:01\nip=10.0.0.2\nprefix=24\ngateway=10.0.0.1\n");
-  if (options.files !== undefined) {
-    for (const [path, text] of Object.entries(options.files)) guest.files.set(path, text);
-  }
-  setGuestArgs(guest, args);
-  try {
-    runNet(net, guest);
-  } catch (error) {
-    throw new Error(`${name}: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  const stdout = Buffer.concat(guest.stdout).toString("utf8");
-  const stderr = Buffer.concat(guest.stderr).toString("utf8");
-  return { name, guest, net, stdout, stderr, status: guest.exitCode, elapsed: net.now };
+  Object.assign(net.peer, options.peer);
+  const result = await runGuestScenario(image, { ...options, name, network: net, argv: ['ping', ...args],
+    epochMs: 1700000000000, setupPeer(network) { network.onFrame = handleGuestFrame; },
+  });
+  return { ...result, name, stdout: result.stdoutText, stderr: result.stderrText };
 }
-
-
 const CONFIG_STATIC = "wire=virtual\nmac=02:00:00:00:00:01\nip=10.0.0.2\nprefix=24\ngateway=10.0.0.1\n";
 const CONFIG_RADIO_DHCP = "wire=radio\nmac=02:00:00:00:00:01\nip=dhcp\n";
 const CONFIG_VIRTUAL_DHCP = "wire=virtual\nmac=02:00:00:00:00:01\nip=dhcp\n";
@@ -936,8 +400,7 @@ function expectNoRtt(out) {
 }
 
 async function main() {
-  const probeImageFile = compileProbe();
-  probeImageBytes = readFileSync(probeImageFile);
+
   let passed = 0;
   const check = (condition, message) => {
     if (!condition) fail(message);
@@ -946,7 +409,7 @@ async function main() {
 
   /* ---------- 1. CLI help / version / parser errors (no network needed) ---------- */
   for (const args of [["-h"], ["--help"], ["-?"]]) {
-    const out = runScenario("help", args);
+    const out = await runScenario("help", args);
     assert.equal(out.status, 0, `${args.join(" ")} exit 0`);
     assert.match(out.stdout, /Usage\n  ping \[options\] <destination>/);
     assert.match(out.stdout, /--count=/);
@@ -954,7 +417,7 @@ async function main() {
     assert.equal(out.stderr, "");
   }
   for (const args of [["-V"], ["--version"]]) {
-    const out = runScenario("version", args);
+    const out = await runScenario("version", args);
     assert.equal(out.status, 0);
     assert.match(out.stdout, /^ping \(ZerOS netlib\) 1\.0\n$/);
     assert.equal(out.stderr, "");
@@ -1034,7 +497,7 @@ async function main() {
     { args: ["--count=1", "--bogus"], pattern: /invalid option '--bogus'/ },
   ];
   for (const item of rejectCases) {
-    const out = runScenario(`reject:${item.args.join(" ")}`, item.args, { config: CONFIG_STATIC });
+    const out = await runScenario(`reject:${item.args.join(" ")}`, item.args, { config: CONFIG_STATIC });
     if (out.status !== 2) fail(`reject ${JSON.stringify(item.args)}: expected exit 2, got ${String(out.status)} stdout=${JSON.stringify(out.stdout)} stderr=${JSON.stringify(out.stderr)}`);
     if (!item.pattern.test(out.stderr)) fail(`reject ${JSON.stringify(item.args)}: stderr ${JSON.stringify(out.stderr)} !~ ${item.pattern}`);
     if (out.stdout !== "") fail(`reject ${JSON.stringify(item.args)}: stdout should be empty, got ${JSON.stringify(out.stdout)}`);
@@ -1044,7 +507,7 @@ async function main() {
 
   /* ---------- 2. basic IPv4, statistics, output shape ---------- */
   {
-    const out = runScenario("basic-ipv4", ["-c", "3", "-i", "0.01", "10.0.0.1"], { config: CONFIG_STATIC, rttMs: 20, peer: { icmpTtl: 55 } });
+    const out = await runScenario("basic-ipv4", ["-c", "3", "-i", "0.01", "10.0.0.1"], { config: CONFIG_STATIC, rttMs: 20, peer: { icmpTtl: 55 } });
     assert.equal(out.status, 0);
     assert.equal(out.stderr, "");
     expectHeader(out, "10.0.0.1", "10.0.0.1");
@@ -1067,7 +530,7 @@ async function main() {
 
   /* ---------- 3. domain via DHCP DNS and DNS fallback ---------- */
   {
-    const out = runScenario("domain-dhcp-dns", ["-c", "2", "-i", "0.01", "host.test"], {
+    const out = await runScenario("domain-dhcp-dns", ["-c", "2", "-i", "0.01", "host.test"], {
       config: CONFIG_RADIO_DHCP,
       peer: { stationMac: 0x021122334455n },
       rttMs: 5,
@@ -1082,7 +545,7 @@ async function main() {
     console.log("ping-e2e: radio station + DHCP + DHCP DNS resolution ok");
   }
   {
-    const out = runScenario("domain-dhcp-fallback", ["-c", "1", "-i", "0.01", "host.test"], {
+    const out = await runScenario("domain-dhcp-fallback", ["-c", "1", "-i", "0.01", "host.test"], {
       config: CONFIG_VIRTUAL_DHCP,
       peer: { dhcpDns: false },
       rttMs: 0,
@@ -1096,14 +559,14 @@ async function main() {
 
   /* ---------- 4. size / ttl / pattern / pmtudisc ---------- */
   {
-    const zero = runScenario("size-0", ["-c", "1", "-i", "0.01", "-s", "0", "10.0.0.1"], { config: CONFIG_STATIC });
+    const zero = await runScenario("size-0", ["-c", "1", "-i", "0.01", "-s", "0", "10.0.0.1"], { config: CONFIG_STATIC });
     assert.equal(zero.status, 0);
     expectHeader(zero, "10.0.0.1", "10.0.0.1", 0);
     assert.match(zero.stdout, /8 bytes from 10\.0\.0\.1: icmp_seq=1 ttl=64 time=0\.000 ms/);
     expectSummary(zero, 1, 1, 0);
     assert.equal(zero.net.peer.icmpRequests[0].payload.length, 0);
 
-    const max = runScenario("size-1472", ["-c", "1", "-i", "0.01", "-s", "1472", "10.0.0.1"], { config: CONFIG_STATIC });
+    const max = await runScenario("size-1472", ["-c", "1", "-i", "0.01", "-s", "1472", "10.0.0.1"], { config: CONFIG_STATIC });
     assert.equal(max.status, 0);
     expectHeader(max, "10.0.0.1", "10.0.0.1", 1472);
     assert.match(max.stdout, /1480 bytes from 10\.0\.0\.1: icmp_seq=1/);
@@ -1111,26 +574,26 @@ async function main() {
     assert.equal(max.net.peer.icmpRequests[0].payload.length, 1472);
   }
   {
-    const out = runScenario("ttl", ["-c", "1", "-i", "0.01", "-t", "33", "10.0.0.1"], { config: CONFIG_STATIC, peer: { icmpTtl: 41 } });
+    const out = await runScenario("ttl", ["-c", "1", "-i", "0.01", "-t", "33", "10.0.0.1"], { config: CONFIG_STATIC, peer: { icmpTtl: 41 } });
     assert.equal(out.status, 0);
     assert.equal(out.net.peer.icmpRequests[0].ttl, 33);
     assert.match(out.stdout, /ttl=41 time=0\.000 ms/);
   }
   {
-    const out = runScenario("pattern", ["-c", "1", "-i", "0.01", "-s", "10", "-p", "a1B2", "10.0.0.1"], { config: CONFIG_STATIC });
+    const out = await runScenario("pattern", ["-c", "1", "-i", "0.01", "-s", "10", "-p", "a1B2", "10.0.0.1"], { config: CONFIG_STATIC });
     assert.equal(out.status, 0);
     const payload = out.net.peer.icmpRequests[0].payload;
     const expected = [0xa1, 0xb2, 0xa1, 0xb2, 0xa1, 0xb2, 0xa1, 0xb2, 0xa1, 0xb2];
     assert.deepEqual([...payload], expected);
   }
   {
-    const doOut = runScenario("pmtu-do", ["-c", "1", "-i", "0.01", "-M", "do", "10.0.0.1"], { config: CONFIG_STATIC });
+    const doOut = await runScenario("pmtu-do", ["-c", "1", "-i", "0.01", "-M", "do", "10.0.0.1"], { config: CONFIG_STATIC });
     assert.equal(doOut.status, 0);
     assert.equal(doOut.net.peer.icmpRequests[0].flags & 0x4000, 0x4000);
-    const dontOut = runScenario("pmtu-dont", ["-c", "1", "-i", "0.01", "--pmtudisc=dont", "10.0.0.1"], { config: CONFIG_STATIC });
+    const dontOut = await runScenario("pmtu-dont", ["-c", "1", "-i", "0.01", "--pmtudisc=dont", "10.0.0.1"], { config: CONFIG_STATIC });
     assert.equal(dontOut.status, 0);
     assert.equal(dontOut.net.peer.icmpRequests[0].flags & 0x4000, 0);
-    const glued = runScenario("pmtu-glued", ["-Mdo", "-c1", "-i0.01", "10.0.0.1"], { config: CONFIG_STATIC });
+    const glued = await runScenario("pmtu-glued", ["-Mdo", "-c1", "-i0.01", "10.0.0.1"], { config: CONFIG_STATIC });
     assert.equal(glued.status, 0);
     assert.equal(glued.net.peer.icmpRequests[0].flags & 0x4000, 0x4000);
     console.log("ping-e2e: -s/-t/-p/-M do,dont semantics ok");
@@ -1138,7 +601,7 @@ async function main() {
 
   /* ---------- 5. timeouts, deadlines, scheduling precision ---------- */
   {
-    const out = runScenario("timeout-W", ["-c", "1", "-W", "0.05", "10.0.0.1"], {
+    const out = await runScenario("timeout-W", ["-c", "1", "-W", "0.05", "10.0.0.1"], {
       config: CONFIG_STATIC,
       peer: { icmpSilent: true },
     });
@@ -1151,7 +614,7 @@ async function main() {
     console.log("ping-e2e: per-packet -W timeout precise ok");
   }
   {
-    const out = runScenario("deadline-w", ["-c", "10", "-i", "0.01", "-W", "1", "-w", "0.05", "10.0.0.1"], {
+    const out = await runScenario("deadline-w", ["-c", "10", "-i", "0.01", "-W", "1", "-w", "0.05", "10.0.0.1"], {
       config: CONFIG_STATIC,
       peer: { icmpSilent: true },
     });
@@ -1163,7 +626,7 @@ async function main() {
     console.log("ping-e2e: -w deadline stops sends/waits precisely ok");
   }
   {
-    const out = runScenario("deadline-caps-arp", ["-c", "3", "-W", "1", "-w", "0.04", "10.0.0.1"], {
+    const out = await runScenario("deadline-caps-arp", ["-c", "3", "-W", "1", "-w", "0.04", "10.0.0.1"], {
       config: CONFIG_STATIC,
       peer: { arp: false },
     });
@@ -1175,7 +638,7 @@ async function main() {
     assert.equal(out.net.peer.icmpRequests.length, 0);
   }
   {
-    const out = runScenario("default-infinite-deadline", ["-i", "0.01", "-W", "0.5", "-w", "0.03", "10.0.0.1"], {
+    const out = await runScenario("default-infinite-deadline", ["-i", "0.01", "-W", "0.5", "-w", "0.03", "10.0.0.1"], {
       config: CONFIG_STATIC,
       peer: { icmpSilent: true },
     });
@@ -1185,7 +648,7 @@ async function main() {
     assert.match(out.stdout, /time 30ms\n/, `infinite deadline elapsed ${out.elapsed}`);
   }
   {
-    const out = runScenario("interval-precision", ["-c", "10", "-i", "0.01", "10.0.0.1"], {
+    const out = await runScenario("interval-precision", ["-c", "10", "-i", "0.01", "10.0.0.1"], {
       config: CONFIG_STATIC,
       rttMs: 0,
     });
@@ -1198,7 +661,7 @@ async function main() {
     console.log("ping-e2e: event-driven 10ms interval waits exactly, elapsed 90ms ok");
   }
   {
-    const out = runScenario("interval-fraction", ["-c", "3", "-i", "0.2", "10.0.0.1"], {
+    const out = await runScenario("interval-fraction", ["-c", "3", "-i", "0.2", "10.0.0.1"], {
       config: CONFIG_STATIC,
       rttMs: 0,
     });
@@ -1209,19 +672,19 @@ async function main() {
 
   /* ---------- 6. output modifiers / diagnostics ---------- */
   {
-    const out = runScenario("quiet", ["-q", "-c", "2", "-i", "0.01", "10.0.0.1"], { config: CONFIG_STATIC });
+    const out = await runScenario("quiet", ["-q", "-c", "2", "-i", "0.01", "10.0.0.1"], { config: CONFIG_STATIC });
     assert.equal(out.status, 0);
     expectHeader(out, "10.0.0.1", "10.0.0.1");
     expectSummary(out, 2, 2, 0);
     assert.ok(!out.stdout.includes("64 bytes from"), "quiet suppresses per-packet lines");
   }
   {
-    const out = runScenario("numeric", ["-n", "--numeric", "-c", "1", "-i", "0.01", "10.0.0.1"], { config: CONFIG_STATIC });
+    const out = await runScenario("numeric", ["-n", "--numeric", "-c", "1", "-i", "0.01", "10.0.0.1"], { config: CONFIG_STATIC });
     assert.equal(out.status, 0);
     assert.match(out.stdout, /64 bytes from 10\.0\.0\.1: icmp_seq=1/);
   }
   {
-    const out = runScenario("outstanding", ["-O", "-c", "2", "-i", "0.01", "10.0.0.1"], {
+    const out = await runScenario("outstanding", ["-O", "-c", "2", "-i", "0.01", "10.0.0.1"], {
       config: CONFIG_STATIC,
       rttMs: 30,
     });
@@ -1230,7 +693,7 @@ async function main() {
     expectSummary(out, 2, 2, 0);
   }
   {
-    const out = runScenario("timestamp", ["-D", "-c", "1", "-i", "0.01", "10.0.0.1"], {
+    const out = await runScenario("timestamp", ["-D", "-c", "1", "-i", "0.01", "10.0.0.1"], {
       config: CONFIG_STATIC,
       rttMs: 20,
     });
@@ -1240,13 +703,13 @@ async function main() {
     assert.match(out.stdout, /^--- 10\.0\.0\.1 ping statistics ---\n/m);
   }
   {
-    const out = runScenario("audible", ["-a", "-c", "1", "-i", "0.01", "10.0.0.1"], { config: CONFIG_STATIC });
+    const out = await runScenario("audible", ["-a", "-c", "1", "-i", "0.01", "10.0.0.1"], { config: CONFIG_STATIC });
     assert.equal(out.status, 0);
     assert.ok(out.stdout.includes("\x07"), "audible emits BEL");
     assert.match(out.stdout, /\x0764 bytes from 10\.0\.0\.1: icmp_seq=1/);
   }
   {
-    const out = runScenario("verbose-timeout", ["-v", "-c", "1", "-W", "0.03", "10.0.0.1"], {
+    const out = await runScenario("verbose-timeout", ["-v", "-c", "1", "-W", "0.03", "10.0.0.1"], {
       config: CONFIG_STATIC,
       peer: { icmpSilent: true },
     });
@@ -1260,7 +723,7 @@ async function main() {
 
   /* ---------- 7. preload / flood / adaptive / clustered options ---------- */
   {
-    const out = runScenario("preload", ["-l", "3", "-c", "3", "-W", "0.1", "10.0.0.1"], {
+    const out = await runScenario("preload", ["-l", "3", "-c", "3", "-W", "0.1", "10.0.0.1"], {
       config: CONFIG_STATIC,
       rttMs: 20,
     });
@@ -1272,7 +735,7 @@ async function main() {
     assert.ok(out.elapsed >= 20 && out.elapsed < 80, `preload elapsed ${out.elapsed}`);
   }
   {
-    const out = runScenario("preload-count-cap", ["-l", "5", "-c", "2", "-W", "0.1", "10.0.0.1"], {
+    const out = await runScenario("preload-count-cap", ["-l", "5", "-c", "2", "-W", "0.1", "10.0.0.1"], {
       config: CONFIG_STATIC,
       rttMs: 10,
     });
@@ -1281,7 +744,7 @@ async function main() {
     assert.equal(out.net.peer.icmpRequests.length, 2);
   }
   {
-    const out = runScenario("flood", ["-f", "-c", "5", "-W", "0.1", "10.0.0.1"], {
+    const out = await runScenario("flood", ["-f", "-c", "5", "-W", "0.1", "10.0.0.1"], {
       config: CONFIG_STATIC,
       rttMs: 0,
     });
@@ -1293,7 +756,7 @@ async function main() {
     assert.ok(out.elapsed === 0, `flood elapsed ${out.elapsed}`);
   }
   {
-    const out = runScenario("adaptive", ["-A", "-c", "4", "-W", "0.1", "10.0.0.1"], {
+    const out = await runScenario("adaptive", ["-A", "-c", "4", "-W", "0.1", "10.0.0.1"], {
       config: CONFIG_STATIC,
       rttMs: 20,
     });
@@ -1306,19 +769,19 @@ async function main() {
     console.log("ping-e2e: preload/flood/adaptive scheduling ok");
   }
   {
-    const out = runScenario("clusters", ["-4nqOc2", "-i0.01", "10.0.0.1"], { config: CONFIG_STATIC });
+    const out = await runScenario("clusters", ["-4nqOc2", "-i0.01", "10.0.0.1"], { config: CONFIG_STATIC });
     assert.equal(out.status, 0);
     expectHeader(out, "10.0.0.1", "10.0.0.1");
     expectSummary(out, 2, 2, 0);
     assert.ok(!out.stdout.includes("64 bytes from"));
-    const long = runScenario("long-equals", ["--count=2", "--interval=0.01", "--timeout=0.5", "--deadline=1", "--size=8", "--ttl=65", "--pattern=00ff", "--pmtudisc=do", "10.0.0.1"], { config: CONFIG_STATIC });
+    const long = await runScenario("long-equals", ["--count=2", "--interval=0.01", "--timeout=0.5", "--deadline=1", "--size=8", "--ttl=65", "--pattern=00ff", "--pmtudisc=do", "10.0.0.1"], { config: CONFIG_STATIC });
     assert.equal(long.status, 0);
     expectHeader(long, "10.0.0.1", "10.0.0.1", 8);
     expectSummary(long, 2, 2, 0);
     assert.equal(long.net.peer.icmpRequests[0].ttl, 65);
     assert.equal(long.net.peer.icmpRequests[0].flags & 0x4000, 0x4000);
     assert.deepEqual([...long.net.peer.icmpRequests[0].payload], [0, 0xff, 0, 0xff, 0, 0xff, 0, 0xff]);
-    const split = runScenario("long-split", ["--count", "1", "--interval", "0.01", "--verbose", "--", "10.0.0.1"], { config: CONFIG_STATIC });
+    const split = await runScenario("long-split", ["--count", "1", "--interval", "0.01", "--verbose", "--", "10.0.0.1"], { config: CONFIG_STATIC });
     assert.equal(split.status, 0);
     assert.match(split.stderr, /ping: verbose: netlib ready/);
     console.log("ping-e2e: clustered/glued/long options ok");
@@ -1326,15 +789,15 @@ async function main() {
 
   /* ---------- 8. operand/option ordering, multiple operands ---------- */
   {
-    const out = runScenario("option-after-target", ["10.0.0.1", "-c", "1", "-i", "0.01"], { config: CONFIG_STATIC });
+    const out = await runScenario("option-after-target", ["10.0.0.1", "-c", "1", "-i", "0.01"], { config: CONFIG_STATIC });
     assert.equal(out.status, 0);
     expectSummary(out, 1, 1, 0);
-    const extra = runScenario("extra-operands", ["-c", "1", "-i", "0.01", "10.0.0.1", "10.0.0.99", "ignored"], { config: CONFIG_STATIC });
+    const extra = await runScenario("extra-operands", ["-c", "1", "-i", "0.01", "10.0.0.1", "10.0.0.99", "ignored"], { config: CONFIG_STATIC });
     assert.equal(extra.status, 0);
     expectHeader(extra, "10.0.0.1", "10.0.0.1");
     assert.equal(extra.net.peer.icmpRequests.length, 1);
     assert.equal(extra.net.peer.icmpRequests[0].seq, 0);
-    const dash = runScenario("dash-target", ["-c", "1", "--", "-not-an-option"], { config: CONFIG_STATIC });
+    const dash = await runScenario("dash-target", ["-c", "1", "--", "-not-an-option"], { config: CONFIG_STATIC });
     assert.equal(dash.status, 2);
     assert.match(dash.stderr, /invalid destination|Name or service not known/);
     assert.ok(!dash.stderr.includes("invalid option"));
@@ -1343,7 +806,7 @@ async function main() {
 
   /* ---------- 9. duplicates, partial loss, unreachable ---------- */
   {
-    const out = runScenario("duplicate", ["-c", "2", "-i", "0.05", "-W", "0.3", "10.0.0.1"], {
+    const out = await runScenario("duplicate", ["-c", "2", "-i", "0.05", "-W", "0.3", "10.0.0.1"], {
       config: CONFIG_STATIC,
       rttMs: 10,
       peer: { icmpDuplicateDelayMs: 30 },
@@ -1354,7 +817,7 @@ async function main() {
     console.log("ping-e2e: duplicate reply output and stats ok");
   }
   {
-    const out = runScenario("partial-loss", ["-c", "4", "-i", "0.01", "-W", "0.05", "10.0.0.1"], {
+    const out = await runScenario("partial-loss", ["-c", "4", "-i", "0.01", "-W", "0.05", "10.0.0.1"], {
       config: CONFIG_STATIC,
       rttMs: 0,
       peer: { dropIcmpSeqs: [1] },
@@ -1365,7 +828,7 @@ async function main() {
     assert.match(out.stdout, /icmp_seq=4 /);
     expectSummary(out, 4, 3, 25);
     assert.match(out.stdout, /rtt min\/avg\/max\/mdev = 0\.000\/0\.000\/0\.000\/0\.000 ms/);
-    const dead = runScenario("all-lost", ["-c", "2", "-i", "0.01", "-W", "0.02", "10.0.0.1"], {
+    const dead = await runScenario("all-lost", ["-c", "2", "-i", "0.01", "-W", "0.02", "10.0.0.1"], {
       config: CONFIG_STATIC,
       peer: { icmpSilent: true },
     });
@@ -1375,7 +838,7 @@ async function main() {
     console.log("ping-e2e: partial loss statistics and exit codes ok");
   }
   {
-    const out = runScenario("unreachable", ["-c", "2", "-i", "0.01", "-W", "0.05", "10.0.0.1"], {
+    const out = await runScenario("unreachable", ["-c", "2", "-i", "0.01", "-W", "0.05", "10.0.0.1"], {
       config: CONFIG_STATIC,
       rttMs: 0,
       peer: { unreachableSeqs: [0] },
@@ -1384,7 +847,7 @@ async function main() {
     assert.match(out.stdout, /From 10\.0\.0\.1: icmp_seq=1 Destination Host Unreachable/);
     assert.match(out.stdout, /icmp_seq=2 ttl=64/);
     expectSummary(out, 2, 1, 50, { errors: 1 });
-    const only = runScenario("unreachable-only", ["-c", "1", "-W", "0.05", "10.0.0.1"], {
+    const only = await runScenario("unreachable-only", ["-c", "1", "-W", "0.05", "10.0.0.1"], {
       config: CONFIG_STATIC,
       peer: { unreachableSeqs: [0] },
     });
@@ -1397,7 +860,7 @@ async function main() {
 
   /* ---------- 10. resolution / initialization failures ---------- */
   {
-    const out = runScenario("unresolved", ["-c", "1", "-W", "0.05", "missing.invalid"], {
+    const out = await runScenario("unresolved", ["-c", "1", "-W", "0.05", "missing.invalid"], {
       config: CONFIG_STATIC,
       peer: { dnsNoAnswerNames: ["missing.invalid"] },
     });
@@ -1408,7 +871,7 @@ async function main() {
     assert.ok(out.net.events.some((event) => event.peer === "dns-gateway" || event.peer === "dns-public" || event.peer === "dns-server"));
   }
   {
-    const out = runScenario("dns-timeout", ["-c", "1", "-W", "0.02", "slow.invalid"], {
+    const out = await runScenario("dns-timeout", ["-c", "1", "-W", "0.02", "slow.invalid"], {
       config: CONFIG_STATIC,
       peer: { dns: "silent" },
     });
@@ -1417,7 +880,7 @@ async function main() {
     assert.equal(out.stdout, "");
   }
   {
-    const out = runScenario("init-bad-config", ["-c", "1", "10.0.0.1"], {
+    const out = await runScenario("init-bad-config", ["-c", "1", "10.0.0.1"], {
       config: "wire=bogus\nmac=02:00:00:00:00:01\nip=10.0.0.2\nprefix=24\n",
     });
     assert.equal(out.status, 2);
@@ -1425,7 +888,7 @@ async function main() {
     assert.equal(out.net.peer.icmpRequests.length, 0);
   }
   {
-    const out = runScenario("init-dhcp-timeout", ["-c", "1", "10.0.0.1"], {
+    const out = await runScenario("init-dhcp-timeout", ["-c", "1", "10.0.0.1"], {
       config: CONFIG_RADIO_DHCP,
       peer: { dhcpMode: "silent" },
     });
@@ -1435,41 +898,30 @@ async function main() {
     console.log("ping-e2e: resolution and initialization failures exit 2 ok");
   }
 
-  /* ---------- 11. Ctrl+C interruption ---------- */
-  {
-    const out = runScenario("sigint-with-reply", ["-c", "5", "-i", "0.5", "-W", "0.2", "10.0.0.1"], {
-      config: CONFIG_STATIC,
-      rttMs: 10,
-      signalAt: 120,
+  for (const [signal, silent, at, expected] of [[2, false, 120, 0], [2, true, 100, 1], [15, false, 120, 0]]) {
+    const out = await runScenario(`signal ${signal} ${silent ? 'without' : 'with'} reply`, ['-c', '5', '-i', '0.5', '-W', '0.2', '10.0.0.1'], {
+      config: CONFIG_STATIC, rttMs: 10, signalAtMs: at, signalNumber: signal, peer: { icmpSilent: silent },
     });
-    assert.equal(out.status, 0, `sigint exit ${out.status} stderr=${out.stderr}`);
-    expectSummary(out, 1, 1, 0);
-    assert.equal(out.net.peer.icmpRequests.length, 1, "no further send after SIGINT");
-    assert.ok(out.elapsed === 120, `sigint elapsed ${out.elapsed}`);
-    assert.equal(out.guest.signalHandlers.get(2), 2, "SIGINT marked handled");
-    assert.match(out.stdout, /64 bytes from 10\.0\.0\.1: icmp_seq=1/);
-    assert.match(out.stdout, /--- 10\.0\.0\.1 ping statistics ---/);
-    const noReply = runScenario("sigint-no-reply", ["-c", "5", "-i", "0.5", "-W", "0.2", "10.0.0.1"], {
-      config: CONFIG_STATIC,
-      peer: { icmpSilent: true },
-      signalAt: 100,
-    });
-    assert.equal(noReply.status, 1);
-    expectSummary(noReply, 1, 0, 100);
-    expectNoRtt(noReply);
-    assert.equal(noReply.net.peer.icmpRequests.length, 1);
-    assert.ok(noReply.elapsed === 100, `sigint silent elapsed ${noReply.elapsed}`);
-    console.log("ping-e2e: Ctrl+C (handled SIGINT) interrupts wait, prints stats, exits 0/1 ok");
+    assert.equal(out.status, expected, out.stderr);
+    assert.equal(out.stderr, '');
+    expectSummary(out, 1, silent ? 0 : 1, silent ? 100 : 0);
+    if (silent) expectNoRtt(out);
+    else assert.match(out.stdout, /64 bytes from 10\.0\.0\.1: icmp_seq=1/);
+    assert.equal(out.net.peer.icmpRequests.length, 1, 'no further send after SIGINT');
+    assert.equal(out.elapsed, at);
+    assert.ok(out.services.has(84));
   }
-
-  console.log(`ping-e2e ok: ${passed} assertions/scenarios passed`);
+  console.log('ping-e2e: SIGINT/SIGTERM preserve statistics and exit status');
+  console.log(`ping-e2e: ${passed} local command checks passed`);
 }
 
-/* patch readFileSync import ordering cleanly (ESM imports are hoisted) */
-main().then(() => {
-  try { rmSync(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 }); } catch { /* ignore */ }
-}).catch((error) => {
-  try { rmSync(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 }); } catch { /* ignore */ }
-  console.error(error);
-  process.exit(1);
-});
+try {
+  image = compileCommand('ping', scratch, { libraries: [compileNetlib(scratch),
+    compileLibrary('time', [path.join(repo, 'Driver/Time/time.obr')], scratch)] });
+  if (importsOf(image.bytes).some(symbol => symbol.moduleName === 'obr.sys.print')) {
+    image.libraries.push(compileLibrary('obr.sys.print', [path.join(repo, 'Compiler/ObrCompiler/lib/obr/sys/print.obr')], scratch));
+  }
+  await main();
+} finally {
+  removeScratch(scratch);
+}

@@ -1,0 +1,14 @@
+#VERSION 2
+import net;
+import obr.abi.core;
+import obr.text.num;
+
+deRfun main(): long {
+  long stage = 0L;
+  long status = 0L;
+  NetConfig cfg = net::loadChecked("/etc/network.conf", &stage, &status);
+  if (stage == 0L && (cfg.ok != 1L || cfg.wire != net::WireVirtual || cfg.wireText != ""
+      || cfg.dhcp != 1L || cfg.mac != 2199023255553L)) stage = 6L;
+  obr::abi::writeText(1L, obr::num::text(stage) + " " + obr::num::text(status) + "\n");
+  return stage;
+}

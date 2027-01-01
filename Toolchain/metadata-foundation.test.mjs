@@ -3,14 +3,15 @@
  * - ZNP2 extended verbs (statx/xattr) frame parsing and replies;
  * - NAS stable dev/ino/nlink/generation, 12-bit modes, setgid/sticky,
  *   security context inheritance and xattr persistence;
- * - kernel service 102, security policy and watch/tail wiring;
+ * - ZKABI2 metadata, security policy and file identity during rotation;
  * - shared Unicode width/escape tables and scalar validation.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { diagnostic } from './d2-service-semantics.test.mjs';
 
 import {
   NasFrameKindOffer,
@@ -122,7 +123,9 @@ const offerRequest = (verb, payload) => encodeOfferPayload(320, rawOffer(verb, p
 /* ---------- 2. NAS metadata store semantics ---------- */
 
 {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-meta-foundation-"));
+  const parent = process.env.KERNEL_TEST_OUTPUT || os.tmpdir();
+  fs.mkdirSync(parent, { recursive: true });
+  const root = fs.mkdtempSync(path.join(parent, "zeros-meta-foundation-"));
   try {
     const store = createStore(root);
     assert.equal((await store.call({ op: "mkdir", path: "/dir" })).status, 0);
@@ -204,6 +207,13 @@ const offerRequest = (verb, payload) => encodeOfferPayload(320, rawOffer(verb, p
     })).status, 0);
     const relabeled = await store.call({ op: "statx", path: "/dir" });
     assert.equal(relabeled.context, "user_u:object_r:user_home_t:s0");
+    for (const invalid of ["", "bad\0label", "user_u:object_r:secret\n_t", "x".repeat(256)]) {
+      assert.equal((await store.call({ op: "setxattr", path: "/dir", name: "security.selinux", dataBytes: bytes(invalid) })).status, 13);
+    }
+    assert.equal((await store.call({ op: "removexattr", path: "/dir", name: "security.selinux" })).status, 13);
+    const unchanged = await store.call({ op: "statx", path: "/dir" });
+    assert.equal(unchanged.context, relabeled.context);
+    assert.equal(unchanged.generation, relabeled.generation, "rejected label operations do not alter metadata");
     assert.equal((await store.call({ op: "mkdir", path: "/dir/inherit" })).status, 0);
     const inherited = await store.call({ op: "statx", path: "/dir/inherit" });
     assert.equal(inherited.context, "user_u:object_r:user_home_t:s0", "children inherit relabeled default context");
@@ -216,6 +226,8 @@ const offerRequest = (verb, payload) => encodeOfferPayload(320, rawOffer(verb, p
     await store.call({ op: "close", handle: made2.handle });
     const defaultInherited = await store.call({ op: "statx", path: "/dir/deftest/child.txt" });
     assert.equal(defaultInherited.context, "system_u:object_r:default_t:s0", "explicit default context inherited");
+    const binary = Buffer.from([0, 0xff, 0x80, 0, 42]);
+    assert.equal((await store.call({ op: "setxattr", path: "/dir/deftest/child.txt", name: "user.binary", dataBytes: binary })).status, 0);
 
     /* Metadata sidecar persists across store reopen. */
     const reopen = createStore(root);
@@ -224,10 +236,12 @@ const offerRequest = (verb, payload) => encodeOfferPayload(320, rawOffer(verb, p
     assert.equal(persisted.ino, defaultInherited.ino);
     assert.equal(persisted.context, "system_u:object_r:default_t:s0");
     assert.equal(persisted.defaultContext, undefined); /* not a public statx field */
+    const restored = await reopen.call({ op: "getxattr", path: "/dir/deftest/child.txt", name: "user.binary" });
+    assert.equal(restored.status, 0);
+    assert.deepEqual(Buffer.from(restored.dataBytes), binary);
 
-    /* statMeta legacy path still reports 12-bit mode. */
-    const legacyMeta = await reopen.call({ op: "setmeta", path: "/dir", mode: 0o1755, uid: 0, gid: 0, modified: 0 });
-    assert.equal(legacyMeta.status, 0);
+    const updated = await reopen.call({ op: "setmeta", path: "/dir", mode: 0o1755, uid: 0, gid: 0, modified: 0 });
+    assert.equal(updated.status, 0);
     assert.equal((await reopen.call({ op: "statx", path: "/dir" })).mode, 0o1755);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -238,12 +252,11 @@ const offerRequest = (verb, payload) => encodeOfferPayload(320, rawOffer(verb, p
 
 {
   const plan = read("Toolchain/Build/Plan.mjs");
-  const dispatch = read("ZerOS-PRO/Kernel/Sys/dispatch.obr");
-  const syscall = read("ZerOS-PRO/Kernel/Sys/syscall.obr");
-  const docs = read("ZerOS-PRO/Kernel/Docs/README.md");
-  const security = read("ZerOS-PRO/Kernel/Sys/security.mr");
-  const securityObr = read("ZerOS-PRO/Kernel/Sys/security.obr");
-  const fsmeta = read("ZerOS-PRO/Kernel/Sys/fsmeta.obr");
+  const kabi = read("ZerOS-PRO/Kernel/Sys/kabi.obr");
+  const kabifs = read("ZerOS-PRO/Kernel/Sys/kabifs.obr");
+  const attrs = read("ZerOS-PRO/Kernel/Sys/kabimetaattr.obr");
+  const pathOps = read("ZerOS-PRO/Kernel/Sys/kabimetapath.obr");
+  const meta = read("ZerOS-PRO/Kernel/Sys/fsmeta.obr");
   const nasfd = read("ZerOS-PRO/Kernel/Fs/nasfd.obr");
   const abiCore = read("Compiler/ObrCompiler/lib/obr/abi/core.obr");
   const perm = read("ZerOS-PRO/Kernel/Fs/vfs/Perm.obr");
@@ -251,27 +264,28 @@ const offerRequest = (verb, payload) => encodeOfferPayload(320, rawOffer(verb, p
   const tail = read("ZerOS-PRO/Resource/Bin/tail.obr");
 
   assert.ok(plan.includes("security.obr") && plan.includes("fsmeta.obr"), "Plan links kernel security/fsmeta modules");
-  assert.match(dispatch, /if \(service == 102L\) \{ return fsmetaService\(home, pid\); \}/, "service 102 routed");
-  assert.ok(docs.includes("| 102 | FS metadata:"), "service 102 documented");
+  assert.match(kabi, /return kabiFs\(pid, op, sq, input, room, buf, used\)/);
   assert.ok(plan.includes("path.join(kernel, \"Fs\", \"vfs\")"), "kernel include path exposes vfs headers to object compilation");
 
-  assert.match(security, /const long SecurityCap = 35L;/, "CAP_FS_ETC bit 35");
-  assert.ok(securityObr.includes("secIsSecretRaw") && securityObr.includes("securityPermitRaw"), "secret_t policy hook");
-  assert.ok(fsmeta.includes("fmHasCap(caps, SecurityCap) != 1L"), "explicit relabel requires CAP_FS_ETC");
-  assert.ok(fsmeta.includes("op == 10L") && fsmeta.includes("op == 11L") && fsmeta.includes("op == 12L"), "watch service ops");
-  assert.ok(fsmeta.includes("obr::nas::statxAt") && fsmeta.includes("obr::nas::getxattrAt") && fsmeta.includes("obr::nas::setxattrAt"), "fsmeta uses NAS metadata verbs");
-  assert.ok(nasfd.includes("securityValidRaw") && nasfd.includes("procCap(pid, SecurityCap) != 1L"), "mkdir context validates and requires capability");
-  assert.ok(syscall.includes("long mode = (a1 & 4095L) & ~mask;"), "syscall mkdir applies caller mode through umask");
-  assert.ok(syscall.includes("a0, mode, procEuid(pid)") && syscall.includes("auditAppend(pid, 15L, created, mode,"), "mkdir creation and audit share the effective mode");
-  assert.ok(abiCore.includes("abiSyscall(74L, bits / 8L, 493L,"), "raw mkdir defaults to 0755 before applying the process umask");
+  await diagnostic('labelcheck', ['Sys/security', 'Mm/arena']);
+  assert.match(kabifs, /op == 32L[^]*?mode > 4095L[^]*?nasfdMkdirPath\(path, mode, 0L, 0L\)/);
+  assert.match(nasfd, /deRfun nasfdMkdirPath\([^]*?contextBytes > 0L[^]*?procCap\(pid, SecurityCap\) != 1L[^]*?securityValidRaw[^]*?nasfdCreateParent\(counted, pid\)[^]*?mode = mode & ~procUmask\(pid, 0L, 0L\)[^]*?obr::nas::makeDirectoryOwnedAt\(counted, mode, procEuid\(pid\), procEgid\(pid\), context, contextBytes\)[^]*?auditAppend\(pid, 15L, 0L, mode, status\)[^]*?if \(status == 0L\) \{ fsEventCounted\(counted, FsEventCreate\);/);
+  assert.doesNotMatch(nasfd, /obr::nas::(?:mkdirAt|metaAt)\(/, 'creation and labeling must be a single operation');
+  assert.match(kabifs, /nasPathUnderEtc\(counted\)[^]*?procCap\(pid, CapFsEtc\) != 1L[^]*?obr::nas::statxAt[^]*?procFileDenied\(pid, counted, dev, ino, node\)/);
+  assert.match(kabifs, /procEuid\(pid\) != owner && procCap\(pid, CapFowner\) != 1L[^]*?procCap\(pid, CapChown\) != 1L[^]*?mode & 3072L[^]*?obr::nas::setmetaAt[^]*?fsEventCounted\(counted, FsEventAttrib\)/);
+  assert.match(attrs, /privileged = procCap\(pid, SecurityCap\) == 1L[^]*?scope == 2L && !privileged[^]*?label && write && !privileged[^]*?securityValidRaw[^]*?fmGuard\(pid, path, write \? 2L : 4L/);
+  assert.match(pathOps, /fmMkdir\([^]*?procCap\(pid, SecurityCap\) != 1L[^]*?securityValidRaw[^]*?fmGuard\([^]*?kabiExpired\(sq\)[^]*?nasfdMkdirPath\(path \+ 8L, mode, context, bytes\)/);
+  assert.match(meta, /fmWatch\([^]*?current - seq > FmEvents[^]*?fmGuard\(pid, path, 4L[^]*?fsEventPoll\(seq, name\)[^]*?fmVisible\(pid, change.path/);
+  assert.match(read("Compiler/ObrCompiler/lib/obr/fs/dir.obr"),
+    /obr::dir::make\(string path\)[^{]*\{\s*long status = obr::abi::makeDirectory\(path, 493L, 1L\);/);
+  assert.match(abiCore, /makeDirectory\(string path, long mode, long hasMode\)[^{]*\{\s*return obr::abi::makeDirectoryContext\(path, mode, hasMode, "", 0L\);/);
+  assert.match(abiCore, /makeDirectoryContext\(string path[^]*?kabiPathVoid\(32L, path,/);
   assert.ok(perm.includes("deRfun nasStickyDenied("), "sticky deletion policy present");
   assert.ok(node.includes("createdMode = createdMode | 1024L;"), "setgid directory inheritance in VFS");
   assert.ok(node.includes("fsEventString(oldPath, 2L)") && node.includes("fsEventString(newPath, 5L)"), "rename emits watch events");
 
-  assert.ok(tail.includes("obr::proc::watchSeq(home)") && tail.includes("obr::proc::watchPoll(home, fsSeq[w], wp)"), "tail polls kernel watch");
-  assert.ok(tail.includes("obr::proc::slot(home, 704L)") && tail.includes("obr::proc::slot(home, 768L)"), "tail tracks dev/ino replacement");
-  assert.ok(tail.includes("obr::rest::span(0L, 2000000L)"), "tail waits with short host-friendly spans");
-  assert.ok(tail.includes("obr::print::flush(home)"), "followed output is flushed without waiting for exit");
+  assert.match(tail, /obr::abi::statHandle\(fd, &meta\)[^]*?fstatFd\(fd, &newSize, &newMode, &newMtime, &newDev, &newIno\)[^]*?f\.ino != newIno \|\| f\.dev != newDev/);
+  assert.match(tail, /obr::rest::span\(waitMillis \/ 1000L,[^]*?obr::stdout::flush\(\) != 0L[^]*?sleepInterval\(\s*sleepSec, sleepNanos\)/);
 
   const protocolDoc = read("Documents/Protocol/PhysicalHardware/Nas/ZNP2.md");
   const registry = read("Documents/Protocol/PhysicalHardware/Nas/NPOperationRegistry.md");

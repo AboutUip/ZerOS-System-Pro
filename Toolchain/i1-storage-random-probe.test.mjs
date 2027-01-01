@@ -1,9 +1,8 @@
 /**
- * I1 line-99 storage-random-sizes probe contract tests.
+ * I1 storage-random-sizes probe contract tests.
  *
  * No browser/Vite/NAS/Chrome/server is launched and no fixed port is touched.
- * Small temporary fixtures are <= 1 MiB and are removed in finally; the sealed
- * old root is inspected read-only.
+ * Small temporary fixtures are <= 1 MiB and are removed in finally.
  */
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -50,8 +49,6 @@ import { getWorkloadById } from "./i1-workload-manifest.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, "i1-storage-random-probe.mjs");
 const repoRoot = path.resolve(here, "..");
-const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? path.join(repoRoot, "old-root-placeholder");
-const oldFixtureDir = path.join(oldRoot, "ZerOS-PRO", "Hardware", "Nas", "Root", "temp", "test");
 
 function sha256FileStream(file) {
   const hash = crypto.createHash("sha256");
@@ -84,9 +81,9 @@ function sha256FileStream(file) {
   assert.equal(manifest.thresholds.reportAllSizesAndModes, true);
   assert.equal(manifest.thresholds.zeroThroughputPlaceholderAllowed, false);
 
-  assert.equal(I1_STORAGE_RANDOM_SCHEMA, "zeros.zap-rewrite.i1-storage-random-probe/1");
-  assert.equal(I1_STORAGE_RANDOM_PLAN_SCHEMA, "zeros.zap-rewrite.i1-storage-random-plan/1");
-  assert.deepEqual({ ...I1_STORAGE_RANDOM_FIXED_PORTS }, { preview: 5181, nas: 8765, forbiddenPreview: 5173 });
+  assert.equal(I1_STORAGE_RANDOM_SCHEMA, "zeros.performance.i1-storage-random-probe/1");
+  assert.equal(I1_STORAGE_RANDOM_PLAN_SCHEMA, "zeros.performance.i1-storage-random-plan/1");
+  assert.deepEqual({ ...I1_STORAGE_RANDOM_FIXED_PORTS }, { preview: 15181, nas: 18765, forbiddenPreview: 5173 });
   assert.deepEqual([...I1_STORAGE_RANDOM_SIZES_MIB], [1, 16, 64, 512]);
   assert.deepEqual([...I1_STORAGE_RANDOM_MODES], ["cold", "hot", "read", "write", "bidirectional"]);
   assert.deepEqual({ ...I1_STORAGE_RANDOM_GATES }, { hotRoundsMin: 5, warmupPerRoundMin: 5, scoredPerRoundMin: 30 });
@@ -105,11 +102,7 @@ function sha256FileStream(file) {
   assert.equal(I1_STORAGE_RANDOM_FIXTURE_SPECS.length, 4);
   const bySize = Object.fromEntries(I1_STORAGE_RANDOM_FIXTURE_SPECS.map((spec) => [spec.sizeMiB, spec]));
   assert.equal(bySize[1].sha256, undefined);
-  assert.equal(bySize[1].oldExpectedSha256, "d26b9f0828affb171e7492e320cc2d83565c7bf71cc4bc36fd79db855208f915");
-  assert.equal(bySize[16].oldExpectedSha256, "3a74161f6f305011915fa74d9c3eb953210aceba35502d7897e8c5a416f78fc1");
-  assert.equal(bySize[64].oldExpectedSha256, "2bbc65b09ce64cfbdf44fc5c0d415b4aa563e62ff0d5fd34702a9680ef6ffb23");
   assert.equal(bySize[512].source, "deterministic-generated");
-  assert.equal(bySize[512].oldExpectedSha256, null);
   assert.equal(bySize[512].guestPath, "/temp/test/rand-512m.bin");
   assert.equal(bySize[512].generator.seed, "zeros-i1-storage-random-512m-v1");
   const meta = deterministicRandomFixtureMetadata();
@@ -118,39 +111,18 @@ function sha256FileStream(file) {
   assert.match(meta.ivSha256, /^[0-9a-f]{64}$/);
 }
 
-/* sealed old-root fixtures: actual SHA-256/randomness, 512 MiB absent; read-only */
-if (fs.existsSync(oldFixtureDir)) {
-  for (const spec of I1_STORAGE_RANDOM_FIXTURE_SPECS) {
-    if (spec.source !== "sealed-old-fixture") continue;
-    const file = path.join(oldFixtureDir, spec.name);
-    assert.ok(fs.existsSync(file), `sealed old fixture must exist: ${file}`);
-    assert.equal(fs.statSync(file).size, spec.bytes);
-    assert.equal(sha256FileStream(file), spec.oldExpectedSha256, `actual SHA-256 for ${spec.name}`);
-  }
-  const oldOneMeg = path.join(oldFixtureDir, "rand-1m.bin");
-  const analysis = analyzeRandomFile(oldOneMeg);
-  assert.equal(analysis.randomOk, true, `old rand-1m.bin randomness: ${analysis.randomReasons.join("; ")}`);
-  assert.equal(analysis.distinctBytes, 256);
-  assert.ok(analysis.chiSquare < 500);
-  assert.ok(analysis.gzipRatio > 0.98);
-  assert.equal(fs.existsSync(path.join(oldFixtureDir, "rand-512m.bin")), false, "512 MiB fixture must be absent in sealed old root");
-  const oldRootVersion = fs.existsSync(path.join(oldRoot, "VERSION")) ? fs.readFileSync(path.join(oldRoot, "VERSION"), "utf8").trim() : null;
-  assert.equal(oldRootVersion, "1.0.0");
-}
-
 /* CLI parsing and usage */
 {
   const help = usage();
   for (const needle of [
-    "--out=<dir>", "--old-root=<dir>", "--variants=old,new", "--profile=hot|single", "--sizes=<list>",
-    "--modes=<list>", "--plan-only", "--dry-run", "--debug-port=<n>", "--timeout=<ms>", "5181", "8765", "5173",
+    "--out=<dir>", "--profile=hot|single", "--sizes=<list>",
+    "--modes=<list>", "--plan-only", "--dry-run", "--debug-port=<n>", "--timeout=<ms>", "15181", "18765", "5173",
     "cold-cache-drop-unavailable", "SHA256SUMS",
   ]) assert.ok(help.includes(needle), `usage mentions ${needle}`);
 
   const parsed = parseArgs(["--out=tmp-out", "--chrome=" + process.execPath], {});
   assert.equal(parsed.out, path.resolve("tmp-out"));
   assert.equal(parsed.root, repoRoot);
-  assert.equal(parsed.oldRoot, null);
   assert.equal(parsed.profile, "hot");
   assert.equal(parsed.rounds, 5);
   assert.equal(parsed.warmup, 5);
@@ -158,10 +130,10 @@ if (fs.existsSync(oldFixtureDir)) {
   assert.deepEqual(parsed.sizes, [1, 16, 64, 512]);
   assert.deepEqual(parsed.modes, ["cold", "hot", "read", "write", "bidirectional"]);
   assert.deepEqual(parsed.variants, ["new"]);
-  assert.equal(parsed.first, "old");
+  assert.equal(parsed.first, "new");
   assert.equal(parsed.width, 1280);
   assert.equal(parsed.height, 720);
-  assert.equal(parsed.debugPort, 9421);
+  assert.equal(parsed.debugPort, 19421);
   assert.equal(parsed.timeoutMs, 300000);
   assert.equal(parsed.preEnterDelayMs, 120);
   assert.equal(parsed.planOnly, false);
@@ -172,9 +144,6 @@ if (fs.existsSync(oldFixtureDir)) {
     "--out", "tmp-out2",
     "--plan-only",
     "--root", repoRoot,
-    "--old-root", oldRoot,
-    "--variants=old,new",
-    "--first=new",
     "--profile=single",
     "--rounds=2",
     "--warmup=1",
@@ -191,8 +160,7 @@ if (fs.existsSync(oldFixtureDir)) {
     "--debug-port=9430",
   ], {});
   assert.equal(explicit.root, path.resolve(repoRoot));
-  assert.equal(explicit.oldRoot, path.resolve(oldRoot));
-  assert.deepEqual(explicit.variants, ["old", "new"]);
+  assert.deepEqual(explicit.variants, ["new"]);
   assert.equal(explicit.first, "new");
   assert.deepEqual(explicit.sizes, [1, 16]);
   assert.deepEqual(explicit.modes, ["hot", "read"]);
@@ -206,8 +174,7 @@ if (fs.existsSync(oldFixtureDir)) {
   assert.equal(explicit.generatedAt, "2026-12-22T00:00:00.000Z");
   assert.equal(explicit.debugPort, 9430);
 
-  const envParsed = parseArgs(["--out=tmp-env", "--plan-only", "--variants=new"], { ZEROS_I1_OLD_ROOT: oldRoot, ZEROS_I1_CHROME: process.execPath });
-  assert.equal(envParsed.oldRoot, path.resolve(oldRoot));
+  const envParsed = parseArgs(["--out=tmp-env", "--plan-only"], { ZEROS_I1_CHROME: process.execPath });
   assert.equal(envParsed.chrome, path.resolve(process.execPath));
   assert.equal(parseArgs(["--help"], {}).help, true);
 
@@ -215,7 +182,7 @@ if (fs.existsSync(oldFixtureDir)) {
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--bogus=1"], {}), /unknown option/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--sizes"], {}), /--sizes requires a value/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--profile=bogus"], {}), /--profile/);
-  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--first=sideways"], {}), /--first must be old or new/);
+  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--first=sideways"], {}), /unknown option/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--variants=old,old"], {}), /--variants/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--variants=sideways"], {}), /--variants/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--rounds=0"], {}), /--rounds/);
@@ -229,25 +196,25 @@ if (fs.existsSync(oldFixtureDir)) {
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--width=2049"], {}), /--width/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--height=479"], {}), /--height/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--height=2049"], {}), /--height/);
-  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=5181"], {}), /collides/);
-  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=8765"], {}), /collides/);
+  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=15181"], {}), /collides/);
+  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=18765"], {}), /collides/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=5173"], {}), /collides/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=80"], {}), /valid TCP port/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--timeout=0"], {}), /--timeout/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--limit-runs=0"], {}), /--limit-runs/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--generated-at=not-a-date"], {}), /--generated-at/);
   assert.throws(() => parseArgs(["--out=x"], { ZEROS_I1_CHROME: "", ProgramFiles: "", "ProgramFiles(x86)": "", LOCALAPPDATA: "" }), /chrome executable not found/);
-  assert.throws(() => parseArgs(["--out=x", "--chrome=" + process.execPath, "--variants=old"], {}), /--old-root=<dir>/);
-  assert.throws(() => parseArgs(["--out=x", "--chrome=" + process.execPath, "--old-root=does-not-exist", "--variants=old"], {}), /--old-root does not exist/);
+  assert.throws(() => parseArgs(["--out=x", "--chrome=" + process.execPath, "--variants=old"], {}), /unknown option/);
+  assert.throws(() => parseArgs(["--out=x", "--chrome=" + process.execPath, "--old-root=does-not-exist", "--variants=old"], {}), /unknown option/);
 }
 
-/* plan generation: hot default, single/subset, old/new alternation, cold refusal */
+/* plan generation: hot default, single/subset, independent runs, cold refusal */
 {
   const hot = buildStorageRandomPlan({
     sizes: I1_STORAGE_RANDOM_SIZES_MIB,
     modes: I1_STORAGE_RANDOM_MODES,
-    variants: ["old", "new"],
-    first: "old",
+    variants: ["new"],
+    first: "new",
     profile: "hot",
     width: 1280,
     height: 720,
@@ -258,22 +225,21 @@ if (fs.existsSync(oldFixtureDir)) {
   assert.equal(hot.rounds, 5);
   assert.equal(hot.warmup, 5);
   assert.equal(hot.scored, 30);
-  assert.equal(hot.runs.length, 10);
-  assert.deepEqual(hot.runs.map((run) => run.variant), ["old", "new", "old", "new", "old", "new", "old", "new", "old", "new"]);
-  assert.deepEqual(hot.runs.map((run) => run.round), [1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
+  assert.equal(hot.runs.length, 5);
+  assert.deepEqual(hot.runs.map((run) => run.variant), Array(5).fill("new"));
+  assert.deepEqual(hot.runs.map((run) => run.round), [1, 2, 3, 4, 5]);
   assert.ok(hot.runs.every((run) => run.warmup === 5 && run.scored === 30));
   assert.equal(hot.hotCells.length, 12);
   assert.equal(hot.coldCells.length, 12);
   assert.equal(hot.cells.length, 24);
-  assert.equal(hot.totalPlannedSamples, 10 * 12 * 35);
-  assert.equal(hot.totalPlannedVerifications, 10 * 12);
+  assert.equal(hot.totalPlannedSamples, 5 * 12 * 35);
+  assert.equal(hot.totalPlannedVerifications, 5 * 12);
   assert.equal(hot.gates.hotProfileSatisfied, true);
   assert.equal(hot.gates.completeSizeSelection, true);
   assert.equal(hot.gates.completeModeSelection, true);
-  assert.equal(hot.gates.bothVariantsSelected, true);
-  assert.deepEqual(hot.fixedPorts, { preview: 5181, nas: 8765, forbiddenPreview: 5173 });
+  assert.deepEqual(hot.fixedPorts, { preview: 15181, nas: 18765, forbiddenPreview: 5173 });
   assert.equal(hot.trace.debugFlag, 0);
-  assert.equal(hot.trace.mode, "status-only");
+  assert.equal(hot.trace.mode, "closed");
   assert.deepEqual(hot.display, { width: 1280, height: 720, flagBytes: 4, flagHex: "0005d002", mode: "fixed", maxDimension: 2048 });
   assert.ok(hot.cells.every((cell) => cell.cacheState === "cold" ? cell.supported === false && cell.command === null && cell.basis.code === "cold-cache-drop-unavailable" : cell.supported === true && typeof cell.command === "string"));
   const readCell = hot.hotCells.find((cell) => cell.sizeMiB === 16 && cell.direction === "read");
@@ -288,7 +254,7 @@ if (fs.existsSync(oldFixtureDir)) {
     sizes: I1_STORAGE_RANDOM_SIZES_MIB,
     modes: I1_STORAGE_RANDOM_MODES,
     variants: ["new"],
-    first: "old",
+    first: "new",
     profile: "single",
     generatedAt: "2026-12-22T00:00:00.000Z",
   });
@@ -302,7 +268,7 @@ if (fs.existsSync(oldFixtureDir)) {
   const subset = buildStorageRandomPlan({
     sizes: [1],
     modes: ["hot", "read"],
-    variants: ["old", "new"],
+    variants: ["new"],
     first: "new",
     profile: "single",
     generatedAt: "2026-12-22T00:00:00.000Z",
@@ -314,9 +280,9 @@ if (fs.existsSync(oldFixtureDir)) {
   assert.equal(subset.selection.includeCold, false);
   assert.equal(subset.hotCells.length, 1);
   assert.equal(subset.coldCells.length, 0);
-  assert.deepEqual(subset.runs.map((run) => `${String(run.round)}:${run.variant}`), ["1:new", "1:old"]);
-  assert.equal(subset.runs.length, 2);
-  assert.equal(subset.totalPlannedSamples, 2);
+  assert.deepEqual(subset.runs.map((run) => `${String(run.round)}:${run.variant}`), ["1:new"]);
+  assert.equal(subset.runs.length, 1);
+  assert.equal(subset.totalPlannedSamples, 1);
   assert.equal(subset.gates.completeSizeSelection, false);
   assert.equal(subset.gates.completeModeSelection, false);
 
@@ -405,40 +371,20 @@ if (fs.existsSync(oldFixtureDir)) {
 }
 
 /* staging/copy/cleanup on temporary roots (<= 1 MiB copy, cleaned in finally) */
-if (fs.existsSync(oldFixtureDir)) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i1-storage-random-stage-"));
+{
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "i1-storage-fixtures-"));
   try {
-    const fakeRootA = path.join(tmp, "root-a");
-    const fakeRootB = path.join(tmp, "root-b");
-    fs.mkdirSync(fakeRootA, { recursive: true });
-    fs.mkdirSync(fakeRootB, { recursive: true });
-    const options = { root: fakeRootA, oldRoot: null, fixtureSource: oldFixtureDir, sizes: [1] };
-    const state = stageFixtures(options, [fakeRootA, fakeRootB], [1]);
-    assert.equal(state.schema, "zeros.zap-rewrite.i1-storage-random-fixtures/1");
-    assert.equal(state.createdFiles.length, 2);
-    assert.equal(state.specs[1].sha256, "d26b9f0828affb171e7492e320cc2d83565c7bf71cc4bc36fd79db855208f915");
-    assert.equal(state.specs[1].randomness.randomOk, true);
-    for (const root of [fakeRootA, fakeRootB]) {
-      const target = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root", "temp", "test", "rand-1m.bin");
-      assert.ok(fs.existsSync(target), `staged fixture exists ${target}`);
-      assert.equal(sha256FileStream(target), state.specs[1].sha256);
-      assert.equal(fs.statSync(target).size, 1024 * 1024);
-    }
-    assert.equal(fs.existsSync(path.join(oldFixtureDir, "rand-512m.bin")), false);
-    const cleanup = cleanupStagedFixtures(state);
-    assert.equal(cleanup.ok, true, JSON.stringify(cleanup.residue));
-    assert.equal(cleanup.remainingCreatedFiles.length, 0);
-    assert.equal(cleanup.remainingCreatedDirs.length, 0);
-    assert.equal(cleanup.snapshotChecks.every((item) => item.ok === true), true);
-    assert.equal(cleanup.sourceChecks.every((item) => item.ok === true), true);
-    for (const root of [fakeRootA, fakeRootB]) {
-      assert.equal(fs.existsSync(path.join(root, "ZerOS-PRO")), false, "created staging directories must be removed");
-    }
-    assert.equal(fs.existsSync(path.join(oldFixtureDir, "rand-1m.bin")), true);
-    assert.equal(sha256FileStream(path.join(oldFixtureDir, "rand-1m.bin")), state.specs[1].sha256);
-    assert.equal(cleanupStagedFixtures(null).ok, true);
+    const guestRoot = path.join(temporary, "guest");
+    fs.mkdirSync(guestRoot);
+    const state = stageFixtures({ sizes: [1] }, [guestRoot], [1]);
+    const target = path.join(guestRoot, "temp", "test", "rand-1m.bin");
+    assert.equal(state.specs[1].sha256, sha256FileStream(target));
+    assert.equal(analyzeRandomFile(target).randomOk, true);
+    assert.equal(fs.statSync(target).size, 1048576);
+    assert.equal(cleanupStagedFixtures(state).ok, true);
+    assert.equal(fs.existsSync(target), false);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(temporary, { recursive: true, force: true });
   }
 }
 
@@ -447,8 +393,8 @@ if (fs.existsSync(oldFixtureDir)) {
   const plan = buildStorageRandomPlan({
     sizes: [1, 512],
     modes: ["cold", "hot", "read", "write", "bidirectional"],
-    variants: ["old"],
-    first: "old",
+    variants: ["new"],
+    first: "new",
     profile: "single",
     rounds: 1,
     warmup: 0,
@@ -466,7 +412,7 @@ if (fs.existsSync(oldFixtureDir)) {
     payloadBytes: cell.payloadBytes,
     effectivePayloadMiB: cell.effectivePayloadMiB,
     round: 1,
-    variant: "old",
+    variant: "new",
     slot: 0,
     command: cell.command,
     exitCode: 0,
@@ -498,7 +444,7 @@ if (fs.existsSync(oldFixtureDir)) {
     payloadBytes: cell.payloadBytes,
     effectivePayloadMiB: cell.effectivePayloadMiB,
     round: 1,
-    variant: "old",
+    variant: "new",
     slot: 0,
     command: cell.command,
     value: status === "ok" ? throughput : null,
@@ -522,30 +468,30 @@ if (fs.existsSync(oldFixtureDir)) {
       fixtureHashMatch: cell.direction === "bidirectional" ? true : null,
       removed: true,
     },
-    ...(status === "ok" ? {} : { message: status === "timeout" ? "timeout exceeded old 512 MiB limit" : `${status} old 512 MiB failure` }),
+    ...(status === "ok" ? {} : { message: status === "timeout" ? "timeout exceeded 512 MiB limit" : `${status} 512 MiB failure` }),
     ...overrides,
   });
-  const oldOne = Object.fromEntries(hotCells.filter((cell) => cell.sizeMiB === 1).map((cell) => [cell.direction, cell]));
-  const old512 = Object.fromEntries(hotCells.filter((cell) => cell.sizeMiB === 512).map((cell) => [cell.direction, cell]));
+  const oneMiB = Object.fromEntries(hotCells.filter((cell) => cell.sizeMiB === 1).map((cell) => [cell.direction, cell]));
+  const largeCells = Object.fromEntries(hotCells.filter((cell) => cell.sizeMiB === 512).map((cell) => [cell.direction, cell]));
   const runs = [{
     position: 0,
     round: 1,
-    variant: "old",
+    variant: "new",
     verifications: [
-      verificationFor(oldOne.read),
-      verificationFor(oldOne.write),
-      verificationFor(oldOne.bidirectional),
-      verificationFor(old512.read, { status: "invalid", correctness: { ok: false, reasons: ["old 512 MiB read unsupported"] }, resultSha256: null }),
-      verificationFor(old512.write, { status: "crash", correctness: { ok: false, reasons: ["old 512 MiB write crashed"] }, resultSha256: null }),
-      verificationFor(old512.bidirectional, { status: "invalid", correctness: { ok: false, reasons: ["old 512 MiB copy unsupported"] }, resultSha256: null }),
+      verificationFor(oneMiB.read),
+      verificationFor(oneMiB.write),
+      verificationFor(oneMiB.bidirectional),
+      verificationFor(largeCells.read, { status: "invalid", correctness: { ok: false, reasons: ["512 MiB read unsupported"] }, resultSha256: null }),
+      verificationFor(largeCells.write, { status: "crash", correctness: { ok: false, reasons: ["512 MiB write crashed"] }, resultSha256: null }),
+      verificationFor(largeCells.bidirectional, { status: "invalid", correctness: { ok: false, reasons: ["512 MiB copy unsupported"] }, resultSha256: null }),
     ],
     samples: [
-      sampleFor(oldOne.read, "ok", 10),
-      sampleFor(oldOne.write, "ok", 20),
-      sampleFor(oldOne.bidirectional, "ok", 30),
-      sampleFor(old512.read, "timeout", null),
-      sampleFor(old512.write, "crash", null),
-      sampleFor(old512.bidirectional, "invalid", null),
+      sampleFor(oneMiB.read, "ok", 10),
+      sampleFor(oneMiB.write, "ok", 20),
+      sampleFor(oneMiB.bidirectional, "ok", 30),
+      sampleFor(largeCells.read, "timeout", null),
+      sampleFor(largeCells.write, "crash", null),
+      sampleFor(largeCells.bidirectional, "invalid", null),
     ],
   }];
   const cells = aggregateCellReports(runs, plan);
@@ -566,7 +512,7 @@ if (fs.existsSync(oldFixtureDir)) {
   assert.equal(failRead.ok, false);
   assert.equal(failRead.measured, null);
   assert.equal(failRead.failure.kind, "out-of-range");
-  assert.match(failRead.failure.message, /old 512 MiB/);
+  assert.match(failRead.failure.message, /512 MiB/);
   assert.ok(failRead.maxSuccess.value > 0);
   assert.equal(failRead.maxSuccess.value, 10);
   assert.equal(failRead.maxSuccess.unit, "MiB/s");
@@ -605,7 +551,7 @@ if (fs.existsSync(oldFixtureDir)) {
   }
   const coverage512Cold = coverage.find((entry) => entry.sizeMiB === 512 && entry.mode === "cold");
   assert.equal(coverage512Cold.status, "failed");
-  assert.equal(coverage512Cold.variants.old.cells.read.failure.code, "cold-cache-drop-unavailable");
+  assert.equal(coverage512Cold.variants.new.cells.read.failure.code, "cold-cache-drop-unavailable");
 
   const inventory = verifySampleInventory(runs, plan, { limitRuns: null });
   assert.equal(inventory.ok, true, JSON.stringify(inventory.mismatches));
@@ -614,7 +560,7 @@ if (fs.existsSync(oldFixtureDir)) {
 
   const zeroAuditOk = auditZeroThroughputPlaceholders(runs, cells);
   assert.equal(zeroAuditOk.ok, true, JSON.stringify(zeroAuditOk.violations));
-  const badRuns = [{ ...runs[0], samples: [...runs[0].samples, { ...sampleFor(oldOne.read, "ok", 10), throughputMibS: 0, value: 0 }] }];
+  const badRuns = [{ ...runs[0], samples: [...runs[0].samples, { ...sampleFor(oneMiB.read, "ok", 10), throughputMibS: 0, value: 0 }] }];
   const zeroAuditBad = auditZeroThroughputPlaceholders(badRuns, cells);
   assert.equal(zeroAuditBad.ok, false);
   assert.ok(zeroAuditBad.violations.some((item) => item.kind === "zero-throughput-placeholder"));
@@ -625,7 +571,7 @@ if (fs.existsSync(oldFixtureDir)) {
   const plan = buildStorageRandomPlan({
     sizes: [512],
     modes: ["cold", "hot", "read"],
-    variants: ["old"],
+    variants: ["new"],
     profile: "single",
     rounds: 1,
     warmup: 0,
@@ -635,16 +581,16 @@ if (fs.existsSync(oldFixtureDir)) {
   const runs = [{
     position: 0,
     round: 1,
-    variant: "old",
+    variant: "new",
     verifications: [{
       status: "timeout", phase: "verify", cellId: cell.id, direction: "read", cacheState: "hot", sizeMiB: 512,
-      round: 1, variant: "old", command: cell.command, exitCode: null, eventComplete: false, traceOffClean: false,
+      round: 1, variant: "new", command: cell.command, exitCode: null, eventComplete: false, traceOffClean: false,
       resultSha256: null, destination: null, correctness: { ok: false, reasons: ["verification timeout"] },
       message: "verification timeout",
     }],
     samples: [{
       status: "timeout", phase: "scored", cellId: cell.id, direction: "read", cacheState: "hot", sizeMiB: 512,
-      round: 1, variant: "old", slot: 0, command: cell.command, value: null, throughputMibS: null,
+      round: 1, variant: "new", slot: 0, command: cell.command, value: null, throughputMibS: null,
       exitCode: null, eventComplete: false, traceOffClean: false, stdout: null, stderr: null,
       resultSha256: null, destination: null, message: "timeout waiting for prompt",
     }],
@@ -661,7 +607,7 @@ if (fs.existsSync(oldFixtureDir)) {
 
 /* result hash consistency, sample inventory synthetic (single run ok) */
 {
-  const plan = buildStorageRandomPlan({ sizes: [1], modes: ["hot", "read"], variants: ["old", "new"], first: "old", profile: "single", rounds: 1, warmup: 0, scored: 1 });
+  const plan = buildStorageRandomPlan({ sizes: [1], modes: ["hot", "read"], variants: ["new"], first: "new", profile: "single", rounds: 1, warmup: 0, scored: 1 });
   const cell = plan.hotCells[0];
   const makeRun = (variant, position) => ({
     position,
@@ -670,14 +616,12 @@ if (fs.existsSync(oldFixtureDir)) {
     verifications: [{ status: "ok", phase: "verify", cellId: cell.id, direction: "read", cacheState: "hot", sizeMiB: 1, round: 1, variant, command: cell.command, exitCode: 0, eventComplete: true, traceOffClean: true, resultSha256: "common-hash", destination: null, correctness: { ok: true, reasons: [] } }],
     samples: [{ status: "ok", phase: "scored", cellId: cell.id, direction: "read", cacheState: "hot", sizeMiB: 1, round: 1, variant, slot: 0, command: cell.command, value: 12, throughputMibS: 12, durationMs: 1000 / 12, exitCode: 0, eventComplete: true, traceOffClean: true, stdout: "", stderr: "", resultSha256: "common-hash", destination: null }],
   });
-  const runs = [makeRun("old", 0), makeRun("new", 1)];
+  const runs = [makeRun("new", 0)];
   const cells = aggregateCellReports(runs, plan);
-  assert.equal(cells.length, 2);
+  assert.equal(cells.length, 1);
   assert.ok(cells.every((item) => item.status === "collected" && item.measured.summary.p50 === 12));
   assert.equal(verifySampleInventory(runs, plan, { limitRuns: null }).ok, true);
-  const hashesOld = new Set(cells[0].verification.perRound.map((item) => item.resultSha256));
-  const hashesNew = new Set(cells[1].verification.perRound.map((item) => item.resultSha256));
-  assert.deepEqual([...hashesOld], [...hashesNew]);
+  assert.deepEqual(cells[0].verification.perRound.map((item) => item.resultSha256), ["common-hash"]);
 }
 
 /* dry-run and SHA256SUMS contracts */
@@ -693,18 +637,15 @@ if (fs.existsSync(oldFixtureDir)) {
       "--modes=hot,read",
     ], {});
     const report = buildDryRunReport(options);
-    assert.equal(report.schema, "zeros.zap-rewrite.i1-storage-random-dry-run/1");
+    assert.equal(report.schema, "zeros.performance.i1-storage-random-dry-run/1");
     assert.equal(report.plan.rounds, 5);
     assert.equal(report.checks.coldUnsupportedDocumented, true);
     assert.equal(report.checks.sizesSelectionComplete, false);
     assert.equal(report.coldBasis.code, "cold-cache-drop-unavailable");
     assert.equal(report.fixtures.length, 1);
     assert.equal(report.fixtures[0].sizeMiB, 1);
-    assert.equal(report.fixtures[0].source, "sealed-old-fixture");
-    const worktreeFixtureDir = path.join(repoRoot, "ZerOS-PRO", "Hardware", "Nas", "Root", "temp", "test");
-    const worktreeFixtureDirBefore = fs.existsSync(worktreeFixtureDir);
+    assert.equal(report.fixtures[0].source, "deterministic-generated");
     assert.equal(fs.existsSync(path.join(tmp, "out")), false, "dry-run report builder must not write files");
-    assert.equal(fs.existsSync(worktreeFixtureDir), worktreeFixtureDirBefore, "dry-run must not stage into worktree");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -714,7 +655,7 @@ if (fs.existsSync(oldFixtureDir)) {
     fs.mkdirSync(path.join(sumsTmp, "process-logs"), { recursive: true });
     fs.writeFileSync(path.join(sumsTmp, "report.json"), "{\"ok\":true}\n", "utf8");
     fs.writeFileSync(path.join(sumsTmp, "notes.md"), "# storage-random probe 证据\n", "utf8");
-    fs.writeFileSync(path.join(sumsTmp, "process-logs", "nas.log"), "NAS 8765\n", "utf8");
+    fs.writeFileSync(path.join(sumsTmp, "process-logs", "nas.log"), "NAS 18765\n", "utf8");
     const files = writeSha256Sums(sumsTmp);
     assert.deepEqual(files, ["notes.md", "process-logs/nas.log", "report.json"]);
     const sumsText = fs.readFileSync(path.join(sumsTmp, "SHA256SUMS"), "utf8");
@@ -755,8 +696,6 @@ if (fs.existsSync(oldFixtureDir)) {
       script,
       `--out=${out}`,
       "--plan-only",
-      "--variants=old,new",
-      "--first=old",
       "--profile=hot",
       "--generated-at=2026-12-22T00:00:00.000Z",
     ], {
@@ -768,11 +707,11 @@ if (fs.existsSync(oldFixtureDir)) {
     assert.equal(run.status, 0, run.stderr || run.stdout);
     const stdout = JSON.parse(run.stdout);
     assert.equal(stdout.ok, true);
-    assert.equal(stdout.runs, 10);
+    assert.equal(stdout.runs, 5);
     assert.equal(stdout.rounds, 5);
     assert.equal(stdout.warmup, 5);
     assert.equal(stdout.scored, 30);
-    assert.equal(stdout.totalPlannedSamples, 4200);
+    assert.equal(stdout.totalPlannedSamples, 2100);
     assert.equal(stdout.hotCells, 12);
     assert.equal(stdout.coldCells, 12);
     assert.equal(stdout.hotProfileSatisfied, true);
@@ -782,11 +721,11 @@ if (fs.existsSync(oldFixtureDir)) {
     const raw = fs.readFileSync(planFile);
     assert.equal(raw.includes(0), false, "plan.json must be UTF-8 without NUL");
     const plan = JSON.parse(raw.toString("utf8"));
-    assert.equal(plan.schema, "zeros.zap-rewrite.i1-storage-random-plan/1");
-    assert.equal(plan.totalPlannedSamples, 4200);
-    assert.equal(plan.totalPlannedVerifications, 120);
+    assert.equal(plan.schema, "zeros.performance.i1-storage-random-plan/1");
+    assert.equal(plan.totalPlannedSamples, 2100);
+    assert.equal(plan.totalPlannedVerifications, 60);
     assert.equal(plan.gates.hotProfileSatisfied, true);
-    assert.deepEqual(plan.order, ["old", "new"]);
+    assert.deepEqual(plan.order, ["new"]);
     assert.equal(plan.cells.length, 24);
     assert.ok(!fs.existsSync(path.join(out, "report.json")), "plan-only must not run the probe");
   } finally {
@@ -817,53 +756,4 @@ if (fs.existsSync(oldFixtureDir)) {
   assert.match(missingOut.stderr, /--out=<dir> is required/);
 }
 
-/* CLI dry-run against real roots (no fixtures/flags/ports/browser touched) */
-if (fs.existsSync(oldRoot)) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i1-storage-random-dry-cli-"));
-  try {
-    const out = path.join(tmp, "out");
-    const newFixtureDir = path.join(repoRoot, "ZerOS-PRO", "Hardware", "Nas", "Root", "temp", "test");
-    const newFixtureDirBefore = fs.existsSync(newFixtureDir);
-    const old512Before = fs.existsSync(path.join(oldFixtureDir, "rand-512m.bin"));
-    const run = spawnSync(process.execPath, [
-      script,
-      `--out=${out}`,
-      `--root=${repoRoot}`,
-      `--old-root=${oldRoot}`,
-      `--chrome=${process.execPath}`,
-      "--dry-run",
-      "--generated-at=2026-12-22T00:00:00.000Z",
-    ], {
-      cwd: path.resolve(here, ".."),
-      encoding: "utf8",
-      timeout: 120000,
-      windowsHide: true,
-    });
-    assert.equal(run.status, 0, run.stderr || run.stdout);
-    const report = JSON.parse(run.stdout);
-    assert.equal(report.schema, "zeros.zap-rewrite.i1-storage-random-dry-run/1");
-    assert.equal(report.ok, true);
-    assert.equal(report.checks.rootExists, true);
-    assert.equal(report.checks.nasServerPresent, true);
-    assert.equal(report.checks.viteCliPresent, true);
-    assert.equal(report.checks.chromePresent, true);
-    assert.equal(report.checks.fixturesReady, true);
-    assert.equal(report.checks.coldUnsupportedDocumented, true);
-    assert.equal(report.fixtures.length, 4);
-    const size512 = report.fixtures.find((item) => item.sizeMiB === 512);
-    assert.equal(size512.source, "deterministic-generated");
-    assert.equal(size512.generator.seed, "zeros-i1-storage-random-512m-v1");
-    assert.equal(size512.targets.every((target) => target.exists === false && target.ready === true), true);
-    const size1 = report.fixtures.find((item) => item.sizeMiB === 1);
-    assert.equal(size1.targets.every((target) => target.shaOk === true && target.randomnessOk === true && target.ready === true), true);
-    assert.equal(fs.existsSync(path.join(out, "dry-run.json")), true);
-    assert.equal(fs.existsSync(path.join(out, "plan.json")), true);
-    assert.equal(fs.readFileSync(path.join(out, "dry-run.json")).includes(0), false);
-    assert.equal(fs.existsSync(path.join(oldFixtureDir, "rand-512m.bin")), old512Before, "dry-run must not stage 512 MiB into old root");
-    assert.equal(fs.existsSync(newFixtureDir), newFixtureDirBefore, "dry-run must not stage into worktree");
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-}
-
-console.log("i1-storage-random-probe: manifest/CLI, old/new hot plan, cold refusal, honest maxSuccess, deterministic fixture staging/cleanup, SHA256SUMS and dry-run contract tests ok");
+console.log("i1-storage-random-probe: manifest/CLI, current-guest hot plan, cold refusal, honest maxSuccess, deterministic fixture staging/cleanup, SHA256SUMS and dry-run contract tests ok");

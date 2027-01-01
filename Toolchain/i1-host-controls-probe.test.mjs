@@ -16,8 +16,8 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const probe = path.join(here, "i1-host-controls-probe.mjs");
 
-assert.equal(I1_HOST_CONTROLS_SCHEMA, "zeros.zap-rewrite.i1-host-controls-probe/1");
-assert.deepEqual(I1_HOST_FIXED_PORTS, { preview: 5181, nas: 8765, forbiddenPreview: 5173 });
+assert.equal(I1_HOST_CONTROLS_SCHEMA, "zeros.performance.i1-host-controls-probe/1");
+assert.deepEqual(I1_HOST_FIXED_PORTS, { preview: 15181, nas: 18765, forbiddenPreview: 5173 });
 assert.deepEqual(Object.keys(I1_HOST_CONTROLS), [
   "typedarray-set",
   "typedarray-copywithin",
@@ -67,14 +67,14 @@ try {
   const planRun = spawnSync(process.execPath, [probe, "--plan-only", `--out=${tempDir}`], { cwd: here, encoding: "utf8" });
   assert.equal(planRun.status, 0, planRun.stderr);
   const plan = JSON.parse(fs.readFileSync(path.join(tempDir, "plan.json"), "utf8"));
-  assert.equal(plan.schema, "zeros.zap-rewrite.i1-bench-runner-plan/1");
+  assert.equal(plan.schema, "zeros.performance.i1-bench-runner-plan/1");
   assert.deepEqual(plan.selection, ["host-controls-same-host"]);
   assert.equal(plan.rounds, 5);
   assert.equal(plan.gates.warmupPerRoundMin, 5);
   assert.equal(plan.gates.scoredPerRoundMin, 30);
   const runs = plan.workloads[0].collection.runs;
-  assert.equal(runs.length, 10);
-  assert.deepEqual(runs.map((r) => r.variant), ["old", "new", "old", "new", "old", "new", "old", "new", "old", "new"]);
+  assert.equal(runs.length, 5);
+  assert.deepEqual(runs.map((r) => r.variant), Array(5).fill("new"));
   assert.ok(runs.every((r) => r.warmup === 5 && r.scored === 30));
 } finally {
   fs.rmSync(tempDir, { recursive: true, force: true });

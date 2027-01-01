@@ -7,11 +7,13 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { coreSource, instructions, ram } from "./zcp3-migration-fixture.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { outputFiles } = await build({
   stdin: {
-    contents: `import { ZerOS as Irq } from "./Bootstrap/CpuIrq";
+    contents: `${coreSource.replace("./ZerOS-PRO/Hardware/Cpu/Native/Zcp3Core", "./Native/Zcp3Core")}
+      import { ZerOS as Irq } from "./Bootstrap/CpuIrq";
       export const runCpuIrqTest = Irq.Hardware.Cpu.runCpuIrqTest;
       export const zirq1MmioRead = Irq.Hardware.Cpu.zirq1MmioRead;
       export const zirq1MmioWrite = Irq.Hardware.Cpu.zirq1MmioWrite;
@@ -31,6 +33,7 @@ const { outputFiles } = await build({
 });
 const module = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 const {
+  Cpu,
   runCpuIrqTest,
   zirq1MmioRead,
   zirq1MmioWrite,
@@ -104,8 +107,40 @@ const high = peekCpuIrq(63);
 assert.equal(high?.line, 23);
 assert.equal(high?.vector, 55);
 assert.equal(pickCpuIrq(63)?.line, 23);
+const irqStack = Buffer.alloc(4096);
+const scratch = Buffer.alloc(8);
+const entry = 32n;
+const code = instructions(Cpu,
+  ["add", 4, 4, 5], ["halt"],
+  ["store", 0, 3, 2, 0, 8], ["const", 4, 0, 0, 0, 0, 999n], ["trapret", 0, 1]);
+const core = new Cpu.Zcp3Core(new Cpu.Zcp3Memory([ram(0, code, "rx"), ram(4096, irqStack), ram(8192, scratch)]));
+core.setRegister(3, 8192n);
+core.setRegister(4, 11n);
+core.setRegister(5, 7n);
+core.armInterruptTrapStack(8192n);
+const interrupted = core.state();
+assert.equal(core.enterExternalTrap(8192n, BigInt(high.vector)), false, "non-executable handler is refused");
+assert.deepEqual(core.state(), interrupted);
+assert.equal(core.enterExternalTrap(entry, BigInt(high.vector)), true);
+const outer = core.state();
+assert.equal(core.enterExternalTrap(entry, 1n), true, "simultaneously pending IRQ stacks a second frame");
+assert.equal(core.state().trapDepth, 2);
+assert.equal(core.getRegister(1), outer.registers[1] - BigInt(Cpu.Zcp3TrapFrameBytes));
+core.runSlice(1);
+const busy = core.state();
+assert.equal(core.enterExternalTrap(entry, 2n), false, "no new entry can overwrite a live handler's locals");
+assert.deepEqual(core.state(), busy);
+assert.equal(scratch.readBigUInt64LE(), 1n);
+core.runSlice(2);
+assert.deepEqual({ ...core.state(), retired: outer.retired }, outer, "trapret restores the intact outer frame");
+const restored = core.runSlice(3);
+assert.equal(restored.kind, "limit");
+assert.equal(scratch.readBigUInt64LE(), 55n);
+assert.deepEqual({ ...restored.state, retired: interrupted.retired }, interrupted);
 assert.equal(completeCpuIrq(63, 23)?.line, 23);
 assert.equal(eoiCpuIrq(63, 23).ok, true);
+assert.equal(core.runSlice(2).kind, "halt");
+assert.equal(core.getRegister(4), 18n);
 
 await runCpuIrqTest({ op: "reset" });
-console.log("cpu-irq host test ok: 64 cpu slots, priority/affinity mmio, affinity routing, eoi");
+console.log("cpu-irq: 64 CPU slots, priority/affinity MMIO, ZCP3 handler/trapret, executable protection and EOI");

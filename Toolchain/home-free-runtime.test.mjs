@@ -1,154 +1,128 @@
-/**
- * Home-free guest API regression:
- * - public low-level libraries and commands never take or mention home;
- * - one private ABI runtime owns the window and hides service result slots;
- * - cat uses the home-free stream/heap/stdout APIs and still streams directly.
- */
+/* Execute the actual cat command and guest libraries with only a ZKABI2 binding. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { processEntry } from "./obr-language-test-process.mjs";
+import { bundle, compile, ram, repo, runtimeSource } from "./zcp3-migration-fixture.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8").replace(/\r\n/gu, "\n");
-const hasWord = (text, word) => new RegExp(`\\b${word}\\b`).test(text);
-const codeOnly = (text) => text.replace(/\/\*[\s\S]*?\*\//gu, "");
+const library = path.join(repo, "Compiler/ObrCompiler/lib/obr");
+const printName = "obr.sys.print";
+const print = compile(fs.readFileSync(path.join(library, "sys/print.obr"), "utf8"),
+  ["-shared", "--module-name", printName]).bytes;
+const catPath = path.join(repo, "ZerOS-PRO/Resource/Bin/cat.obr");
+const cat = fs.readFileSync(catPath, "utf8");
+for (const source of [cat, ...["fs/stream", "mem/heap", "sys/stdout", "sys/status"].map((mod) => fs.readFileSync(path.join(library, `${mod}.mr`), "utf8"))]) {
+  assert.doesNotMatch(source.replace(/\/\*[\s\S]*?\*\//g, ""), /\bhome\b|obr::proc::/);
+}
+const { bytes } = compile(cat, [path.join(library, "sys/stdout.obr")]);
+const { ZbinRuntime } = await bundle(runtimeSource);
+const binding = [7n, 4n, 3n];
+const input = Buffer.from([0, 3, 255, 10, 128, 25, 250, 1, 10]);
 
-const lib = "Compiler/ObrCompiler/lib/obr";
-const publicModules = [
-  `${lib}/fs/stream.mr`,
-  `${lib}/fs/stream.obr`,
-  `${lib}/mem/heap.mr`,
-  `${lib}/mem/heap.obr`,
-  `${lib}/sys/stdout.mr`,
-  `${lib}/sys/stdout.obr`,
-  `${lib}/sys/status.mr`,
-  `${lib}/sys/status.obr`,
-];
-for (const rel of publicModules) {
-  const source = codeOnly(read(rel));
-  assert.equal(hasWord(source, "home"), false, `${rel} is home-free`);
-  assert.equal(source.includes("obr::proc::"), false, `${rel} does not call the raw home-taking proc API`);
-  assert.equal(source.includes("obr.sys.print"), false, `${rel} does not expose or import the home-taking print API directly`);
+function execute({ failRead = false, failWrite = false, showEnds = false } = {}) {
+  const args = showEnds ? ["cat", "-E", "/probe"] : ["cat", "/probe"];
+  const entry = processEntry(args, binding);
+  const heap = 0x18000000n;
+  const mapped = Buffer.alloc(1024 * 1024);
+  const output = [];
+  const errors = [];
+  const trace = [];
+  const allocations = new Map();
+  let next = 0;
+  let readCount = 0;
+  let exit = null;
+  const u64 = (value) => {
+    const data = Buffer.alloc(8);
+    data.writeBigUInt64LE(BigInt(value));
+    return data;
+  };
+  const runtime = new ZbinRuntime({ extraMappings: [entry.mapping, ram(heap, mapped)], platform: {
+    svc(envelope, _address, core) {
+      const read = (at, size) => Buffer.from(core.memory.readRange(at, size));
+      const sq = Buffer.from(envelope);
+      const word = (i) => sq.readBigUInt64LE(i * 8);
+      const vectors = (ptr, count) => Array.from({ length: Number(count) }, (_, i) => {
+        const pair = read(ptr + BigInt(i * 16), 16n);
+        return [pair.readBigUInt64LE(), pair.readBigUInt64LE(8)];
+      });
+      assert.deepEqual([word(0), word(1), word(2)], binding);
+      const op = Number(word(4));
+      const iv = vectors(word(6), word(7));
+      const ov = vectors(word(8), word(9));
+      const request = iv.map(([at, size]) => read(at, size));
+      const arg = (index) => request[0].readBigUInt64LE(index * 8);
+      let status = 0;
+      let reply = [];
+      trace.push(op);
+      if (op === 18) {
+        const size = arg(2);
+        const at = heap + BigInt(next);
+        next += Math.ceil(Number(size) / 8) * 8;
+        assert.ok(next <= mapped.length);
+        allocations.set(at, size);
+        reply = [u64(at)];
+      } else if (op === 19) {
+        assert.equal(allocations.get(arg(0)), arg(1));
+        allocations.delete(arg(0));
+      } else if (op === 5) {
+        assert.equal(arg(0), 1n);
+        assert.equal(request[1].toString(), "/probe");
+        reply = [u64(17)];
+      } else if (op === 6) {
+        assert.equal(arg(0), 17n);
+      } else if (op === 7) {
+        assert.equal(arg(0), 17n);
+        if (failRead) status = 5;
+        else if (readCount++ === 0) reply = [u64(input.length), input];
+        else {
+          assert.ok(output.length > 0, "the previous chunk reached stdout before the next read");
+          reply = [u64(0)];
+        }
+      } else if (op === 8) {
+        assert.equal(arg(1), BigInt(request[1].length));
+        if (arg(0) === 1n && failWrite) status = 5;
+        else {
+          const count = arg(0) === 1n ? Math.min(3, request[1].length) : request[1].length;
+          const chunks = arg(0) === 1n ? output : errors;
+          assert.ok(arg(0) === 1n || arg(0) === 2n);
+          chunks.push(request[1].subarray(0, count));
+          reply = [u64(count)];
+        }
+      } else {
+        assert.equal(op, 4);
+        exit = Number(arg(0));
+      }
+      const cq = Buffer.alloc(64);
+      sq.copy(cq, 0, 0, 32);
+      cq.writeBigUInt64LE(BigInt(status), 32);
+      cq.writeBigUInt64LE(BigInt(reply.reduce((sum, buffer) => sum + buffer.length, 0)), 40);
+      for (const [i, buffer] of reply.entries()) {
+        assert.ok(BigInt(buffer.length) <= ov[i][1]);
+        core.memory.writeRange(ov[i][0], BigInt(buffer.length), buffer);
+      }
+      core.memory.writeRange(word(11), 64n, cq);
+      return status;
+    },
+  } });
+  const target = runtime.loadExecutable(bytes, { registers: [0n, entry.entry], libraries: [{ name: printName, bytes: print }] });
+  const result = target.runSlice(8_000_000);
+  assert.equal(result.kind, "halt", result.fault?.message);
+  assert.ok(trace.includes(6) && trace.includes(19), "close the input and release the stream buffer");
+  return { output: Buffer.concat(output), errors: Buffer.concat(errors).toString(), trace, exit };
 }
 
-/* Public wrappers stay thin and delegate to the private ABI layers. */
-const streamMr = read(`${lib}/fs/stream.mr`);
-assert.ok(streamMr.includes("const long StandardIn = 0L;"));
-assert.ok(streamMr.includes("const long StandardOut = 1L;"));
-assert.ok(streamMr.includes("const long StandardErr = 2L;"));
-assert.ok(streamMr.includes("const long OpenRead = 0L;"));
-const stream = read(`${lib}/fs/stream.obr`);
-assert.ok(stream.includes("return obr::abi::open(path, flags);"));
-assert.ok(stream.includes("return obr::abi::readInto(fd, offset, address, count);"));
-assert.ok(stream.includes("return obr::abi::writeFrom(fd, offset, address, count);"));
-assert.ok(stream.includes("return obr::abi::close(fd);"));
-assert.ok(stream.includes("return obr::abi::seek(fd, offset, whence);"));
-assert.ok(stream.includes("return obr::abi::writeText(fd, text);"));
-assert.match(stream, /deRfun obr::stream::chunkOctets\(\): long \{\s*return 262144L;\s*\}/);
-const mem = read(`${lib}/mem/heap.obr`);
-assert.ok(mem.includes("return obr::abi::alloc(size);") && mem.includes("return obr::abi::free(block, size);"));
-const stdout = read(`${lib}/sys/stdout.obr`);
-assert.ok(stdout.includes("obr::abiout::printOut") && stdout.includes("obr::abiout::printByte"));
-assert.ok(stdout.includes("obr::abiout::printText") && stdout.includes("obr::abiout::printFlush"));
-
-/* Public status library owns canonical negative errno values and reason text. */
-const statusMr = read(`${lib}/sys/status.mr`);
-const status = read(`${lib}/sys/status.obr`);
-assert.ok(statusMr.includes("enum Status : long {") && statusMr.includes("Denied = -1") && statusMr.includes("Again = -11"));
-assert.ok(statusMr.includes("TooLong = -36") && statusMr.includes("NoData = -61") && statusMr.includes("deRfun fromKernel(long value): long;"));
-assert.ok(status.includes("if (value == -36L) { return (long)obr::status::Status::TooLong; }"));
-assert.ok(status.includes("if (value == -61L) { return (long)obr::status::Status::NoData; }"));
-assert.ok(status.includes("if (value == -61L) { return \"No data available\"; }"));
-assert.ok(status.includes("if (value == -36L || value == 6L || value == 7L) { return \"File name too long\"; }"));
-assert.ok(read(`${lib}/sys/status.manifest`).includes("impl status.obr"));
-
-/* Private ABI runtime owns home, bakes the request path and converts result slots. */
-const abiMr = read(`${lib}/abi/core.mr`);
-const abi = read(`${lib}/abi/core.obr`);
-assert.ok(abiMr.includes("deRfun home(): long;") && abiMr.includes("deRfun bytes(): long;"));
-assert.ok(abiMr.includes("deRfun writeText(long fd, string text): long;"));
-assert.ok(abi.includes("return obr::proc::home();"));
-assert.ok(abi.includes("import obr.sys.status;"));
-/* 调度迁移会改变当前核的 boundOrigin；任何静态 home 缓存都会把后续
-   服务写回旧任务的窗口。真实客机 process-enumeration 覆盖这条退出路径。 */
-const procHome = read(`${lib}/proc/proc.obr`).match(/deRfun obr::proc::home\(\): long \{[\s\S]*?\n\}/u)?.[0] ?? "";
-assert.ok(procHome.includes("long value = query(1L, 8L, obr::os::core());"));
-assert.ok(procHome.includes("return value;"));
-assert.equal(procHome.includes("cached"), false, "proc::home must not cache a pre-migration window");
-for (const rel of ["ZerOS-PRO/Resource/User/obr.sys.obr", "ZerOS-PRO/Resource/User/obr.sys.gate.obr", "ZerOS-PRO/Resource/User/Pie/obr.sys.obr"]) {
-  const source = read(rel);
-  assert.ok(source.includes("return query(1L, 8L, obr::os::core());"), `${rel} reads the live window`);
-  assert.equal(source.includes("static var[long] cached"), false, `${rel} must not cache a pre-migration window`);
-}
-assert.ok(abi.includes("obr::text::put(obr::proc::path(home), path)"));
-assert.ok(abi.includes("long status = obr::proc::readInto(home, fd, offset, address, count);"));
-assert.ok(abi.includes("long got = obr::proc::slot(home, 320L);"));
-assert.ok(abi.includes("long wrote = obr::proc::slot(home, 320L);"));
-assert.ok(abi.includes("if (got < 0L || got > count) {\n    return (long)obr::status::Status::Io;\n  }\n  return got;"));
-assert.ok(abi.includes("if (wrote < 0L || wrote > count) {\n    return (long)obr::status::Status::Io;\n  }\n  return wrote;"));
-assert.ok(abi.includes("obr::status::fromKernel(status)"));
-assert.ok(abi.includes("deRfun obr::abi::writeText(long fd, string text): long {"));
-assert.ok(read(`${lib}/abi/core.manifest`).includes("impl core.obr"));
-assert.ok(read(`${lib}/abi/core.manifest`).includes("impl ../sys/status.obr"));
-const abiout = read(`${lib}/abi/out.obr`);
-assert.ok(abiout.includes("obr::abi::home()") && abiout.includes("obr::abi::bytes()"));
-assert.ok(abiout.includes("obr::status::Status::Io"));
-assert.equal(abiout.includes("obr::proc::"), false, "private output bridge uses abi::bytes instead of raw proc");
-assert.ok(read(`${lib}/abi/out.manifest`).includes("impl ../sys/print.obr"));
-
-/* exit and fd no longer call home-taking proc functions directly. */
-const exitImpl = read(`${lib}/proc/exit.obr`);
-assert.ok(exitImpl.includes("import obr.abi.core;") && exitImpl.includes("return obr::abi::exit(code);"));
-assert.equal(exitImpl.includes("obr::proc::"), false, "exit uses the private ABI runtime");
-const fdImpl = codeOnly(read(`${lib}/fs/fd.obr`));
-assert.equal(fdImpl.includes("obr::proc::"), false, "fd implementation no longer calls raw proc/home");
-assert.ok(fdImpl.includes("long bits = obr::abi::bytes();"));
-
-/* cat is the first fully home-free command. */
-const cat = read("ZerOS-PRO/Resource/Bin/cat.obr");
-assert.equal(hasWord(codeOnly(cat), "home"), false, "cat has no home identifier");
-for (const forbidden of ["obr.fs.fd", "obr::fd::", "obr.proc.proc", "obr.sys.print", "obr.proc.yield", "obr::print::", "obr::proc::", "deRfun reason("]) {
-  assert.equal(cat.includes(forbidden), false, `cat does not reference ${forbidden}`);
-}
-for (const required of [
-  "import obr.fs.stream;",
-  "import obr.mem.heap;",
-  "import obr.sys.status;",
-  "import obr.sys.stdout;",
-  "obr::stream::open(path, obr::stream::OpenRead)",
-  "obr::stream::readInto(fd, offset, buf, cap)",
-  "obr::stream::writeFrom(obr::stream::StandardOut, opt.outOff, base + done * 8L, chunk)",
-  "obr::stream::writeText(obr::stream::StandardErr, text)",
-  "obr::stream::StandardIn",
-  "obr::stream::StandardOut",
-  "obr::stream::StandardErr",
-  "obr::stream::chunkOctets()",
-  "obr::mem::alloc(cap * 8L)",
-  "obr::mem::free(buf, cap * 8L)",
-  "obr::stdout::byte(unit)",
-  "obr::stdout::text(text)",
-  "sayText(helpText())",
-  "sayText(versionText())",
-  "obr::stdout::flush()",
-  "obr::status::reason(n)",
-  "obr::status::reason(wrote)",
-  "obr::status::reason(fd)",
-  "opt.outOff = opt.outOff + wrote;",
-]) {
-  assert.ok(cat.includes(required), `cat uses home-free API: ${required}`);
-}
-assert.ok(cat.includes("if (n < 0L) {") && cat.includes("if (wrote < 0L) {"),
-  "cat maps stream results to reader/writer errors without result-slot reads");
-for (const raw of ["writeText(2L", "writeFrom(1L", "pourFd(0L", "open(path, 0L)"]) {
-  assert.equal(cat.includes(raw), false, `cat does not use a bare stream descriptor: ${raw}`);
-}
-assert.ok(cat.includes("long closed = obr::stream::close(fd);"), "cat closes every opened file descriptor");
-assert.equal(cat.includes("if (fd != obr::stream::StandardIn)"), false, "cat does not conflate an opened fd with stdin");
-assert.ok(cat.includes("if (obr::stdout::flush() < 0L)"), "cat propagates final stdout flush failures");
-assert.ok(cat.includes("if (sayText(helpText()) != PourOk)") && cat.includes("if (sayText(versionText()) != PourOk)"),
-  "cat propagates help/version write failures");
-assert.ok(cat.includes("long freed = obr::mem::free(buf, cap * 8L);"), "cat checks heap release status");
-
-console.log("home-free-runtime: public stream/mem/stdout/status APIs and cat are home-free; private ABI runtime owns window/result slots");
+const copied = execute();
+assert.deepEqual(copied.output, input);
+assert.equal(copied.errors, "");
+assert.equal(copied.trace.filter((op) => op === 8).length, 3, "short writes retry from the unwritten suffix");
+assert.equal(copied.exit, 0);
+const formatted = execute({ showEnds: true });
+assert.deepEqual(formatted.output, Buffer.from([0, 3, 255, 36, 10, 128, 25, 250, 1, 36, 10]));
+assert.equal(formatted.exit, 0);
+const readFailure = execute({ failRead: true });
+assert.match(readFailure.errors, /cat: \/probe:/);
+assert.equal(readFailure.exit, 1);
+const writeFailure = execute({ failWrite: true });
+assert.match(writeFailure.errors, /cat: write error:/);
+assert.equal(writeFailure.exit, 1);
+console.log("home-free-runtime: ZBIN cat handles binary data, short writes, formatted chunk flush and read/write errors through ZKABI2");

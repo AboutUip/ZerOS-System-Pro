@@ -1,24 +1,19 @@
+import { probePort, probePorts } from "./i1-vite.mjs";
 /**
- * I1 same-host controls probe (ToDo-Plan line 95 / I1 94).
+ * I1 same-host controls probe.
  *
- * Runs identical host-side controls in alternating old/new session slots on
- * the fixed host/browser environment (fixed preview port 5181, single NAS port
- * 8765, clean temporary Chrome profile each session, headed Chrome foreground):
+ * Runs identical host-side controls in independent sessions on
+ * the fixed host/browser environment (fixed preview port 15181, single NAS port
+ * 18765, clean temporary Chrome profile each session, headed Chrome foreground):
  *
  *   - TypedArray.set / copyWithin / fill (64 MiB, same direction/length)
  *   - binary file stream copy (1 MiB deterministic incompressible fixture)
  *   - host batched WebGPU compute (1 MiB x 16 dispatches under one submission)
  *   - device empty command-buffer roundtrip (submit + onSubmittedWorkDone)
  *
- * Host controls are not old-system guest workloads; the alternating old/new
- * slots measure repeatability/environment control and every raw sample keeps
- * its own phase breakdown. Effective payload bytes are counted once for copies
- * and throughput is always computed from wall clock, never from summed phases.
- * Product old/new speedups are only valid for workloads the old system can run.
- *
- * Usage:
- *   node Toolchain/i1-host-controls-probe.mjs --out=<dir> [options]
+ * Independent rounds establish same-host timing and correctness controls.
  */
+import { isolatedGuestRoot, nasArguments, prepareEvidenceDirectory, requireBuiltGuest } from "./i1-guest-root.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -39,8 +34,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const runnerScript = path.join(here, "i1-bench-runner.mjs");
 
-export const I1_HOST_CONTROLS_SCHEMA = "zeros.zap-rewrite.i1-host-controls-probe/1";
-export const I1_HOST_FIXED_PORTS = Object.freeze({ preview: 5181, nas: 8765, forbiddenPreview: 5173 });
+export const I1_HOST_CONTROLS_SCHEMA = "zeros.performance.i1-host-controls-probe/1";
+export const I1_HOST_FIXED_PORTS = probePorts();
 export const I1_HOST_CONTROLS = Object.freeze({
   "typedarray-set": Object.freeze({
     id: "typedarray-set",
@@ -130,14 +125,12 @@ function findChromeExecutable() {
 }
 
 function parseArgs(argv) {
-  const valueFlags = new Set(["--out", "--root", "--chrome", "--old-root", "--rounds", "--first", "--limit-runs", "--generated-at"]);
+  const valueFlags = new Set(["--out", "--root", "--chrome", "--rounds", "--limit-runs", "--generated-at"]);
   const options = {
     out: null,
     root: repo,
-    oldRoot: process.env.ZEROS_I1_OLD_ROOT ?? null,
     chrome: findChromeExecutable(),
     rounds: 5,
-    first: "old",
     limitRuns: null,
     generatedAt: undefined,
     help: false,
@@ -154,19 +147,18 @@ function parseArgs(argv) {
     if (value === undefined || value.startsWith("--")) throw new Error(`${flag} requires a value`);
     if (flag === "--out") options.out = path.resolve(value);
     else if (flag === "--root") options.root = path.resolve(value);
-    else if (flag === "--old-root") options.oldRoot = path.resolve(value);
     else if (flag === "--chrome") options.chrome = path.resolve(value);
     else if (flag === "--rounds") options.rounds = Number(value);
-    else if (flag === "--first") options.first = value;
     else if (flag === "--limit-runs") options.limitRuns = Number(value);
     else if (flag === "--generated-at") options.generatedAt = value;
   }
   if (options.help) return options;
   if (options.out === null) throw new Error("--out=<dir> is required");
-  if (options.first !== "old" && options.first !== "new") throw new Error("--first must be old or new");
   if (!Number.isSafeInteger(options.rounds) || options.rounds < 1) throw new Error("--rounds must be a positive integer");
   if (options.limitRuns !== null && (!Number.isSafeInteger(options.limitRuns) || options.limitRuns < 1)) throw new Error("--limit-runs must be a positive integer");
-  if (options.chrome === null || !fs.existsSync(options.chrome)) throw new Error("chrome executable not found; pass --chrome=<path> or set ZEROS_I1_CHROME");
+  if (!options.planOnly && (options.chrome === null || !fs.existsSync(options.chrome))) {
+    throw new Error("chrome executable not found; pass --chrome=<path> or set ZEROS_I1_CHROME");
+  }
   return options;
 }
 
@@ -178,14 +170,12 @@ export function usage() {
     "Options:",
     "  --out=<dir>          Evidence directory (required)",
     "  --root=<dir>         Product worktree root (default current worktree)",
-    "  --old-root=<dir>     Optional sealed old root for provenance (host controls run identical code in old/new slots)",
     "  --chrome=<path>      Chrome/Edge executable",
-    "  --rounds=<n>         Hot rounds per variant (default 5, min 5)",
-    "  --first=<old|new>    Alternation first slot (default old)",
+    "  --rounds=<n>         Independent hot rounds (default 5, min 5)",
     "  --limit-runs=<n>     Debug only: stop after N planned runs (incomplete evidence)",
     "  --plan-only          Write plan.json only",
     "",
-    "Fixed ports 5181 (host probe page) and 8765 (single NAS instance); 5173 is forbidden.",
+    "Fixed ports 15181 (host probe page) and 18765 (single NAS instance); 5173 is forbidden.",
   ].join("\n");
 }
 
@@ -243,11 +233,6 @@ function detectHostInfo(chromePath) {
   };
 }
 
-function gitValue(root, args) {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", timeout: 15000, windowsHide: true });
-  return result.status === 0 ? cleanText(result.stdout).trim() : null;
-}
-
 async function isPortOpen(port) {
   return await new Promise((resolve) => {
     const socket = new net.Socket();
@@ -262,7 +247,10 @@ async function isPortOpen(port) {
 async function waitHttp(url, timeoutMs) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
-    try { const r = await fetch(url, { signal: AbortSignal.timeout(1200) }); if (r.status > 0) return r.status; } catch { /* wait */ }
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(1200) });
+      if (new URL(url).pathname === "/fs" ? response.status === 426 : response.ok) return response.status;
+    } catch { /* retry */ }
     await sleep(250);
   }
   throw new Error(`timeout waiting for ${url}`);
@@ -648,8 +636,10 @@ class CdpSession {
 }
 
 async function launchRound(options, runIndex) {
-  const debugPort = 9430 + runIndex;
-  if (await isPortOpen(debugPort)) throw new Error(`debug port ${debugPort} already in use`);
+  const debugPort = probePort("debug", 19421);
+  if ([I1_HOST_FIXED_PORTS.preview, I1_HOST_FIXED_PORTS.nas].includes(debugPort) || await isPortOpen(debugPort)) {
+    throw new Error(`CDP debug port ${debugPort} is unavailable`);
+  }
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i1-host-"));
   const spawnAt = performance.now();
   const chrome = spawn(options.chrome, [
@@ -664,7 +654,7 @@ async function launchRound(options, runIndex) {
     "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",
     "--disable-features=CalculateNativeWinOcclusion",
-    `http://localhost:${I1_HOST_FIXED_PORTS.preview}/`,
+    `http://127.0.0.1:${I1_HOST_FIXED_PORTS.preview}/`,
   ], { cwd: options.root, stdio: ["ignore", "pipe", "pipe"], windowsHide: false, env: process.env });
   let chromeLog = "";
   chrome.stdout?.on("data", (chunk) => { chromeLog += cleanText(chunk.toString()); });
@@ -676,7 +666,7 @@ async function launchRound(options, runIndex) {
     for (let attempt = 0; attempt < 250 && target === null; attempt += 1) {
       try {
         const list = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(1000) })).json();
-        target = list.find((item) => item.type === "page" && String(item.url).includes(`localhost:${I1_HOST_FIXED_PORTS.preview}`)) ?? list.find((item) => item.type === "page") ?? null;
+        target = list.find((item) => item.type === "page" && String(item.url).includes(`127.0.0.1:${I1_HOST_FIXED_PORTS.preview}`)) ?? list.find((item) => item.type === "page") ?? null;
       } catch { /* wait */ }
       if (target === null) await sleep(100);
     }
@@ -811,10 +801,6 @@ function runRunner(args) {
   return { status: result.status ?? 1, stdout: cleanText(result.stdout ?? ""), stderr: cleanText(result.stderr ?? "") };
 }
 
-function readJson(file) {
-  return JSON.parse(fs.readFileSync(file, "utf8"));
-}
-
 function typedExpectedSha256(mode) {
   const bytes = I1_HOST_CONTROLS["typedarray-set"].typedBytes;
   const buf = Buffer.allocUnsafe(bytes);
@@ -838,6 +824,7 @@ function buildRoundSamples(controlId, rawSamples, planRun, runIndex) {
     control: controlId,
   }));
   return {
+    round: planRun.round,
     label: planRun.label,
     variant: planRun.variant,
     warmup: mapped(rawSamples.warmup),
@@ -859,13 +846,11 @@ async function main() {
   }
   const plan = buildSamplePlan({
     workloadIds: ["host-controls-same-host"],
-    first: options.first,
     rounds: options.rounds,
     generatedAt: options.generatedAt,
   });
   const outDir = options.out;
-  fs.rmSync(outDir, { recursive: true, force: true });
-  fs.mkdirSync(outDir, { recursive: true });
+  prepareEvidenceDirectory(outDir);
   writeJson(path.join(outDir, "plan.json"), plan);
   if (options.planOnly) {
     process.stdout.write(`${JSON.stringify({ ok: true, outDir, plan: path.join(outDir, "plan.json"), selection: plan.selection }, null, 2)}\n`);
@@ -875,8 +860,10 @@ async function main() {
   const planRuns = planWorkload.collection.runs;
   const plannedRunCount = options.limitRuns === null ? planRuns.length : Math.min(options.limitRuns, planRuns.length);
   const hostBefore = detectHostInfo(options.chrome);
-  const debugPath = path.join(options.root, "ZerOS-PRO/Hardware/Nas/Root/boot/debug");
-  const displayPath = path.join(options.root, "ZerOS-PRO/Hardware/Nas/Root/boot/display");
+  const guestRoot = isolatedGuestRoot(options.root);
+  await requireBuiltGuest(options.root, guestRoot);
+  const debugPath = path.join(guestRoot, "boot", "debug");
+  const displayPath = path.join(guestRoot, "boot", "display");
   const debugBefore = fs.existsSync(debugPath) ? fs.readFileSync(debugPath) : null;
   const displayBefore = fs.existsSync(displayPath) ? fs.readFileSync(displayPath) : null;
   const processes = [];
@@ -892,10 +879,10 @@ async function main() {
     if (await isPortOpen(I1_HOST_FIXED_PORTS.preview)) throw new Error(`port ${I1_HOST_FIXED_PORTS.preview} already in use`);
     if (await isPortOpen(I1_HOST_FIXED_PORTS.nas)) throw new Error(`port ${I1_HOST_FIXED_PORTS.nas} already in use`);
     if (debugBefore !== null) fs.writeFileSync(debugPath, Buffer.from([0]));
-    nasServer = startLoggedProcess("nas", process.execPath, [path.join(options.root, "ZerOS-PRO/Hardware/Nas/Server/serve.mjs")], options.root, logs, processes);
+    nasServer = startLoggedProcess("nas", process.execPath, nasArguments(path.join(options.root, "ZerOS-PRO/Hardware/Nas/Server/serve.mjs"), guestRoot, I1_HOST_FIXED_PORTS.nas), options.root, logs, processes);
     await waitHttp(`http://127.0.0.1:${I1_HOST_FIXED_PORTS.nas}/fs`, 30000);
     hostServer = await createHostPageServer();
-    await waitHttp(`http://localhost:${I1_HOST_FIXED_PORTS.preview}/`, 10000);
+    await waitHttp(`http://127.0.0.1:${I1_HOST_FIXED_PORTS.preview}/`, 10000);
     fixture = createFixture();
     for (let runIndex = 0; runIndex < plannedRunCount; runIndex += 1) {
       const planRun = planRuns[runIndex];
@@ -943,8 +930,6 @@ async function main() {
   const debugRestored = debugBefore === null ? !fs.existsSync(debugPath) : Buffer.compare(fs.readFileSync(debugPath), debugBefore) === 0;
   const displayRestored = displayBefore === null ? !fs.existsSync(displayPath) : Buffer.compare(fs.readFileSync(displayPath), displayBefore) === 0;
   const hostAfter = detectHostInfo(options.chrome);
-  const oldVersionFile = options.oldRoot === null ? null : path.join(options.oldRoot, "VERSION");
-  const oldVersion = oldVersionFile !== null && fs.existsSync(oldVersionFile) ? fs.readFileSync(oldVersionFile, "utf8").trim() : null;
   const environment = {
     ...hostBefore,
     runConditions: {
@@ -956,7 +941,6 @@ async function main() {
       cleanTemporaryBrowserProfile: true,
       hostControlPage: true,
       controlScope: "host-controls-same-host",
-      oldNewSlotMeaning: "identical host-control code executed in alternating old/new session slots; not old-system guest samples",
       rounds: plan.rounds,
       warmupPerRound: plan.gates.warmupPerRoundMin,
       scoredPerRound: plan.gates.scoredPerRoundMin,
@@ -964,19 +948,15 @@ async function main() {
       fileBytes: I1_HOST_CONTROLS["binary-file-stream"].bytes ?? I1_HOST_CONTROLS["binary-file-stream"].fileBytes,
       gpuBytes: I1_HOST_CONTROLS["host-batched-gpu"].gpuBytes,
       gpuBatch: I1_HOST_CONTROLS["host-batched-gpu"].gpuBatch,
-      firstSlot: options.first,
       limitRuns: options.limitRuns,
     },
   };
   const environmentAfter = { ...hostAfter, runConditions: environment.runConditions };
   const build = {
-    id: `i1-host-controls-${String(gitValue(options.root, ["rev-parse", "HEAD"]) ?? "unknown").slice(0, 12)}`,
+    id: `i1-host-controls-${sha256File(fileURLToPath(import.meta.url)).slice(0, 12)}`,
     tool: "Toolchain/i1-host-controls-probe.mjs",
     toolSha256: sha256File(fileURLToPath(import.meta.url)),
-    commit: gitValue(options.root, ["rev-parse", "HEAD"]),
-    dirty: (gitValue(options.root, ["status", "--porcelain"]) ?? "").length > 0,
-    oldRoot: options.oldRoot,
-    oldVersion,
+    guestRoot,
     controls: Object.keys(I1_HOST_CONTROLS),
     fixtureSourceSha256: fixture?.sourceSha256 ?? null,
     generatedAt: plan.generatedAt,
@@ -1079,7 +1059,7 @@ async function main() {
       }
     }
     const summary = {
-      schema: "zeros.zap-rewrite.i1-host-controls-control-summary/1",
+      schema: "zeros.performance.i1-host-controls-control-summary/1",
       id,
       title: def.title,
       control: def.control,
@@ -1142,7 +1122,7 @@ async function main() {
       fileCorrectness: d.file.correctness,
     })),
     controls: controlSummaries,
-    notes: "Host controls are same-host environment controls, not old-system guest workloads. Old/new slots execute identical host-control code to check environment repeatability; old/new speedup in runner reports is a control repeatability ratio, not a product speedup. Copy effective bytes counted once; throughput uses wall-clock p50; phase breakdowns are reported separately and never summed into a fake critical path.",
+    notes: "Host controls use independent rounds. Copy payload bytes count once and throughput uses wall-clock p50. Phase breakdowns stay separate where timings overlap.",
   };
   writeJson(path.join(outDir, "summary.json"), overallSummary);
   writeJson(path.join(outDir, "environment.json"), { environment, environmentAfter, hostBefore, hostAfter });
@@ -1150,9 +1130,8 @@ async function main() {
     "# I1 same-host controls probe (W53 / I1 94)",
     "",
     `- ok: **${overallSummary.ok}**${overallSummary.error ? ` — ${overallSummary.error}` : ""}`,
-    `- fixed ports: page ${I1_HOST_FIXED_PORTS.preview}, NAS ${I1_HOST_FIXED_PORTS.nas}, forbidden ${I1_HOST_FIXED_PORTS.forbiddenPreview}; single NAS instance; clean temporary Chrome profile each session; headed foreground Chrome; host-control HTTP page on 5181`,
-    `- slots: ${plan.rounds} rounds, first=${options.first}, warmup=${plan.gates.warmupPerRoundMin}, scored=${plan.gates.scoredPerRoundMin}; old/new slots execute identical host-control code (environment repeatability controls, not old guest workloads)`,
-    `- build head: ${build.commit} dirty=${build.dirty}; chrome=${hostBefore.chromeVersion}; toolSha256=${build.toolSha256}`,
+    `- fixed ports: page ${I1_HOST_FIXED_PORTS.preview}, NAS ${I1_HOST_FIXED_PORTS.nas}, forbidden ${I1_HOST_FIXED_PORTS.forbiddenPreview}; single NAS instance; clean temporary Chrome profile each session; headed foreground Chrome; host-control HTTP page on 15181`,
+    `- guest root: \`${guestRoot}\`; chrome=${hostBefore.chromeVersion}; toolSha256=${build.toolSha256}`,
     "",
     "## Controls",
   ];

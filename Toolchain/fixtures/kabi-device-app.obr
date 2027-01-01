@@ -1,0 +1,50 @@
+/* An ordinary kind=1 frontend exercising device, read, write and close. */
+import obr.drv;
+import obr.abi.core;
+import memory;
+
+deRfun main(): int {
+  array[long] storage = new array[long](8203L);
+  long buf = (long)&storage[0];
+  long session = obr::drv::bind(8L, obr::drv::Read);
+  if (session < 0L || obr::abi::watch(session, 5L, 0L) != 1L
+      || obr::drv::receive(session, buf, 24L) != 24L || memory::load64(buf) <= 0L
+      || memory::load64(buf + 8L) != 1L || memory::load64(buf + 16L) <= 0L
+      || obr::drv::close(session) != 0L) { return 11; }
+  long reader = obr::drv::bind(obr::drv::RawInput, obr::drv::Read);
+  if (reader < 0L) { return 1; }
+  if (obr::drv::receive(reader, buf, obr::drv::MaxInputRecord) != 32L
+      || memory::load64(buf) != 3L) { return 2; }
+  long epoch = memory::load64(buf + 8L);
+  if (obr::drv::receive(reader, buf, obr::drv::MaxInputRecord) != 91L
+      || memory::load64(buf) != 1L || memory::load64(buf + 8L) != epoch
+      || memory::load64(buf + 16L) <= 0L || memory::load64(buf + 24L) != 59L) { return 3; }
+  long display = obr::drv::bind(obr::drv::Display, obr::drv::Duplex);
+  if (display < 0L || obr::drv::receive(display, buf, 48L) != 48L
+      || memory::load64(buf + 40L) != epoch) { return 9; }
+  long screen = memory::load64(buf + 32L);
+  memory::repeat(buf, 0L, 48L);
+  memory::store64(screen, buf);
+  if (obr::drv::send(display, buf, 48L) != 48L || obr::drv::close(display) != 0L) { return 10; }
+  long exchange = obr::drv::bind(obr::drv::Exchange, obr::drv::Duplex);
+  if (exchange < 0L) { return 4; }
+  memory::store64(1234567L, buf);
+  if (obr::abi::watch(exchange, 2L, 0L) != 2L) { return 12; }
+  long prefix = obr::drv::send(exchange, buf, 8L);
+  if (prefix != 1L) { return 5; }
+  if (obr::abi::watch(exchange, 2L, 0L) != 2L
+      || obr::drv::send(exchange, buf + prefix, 8L - prefix) != 8L - prefix) { return 13; }
+  if (obr::drv::receive(exchange, buf, 8L) != 8L || memory::load64(buf) != 7654321L) { return 6; }
+  if (obr::drv::close(exchange) != 0L || obr::drv::close(reader) != 0L) { return 7; }
+  long network = obr::drv::bind(obr::drv::Network, obr::drv::Duplex);
+  if (network < 0L || obr::drv::close(network) != 0L) { return 8; }
+  /* Allocate a private four-byte off-screen buffer. */
+  long gpu = obr::drv::bind(9L, obr::drv::Duplex);
+  if (gpu <= 0L || obr::abi::watch(gpu, 7L, 0L) != 2L) { return 14; }
+  memory::store64(1L, buf);
+  memory::store64(4L, buf + 8L);
+  if (obr::drv::send(gpu, buf, 16L) != 16L || obr::abi::watch(gpu, 7L, 0L) != 1L) { return 15; }
+  if (obr::drv::receive(gpu, buf, 16L) != 16L || memory::load64(buf) != 0L || memory::load64(buf + 8L) <= 0L
+      || obr::drv::close(gpu) != 0L) { return 16; }
+  return 0;
+}

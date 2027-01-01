@@ -15,6 +15,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { sha256 } from "./Build/Cache.mjs";
+import { compilerTool } from "./Build/CheckRuntime.mjs";
 import {
   ZBIN_FORMAT_IDENTITY,
   commitZbinCache,
@@ -27,7 +28,7 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const driver = path.join(here, "zbin-build.mjs");
-const tool = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "zbin-tool.exe" : "zbin-tool");
+const tool = compilerTool("zbin-tool");
 assert.ok(fs.existsSync(tool), `zbin-tool is missing at ${tool}; build ObrCompiler first`);
 assert.ok(fs.existsSync(driver), `zbin-build driver missing at ${driver}`);
 
@@ -35,7 +36,7 @@ const require = (await import("node:module")).createRequire(import.meta.url);
 const zbinView = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/zbinView.js"));
 const debugCodec = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/debugSidecar.js"));
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "zbin-cache-test-"));
+const work = fs.mkdtempSync(path.join(process.env.ZEROS_BUILD_TEST_TMP || os.tmpdir(), "zbin-cache-test-"));
 const projectDir = path.join(work, "project");
 const cacheDir = path.join(work, "cache");
 fs.mkdirSync(path.join(projectDir, "src"), { recursive: true });
@@ -69,7 +70,7 @@ function restoreBaseline() {
 }
 
 const baselineProject = {
-  identity: { abi: "ZCP3-1", isa: "ZCP3-1", formatVersion: 1 },
+  identity: { abi: "ZKABI2", isa: "ZCP3", formatVersion: 1 },
   targets: [
     {
       id: "util",
@@ -120,7 +121,7 @@ function cloneProject(project) {
 }
 
 function runDriver(args, expectedStatus = 0) {
-  const result = spawnSync(process.execPath, [driver, ...args], {
+  const result = spawnSync(process.execPath, [driver, "--compiler", tool, ...args], {
     encoding: "utf8",
     windowsHide: true,
     timeout: 120000,
@@ -224,8 +225,8 @@ try {
         registerCount: 64,
         instructionBytes: 16,
         endian: "little",
-        isa: "ZCP3-1",
-        abi: "ZCP3-1",
+        isa: "ZCP3",
+        abi: "ZKABI2",
         formatVersion: 1,
         container: "ZBIN",
       },
@@ -236,6 +237,7 @@ try {
   );
 
   const variants = {
+    retiredIdentity: { ...baseInput, format: { ...baseInput.format, abi: "ZCP3-1", isa: "ZCP3-1" } },
     action: { ...baseInput, action: "zbin:build" },
     target: { ...baseInput, target: "app2" },
     flags: { ...baseInput, flags: ["-O3", "--debug"] },
@@ -503,7 +505,8 @@ try {
     if (process.platform === "win32") {
       /* Keep the relocated MinGW tool's runtime closure beside it, not unrelated DLLs from PATH. */
       for (const dependency of ["libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"]) {
-        fs.copyFileSync(path.join(path.dirname(tool), dependency), path.join(work, dependency));
+        const bundled = path.join(path.dirname(tool), dependency);
+        if (fs.existsSync(bundled)) fs.copyFileSync(bundled, path.join(work, dependency));
       }
     }
     fs.appendFileSync(patchedTool, Buffer.from([0x00]));

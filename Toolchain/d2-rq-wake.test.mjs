@@ -70,8 +70,8 @@ assert.ok(bodyOf(cpu, "cpuRqWeight").includes("return cpuSlots()[id].rqWeight;")
 assert.ok(cpu.includes("deRfun cpuForgetThread(long tid): long"));
 assert.ok(cpuMr.includes("deRfun cpuForgetThread(long tid): long;"));
 assert.ok(bodyOf(cpu, "cpuForgetThread").includes("weights[tid] = 0L;") && bodyOf(cpu, "cpuForgetThread").includes("vtimes[tid] = 0L;"), "thread exit resets weight/vruntime for tid reuse");
-assert.ok(proc.includes("cpuForgetThread(tid);"), "threadExit clears cpu scheduling state");
-assert.ok(proc.includes("cpuForgetThread(releasedTid);"), "threadReleaseAt clears cpu scheduling state");
+assert.ok(bodyOf(proc, "threadExit").includes("threadReleaseAt(index);"), "threadExit uses the shared release path");
+assert.ok(bodyOf(proc, "threadReleaseAt").includes("cpuForgetThread(releasedTid);"), "threadReleaseAt clears cpu scheduling state");
 assert.ok(bodyOf(proc, "threadCreate").includes("cpuForgetThread(found + 1L);"), "threadCreate resets recycled tid scheduling state");
 assert.ok(cpuMr.includes("deRfun cpuPickWeighted(long id): long;"));
 assert.ok(cpuInitHasCheck(cpu), "cpuInit includes heap reverse-index self-check");
@@ -151,3 +151,8 @@ for (const token of [
 }
 
 console.log("d2-rq-wake: indexed heap run queue (O(1) locate/remove, O(log n) enqueue/pick), atomic waitq wake/timer->runnable with lock order and rollback, heap/multicore/concurrent-waiter guest self-check");
+
+// Run the product scheduler diagnostics as a supervisor ZBIN against private
+// RAM and the deterministic platform clock; no installed guest or browser.
+const { diagnostic } = await import("./d2-service-semantics.test.mjs");
+await diagnostic("schedcheck", null, ["Test/probe", "Test/affinity", "Test/swqprodtest", "Test/sldstress"]);

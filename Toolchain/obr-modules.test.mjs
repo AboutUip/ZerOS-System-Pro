@@ -5,7 +5,7 @@
  * - multiple version candidates in -I directories are selected deterministically
  *   by highest satisfying version;
  * - conflicts, ambiguity, missing dependencies and dependency cycles are located diagnostics;
- * - .zdll metadata sidecar (<lib>.obrmeta) carries version/ABI and compiler/linker
+ * - .zdll metadata sidecar (<lib>.obrmeta) carries version/ABI and compiler
  *   side preflight rejects mismatches (runtime loader stays unchanged).
  */
 import assert from "node:assert/strict";
@@ -14,16 +14,14 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const suffix = process.platform === "win32" ? ".exe" : "";
 const compiler = process.env.OBRC ?? path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
-const linker = path.join(path.dirname(compiler), `obrld${suffix}`);
 assert.ok(fs.existsSync(compiler), `obrc is missing at ${compiler}; build ObrCompiler first`);
-assert.ok(fs.existsSync(linker), `obrld is missing at ${linker}; build ObrCompiler first`);
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-modules-"));
+const work = languageTestWork("obr-modules");
 
 const { outputFiles } = await build({
   stdin: {
@@ -51,8 +49,8 @@ function write(relative, text) {
   return file;
 }
 
-function runTool(tool, args, expectedStatus = 0) {
-  const result = spawnSync(tool, args, {
+function run(args, expectedStatus = 0) {
+  const result = spawnSync(compiler, args, {
     cwd: work,
     encoding: "utf8",
     windowsHide: true,
@@ -61,17 +59,13 @@ function runTool(tool, args, expectedStatus = 0) {
   assert.equal(
     result.status,
     expectedStatus,
-    `${path.basename(tool)} ${args.join(" ")}: status ${result.status}\n${result.stdout}\n${result.stderr}`,
+    `${path.basename(compiler)} ${args.join(" ")}: status ${result.status}\n${result.stdout}\n${result.stderr}`,
   );
   return result;
 }
 
-function run(args, expectedStatus = 0) {
-  return runTool(compiler, args, expectedStatus);
-}
-
 function compile(source, includes, output, extra = [], expectedStatus = 0) {
-  const args = [source, "-zbin", ...extra];
+  const args = [source, ...extra];
   for (const include of includes) args.push("-I", include);
   args.push("-o", output);
   return run(args, expectedStatus);
@@ -197,7 +191,7 @@ try {
   write("unv2/unv/mod.mr", "const long U = 2L;\n");
   write("use-unv.obr", "#VERSION 2\nimport unv.mod;\ndeRfun main(): int { return 0; }\n");
   result = compile("use-unv.obr", [path.join(work, "unv1"), path.join(work, "unv2")], "use-unv.zbin", [], 1);
-  expectDiagnostic(result, /模块名对应了两个头文件/, "legacy unversioned ambiguity is preserved");
+  expectDiagnostic(result, /模块名对应了两个头文件/, "unversioned ambiguity is reported");
 
   write("cyc-a/cyc/a.mr", "const long CA = 1L;\n");
   write("cyc-a/cyc/a.manifest", "module cyc.a\nversion 1.0.0\ndepends cyc.b *\n");
@@ -222,20 +216,20 @@ try {
     expectDiagnostic(result, pattern, name);
   }
 
-  /* Legacy manifest/import compatibility: no version/abi fields, old zdll line. */
+  /* An unversioned manifest may identify a .zdll without version or ABI fields. */
   write("old-old/old.mr", "const long OLD = 7L;\n");
   write("old-old/old.manifest", "module old\nimpl legacy.obr\nzdll a.zdll\n");
   write("old-old/legacy.obr", "const long UNUSED = 1L;\n");
   write("use-old.obr", "#VERSION 2\nimport old;\ndeRfun main(): int { return OLD == 7L ? 0 : 1; }\n");
   result = compile("use-old.obr", [path.join(work, "old-old")], "use-old.zbin");
-  assert.match(result.stdout, /^zdll old a\.zdll$/m, "legacy manifest zdll output remains unchanged");
-  assert.equal(executeZcp3("use-old.zbin"), 0n, "legacy manifest compiles unchanged");
+  assert.match(result.stdout, /^zdll old a\.zdll$/m, "unversioned manifest reports its dynamic library");
+  assert.equal(executeZcp3("use-old.zbin"), 0n, "unversioned manifest compiles and runs");
 
   /* Versioned .zdll metadata sidecar and ABI/version preflight. */
   write("libsrc.obr", "#VERSION 2\nexport deRfun libValue(): long { return 8L; }\n");
   fs.mkdirSync(path.join(work, "zlib"), { recursive: true });
   run([
-    "libsrc.obr", "-zbin", "-shared",
+    "libsrc.obr", "-shared",
     "-module-name", "zlib", "-module-version", "1.2.0", "-module-abi", "1",
     "-o", path.join(work, "zlib", "libx.zdll"),
   ]);
@@ -247,7 +241,7 @@ try {
   write("zlib/zlib.manifest", "module zlib\nversion 1.2.0\nabi 1\nzdll libx.zdll\n");
   write("use-zlib.obr", "#VERSION 2\nimport zlib;\ndeRfun main(): int { return Z == 1L ? 0 : 1; }\n");
   result = compile("use-zlib.obr", [path.join(work, "zlib")], "use-zlib.zbin");
-  assert.match(result.stdout, /^zdll zlib libx\.zdll$/m, "zdll metadata match keeps legacy stdout line");
+  assert.match(result.stdout, /^zdll zlib libx\.zdll$/m, "matched zdll metadata reports its dynamic library");
   assert.equal(executeZcp3("use-zlib.zbin"), 0n);
 
   fs.writeFileSync(metaPath, "obr-module-meta 1\nmodule zlib\nversion 1.2.0\nabi 0\n");
@@ -261,40 +255,16 @@ try {
   expectDiagnostic(result, /动态库元数据的模块名不一致/, "zdll sidecar module mismatch");
   fs.writeFileSync(metaPath, "obr-module-meta 1\nmodule zlib\nversion 1.2.0\nabi 1\n");
 
-  /* Linker-side legacy rebuild also reads the manifest metadata and checks the sidecar. */
-  write("link-app.obr", "#VERSION 2\nimport zlib;\ndeRfun main(): int { return Z == 1L ? 0 : 1; }\n");
-  run(["link-app.obr", "--legacy", "-c", "-I", path.join(work, "zlib"), "-o", "link-app.zlo"]);
-  fs.writeFileSync(metaPath, "obr-module-meta 1\nmodule zlib\nversion 1.2.0\nabi 0\n");
-  result = runTool(
-    linker,
-    ["--legacy", "link-app.zlo", "-I", path.join(work, "zlib"), "-o", "link-app.bin"],
-    1,
-  );
-  expectDiagnostic(result, /动态库 ABI 不兼容/, "linker-side .zdll sidecar ABI mismatch");
-  fs.writeFileSync(metaPath, "obr-module-meta 1\nmodule zlib\nversion 1.2.0\nabi 1\n");
-
   result = run([
-    "libsrc.obr", "-zbin", "-shared", "-module-abi", "2", "-o", path.join(work, "badabi.zdll"),
+    "libsrc.obr", "-shared", "-module-abi", "2", "-o", path.join(work, "badabi.zdll"),
   ], 1);
   expectDiagnostic(result, /-module-abi/, "output module ABI is range-checked");
 
-  write("legacy-lib.obr", "#VERSION 2\nexport deRfun legacyValue(): long { return 1L; }\n");
-  run([
-    "legacy-lib.obr", "--legacy", "-shared", "-slot", "0",
-    "-module-name", "leglib", "-module-version", "0.9.0", "-module-abi", "1",
-    "-o", path.join(work, "leglib.zdll"),
-  ]);
-  assert.equal(
-    fs.readFileSync(path.join(work, "leglib.zdll.obrmeta"), "utf8"),
-    "obr-module-meta 1\nmodule leglib\nversion 0.9.0\nabi 1\n",
-    "legacy .zdll also writes metadata sidecar",
-  );
-
   /* Separate compile (-c) resolves versioned import without expanding manifests. */
   write("sep.obr", "#VERSION 2\nimport pkg.mod @ \"1.0.0\";\ndeRfun main(): int { return Marker == 1L ? 0 : 1; }\n");
-  run(["sep.obr", "-c", "-zbin", ...includes.flatMap((item) => ["-I", item]), "-o", "sep.zlo"]);
+  run(["sep.obr", "-c", ...includes.flatMap((item) => ["-I", item]), "-o", "sep.zlo"]);
 
-  console.log("obr-modules: manifest metadata/depends, version selection, conflict/ambiguity/cycle/missing, ABI sidecar and legacy compatibility ok");
+  console.log("obr-modules: manifest metadata/depends, version selection, conflict/ambiguity/cycle/missing, ABI sidecar and unversioned manifests ok");
 } finally {
   fs.rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
 }

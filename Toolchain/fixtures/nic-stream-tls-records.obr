@@ -1,0 +1,62 @@
+/* Appended to tls.obr by the fixture runner so it can seed record state. */
+private deRfun recordInput(): long {
+  static array[long] bytes = new array[long](512L);
+  return (long)&bytes[0];
+}
+
+deRfun tcp::sendTimeout(long conn, long address, long size, long timeout): long {
+  return obr::abi::write(1L, address, size) == size ? 0L : -5L;
+}
+
+deRfun tcp::recv(long conn, long timeout): long {
+  return obr::abi::read(0L, recordInput(), 1379L);
+}
+
+deRfun tcp::received(long conn): long { return recordInput(); }
+deRfun tcp::interrupted(): boolean { return false; }
+
+deRfun main(): long {
+  long mode = -1L;
+  if (obr::abi::read(0L, (long)&mode, 8L) != 8L) return 1L;
+  long workspace = network::workspace();
+  if (workspace == 0L) return 2L;
+  long conn = 0L;
+  tlsSetW(workspace, conn, 1L, 2L);
+  for (long i = 0L; i < 16L; i++) {
+    tlsPut8(tlsKeys(workspace, conn) + 128L, i, i + 11L);
+    tlsPut8(tlsKeys(workspace, conn) + 160L, i, i + 11L);
+    if (i < 12L) {
+      tlsPut8(tlsKeys(workspace, conn) + 144L, i, i + 41L);
+      tlsPut8(tlsKeys(workspace, conn) + 176L, i, i + 41L);
+    }
+  }
+
+  static array[long] body = new array[long](7500L);
+  long address = (long)&body[0];
+  if (mode == 0L) {
+    for (long i = 0L; i < 60000L; i++) memory::storeOctet((19L + i * 37L) % 256L, address + i);
+    if (tlsSeal(workspace, conn, address, 16385L, 23L, 1000L) != tls::FailArg) return 3L;
+    if (tls::sendTimeout(workspace, conn, address, -1L, 1000L) != tls::FailArg) return 4L;
+    return tls::sendTimeout(workspace, conn, address, 60000L, 1000L) == 0L ? 0L : 5L;
+  }
+
+  if (mode == 1L) {
+    long offset = 0L;
+    while (offset < 60000L) {
+      long count = tls::recv(workspace, conn, (address + offset), 8192L, 1000L);
+      if (count <= 0L || count > 60000L - offset) return 6L;
+      offset += count;
+    }
+    if (tls::recv(workspace, conn, (long)&mode, 8L, 1000L) != 0L) return 7L;
+    for (long i = 0L; i < 60000L; i++) {
+      if ((long)(memory::loadOctet(address + i) & 255L) != (19L + i * 37L) % 256L) return 8L;
+    }
+    return 0L;
+  }
+
+  memory::store64(0x5555555555555555L, address);
+  long status = tls::recv(workspace, conn, address, 8192L, 1000L);
+  if (memory::load64(address) != 0x5555555555555555L) return 9L;
+  long want = mode == 2L ? tls::FailCrypto : tls::FailRecord;
+  return status == want ? 0L : 10L;
+}

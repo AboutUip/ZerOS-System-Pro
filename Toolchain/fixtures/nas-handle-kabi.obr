@@ -1,0 +1,66 @@
+#VERSION 2
+import kabi;
+import cpu;
+import proc;
+import fd;
+import vfs;
+import memory;
+
+const long Sq = 67000000L;
+const long Cq = Sq + 128L;
+const long Vector = Sq + 256L;
+const long Input = Sq + 512L;
+const long Output = Sq + 2048L;
+
+deRfun call(long pid, long op, long bytes, long capacity): long {
+  kabiStore(Sq + 24L, kabiLoad(Sq + 24L) + 1L);
+  kabiStore(Sq + 32L, op);
+  kabiStore(Sq + 48L, Vector);
+  kabiStore(Sq + 56L, 1L);
+  kabiStore(Vector, Input);
+  kabiStore(Vector + 8L, bytes);
+  kabiStore(Sq + 64L, capacity == 0L ? 0L : Vector + 16L);
+  kabiStore(Sq + 72L, capacity == 0L ? 0L : 1L);
+  kabiStore(Vector + 16L, Output);
+  kabiStore(Vector + 24L, capacity);
+  kabiStore(Output, -1L);
+  long status = kabiDispatch(4L, pid, Sq);
+  if (kabiLoad(Cq + 32L) != status || (status != 0L && (kabiLoad(Cq + 40L) != 0L || kabiLoad(Output) != -1L))) return -1L;
+  return status;
+}
+
+deRfun main(): int {
+  if (cpuApplyOnlineMask(65535L) != 0L || fdTableAlloc() != 0L || vfsInit() != 0L) return 1;
+  long pid = procAlloc(0L);
+  if (pid != 1L || procBindCore(pid, 4L) != 0L) return 2;
+  procSetCurrent(pid);
+  kabiStore(Sq, 1L); kabiStore(Sq + 8L, 1L); kabiStore(Sq + 16L, 1L); kabiStore(Sq + 88L, Cq);
+  /* /nasm in the isolated NAS root. Suffix bytes are outside the input vector. */
+  kabiStore(Input, -1L); kabiStore(Input + 8L, 5L); kabiStore(Input + 16L, 0x6D73616E2FL);
+  long status = call(pid, 90L, 21L, 512L);
+  if (status != 0L) return (int)(100L + status);
+  long object = kabiLoad(Output);
+  if (object <= 0L || kabiLoad(Output + 8L) != 1L || kabiLoad(Output + 16L) != 4L) return 3;
+  memory::repeat(Input, 0L, 80L);
+  kabiStore(Input, -1L); kabiStore(Input + 8L, 17L); kabiStore(Input + 16L, 416L);
+  kabiStore(Input + 48L, -1700000000000000123L);
+  kabiStore(Input + 56L, 5L); kabiStore(Input + 64L, 0x6D73616E2FL);
+  status = call(pid, 91L, 69L, 0L);
+  if (status != 0L) return (int)(200L + status);
+  kabiStore(Input, -1L); kabiStore(Input + 8L, 5L); kabiStore(Input + 16L, 0x6D73616E2FL);
+  if (call(pid, 90L, 21L, 64L) != 11L || kabiLoad(Cq + 48L) < 104L) return 4;
+  if (call(pid, 90L, 21L, 512L) != 0L || kabiLoad(Output) != object
+      || kabiLoad(Output + 32L) != 416L || kabiLoad(Output + 24L) != -1700000000000000123L) return 5;
+  /* KABI attribute action 2 with a binary value, then duplicate create and read. */
+  kabiStore(Input, 2L); kabiStore(Input + 8L, 1L);
+  kabiStore(Input + 16L, 5L); kabiStore(Input + 24L, 0x6D73616E2FL);
+  kabiStore(Input + 29L, 6L); kabiStore(Input + 37L, 0x782E72657375L);
+  kabiStore(Input + 43L, 3L); kabiStore(Input + 51L, 0x80FF00L);
+  status = call(pid, 94L, 54L, 64L);
+  if (status != 0L) return (int)(300L + status);
+  if (kabiLoad(Cq + 40L) != 8L || kabiLoad(Output) != 0L || call(pid, 94L, 54L, 64L) != 17L) return 6;
+  kabiStore(Input, 1L); kabiStore(Input + 8L, 0L); kabiStore(Input + 43L, 0L);
+  if (call(pid, 94L, 51L, 64L) != 0L || kabiLoad(Cq + 40L) != 11L || kabiLoad(Output) != 3L
+      || (long)(kabiLoad(Output + 8L) & 16777215L) != 0x80FF00L) return 7;
+  return 0;
+}

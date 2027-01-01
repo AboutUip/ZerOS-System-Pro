@@ -1,66 +1,122 @@
-/**
- * L50 regression: opens lists all processes/FDs/paths via cursor pagination,
- * instead of scanning only 128 PIDs / 32 FDs / 64 rows / 4096 bytes / 48-byte paths.
- */
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { runCommand, Wire } from "./fixtures/capacity-runtime.mjs";
+import { entry, openFilesPeer, words } from "./fixtures/opens-paging.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
+const header = 'PID FD DEVICE OBJECT KIND PATH\n';
 
-const opens = read("ZerOS-PRO/Kernel/Fs/opens.obr");
-const opensHeader = read("ZerOS-PRO/Kernel/Fs/opens.mr");
-const lsof = read("ZerOS-PRO/Resource/Bin/lsof.obr");
-const procLib = read("Compiler/ObrCompiler/lib/obr/proc/proc.obr");
-const procHeader = read("Compiler/ObrCompiler/lib/obr/proc/proc.mr");
-const guestsvc = read("ZerOS-PRO/Kernel/Exec/guestsvc.obr");
-const fd = read("ZerOS-PRO/Kernel/Fs/fd.obr");
-const fdHeader = read("ZerOS-PRO/Kernel/Fs/fd.mr");
+test("lsof help does not request or disclose process descriptor information", () => {
+  const result = runCommand("lsof", ["--help"]);
+  assert.equal(result.exit, 0, result.stderr.toString());
+  assert.match(result.stdout.toString(), /^usage: lsof /);
+  assert.ok(result.trace.every(({ op }) => [4, 8, 18, 19].includes(op)));
+});
 
-/* Old per-listing caps leave opens.obr and lsof.obr. */
-for (const needle of ["pid <= 128L", "slot < 32L", "rows < 64L", "long cap = 4096L", "if (n > 48)", "cap = 4096L"]) {
-  assert.ok(!opens.includes(needle), `opens.obr retires fixed listing cap: ${needle}`);
-}
-assert.ok(!opens.includes("前 32"), "opens comment no longer claims 32 slots");
-assert.ok(!opens.includes("最长 48"), "opens comment no longer claims 48-byte path");
-assert.ok(!lsof.includes("bytes > 4096L"), "lsof no longer truncates page at 4096 bytes");
+test("lsof provides authorized enumeration with >32 descriptors, >48-byte paths and >4096 output bytes", () => {
+  const paths = Array.from({ length: 48 }, (_, i) => `/目录/${i}/` + 'a'.repeat(120 + i));
+  const records = paths.map((path, i) => entry(7, i, 8, 40 + i, 1, path));
+  records.push(entry(9, 0, 0, 0, 0));
+  records.push(entry(9, 1, 8, 98, 1));
+  const peer = openFilesPeer(records, { maxRows: 12 });
+  const result = runCommand("lsof", [], { service: peer.service, shortWrite: 31 });
+  assert.equal(result.exit, 0, result.stderr.toString());
+  const [title, ...rows] = result.stdout.toString().trimEnd().split("\n");
+  assert.equal(`${title}\n`, header);
+  assert.ok(rows.length > 32, "all descriptors must be emitted across pages");
+  assert.ok(result.stdout.length > 4096, "enumeration must not stop at the old output limit");
+  assert.ok(rows.some((row) => /\/\S{48,}/.test(row)), "long paths must survive enumeration");
+  assert.deepEqual(rows, [...paths.map((path, i) => `7 ${i} 8 ${40 + i} 1 ${path}`), '9 0 0 0 0 -', '9 1 8 98 1 -']);
+  assert.deepEqual(peer.calls.map(call => call.start), [0, 12, 24, 36, 48]);
+});
 
-/* Cursor paging across all live processes and their actual dynamic FD tables. */
-assert.ok(opens.includes("const long OpensCursorStride = 4294967296L;"));
-assert.ok(opens.includes("deRfun opensFill(long home, long caller): long"));
-assert.ok(opens.includes("deRfun opensRowLen("));
-assert.ok(opens.includes("deRfun opensRow("));
-assert.ok(opens.includes("fdSlotCount(table)"));
-assert.ok(opens.includes("procFdTable(pid)"));
-assert.ok(opens.includes("procCapacity()"));
-assert.ok(opens.includes("query(1L, 9L, caller)"));
-assert.ok(opens.includes("memory::store64(used, home + 128L);"));
-assert.ok(opens.includes("memory::store64(next, home + 320L);"));
-assert.ok(opens.includes("return -28L;"));
-assert.ok(opens.includes("vfsPathOf(node)"));
-assert.ok(!opens.includes("if (n > 48)"));
-assert.ok(opensHeader.includes("opensFill(long home, long caller): long;"));
-assert.ok(opensHeader.includes("+192") && opensHeader.includes("+256") && opensHeader.includes("+320"));
+test("lsof does not disclose descriptor rows when the peer rejects enumeration", () => {
+  const peer = openFilesPeer([entry(7, 0, 4, 3, 1, '/private')], { denied: true });
+  const result = runCommand("lsof", [], { service: peer.service });
+  assert.notEqual(result.exit, 0);
+  assert.equal(result.stdout.length, 0);
+  assert.equal(peer.calls.length, 1);
+});
 
-assert.ok(fd.includes("deRfun fdSlotCount(long table): long"));
-assert.ok(fdHeader.includes("deRfun fdSlotCount(long table): long;"));
-assert.ok(procLib.includes("deRfun obr::proc::lsofPage(long home, long cursor, long capacity): long"));
-assert.ok(procLib.includes("memory::store64(cursor, home + 192L);"));
-assert.ok(procLib.includes("memory::store64(capacity, home + 256L);"));
-assert.ok(procHeader.includes("lsofPage(long home, long cursor, long capacity): long;"));
-assert.ok(guestsvc.includes("return opensFill(home, caller);"));
+test('lsof retains authorized rows on continuation failure and does not restart', () => {
+  const peer = openFilesPeer([entry(7, 0, 4, 3, 1, '/first'), entry(8, 0, 4, 4, 1, '/second')],
+    { maxRows: 1, failAt: 1 });
+  const result = runCommand('lsof', [], { service: peer.service });
+  assert.equal(result.exit, 1);
+  assert.equal(result.stdout.toString(), header + '7 0 4 3 1 /first\n');
+  assert.match(result.stderr.toString(), /enumeration became stale/);
+  assert.deepEqual(peer.calls.map(call => call.start), [0, 1]);
+});
 
-/* lsof streams every page and handles short writes with writeFrom. */
-assert.ok(lsof.includes("const long LsofPageBytes = 32768L;"));
-assert.ok(lsof.includes("long cursor = 0L;"));
-assert.ok(lsof.includes("obr::proc::lsofPage(home, cursor, LsofPageBytes)"));
-assert.ok(lsof.includes("obr::proc::slot(home, 128L)"));
-assert.ok(lsof.includes("obr::proc::slot(home, 320L)"));
-assert.ok(lsof.includes("obr::proc::writeFrom(home, 1L, 0L, home + 131072L + sent * 8L, bytes - sent)"));
-assert.ok(lsof.includes("if (next == 0L)"));
-assert.ok(lsof.includes("cursor = next;"));
+test('lsof accepts an empty terminal page, including after a nonempty page', () => {
+  for (const records of [[], [entry(7, 0, 4, 3, 1, '/a\nb')]]) {
+    const peer = openFilesPeer(records, { emptyLast: true });
+    const result = runCommand('lsof', [], { service: peer.service });
+    assert.equal(result.exit, 0, result.stderr.toString());
+    assert.equal(result.stdout.toString(), header + (records.length ? '7 0 4 3 1 /a\\x0ab\n' : ''));
+    assert.equal(peer.calls.length, records.length + 1);
+  }
+});
 
-console.log("opens-paging: opens scans all PIDs/FD capacities/full paths via cursor pages; lsof streams every page; old 128/32/64/4096/48 caps retired");
+test('lsof retries SMALL on the same continuation without losing or repeating rows', () => {
+  const long = '/深/' + 'x'.repeat(5100);
+  const peer = openFilesPeer([entry(7, 0, 4, 3, 1, '/first'), entry(7, 1, 4, 3, 1, long)]);
+  const result = runCommand('lsof', [], { service: peer.service });
+  assert.equal(result.exit, 0, result.stderr.toString());
+  assert.equal(result.stdout.toString(), header + `7 0 4 3 1 /first\n7 1 4 3 1 ${long}\n`);
+  assert.deepEqual(peer.calls.map(call => call.start), [0, 1, 1]);
+  assert.equal(peer.calls[1].cursor, peer.calls[2].cursor);
+  assert.equal(peer.calls[2].room, 64 + Buffer.byteLength(long));
+  assert.equal(result.trace.filter(call => call.op === 19).length, 2);
+});
+
+test('lsof rejects an oversized SMALL and malformed pages before displaying any rows', () => {
+  const malformed = [
+    { status: Wire.small, detail: 65537 },
+    { reply: [words(123, 0)] }, // nonterminal empty page
+    { reply: [Buffer.concat([words(0, 1), entry(7, 0, 3, 4, 1, '/ok'),
+      entry(8, 1, 3, 5, 1, Buffer.from([0xff]))])] },
+    { reply: [Buffer.concat([words(0, 1), entry(7, 0, 3, 4, 1, '/ok'), Buffer.from([0])])] },
+  ];
+  for (const response of malformed) {
+    const result = runCommand('lsof', [], { service: ({ op }) => op === 99 ? response : undefined });
+    assert.equal(result.exit, 1);
+    assert.equal(result.stdout.length, 0);
+    assert.equal(result.trace.filter(call => call.op === 99).length, 1);
+  }
+});
+
+test('lsof rejects a descriptor repeated at the next page boundary', () => {
+  const peer = openFilesPeer([entry(7, 0, 4, 3, 1, '/first'), entry(7, 0, 4, 4, 1, '/duplicate')],
+    { maxRows: 1 });
+  const result = runCommand('lsof', [], { service: peer.service });
+  assert.equal(result.exit, 1);
+  assert.equal(result.stdout.toString(), header + '7 0 4 3 1 /first\n');
+  assert.equal(peer.calls.length, 2);
+});
+
+test('fuser matches device and object across pages and ignores display names', () => {
+  const records = [entry(7, 0, 4, 80, 1, '/renamed'), entry(7, 1, 4, 80, 1),
+    entry(8, 0, 5, 80, 1, '/target'), entry(9, 0, 4, 79, 1, '/target'),
+    entry(9, 1, 0, 0, 0), entry(10, 0, 4, 80, 1)];
+  const identities = { '/target': { device: 4, object: 80 }, '/unused': { device: 7, object: 80 } };
+  const invoke = (args, options) => {
+    const peer = openFilesPeer(records, { maxRows: 1, identities, ...options });
+    const result = runCommand('fuser', args, { service: peer.service });
+    return { ...result, calls: peer.calls };
+  };
+  const result = invoke(['-u', '/target']);
+  assert.equal(result.exit, 0, result.stderr.toString());
+  assert.equal(result.stdout.toString(), '/target 7(19) 10(19)\n');
+  assert.equal(result.calls.length, records.length);
+  const silent = invoke(['-s', '/target']);
+  assert.equal(silent.exit, 0);
+  assert.equal(silent.stdout.length + silent.stderr.length, 0);
+  const unmatched = invoke(['/unused']);
+  assert.equal(unmatched.exit, 1);
+  assert.equal(unmatched.stdout.length, 0);
+  for (const options of [{ denied: true }, { failAt: 1 }]) {
+    const denied = invoke(['/target'], options);
+    assert.equal(denied.exit, 1);
+    assert.equal(denied.stdout.length, 0);
+  }
+});

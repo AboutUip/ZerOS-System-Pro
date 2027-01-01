@@ -1,159 +1,99 @@
-/**
- * L67/L68: shell parsing and glob expansion use heap-grown structures with no
- * 32-argument / 64-byte-word / 16-command / 4-list / 128-candidate caps;
- * argv 128 entries + 8192 bytes and environment 128 entries + 16384 bytes are
- * enforced independently only at the execution/spawn ABI boundary.
- */
+/* Exercise the kernel's counted ZKABI2 spawn/exec payload on the ZCP3 executor. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { bundle, compile, repo, runtimeSource } from "./zcp3-migration-fixture.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
+const kernel = path.join(repo, "ZerOS-PRO/Kernel");
+const machine = fs.readFileSync(path.join(kernel, "Mm/machine.mr"), "utf8");
+const arenaOrigin = BigInt(/const long MachineConsoleArenaOriginBytes = (\d+)L;/.exec(machine)[1]);
+const { bytes } = compile(`import entry;
+import memory;
+deRfun main(): int {
+  long base = 65536L;
+  long size = memory::load64(base);
+  long op = memory::load64(base + 8L);
+  ProcLaunchInput input;
+  long status = procLaunchInput(op, base + 32L, size, &input);
+  if (status == 0L) {
+    status = procEntryFromWire(input.args, input.argBytes, input.env, input.envBytes);
+    if (status > 0L) {
+      memory::store64(procEntryCommandBytes(status), base + 24L);
+      procEntryRelease(status);
+      status = 0L;
+    }
+  }
+  memory::store64(status, base + 16L);
+  return 0;
+}`, ["--freestanding", "-I", path.join(kernel, "Proc"), "-I", path.join(kernel, "Mm"),
+  path.join(kernel, "Proc/entry.obr"), path.join(kernel, "Mm/arena.obr"),
+  path.join(repo, "Compiler/ObrCompiler/lib/obr/text/text.obr")]);
+const { ZbinRuntime } = await bundle(runtimeSource);
+const field = (value) => {
+  const data = Buffer.from(value);
+  const size = Buffer.alloc(8);
+  size.writeBigUInt64LE(BigInt(data.length));
+  return Buffer.concat([size, data]);
+};
+const vector = (items) => Buffer.concat(items.map(field));
+const execPayload = (args, env) => Buffer.concat([
+  field("/bin/tool"), field(vector(args)), field(vector(env)),
+]);
+const payload = (args, env, inherit = Buffer.alloc(0)) => Buffer.concat([execPayload(args, env), field(inherit)]);
 
-const parse = read("ZerOS-PRO/Resource/App/sh/Parse/parse.obr");
-const parseMr = read("ZerOS-PRO/Resource/App/sh/Parse/parse.mr");
-const expand = read("ZerOS-PRO/Resource/App/sh/Expand/expand.obr");
-const env = read("ZerOS-PRO/Resource/App/sh/Env/env.obr");
-const envMr = read("ZerOS-PRO/Resource/App/sh/Env/env.mr");
-const span = read("ZerOS-PRO/Resource/App/sh/Layout/span.obr");
-const spanMr = read("ZerOS-PRO/Resource/App/sh/Layout/span.mr");
-const run = read("ZerOS-PRO/Resource/App/sh/Run/run.obr");
-const bcmd = read("ZerOS-PRO/Resource/App/sh/Builtin/bcmd.obr");
-const bvar = read("ZerOS-PRO/Resource/App/sh/Builtin/bvar.obr");
-const bcore = read("ZerOS-PRO/Resource/App/sh/Builtin/bcore.obr");
-const sh = read("ZerOS-PRO/Resource/App/sh/sh.obr");
-const spawn = read("ZerOS-PRO/Kernel/Exec/spawn.obr");
-const argsCpp = read("Compiler/ObrCompiler/src/codegen/Args.cpp");
-const xargs = read("ZerOS-PRO/Resource/Bin/xargs.obr");
+function run(request, op = 2) {
+  const memory = Buffer.alloc(40960, 0);
+  const arena = Buffer.alloc(65536);
+  const bridge = (address, buffer) => ({
+    kind: "bridge", start: BigInt(address), length: BigInt(buffer.length), readable: true, writable: true,
+    read(offset, width) {
+      const at = Number(offset);
+      return width === 8 ? buffer.readBigUInt64LE(at) : BigInt(buffer.readUIntLE(at, width));
+    },
+    write(offset, value, width) {
+      const at = Number(offset);
+      if (width === 8) buffer.writeBigUInt64LE(value, at);
+      else buffer.writeUIntLE(Number(value), at, width);
+    },
+    readBytes: (offset, count) => buffer.slice(Number(offset), Number(offset) + Number(count)),
+    writeBytes: (offset, data) => buffer.set(data, Number(offset)),
+  });
+  memory.writeBigUInt64LE(BigInt(request.length));
+  memory.writeBigUInt64LE(BigInt(op), 8);
+  memory.writeBigInt64LE(-999n, 16);
+  memory.writeBigUInt64LE(0xdeadn, 24);
+  request.copy(memory, 32);
+  const target = new ZbinRuntime({ addressSpace: { start: 0x10000000000n, end: 0x10100000000n },
+    extraMappings: [bridge(65536, memory), bridge(arenaOrigin, arena)] }).loadExecutable(bytes, { supervisor: true });
+  const result = target.runSlice(12_000_000);
+  assert.equal(result.kind, "halt", `${result.fault?.message} address=${result.fault?.address}`);
+  assert.ok(memory.subarray(32, 32 + request.length).equals(request), "decoder must not mutate input");
+  return [Number(memory.readBigInt64LE(16)), Number(memory.readBigUInt64LE(24))];
+}
 
-/* L67 parser: dynamic lists/commands/arguments/words, no old shared layouts. */
-for (const retired of [
-  "argLimit", "extraMax", "extraStride", "argInline", "cmdStride", "lexScratchAt",
-  "extraSlot", "200704L", "200640L", "6144L", "5824L", "1728L",
-  "wordLen > 64L", "wordLen >= 64L", "wordLen >= 128L", "wordLen >= 160L",
-  "lists >= 4L", "cmds >= 16L", "cmdIndex >= 16L",
-]) {
-  assert.equal(parse.includes(retired), false, `parse.obr retired ${retired}`);
-}
-for (const required of [
-  "deRfun parseEnsureState(long out): long",
-  "deRfun ensureWord(long out, long need): long",
-  "deRfun cmdArgEnsure(long cmd): long",
-  "deRfun addArg(long out, long cmdIndex, long len): long",
-  "deRfun listAppend(long out, long joiner, long first): long",
-  "deRfun cmdAppend(long out): long",
-  "deRfun cmdIndexOf(long out, long cmd): long",
-  "parseAlloc(128L + len * 16L)",
-  "parseAlloc(next * 64L)",
-]) {
-  assert.ok(parse.includes(required), `parse.obr has ${required}`);
-}
-assert.equal(parse.includes("deRfun keepByte(long out, long index, long value, long literal): long"), true);
-assert.ok(parse.includes("if (keepByte(out, wordLen, value, 1L) != 0L) {\n          return 2L;\n        }"));
-assert.ok(parse.includes("if (keepByte(out, wordLen, value, 0L) != 0L) {\n      return 2L;\n    }"));
-assert.ok(parse.includes("if (listCount(out) < 1L) {\n          return 1L;\n        }"));
-assert.ok(parse.includes("deRfun argLiteral(long out, long cmdIndex, long argIndex, long byteIndex): long"));
-assert.equal(parse.includes("byteIndex >= 64L"), false, "argLiteral no longer has 64-byte flag cap");
-assert.equal(parse.includes("argc >= argLimit()"), false, "parser does not apply argv entry count");
-assert.equal(parse.includes("used >= extraMax()"), false, "parser extra argument table retired");
-assert.ok(parseMr.includes("deRfun cmdIndexOf(long out, long cmd): long;"));
-assert.equal(parseMr.includes("cmdStride"), false, "cmdStride address-layout API retired");
-assert.ok(parseMr.includes("deRfun parseLine(long src, long count, long out, long status): long;"));
-assert.ok(sh.includes("parseReset(out);"));
-assert.equal(sh.includes("obr::proc::alloc(home, 262144L)"), false, "shell parse root no longer reserves fixed 32 KiB table");
+const maxArgs = ["q", ...Array(127).fill("")];
+const maxEnv = Array.from({ length: 128 }, (_, i) => `K${i}=`);
+const fullArgs = ["é".repeat(4092)]; // 8184 UTF-8 bytes + 8-byte item length
+const fullEnv = ["K=" + "x".repeat(16374)];
+assert.deepEqual(run(payload(fullArgs, fullEnv)), [0, 8184]);
+assert.deepEqual(run(payload(maxArgs, ["A=é", "B="])), [0, 128]);
+assert.deepEqual(run(payload(["q"], maxEnv)), [0, 1]);
+assert.deepEqual(run(execPayload(maxArgs, []), 39), [0, 128]);
+assert.deepEqual(run(execPayload(fullArgs, fullEnv), 39), [0, 8184]);
 
-/* L67 expansion: heap candidate sets/components, ABI budget only when packing argv. */
-for (const retired of [
-  "count >= 128L", "used + len > 8192L", "argc > 128L",
-  "count >= 32L", "69824L", "4288L", "180224L", "12288L",
+for (const [name, request, expected, op] of [
+  ["129 arguments", payload([...maxArgs, ""], []), -7],
+  ["129 environment entries", payload(["q"], [...maxEnv, "EXTRA="]), -7],
+  ["argument byte budget + 1", payload([fullArgs[0] + "q"], []), -7],
+  ["environment byte budget + 1", payload(["q"], [fullEnv[0] + "y"]), -7],
+  ["duplicate environment key", payload(["q"], ["K=a", "K=b"]), -22],
+  ["embedded NUL", payload(["q\0r"], []), -22],
+  ["missing argv[0]", payload([""], []), -22],
+  ["truncated vector", payload(["q"], []).subarray(0, -1), -22],
+  ["spawn requires descriptor field", execPayload(["q"], []), -22],
+  ["exec rejects even empty descriptor field", payload(["q"], []), -22, 39],
+  ["exec cannot inherit a descriptor", payload(["q"], [], Buffer.alloc(16)), -22, 39],
 ]) {
-  assert.equal(expand.includes(retired), false, `expand.obr retired ${retired}`);
+  assert.deepEqual(run(request, op), [expected, 0xdead], name);
 }
-for (const required of [
-  "deRfun sideEnsureOffsets(long home, long side, long needEntries): long",
-  "deRfun sideEnsureBytes(long home, long side, long needBytes): long",
-  "deRfun compPush(long home, long comps, long start, long len, long meta): long",
-  "deRfun sideDestroy(long home, long side): void",
-  "obr::proc::alloc(home, 69632L)",
-  "long which = cmdIndexOf(out, cmd);",
-  "argEntryMax()",
-  "argByteMax()",
-]) {
-  assert.ok(expand.includes(required), `expand.obr has ${required}`);
-}
-assert.ok(expand.includes("if (*count < 0L || *count >= argEntryMax() || len < 0L)"));
-assert.ok(expand.includes("if (*used < 0L || *used > maxBytes || len > maxBytes - *used)"));
-assert.ok(expand.includes("if (argc < 0L || argc > argEntryMax())"));
-assert.ok(expand.includes("total > maxBytes - len"));
-assert.ok(expand.includes("if (total > 8192L)") && expand.includes("if (cwdLen < 1L || cwdLen > 8192L)"));
-
-/* L68 env: shell storage is dynamic; pack checks separate 128/16384 ABI before writing. */
-for (const retired of [
-  "envStride", "4736L", "nameLen > 64L", "valueLen > 512L",
-  "count > 128L", "total + len > 16384L", "index > 64L",
-]) {
-  assert.equal(env.includes(retired), false, `env.obr retired ${retired}`);
-}
-for (const required of [
-  "deRfun envEntryAt(long env, long index): long",
-  "deRfun envGrow(long env): long",
-  "deRfun copyEnv(long from, long to): long",
-  "deRfun envClearEntries(long home, long env): void",
-  "deRfun packEnv(long home, long env): long",
-  "envEntryMax()", "envByteMax()",
-  "if (total > maxBytes - len) {\n      return 1L;\n    }",
-  "memory::move(at, node + 128L, nameLen)",
-]) {
-  assert.ok(env.includes(required), `env.obr has ${required}`);
-}
-assert.ok(env.includes("if (count < 0L || count > envEntryMax())"));
-assert.ok(env.includes("if (count < 0L || count > envEntryMax() || total < 0L || total > envByteMax())"));
-assert.ok(env.includes("if (sum != total) {\n    return 1L;\n  }"));
-assert.ok(envMr.includes("deRfun copyEnv(long from, long to): long;"));
-assert.equal(envMr.includes("copyEnv(long from, long to): void"), false);
-assert.ok(span.includes("deRfun argEntryMax(): long {\n  return 128L;\n}"));
-assert.ok(span.includes("deRfun argByteMax(): long {\n  return 8192L;\n}"));
-assert.ok(span.includes("deRfun envEntryMax(): long {\n  return 128L;\n}"));
-assert.ok(span.includes("deRfun envByteMax(): long {\n  return 16384L;\n}"));
-assert.ok(spanMr.includes("deRfun argEntryMax(): long;") && spanMr.includes("deRfun envByteMax(): long;"));
-const bcName = bcore.slice(bcore.indexOf("deRfun bcName("), bcore.indexOf("deRfun bcSay("));
-assert.equal(bcName.includes("count > 64L"), false, "variable identifiers no longer cap at 64 bytes");
-assert.ok(run.includes("if (packArgs(home, work, out, cmd, command) != 0L) {\n    sayErr(home, \"sh: argument list too long\\n\");\n    return 1L;\n  }"));
-assert.ok(run.includes("if (packEnv(home, envTmp) != 0L) {\n    sayErr(home, \"sh: environment too large\\n\");\n    return 1L;\n  }"));
-assert.ok(run.includes("if (copyEnv(env, envTmp) != 0L)"));
-assert.ok(bcmd.includes("if (copyEnv(env, envTmp) != 0L)"));
-const bsu = bvar.slice(bvar.indexOf("deRfun bsu("));
-assert.equal(bsu.includes("cmd + 192L"), false, "su no longer reads inline command layout");
-assert.equal(bsu.includes("cmd + 1728L"), false, "su uses cmdArgAt/cmdArgLen");
-
-/* L68 ABI: kernel validates both windows before loader/fd effects and copies actual bytes only. */
-for (const required of [
-  "deRfun userArgsOk(long fromHome): long",
-  "if (argc < 0L || argc > 128L || envc < 0L || envc > 128L)",
-  "if (argBytes < 0L || argBytes > 8192L || envBytes < 0L || envBytes > 16384L)",
-  "len > 8192L - sum",
-  "len > 16384L - sum",
-  "if (sum != argBytes)",
-  "if (sum != envBytes)",
-  "long fromHome = userHome(caller);",
-  "if (userArgsOk(fromHome) == 0L) {\n    return -7L;\n  }",
-  "memory::move(to, from, 16640L / 8L);",
-  "memory::move(to + 16640L, from + 16640L, argBytes);",
-  "memory::move(to + 82176L, from + 82176L, envBytes);",
-]) {
-  assert.ok(spawn.includes(required), `spawn.obr has ${required}`);
-}
-assert.equal(spawn.includes("213248L / 8L"), false, "spawn copies only actual argv/env bytes");
-assert.equal(spawn.includes("memory::move(toHome + MachineWindowArgBlockBits, fromHome + MachineWindowArgBlockBits"), false);
-assert.ok(spawn.indexOf("if (userArgsOk(fromHome) == 0L)") < spawn.indexOf("loaderInstall(core, launchPath, &size)"),
-  "argument window validation precedes loader side effects");
-assert.ok(spawn.indexOf("loaderInstall(core, launchPath, &size)") < spawn.indexOf("userCopyArgs(fromHome, childHome)"),
-  "arg window is copied after loader install");
-assert.ok(argsCpp.includes("emit(\"place r1, 128\");"));
-assert.ok(argsCpp.includes("emit(\"place r1, 8192\");"));
-assert.ok(xargs.includes("return 128L;") && xargs.includes("return 8192L;") && xargs.includes("return 16384L;"));
-
-console.log("l67-l68-argv-budget: parser/expand/env dynamic heap storage; argv 128/8192 and env 128/16384 enforced independently at shell pack and kernel spawn before side effects");
+console.log("l67-l68-argv-budget: executed ZKABI2 spawn/exec counted vectors and independent byte/count limits; eleven rejected requests");

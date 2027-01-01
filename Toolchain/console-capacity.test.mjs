@@ -20,10 +20,6 @@ const bench = read("ZerOS-PRO/Kernel/Test/bench.obr");
 const machine = read("ZerOS-PRO/Kernel/Mm/machine.mr");
 const spec = JSON.parse(read("ZerOS-PRO/Hardware/Machine/MachineSpec.json"));
 const generator = read("Toolchain/gen-machine-layout.mjs");
-const machineEntryPath = path.join(repo, "dev/Debug/headless-boot/lib/machine-entry.ts");
-const g2E2ePath = path.join(repo, "dev/Debug/headless-boot/g2-console-e2e.mjs");
-const machineEntry = fs.existsSync(machineEntryPath) ? fs.readFileSync(machineEntryPath, "utf8") : null;
-const g2E2e = fs.existsSync(g2E2ePath) ? fs.readFileSync(g2E2ePath, "utf8") : null;
 
 /* Old fixed caps and geometry must not return. */
 assert.ok(!consoleHeader.includes("ConsoleCapacity"), "console.mr has no fixed ConsoleCapacity");
@@ -41,19 +37,19 @@ assert.ok(!bench.includes("new array[long](8)"), "bench has no fixed 8 console p
 /* Dynamic slot registry + arena allocator + host-visible slot table mailbox. */
 assert.ok(consoleSource.includes("class ConsoleArenaState"));
 assert.ok(consoleSource.includes("new array[ConsoleSlot](ConsoleInitialSlots)"));
-assert.match(consoleSource, /deRfun consoleArenaAlloc\(long needBits\): long/);
-assert.match(consoleSource, /deRfun consoleArenaFree\(long base, long bitsIn\): void/);
+assert.match(consoleSource, /deRfun consoleArenaAlloc\(long needBytes\): long/);
+assert.match(consoleSource, /deRfun consoleArenaFree\(long base, long bytesIn\): void/);
 assert.match(consoleSource, /deRfun consoleTableEnsure\(long need\): long/);
 assert.match(consoleSource, /deRfun consoleTablePut\(long slot, long base\): void/);
 assert.match(consoleSource, /deRfun consoleCapacity\(\): long/);
 assert.match(consoleSource, /deRfun consoleReserve\(long need\): long/);
-assert.ok(consoleSource.includes("consoleMailbox(13440L)"));
-assert.ok(consoleSource.includes("consoleMailbox(13504L)"));
+assert.ok(consoleSource.includes("consoleMailbox(1680L)"));
+assert.ok(consoleSource.includes("consoleMailbox(1688L)"));
 assert.ok(consoleSource.includes("consoleTablePut(consoleRoute(-1L), newBase)"));
 assert.ok(consoleHeader.includes("deRfun consoleCapacity(): long;"));
 assert.ok(consoleHeader.includes("deRfun consoleReserve(long need): long;"));
 
-/* Dynamic output ring, input/line buffers, per-slot region and scrollback growth. */
+/* Dynamic log ring, per-slot screen and bounded-by-arena log history. */
 assert.ok(consoleSource.includes("new array[long](ConsoleInitialOut)"));
 assert.ok(consoleSource.includes("deRfun consoleGrowOut(ConsoleSlot view, long need): long"));
 assert.ok(consoleSource.includes("consoleGrowOut(ring[slot], ring[slot].count + 1L)"));
@@ -62,7 +58,7 @@ assert.ok(consoleSource.includes("deRfun consoleGrowScroll(ConsoleSlot view): lo
 assert.ok(consoleSource.includes("consoleGrowScroll(view)"));
 assert.ok(consoleSource.includes("conScrollResizeBase("));
 assert.ok(consoleSource.includes("consoleRegionNeed("));
-assert.ok(consoleSource.includes("consoleRowBits("));
+assert.ok(consoleSource.includes("consoleRowBytes("));
 assert.ok(scrollSource.includes("conScrollResizeBase"));
 assert.ok(scrollSource.includes("ConScrollBaseAt"));
 assert.ok(!scrollHeader.includes("128L"));
@@ -113,57 +109,87 @@ for (const file of [
   assert.ok(!read(file).includes("ConsoleCapacity"), `${file} has no fixed ConsoleCapacity`);
 }
 assert.ok(read("ZerOS-PRO/Kernel/Sys/session.obr").includes("sessionSlots(long need)"));
-assert.ok(read("ZerOS-PRO/Kernel/Sys/auth.obr").includes("consoleCapacity()"));
+const auth = read('ZerOS-PRO/Kernel/Sys/auth.obr');
+assert.match(auth, /pttyController\(.+?\) != procSid\(pid\)/);
+assert.match(auth, /pttyGetFg\(.+?\) != procPgid\(pid\)/);
 assert.ok(read("ZerOS-PRO/Kernel/Fs/fd.obr").includes("index >= consoleCapacity()"));
 assert.ok(read("ZerOS-PRO/Kernel/Fs/vfs/Node.obr").includes("consoleCapacity() * 56L"));
 assert.ok(read("ZerOS-PRO/Kernel/Fs/vfs/Init.obr").includes("consoleCapacity() * 56L"));
 const theme = read("ZerOS-PRO/Kernel/Fs/termtheme.obr");
 assert.match(theme, /consoleFit\(cols, rows, fitCols, fitRows\)/);
 assert.doesNotMatch(theme, /TermBar|BarHotkey|barText\(/, 'the full console area is usable');
-assert.ok(read("ZerOS-PRO/Kernel/Fs/conline.obr").includes("conlineParked(long need)"));
-assert.ok(read("ZerOS-PRO/Kernel/Proc/terminals.obr").includes("terminalTables(long need)"));
-assert.ok(read("ZerOS-PRO/Kernel/Proc/terminals.obr").includes("terminalBump(long mode, long value)"));
-assert.ok(read("ZerOS-PRO/Kernel/Proc/terminals.obr").includes("terminalBase(long slot)"));
+const routes = read('ZerOS-PRO/Kernel/Proc/terminals.obr');
+assert.match(routes, /terminalRoutes\(long need\)/);
+const owns = routes.slice(routes.indexOf('deRfun terminalOwns('), routes.indexOf('deRfun terminalShow('));
+assert.match(owns, /consoleOwnerAt\(slot\) != pid/);
+assert.match(owns, /route\.generation == procGeneration\(pid\)/);
+for (const [field, getter] of [['uid','Uid'], ['uid','Euid'], ['gid','Gid'], ['gid','Egid']]) {
+  assert.ok(owns.includes(`route.${field} == proc${getter}(pid)`), `registered ${field} checked against ${getter}`);
+}
+assert.match(owns, /procSid\(pid\) == pid/);
+assert.match(read('ZerOS-PRO/Kernel/Drv/devicebus.obr'), /!terminalOwns\(owner\)/);
+assert.match(routes, /slot >= consoleCapacity\(\)/);
+const keyboard = read('ZerOS-PRO/Kernel/Fs/keyboard.obr');
+const hub = read('ZerOS-PRO/Kernel/Drv/inputhub.obr');
+assert.match(keyboard, /deviceChannelPump\(\)/);
+assert.doesNotMatch(keyboard + consoleSource + consoleHeader,
+  /keyFeedHid|composeRemove|composePreview|consoleInput\(|consoleControl\(|consoleWheel|consoleTakePointer|consoleScreenInput|consolePreviewEnabled|consoleTermios|consoleAlternate|consoleBroke|shellCap|procSignalJob|conScrollWheel/i);
+assert.doesNotMatch(hub, /Input(Kbd|Pointer)Base(Bits|Bytes)|inputwire|hubAlignLegacy|inputHubFrameGet/);
+for (const file of ['Fs/congrid', 'Fs/conline', 'Drv/inputhub', 'Drv/devicebus']) {
+  const mod = read(`ZerOS-PRO/Kernel/${file}.obr`) + read(`ZerOS-PRO/Kernel/${file}.mr`);
+  assert.doesNotMatch(mod, /conGridService|conlineService|deviceBusService|inputHubService/);
+}
+assert.match(consoleSource, /deviceChannelFocusChanged\(focus.visible, true\);\s*focus.visible = index;\s*deviceChannelFocusChanged\(index, true\);/);
+assert.match(consoleSource, /deviceChannelOwnerChanged\(consoleRoute\(-1L\)\)/);
+assert.match(consoleSource, /consoleGridLease\(long slot, long pid, boolean acquire\)/);
+assert.match(consoleSource, /consoleCheckReader\(\): long \{ return -13L;/);
 assert.ok(read("ZerOS-PRO/Kernel/Test/conscroll-check.obr").includes("conScrollBindLayout(Ring, 8L, 128L)"));
 
 /* MachineSpec/layout generator retire fixed geometry/layout fields and expose the dynamic arena. */
 assert.ok(!("cols" in spec.console) && !("rows" in spec.console));
-for (const key of ["gridEndBits", "commBaseBits", "commStrideBits", "attrBaseBits", "attrEndBits", "stateBits", "headBits", "lineTableBits", "inputQueueBits"]) {
-  assert.ok(!(key in spec.console), `MachineSpec.console.${key} retired`);
+for (const name of ["gridEnd", "commBase", "commStride", "attrBase", "attrEnd", "state", "head", "lineTable", "inputQueue"]) {
+  for (const unit of ['Bits', 'Bytes']) assert.ok(!(`${name}${unit}` in spec.console), `MachineSpec.console.${name}${unit} retired`);
 }
 assert.ok(!("memSlots" in spec.kernel) && !("memCapBytes" in spec.kernel));
-assert.ok(machine.includes("MachineConsoleArenaOriginBits"));
-assert.ok(machine.includes("MachineConsoleArenaBits"));
-assert.ok(machine.includes("MachineConsoleArenaEndBits"));
-for (const key of ["ConsoleCols", "ConsoleRows", "ConsoleGridEndBits", "ConsoleCommBaseBits", "ConsoleAttrBaseBits", "GridBaseBits", "GridEndBits", "MemSlotTableOriginBits", "MemBodiesEndBits"]) {
+assert.ok(machine.includes("MachineConsoleArenaOriginBytes"));
+assert.ok(machine.includes("MachineConsoleArenaBytes"));
+assert.ok(machine.includes("MachineConsoleArenaEndBytes"));
+for (const key of ["ConsoleCols", "ConsoleRows", "ConsoleGridEndBytes", "ConsoleCommBaseBytes", "ConsoleAttrBaseBytes", "GridBaseBytes", "GridEndBytes", "MemSlotTableOriginBytes", "MemBodiesEndBytes"]) {
   assert.ok(!machine.includes(`Machine${key}`), `machine.mr retires ${key}`);
 }
 assert.ok(generator.includes("consoleArenaOriginBits"));
 assert.ok(generator.includes("consoleArenaBits"));
 assert.ok(!generator.includes("consoleCols"));
-assert.ok(!generator.includes("consoleGridEndBits"));
-assert.ok(!generator.includes("memSlotTableOriginBits"));
-assert.ok(!generator.includes("memBodiesEndBits"));
+assert.doesNotMatch(generator, /(?:consoleGridEnd|memSlotTableOrigin|memBodiesEnd)(?:Bits|Bytes)/);
 const windowCheck = read("ZerOS-PRO/Hardware/Cpu/Test/KernelWindowCheck.ts");
 assert.ok(windowCheck.includes("Machine.ConsoleArenaBits"));
 assert.ok(windowCheck.includes("Machine.ConsoleArenaEndBits"));
-assert.ok(!windowCheck.includes("Machine.GridEndBits"));
-assert.ok(!windowCheck.includes("Machine.MemBodiesEndBits"));
+assert.doesNotMatch(windowCheck, /Machine\.(?:GridEnd|MemBodiesEnd)(?:Bits|Bytes)/);
 
-/* Host grid reader follows the published slot table; CoreDispatch caches the whole arena.
-   The local dev probes are optional evidence and are not shipped in every checkout. */
-if (machineEntry !== null && g2E2e !== null) {
-  assert.ok(machineEntry.includes("13440n"));
-  assert.ok(machineEntry.includes("13504n"));
-  assert.ok(machineEntry.includes("BigInt(slot) * 64n"));
-  assert.ok(!machineEntry.includes("3000000n"));
-  assert.ok(g2E2e.includes("537919488 + 13440"));
-  assert.ok(g2E2e.includes("537919488 + 13504"));
-  assert.ok(!g2E2e.includes("3000000"));
+/* Verify the published table and layout contract in the product tree. */
+assert.match(consoleSource, /memory::store64\(base, st.tableBase \+ slot \* 8L\)/);
+assert.ok(windowCheck.includes('Machine.ConsoleArenaOriginBits'));
+assert.ok(windowCheck.includes('consoleArenaEnd !== consoleArenaOrigin + consoleArenaBits'));
+assert.ok(windowCheck.includes('windowLimit !== widen(Machine.ConsoleArenaEndBits)'));
+assert.ok(windowCheck.includes('BigInt(windowLimit) > trap.TrapCtlBaseBits'));
+assert.ok(windowCheck.includes('core3Origin < windowLimit'));
+const arenaField = name => BigInt(machine.match(new RegExp(`const long MachineConsoleArena${name} = (\\d+)L;`))[1]);
+const { derive, deriveTrapCtl } = await import('./gen-machine-layout.mjs');
+const bus = derive(spec);
+const bringup = JSON.parse(read('ZerOS-PRO/Hardware/Machine/BringupSpec.json'));
+const trap = deriveTrapCtl(bringup, bus);
+assert.equal(bus.consoleArenaEndBits, bus.windowLimitBits);
+assert.ok(bus.consoleArenaOriginBits >= bus.vfsEndBits);
+assert.ok(bus.windowLimitBits <= trap.absoluteBaseBytes * bus.bitsPerByte);
+assert.ok((trap.absoluteBaseBytes + trap.totalBytes) * bus.bitsPerByte <= bus.supervisorSlotEndBits);
+assert.throws(() => deriveTrapCtl(bringup, { ...bus, consoleArenaEndBits: trap.absoluteBaseBytes * bus.bitsPerByte + 64 }), /重叠/);
+for (const part of ['Origin', '', 'End']) {
+  const bits = bus[`consoleArena${part}Bits`];
+  assert.equal(bits % bus.bitsPerByte, 0);
+  assert.equal(arenaField(`${part}Bytes`), BigInt(bits / bus.bitsPerByte));
 }
-const coreDispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
-assert.ok(coreDispatch.includes("Machine.ConsoleArenaOriginBits"));
-assert.ok(coreDispatch.includes("Machine.ConsoleArenaBits"));
-assert.ok(!coreDispatch.includes("Machine.ConsoleGridEndBits"));
+assert.equal(arenaField('OriginBytes') + arenaField('Bytes'), arenaField('EndBytes'));
+assert.equal(arenaField('OriginBytes') % 8n, 0n);
+assert.equal(arenaField('EndBytes') % 8n, 0n);
 
 console.log("console-capacity: dynamic slots/arena/output ring/geometry/scrollback; old 8/160x48/128/8192 retired; benchGate(9) probe");

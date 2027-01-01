@@ -1,0 +1,176 @@
+/* In-memory supervisor boot probe. All lifecycle code is linked from the
+   product kernel. The outer harness provides the clock and CPU transport. */
+import proc;
+import cpu;
+import fd;
+import kabi;
+import kabithread;
+import dispatch;
+import sched;
+import user;
+import park;
+import dynbind;
+import entry;
+import terminals;
+import console;
+import machine;
+import memory;
+import obr.sys.os;
+
+const long Base = 67000000L;
+const long ParentSq = Base + 256L;
+const long ChildSq = Base + 1024L;
+const long Worker = 0x400010L;
+const long Top = 0x600000L;
+const long Payload = 0x123456789ABCDEFL;
+const long WindowSpan = 4000000L;
+const long FirstWindow = MachineRamBytes - WindowSpan;
+const long NewWindow = 82000000L;
+
+/* One independent, counted request and completion per suspended thread. */
+deRfun prepare(long sq, long op, long first, long second, long third, long room): void {
+  kabiStore(sq, 1L); kabiStore(sq + 8L, 1L); kabiStore(sq + 16L, 1L);
+  kabiStore(sq + 24L, kabiLoad(sq + 24L) + 1L); kabiStore(sq + 32L, op);
+  kabiStore(sq + 48L, op == 38L ? 0L : sq + 200L);
+  kabiStore(sq + 56L, op == 38L ? 0L : 1L);
+  kabiStore(sq + 64L, room == 0L ? 0L : sq + 216L);
+  kabiStore(sq + 72L, room == 0L ? 0L : 1L);
+  kabiStore(sq + 80L, 0L); kabiStore(sq + 88L, sq + 128L);
+  kabiStore(sq + 160L, 99L);
+  kabiStore(sq + 200L, sq + 240L); kabiStore(sq + 208L, op == 25L ? 24L : 8L);
+  kabiStore(sq + 216L, sq + 272L); kabiStore(sq + 224L, room);
+  kabiStore(sq + 240L, first); kabiStore(sq + 248L, second); kabiStore(sq + 256L, third);
+  kabiStore(sq + 272L, -1L);
+}
+
+deRfun call(long op, long first, long second, long third): long {
+  prepare(ParentSq, op, first, second, third, 8L);
+  return kabiDispatch(4L, 2L, ParentSq);
+}
+
+deRfun main(): int {
+  kabiStore(Base, 1000L);
+  if (cpuApplyOnlineMask(17L) != 0L || fdTableAlloc() != 0L || procAlloc(0L) != 1L) { return 1; }
+  dynbindKept(1L, 0L);
+  long table = fdTableAlloc();
+  procBound(4L, FirstWindow, WindowSpan);
+  long pid = procSpawnConfigured(0L, 4L, table, "/bin/term", "/bin/login");
+  if (pid != 2L || procSetCurrent(pid) != 0L) { return 2; }
+  long caller = threadPrimary(pid);
+  if (caller < 1L || schedRunning(4L) != caller || procGeneration(pid) <= 0L) { return 3; }
+  if (!procCanDisclose(pid, pid)) return 51;
+  /* The real reservation ends at the RAM boundary. A rejected rebind must
+     leave both the hardware and the active owner's window intact. */
+  procBound(4L, FirstWindow, WindowSpan + 1L);
+  if (procCoreHome(4L) != FirstWindow || procCoreSpan(4L) != WindowSpan
+      || procUserAccessOk(pid, FirstWindow, WindowSpan) != 1L
+      || procUserAccessOk(pid, FirstWindow - 1L, 1L) != 0L
+      || procUserAccessOk(pid, MachineRamBytes, 0L) != 1L
+      || procUserAccessOk(pid, MachineRamBytes, 1L) != 0L
+      || procUserAccessOk(pid, FirstWindow, 0x7FFFFFFFFFFFFFFFL) != 0L) return 44;
+  memory::storeOctet(65L, MachineRamBytes - 2L);
+  memory::storeOctet(0L, MachineRamBytes - 1L);
+  if (procUserCStringOk(pid, MachineRamBytes - 2L, 16L) != 1L
+      || procUserCStringOk(pid, MachineRamBytes - 2L, 1L) != 0L) return 45;
+  if (procWindowAddRef(FirstWindow, WindowSpan - 1L, 1L) != -22L
+      || procSetWindow(pid, FirstWindow, WindowSpan + 1L, 1L, 1L) != -22L) return 46;
+  procSetActive(4L, 0L);
+  if (procUserAccessOk(pid, FirstWindow, 1L) != 0L) return 47;
+  procSetActive(4L, pid);
+  /* Same identity and ownership operations as the trusted console service.
+     Keep the tested console offscreen so the probe never touches a display. */
+  if (procSetUidForced(pid, 0L, 0L) != 0L) { return 4; }
+  long caps = procRootCaps() & procCapsBounding(pid) & ~(1L << CapAuth);
+  if (procSetCaps(pid, caps, caps) != 0L || procCap(pid, CapAuth) != 0L) { return 5; }
+  if (consoleSetOwner(1L) != 0L || terminalAttach(pid, 1L) != 0L || !terminalOwns(pid)) { return 6; }
+  if (procUid(pid) != 0L || procEuid(pid) != 0L || procSid(pid) != pid || procCtty(pid) != 11L) { return 7; }
+  if (procSetUidForced(pid, 1201L, 1202L) != 0L || terminalOwns(pid)) { return 8; }
+  if (procSetCaps(pid, 8L, 8L) != 0L) { return 9; }
+  long total = threadTotal(); long pages = procWindowPages();
+  kabiStore(Base + 16L, 10L);
+  if (kabiThread(1L, procCurrentPid(), 25L, ParentSq, 0L) != 3L
+      || kabiThread(2L, procCurrentPid(), 38L, ParentSq, 0L) != 3L) { return 90; }
+  if (call(25L, 0L, 0L, 0L) != 1L || call(25L, Worker + 1L, Top, Payload) != 1L
+      || call(25L, Worker, Top - 1L, Payload) != 1L) { return 10; }
+  if (call(26L, caller, 0L, 0L) != 1L || call(26L, 999L, 0L, 0L) != 10L) { return 11; }
+  prepare(ParentSq, 25L, Worker, Top, Payload, 7L);
+  if (kabiDispatch(4L, pid, ParentSq) != 11L || kabiLoad(ParentSq + 176L) != 8L) { return 12; }
+  if (call(25L, Worker + 16L, Top, Payload) != 4L || call(25L, Worker, Top - 16L, Payload) != 4L) { return 13; }
+  if (threadTotal() != total || procCtxSlotUsed() != 0L) { return 14; }
+  /* Expire after OS 52. OS 53 and the real fork rollback must consume every
+     reservation, including the copied fd table, image and memory ledger. */
+  prepare(ParentSq, 38L, 0L, 0L, 0L, 8L);
+  kabiStore(ParentSq + 80L, 1500L); kabiStore(Base + 8L, 1L);
+  if (kabiDispatch(4L, pid, ParentSq) != 13L || procCtxSlotUsed() != 0L || procState(3L) != 0L
+      || threadTotal() != total || procWindowPages() != pages) { return 15; }
+  kabiStore(Base + 8L, 0L);
+  if (call(25L, Worker, Top, Payload) != 0L) { return 16; }
+  long child = kabiLoad(ParentSq + 272L);
+  long slot = procThreadCtxSlot(child) - 1L;
+  if (child == caller || threadCount(pid) != 2L || threadQueued(child) != 1L || procCtxSlotOwner(slot) != child) { return 17; }
+  if (procThreadCtxRestore(child, 4L) != -16L || procCtxSlotOwner(slot) != child || threadQueued(child) != 1L) return 52;
+  if (procThreadCtxRestore(child, MachineResidentCore) != -22L || procCtxSlotOwner(slot) != child) return 53;
+  if (kabiThreadDropSlot(caller, slot) != -116L || procCtxSlotOwner(slot) != child) { return 18; }
+  if (call(25L, Worker, Top, Payload) != 8L) { return 19; }
+  kabiStore(Base + 16L, 20L);
+  prepare(ParentSq, 26L, child, 0L, 0L, 8L);
+  dispatchWire(4L);
+  if (kabiLoad(ParentSq + 160L) != 99L || procThreadCtxSlot(caller) <= 0L || threadState(caller) != 2L) { return 20; }
+  if (schedRunning(4L) != child || procThreadResident(child) != 1L || procCtxSlotOwner(slot) != 0L) { return 21; }
+  prepare(ChildSq, 27L, -123456789L, 0L, 0L, 0L);
+  dispatchWire(4L);
+  if (kabiLoad(ChildSq + 160L) != 0L || threadCount(pid) != 1L || procThreadPid(child) != 0L || !kabiThreadReserved(child)) { return 22; }
+  long other = threadCreate(pid);
+  if (other <= 0L || other == child || threadExit(other) != 0L) { return 23; }
+  parkEventService(); dispatchSyncPoll(); dispatchSyncPoll();
+  if (schedRunning(4L) != caller || procCtxSlotUsed() != 0L || kabiLoad(ParentSq + 160L) != 0L
+      || kabiLoad(ParentSq + 272L) != -123456789L || kabiThreadReserved(child)) { return 24; }
+  if (call(26L, child, 0L, 0L) != 10L) { return 25; }
+  kabiStore(Base + 16L, 30L);
+  if (call(38L, 0L, 0L, 0L) != 0L || kabiLoad(ParentSq + 272L) != 3L) { return 30; }
+  long forked = threadPrimary(3L);
+  if (procCtxSlotOwner(procThreadCtxSlot(forked) - 1L) != forked || procUid(3L) != 1201L || procGid(3L) != 1202L
+      || procCapsEffective(3L) != 8L || procWindowBase(3L) != procWindowBase(pid) || procWindowPages() != pages
+      || procFdTable(3L) == table || procPpid(3L) != pid || procGeneration(3L) == procGeneration(pid)) { return 31; }
+  /* The identity change marked the launch private. A fork cannot remove
+     that protection, even though it preserves uid, gid and the reservation. */
+  if (procCanDisclose(pid, 3L) || procUserAccessOk(3L, FirstWindow, 1L) != 0L) return 48;
+  if (procSetUidForced(3L, 1201L, 1300L) != 0L || procCanDisclose(pid, 3L)) return 49;
+  if (procExit(3L, 7L) != 0L || procWaitFor(pid, 3L) != 3L || procWaitStatus() != 7L || procCtxSlotUsed() != 0L) { return 32; }
+  /* Repeat on a multi-core mask. The first wait must make the child runnable
+     even when another CPU is idle. Only one child exit is observable. */
+  if (cpuApplyOnlineMask(81L) != 0L || threadSetAffinity(caller, 80L) != 0L) { return 36; }
+  if (call(38L, 0L, 0L, 0L) != 0L || kabiLoad(ParentSq + 272L) != 3L) { return 37; }
+  forked = threadPrimary(3L);
+  if (threadCore(forked) != 4L || threadAffinity(forked) != 80L) { return 38; }
+  prepare(ParentSq, 3L, 3L, 0L, 0L, 8L); dispatchWire(4L);
+  if (procByCore(4L) != 3L || schedRunning(4L) != forked || procThreadCtxSlot(caller) <= 0L) { return 39; }
+  prepare(ChildSq, 27L, 513L, 0L, 0L, 0L); dispatchWire(4L);
+  parkEventService(); dispatchSyncPoll(); dispatchSyncPoll();
+  if (procByCore(4L) != pid || procState(3L) != 0L || procCtxSlotUsed() != 0L
+      || kabiLoad(ParentSq + 160L) != 0L || kabiLoad(ParentSq + 272L) != 1L || procWaitFor(pid, 3L) != -10L) { return 40; }
+  /* Exercise a real reserved, captured outgoing slot. A second capture into
+     that slot would violate OS 40's single-owner contract. */
+  long oldSlot = procCtxSlotAlloc(caller);
+  long image = procImagePrepare(0L, "/bin/next");
+  long plan = procEntryFromLines("next", "");
+  if (oldSlot < 0L || image <= 0L || plan <= 0L) { return 41; }
+  long foreignSlot = procCtxSlotAlloc(caller + 1L);
+  if (foreignSlot < 0L || procExecSwitch(pid, 4L, 4L, NewWindow, WindowSpan, image, 91L, plan, foreignSlot) != -116L
+      || procWindowBase(pid) != FirstWindow || procCtxSlotOwner(foreignSlot) != caller + 1L) return 54;
+  procCtxSlotRelease(foreignSlot);
+  obr::os::capture(4L, oldSlot);
+  procBound(4L, NewWindow, WindowSpan);
+  if (procExecSwitch(pid, 4L, 4L, NewWindow, WindowSpan, image, 91L, plan, oldSlot) != 0L) { return 42; }
+  procCtxSlotRelease(oldSlot); procEntryRelease(plan); procImageRelease(image);
+  if (procCtxSlotUsed() != 0L || procProgToken(pid) != 91L) { return 43; }
+  if (procUserAccessOk(pid, FirstWindow, 1L) != 0L || procUserAccessOk(pid, NewWindow, WindowSpan) != 1L
+      || procWindowPages() != pages || !procCanDisclose(pid, pid)) return 50;
+  if (call(25L, Worker, Top, Payload) != 0L) { return 33; }
+  child = kabiLoad(ParentSq + 272L);
+  prepare(ParentSq, 27L, 0L, 0L, 0L, 0L); dispatchWire(4L);
+  if (threadPrimary(pid) != child || schedRunning(4L) != child || threadCount(pid) != 1L || procThreadPid(caller) != 0L) { return 34; }
+  prepare(ChildSq, 27L, 513L, 0L, 0L, 0L); dispatchWire(4L);
+  if (procState(pid) != 0L || procCtxSlotUsed() != 0L || threadTotal() != total - 1L || kabiThreadReserved(child)) { return 35; }
+  return 0;
+}

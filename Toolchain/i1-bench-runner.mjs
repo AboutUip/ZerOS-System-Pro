@@ -3,10 +3,10 @@
  *
  * Builds on `i1-bench-lib.mjs` and `i1-workload-manifest.mjs` to provide a
  * usable slice for planning, ingesting raw samples, verifying sample evidence
- * and producing stable JSON reports for the ToDo-Plan section I1 contract:
+ * and producing structured JSON reports for the current measurement contract:
  *
  * - stable workload registry derived from the structured I1 workload manifest;
- * - `--plan`: old/new alternating collection plan with warmup/scored/cold/
+ * - `--plan`: independent current-guest collection plan with warmup/scored/cold/
  *   continuous gates (and an explicit long-running opt-in for the 60-minute
  *   stress workload);
  * - `--collect`: read a raw sample directory (`run.json` + optional inline JSON
@@ -17,7 +17,6 @@
  *   mapping/plan order, sample gates, missing/timeout/crash/environment-change
  *   samples and correctness prechecks;
  * - `--report`: emit a stable JSON report with per-round medians, overall
- *   nearest-rank quantiles, old/new variant summaries, speedupFromTimes and
  *   copy-once throughput.
  *
  * Missing, timeout, crash, environment-change, invalid samples and hash /
@@ -29,15 +28,15 @@
  *   <dir>/SHA256SUMS            (optional; verified when present)
  *   <dir>/<relative sample files referenced by workloads.<id>.source>
  *
- * `run.json` (schema `zeros.zap-rewrite.i1-bench-samples/1`):
+ * `run.json` (schema `zeros.performance.i1-bench-samples/1`):
  *   {
- *     "schema": "zeros.zap-rewrite.i1-bench-samples/1",
+ *     "schema": "zeros.performance.i1-bench-samples/1",
  *     "environment": { ...non-empty raw environment fields... },
  *     "environmentAfter": { ...optional... },
  *     "environmentFingerprintSha256": "<optional declared hash>",
  *     "build": { "id": "build-id", ... },
  *     "buildFingerprintSha256": "<optional declared hash>",
- *     "plan": <output of --plan or a lib alternation plan>,
+ *     "plan": <output of --plan or a lib sequence plan>,
  *     "gates": { "warmupPerRoundMin": 5, ... },
  *     "workloads": {
  *       "<id>": { "rounds": [...], "coldStarts": [...], "continuous": {...},
@@ -53,16 +52,15 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   DEFAULT_GATES,
-  I1_ALTERNATION_SCHEMA,
-  buildAlternationPlan,
+  I1_RUN_SEQUENCE_SCHEMA,
+  buildRunSequence,
   buildBenchmarkReport,
   computeThroughput,
   effectiveTransferBytes,
   environmentFingerprint,
   mergeGates,
-  speedupFromTimes,
   summarizeSamples,
-  validateAlternationPlan,
+  validateRunSequence,
 } from "./i1-bench-lib.mjs";
 import {
   I1_WORKLOAD_MANIFEST,
@@ -71,11 +69,11 @@ import {
 } from "./i1-workload-manifest.mjs";
 import { sha256FileSync, verifySha256Sums } from "./i2-evidence-index.mjs";
 
-export const I1_RUNNER_PLAN_SCHEMA = "zeros.zap-rewrite.i1-bench-runner-plan/1";
-export const I1_RUNNER_SAMPLES_SCHEMA = "zeros.zap-rewrite.i1-bench-samples/1";
-export const I1_RUNNER_VERIFY_SCHEMA = "zeros.zap-rewrite.i1-bench-verify/1";
-export const I1_RUNNER_REPORT_SCHEMA = "zeros.zap-rewrite.i1-bench-report/1";
-export const I1_RUNNER_CLI_ERROR_SCHEMA = "zeros.zap-rewrite.i1-bench-cli-error/1";
+export const I1_RUNNER_PLAN_SCHEMA = "zeros.performance.i1-bench-runner-plan/1";
+export const I1_RUNNER_SAMPLES_SCHEMA = "zeros.performance.i1-bench-samples/1";
+export const I1_RUNNER_VERIFY_SCHEMA = "zeros.performance.i1-bench-verify/1";
+export const I1_RUNNER_REPORT_SCHEMA = "zeros.performance.i1-bench-report/1";
+export const I1_RUNNER_CLI_ERROR_SCHEMA = "zeros.performance.i1-bench-cli-error/1";
 
 export const CSV_SAMPLE_COLUMNS = Object.freeze([
   "workload",
@@ -173,7 +171,7 @@ export function resolveWorkloadSelection(selection, options = {}) {
 function planWorkload(id, context) {
   const workload = getWorkloadById(id);
   if (workload === undefined) throw new RangeError(`unknown workload id ${JSON.stringify(id)}`);
-  const { gates, alternation, coldAlternation, coldStarts } = context;
+  const { gates, sequence, coldSequence, coldStarts } = context;
   const base = {
     id: workload.id,
     category: workload.category,
@@ -189,7 +187,6 @@ function planWorkload(id, context) {
     throughput: cloneJson(workload.throughput),
     evidenceRequirements: [...workload.evidenceRequirements],
     planByDefault: workload.planByDefault,
-    decisiveGain: workload.decisiveGain,
     realCommand: workload.realCommand,
     longRunning: workload.longRunning,
     executionPolicy: cloneJson(workload.executionPolicy),
@@ -197,8 +194,8 @@ function planWorkload(id, context) {
   };
   let collection;
   if (workload.kind === "cold") {
-    if (coldAlternation === null) throw new RangeError("cold plan requires coldAlternation");
-    const runs = coldAlternation.entries.map((entry) => ({
+    if (coldSequence === null) throw new RangeError("cold plan requires coldSequence");
+    const runs = coldSequence.entries.map((entry) => ({
       position: entry.position,
       round: entry.round,
       variant: entry.variant,
@@ -207,12 +204,12 @@ function planWorkload(id, context) {
     }));
     collection = {
       mode: "cold",
-      startsPerVariant: coldStarts,
+      independentStarts: coldStarts,
       totalStarts: runs.length,
       runs,
     };
   } else {
-    const runs = alternation.entries.map((entry) => ({
+    const runs = sequence.entries.map((entry) => ({
       position: entry.position,
       round: entry.round,
       variant: entry.variant,
@@ -236,7 +233,6 @@ function planWorkload(id, context) {
 export function buildSamplePlan(options = {}) {
   if (!isPlainObject(options)) throw new TypeError("plan options must be an object");
   const gates = mergeGates(options.gates ?? {});
-  const first = options.first ?? "old";
   const minimumRounds = Math.max(1, gates.hotRoundsMin);
   const rounds = options.rounds ?? minimumRounds;
   if (!Number.isSafeInteger(rounds) || rounds < 1) throw new RangeError("rounds must be an integer >= 1");
@@ -255,22 +251,22 @@ export function buildSamplePlan(options = {}) {
     options.workloadIds ?? options.workload ?? "default",
     { includeLongRunning: options.includeLongRunning === true },
   );
-  const alternation = buildAlternationPlan({ rounds, first });
-  const alternationValidation = validateAlternationPlan(alternation, { rounds, first, minRounds: minimumRounds });
-  if (!alternationValidation.ok) {
-    throw new RangeError(`invalid alternation plan: ${alternationValidation.errors.map((error) => error.message).join("; ")}`);
+  const sequence = buildRunSequence({ rounds });
+  const sequenceValidation = validateRunSequence(sequence, { rounds, minRounds: minimumRounds });
+  if (!sequenceValidation.ok) {
+    throw new RangeError(`invalid sequence plan: ${sequenceValidation.errors.map((error) => error.message).join("; ")}`);
   }
   const hasCold = workloadIds.some((id) => getWorkloadById(id)?.kind === "cold");
-  let coldAlternation = null;
+  let coldSequence = null;
   if (hasCold) {
-    coldAlternation = buildAlternationPlan({ rounds: coldStarts, first });
-    const coldValidation = validateAlternationPlan(coldAlternation, { rounds: coldStarts, first });
+    coldSequence = buildRunSequence({ rounds: coldStarts });
+    const coldValidation = validateRunSequence(coldSequence, { rounds: coldStarts });
     if (!coldValidation.ok) {
-      throw new RangeError(`invalid cold alternation plan: ${coldValidation.errors.map((error) => error.message).join("; ")}`);
+      throw new RangeError(`invalid cold sequence plan: ${coldValidation.errors.map((error) => error.message).join("; ")}`);
     }
   }
   const workloads = workloadIds.map((id) =>
-    planWorkload(id, { gates, alternation, coldAlternation, coldStarts }),
+    planWorkload(id, { gates, sequence, coldSequence, coldStarts }),
   );
   const generatedAt = options.generatedAt ?? new Date().toISOString();
   if (!isNonEmptyString(generatedAt)) throw new TypeError("generatedAt must be a non-empty string");
@@ -280,10 +276,9 @@ export function buildSamplePlan(options = {}) {
     gates,
     rounds,
     coldStarts,
-    first,
     selection: [...workloadIds],
-    alternation,
-    coldAlternation,
+    sequence,
+    coldSequence,
     workloads,
   };
 }
@@ -476,8 +471,8 @@ export function parseSampleCsv(text, options = {}) {
       continue;
     }
     const variant = cell(row.cells, "variant").trim();
-    if (variant.length > 0 && variant !== "old" && variant !== "new") {
-      errors.push({ code: "invalid-csv-value", line: row.line, message: `variant must be old or new, got ${JSON.stringify(variant)}` });
+    if (variant.length > 0 && variant !== "new") {
+      errors.push({ code: "invalid-csv-value", line: row.line, message: `variant must identify the current guest (new), got ${JSON.stringify(variant)}` });
       continue;
     }
     const message = cell(row.cells, "message").trim().length > 0
@@ -502,7 +497,7 @@ export function parseSampleCsv(text, options = {}) {
       let roundEntry = roundsByKey.get(key);
       if (roundEntry === undefined) {
         const label = cell(row.cells, "label").trim() || `round-${String(round)}${variant.length > 0 ? `-${variant}` : ""}`;
-        roundEntry = { label, variant: variant.length > 0 ? variant : null, warmup: [], scored: [] };
+        roundEntry = { round, label, variant: variant.length > 0 ? variant : null, warmup: [], scored: [] };
         roundsByKey.set(key, roundEntry);
       }
       roundEntry[phase][slot] = sample;
@@ -515,6 +510,7 @@ export function parseSampleCsv(text, options = {}) {
       seenSlots.add(slotKey);
       const entry = { ...sample };
       if (variant.length > 0) entry.variant = variant;
+      entry.round = slot + 1;
       coldBySlot.set(slot, entry);
     } else if (phase === "continuous") {
       continuousSeen = true;
@@ -1026,7 +1022,7 @@ export function collectWithCommandAdapters(options = {}) {
           slot,
         };
         const result = callAdapter(adapter, context, environmentId);
-        coldStarts.push({ ...result, variant: run.variant });
+        coldStarts.push({ ...result, variant: run.variant, round: run.round });
         slot += 1;
       }
       entry.coldStarts = coldStarts;
@@ -1057,7 +1053,7 @@ export function collectWithCommandAdapters(options = {}) {
             slot: slotIndex,
           }, environmentId));
         }
-        rounds.push({ label: run.label, variant: run.variant, warmup, scored });
+        rounds.push({ round: run.round, label: run.label, variant: run.variant, warmup, scored });
       }
       entry.rounds = rounds;
       if (workload.kind === "continuous") {
@@ -1193,9 +1189,9 @@ function metadataOf(workload) {
   };
 }
 
-function matchesPlanOrder(expectedEntries, actualEntries, extractVariant) {
-  const expected = expectedEntries.map((entry) => entry.variant);
-  const actual = actualEntries.map(extractVariant);
+function matchesPlanOrder(expectedEntries, actualEntries) {
+  const expected = expectedEntries.map((entry) => entry.round);
+  const actual = actualEntries.map((entry) => entry?.round ?? Number(/^(?:round|cold)-(\d+)(?:-|$)/.exec(entry?.label ?? "")?.[1]));
   if (expected.length !== actual.length) return { ok: false, expected, actual };
   for (let index = 0; index < expected.length; index += 1) {
     if (expected[index] !== actual[index]) return { ok: false, expected, actual };
@@ -1226,33 +1222,7 @@ function validateCorrectness(correctness, workloadFailures) {
     }
   }
   if (correctness.variants !== undefined) {
-    if (!isPlainObject(correctness.variants)) {
-      push("invalid-correctness", "correctness.variants must be an object");
-    } else {
-      const hashes = {};
-      for (const variant of ["old", "new"]) {
-        const value = correctness.variants[variant];
-        if (value === undefined) continue;
-        if (!isPlainObject(value)) {
-          push("invalid-correctness", `correctness.variants.${variant} must be an object`);
-          continue;
-        }
-        if (value.ok === false) push("correctness-failed", `correctness.variants.${variant}.ok is false`);
-        if (value.exitCode !== undefined && value.exitCode !== 0) {
-          push("correctness-failed", `correctness.variants.${variant}.exitCode ${String(value.exitCode)} != 0`);
-        }
-        if (value.resultSha256 !== undefined) {
-          if (!isSha256(value.resultSha256)) {
-            push("invalid-correctness", `correctness.variants.${variant}.resultSha256 must be a lowercase 64-hex SHA-256`);
-          } else {
-            hashes[variant] = value.resultSha256;
-          }
-        }
-      }
-      if (hashes.old !== undefined && hashes.new !== undefined && hashes.old !== hashes.new) {
-        push("correctness-mismatch", `old/new resultSha256 differ: ${hashes.old} != ${hashes.new}`);
-      }
-    }
+    push("invalid-correctness", "correctness.variants is retired; record correctness for the current guest directly");
   }
 }
 
@@ -1515,7 +1485,7 @@ export function evaluateRunInput(rawInput, options = {}) {
     selection: null,
     selectionMatches: true,
     validation: null,
-    coldAlternation: null,
+    coldSequence: null,
   };
   let libPlan = null;
   let planSelection = null;
@@ -1539,34 +1509,34 @@ export function evaluateRunInput(rawInput, options = {}) {
         } else {
           addPlanError("invalid-plan", "runner plan must carry a non-empty selection/workloads list");
         }
-        libPlan = isPlainObject(plan.alternation) ? plan.alternation : null;
-        if (libPlan === null) addPlanError("invalid-plan", "runner plan must carry alternation entries");
-        if (isPlainObject(plan.coldAlternation)) {
-          planInfo.coldAlternation = plan.coldAlternation;
-          const coldValidation = validateAlternationPlan(plan.coldAlternation);
+        libPlan = isPlainObject(plan.sequence) ? plan.sequence : null;
+        if (libPlan === null) addPlanError("invalid-plan", "runner plan must carry sequence entries");
+        if (isPlainObject(plan.coldSequence)) {
+          planInfo.coldSequence = plan.coldSequence;
+          const coldValidation = validateRunSequence(plan.coldSequence);
           if (!coldValidation.ok) {
             for (const error of coldValidation.errors) {
-              addPlanError("invalid-plan", `coldAlternation ${error.code}: ${error.message}`);
+              addPlanError("invalid-plan", `coldSequence ${error.code}: ${error.message}`);
             }
           }
         }
-      } else if (plan.schema === I1_ALTERNATION_SCHEMA) {
+      } else if (plan.schema === I1_RUN_SEQUENCE_SCHEMA) {
         libPlan = plan;
       } else {
         addPlanError(
           "plan-schema-mismatch",
-          `plan schema must be ${I1_RUNNER_PLAN_SCHEMA} or ${I1_ALTERNATION_SCHEMA}`,
+          `plan schema must be ${I1_RUNNER_PLAN_SCHEMA} or ${I1_RUN_SEQUENCE_SCHEMA}`,
         );
       }
     }
     if (libPlan !== null) {
-      const validation = validateAlternationPlan(libPlan, {
+      const validation = validateRunSequence(libPlan, {
         minRounds: Math.max(1, gatesInfo.gates.hotRoundsMin),
       });
       planInfo.validation = validation;
       if (!validation.ok) {
         for (const error of validation.errors) {
-          addPlanError("invalid-plan", `alternation ${error.code}: ${error.message}`);
+          addPlanError("invalid-plan", `sequence ${error.code}: ${error.message}`);
         }
       }
     }
@@ -1640,8 +1610,6 @@ export function evaluateRunInput(rawInput, options = {}) {
           ok: false,
           benchmarkReport: null,
           variantSummary: null,
-          speedup: null,
-          speedupUnavailableReason: failureCode,
           throughput: null,
           correctness: null,
           source: null,
@@ -1678,8 +1646,6 @@ export function evaluateRunInput(rawInput, options = {}) {
         ok: false,
         benchmarkReport: null,
         variantSummary: null,
-        speedup: null,
-        speedupUnavailableReason: "unknown-workload",
         throughput: null,
         correctness: null,
         source: null,
@@ -1714,8 +1680,6 @@ export function evaluateRunInput(rawInput, options = {}) {
         ok: false,
         benchmarkReport: null,
         variantSummary: null,
-        speedup: null,
-        speedupUnavailableReason: "not-a-sampled-workload",
         throughput: null,
         correctness: null,
         source: null,
@@ -1744,6 +1708,10 @@ export function evaluateRunInput(rawInput, options = {}) {
         scope: "workload",
         message: `workload ${id} samples must be an object`,
       });
+    }
+    const inputs = [...(Array.isArray(entry.rounds) ? entry.rounds : []), ...(Array.isArray(entry.coldStarts) ? entry.coldStarts : [])];
+    if (inputs.some((item) => item?.variant != null && item.variant !== "new")) {
+      mappingIssue("only current-guest samples are supported");
     }
     const benchmarkInput = isPlainObject(entry.benchmark) ? entry.benchmark : {};
     if (entry.benchmark !== undefined && entry.benchmark !== null && !isPlainObject(entry.benchmark)) {
@@ -1776,30 +1744,27 @@ export function evaluateRunInput(rawInput, options = {}) {
     if (libPlan !== null) {
       if (workload.kind === "hot" || workload.kind === "comparison" || workload.kind === "continuous") {
         const roundsInput = Array.isArray(entry.rounds) ? entry.rounds : [];
-        const order = matchesPlanOrder(libPlan.entries, roundsInput, (round) =>
-          isPlainObject(round) && round.variant !== undefined ? round.variant : null);
+        const order = matchesPlanOrder(libPlan.entries, roundsInput);
         if (!order.ok) {
           planInfo.selectionMatches = false;
           workloadFailures.push({
             kind: "plan-order-mismatch",
             status: "invalid",
             scope: "plan",
-            message: `round variants [${order.actual.map(String).join(",")}] do not match planned alternation [${order.expected.join(",")}]`,
+            message: `rounds [${order.actual.join(",")}] do not match the planned sequence [${order.expected.join(",")}]`,
           });
         }
-      } else if (workload.kind === "cold" && planInfo.coldAlternation !== null) {
+      } else if (workload.kind === "cold" && planInfo.coldSequence !== null) {
         const startsInput = Array.isArray(entry.coldStarts) ? entry.coldStarts : [];
-        const hasVariants = startsInput.some((sample) => isPlainObject(sample) && typeof sample.variant === "string");
-        if (hasVariants) {
-          const order = matchesPlanOrder(planInfo.coldAlternation.entries, startsInput, (sample) =>
-            isPlainObject(sample) && typeof sample.variant === "string" ? sample.variant : null);
+        {
+          const order = matchesPlanOrder(planInfo.coldSequence.entries, startsInput);
           if (!order.ok) {
             planInfo.selectionMatches = false;
             workloadFailures.push({
               kind: "plan-order-mismatch",
               status: "invalid",
               scope: "plan",
-              message: `cold-start variants [${order.actual.map(String).join(",")}] do not match planned alternation [${order.expected.join(",")}]`,
+              message: `cold starts [${order.actual.join(",")}] do not match the planned sequence [${order.expected.join(",")}]`,
             });
           }
         }
@@ -1898,9 +1863,7 @@ export function evaluateRunInput(rawInput, options = {}) {
       }
     }
 
-    let variantSummary = { old: null, new: null };
-    let speedup = null;
-    let speedupUnavailableReason = null;
+    const variantSummary = { new: null };
     let throughput = null;
     const entryFailures = [];
 
@@ -1911,67 +1874,10 @@ export function evaluateRunInput(rawInput, options = {}) {
           // already explicit
         }
       }
-      const clean = libReport.failures.length === 0;
-      if (clean) {
-        const scoredSamples = libReport.samples.filter((sample) => sample.phase === "scored" && sample.status === "ok");
-        if (scoredSamples.length > 0) {
-          for (const variant of ["old", "new"]) {
-            const values = scoredSamples.filter((sample) => sample.variant === variant).map((sample) => sample.value);
-            variantSummary[variant] = values.length > 0 ? summarizeSamples(values) : null;
-          }
-        } else {
-          const coldSamples = libReport.samples.filter((sample) => sample.phase === "cold-start");
-          const variantEntries = coldSamples.map((sample) => ({
-            status: sample.status,
-            value: sample.value,
-            variant: isPlainObject(sample.raw) && typeof sample.raw.variant === "string" ? sample.raw.variant : null,
-          }));
-          if (variantEntries.length > 0 && variantEntries.every((item) => item.status === "ok" && (item.variant === "old" || item.variant === "new"))) {
-            for (const variant of ["old", "new"]) {
-              const values = variantEntries.filter((item) => item.variant === variant).map((item) => item.value);
-              variantSummary[variant] = values.length > 0 ? summarizeSamples(values) : null;
-            }
-          }
-        }
-      }
-      if (libReport.ok && variantSummary.old !== null && variantSummary.new !== null) {
-        const value = speedupFromTimes(variantSummary.old.p50, variantSummary.new.p50);
-        const perRound = [];
-        const libRounds = libReport.rounds;
-        for (let index = 0; index + 1 < libRounds.length; index += 2) {
-          const first = libRounds[index];
-          const second = libRounds[index + 1];
-          const oldRound = first.variant === "old" ? first : second.variant === "old" ? second : null;
-          const newRound = first.variant === "new" ? first : second.variant === "new" ? second : null;
-          const roundValue = oldRound !== null && newRound !== null && oldRound.median !== null && newRound.median !== null
-            ? speedupFromTimes(oldRound.median, newRound.median)
-            : null;
-          perRound.push({
-            pair: perRound.length + 1,
-            oldLabel: oldRound?.label ?? null,
-            newLabel: newRound?.label ?? null,
-            oldMedianMs: oldRound?.median ?? null,
-            newMedianMs: newRound?.median ?? null,
-            value: roundValue,
-          });
-        }
-        speedup = {
-          formula: "oldP50Ms/newP50Ms",
-          oldP50Ms: variantSummary.old.p50,
-          newP50Ms: variantSummary.new.p50,
-          value,
-          perRound,
-        };
-      } else if (libReport.failures.length > 0) {
-        speedupUnavailableReason = "workload-failed";
-      } else if (!libReport.gates.ok) {
-        speedupUnavailableReason = "sample-gates-failed";
-      } else if (libReport.plan !== null && !libReport.plan.validation.ok) {
-        speedupUnavailableReason = "plan-invalid";
-      } else if (variantSummary.old === null || variantSummary.new === null) {
-        speedupUnavailableReason = "missing-old-or-new-variant";
-      } else {
-        speedupUnavailableReason = "not-ok";
+      if (libReport.failures.length === 0) {
+        const phase = workload.kind === "cold" ? "cold-start" : "scored";
+        const values = libReport.samples.filter((sample) => sample.phase === phase && sample.status === "ok").map((sample) => sample.value);
+        if (values.length > 0) variantSummary.new = summarizeSamples(values);
       }
       if (throughputSpec !== null) {
         const transfer = effectiveTransferBytes(throughputSpec);
@@ -1987,15 +1893,9 @@ export function evaluateRunInput(rawInput, options = {}) {
           const overall = libReport.overall.stats !== null
             ? computeThroughput({ ...throughputSpec, wallMs: libReport.overall.stats.p50 })
             : null;
-          const oldTp = variantSummary.old !== null
-            ? computeThroughput({ ...throughputSpec, wallMs: variantSummary.old.p50 })
-            : null;
-          const newTp = variantSummary.new !== null
-            ? computeThroughput({ ...throughputSpec, wallMs: variantSummary.new.p50 })
-            : null;
-          throughput = { ...base, overall, old: oldTp, new: newTp };
+          throughput = { ...base, overall };
         } else {
-          throughput = { ...base, overall: null, old: null, new: null };
+          throughput = { ...base, overall: null };
         }
       }
     } else {
@@ -2038,8 +1938,6 @@ export function evaluateRunInput(rawInput, options = {}) {
       ok: wOk,
       benchmarkReport: libReport,
       variantSummary,
-      speedup,
-      speedupUnavailableReason: speedup === null ? (speedupUnavailableReason ?? (wOk ? "old-new-variant-required" : "workload-failed")) : null,
       throughput,
       correctness: entry.correctness === undefined ? null : entry.correctness,
       source: isPlainObject(entry.source) ? entry.source : null,
@@ -2191,15 +2089,12 @@ export function evaluateRunInput(rawInput, options = {}) {
           overallStats: entry.benchmarkReport.overall.stats,
         },
       variantSummary: entry.variantSummary,
-      speedup: entry.speedup,
       throughput: entry.throughput === null
         ? null
         : {
           effectiveBytes: entry.throughput.effectiveBytes,
           countedOnce: entry.throughput.countedOnce,
           overallMibPerSecond: entry.throughput.overall?.mibPerSecond ?? null,
-          oldMibPerSecond: entry.throughput.old?.mibPerSecond ?? null,
-          newMibPerSecond: entry.throughput.new?.mibPerSecond ?? null,
         },
     })),
     failures: topFailures,
@@ -2264,7 +2159,7 @@ function usage() {
     "Usage: node Toolchain/i1-bench-runner.mjs <mode> [options]",
     "",
     "Modes (exactly one):",
-    "  --plan       Generate old/new alternating sampling plan JSON",
+    "  --plan       Generate sampling plan JSON for independent current-guest runs",
     "  --collect    Read a raw sample directory or JSON bundle into normalized JSON",
     "  --verify     Verify sample gates/mapping/hashes/samples (exit 1 when ok=false)",
     "  --report     Emit stable benchmark report JSON (exit 1 when ok=false)",
@@ -2276,9 +2171,8 @@ function usage() {
     "  --workload=<id[,id]>     Workload selection for --plan",
     "  --all                    All sampled workloads for --plan (excludes long-running unless opted in)",
     "  --include-long-running   Explicit opt-in to include the 60-minute stress workload in a plan",
-    "  --rounds=<n>             Alternation pair rounds for --plan (default hotRoundsMin=5)",
-    "  --cold-starts=<n>        Cold starts per variant for --plan (default coldStartsMin=10)",
-    "  --first=old|new          First variant in the alternation plan (default old)",
+    "  --rounds=<n>             Independent current-guest rounds for --plan (default 5)",
+    "  --cold-starts=<n>        Independent cold starts for --plan (default coldStartsMin=10)",
     "  --gates=<json>           Sample gate overrides, e.g. '{\"scoredPerRoundMin\":30}'",
     "  --gates-file=<file.json> Sample gate overrides from a JSON file",
     "  --require-hashes         Require SHA256SUMS verification for --verify/--report",
@@ -2298,6 +2192,10 @@ function writeJsonOutput(result, outPath) {
 }
 
 function main(argv) {
+  if (argv.some((argument) => argument === "--first" || argument.startsWith("--first="))) {
+    process.stdout.write(`${JSON.stringify({ schema: I1_RUNNER_CLI_ERROR_SCHEMA, ok: false, error: { code: "cli-error", message: "--first is retired; the plan measures the current guest only" } })}\n`);
+    return 1;
+  }
   if (argv.includes("--help") || argv.includes("-h")) {
     process.stdout.write(usage());
     return 0;
@@ -2340,7 +2238,6 @@ function main(argv) {
         includeLongRunning: argv.includes("--include-long-running"),
         rounds: parsePositiveIntArg(argv, "--rounds"),
         coldStarts: parsePositiveIntArg(argv, "--cold-starts"),
-        first: parseArg(argv, "--first") ?? undefined,
         gates: parseGatesArg(argv),
         generatedAt,
       });

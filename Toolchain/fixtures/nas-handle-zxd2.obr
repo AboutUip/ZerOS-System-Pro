@@ -1,0 +1,6 @@
+#VERSION 2
+import zxd2;
+
+deRfun main(): int {
+  return (int)zxd2Init();
+}

@@ -1,88 +1,58 @@
-/**
- * ZCP3 memory::compare 纯八位组比较测试。
- *
- * 覆盖相等、无符号字典序、首尾差异、非 4 字节对齐的视图和随机语料；
- * 运行时和原生后端都复用 compareOctets 的同一规则。
- */
+/* Ordered comparison across page/tail boundaries against an independent byte oracle. */
 import assert from "node:assert/strict";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { bundle, coreSource, instructions, ram } from "./zcp3-migration-fixture.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const { outputFiles } = await build({
-  entryPoints: [path.resolve(here, "../ZerOS-PRO/Hardware/Memory/Compare.ts")],
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const module = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-const { compareOctets, MemoryCompareMaxOctets } = module.ZerOS.Hardware.Memory;
+const { Cpu } = await bundle(coreSource);
+const page = 4096;
+const size = 1024 * 1024 + page;
+const leftStart = page;
+const rightStart = 2 * 1024 * 1024;
+const code = instructions(Cpu, ["compare", 4, 1, 2, 3], ["halt"]);
+const left = Buffer.alloc(size);
+const right = Buffer.alloc(size);
+let state = 456789;
+const random = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0);
+for (let i = 0; i < size; i += 1) left[i] = random() >>> 24;
+const mappings = [ram(0, code, "rx")];
+for (let i = 0; i < size; i += page) {
+  mappings.push(ram(leftStart + i, left.subarray(i, i + page), "r"), ram(rightStart + i, right.subarray(i, i + page), "r"));
+}
+const memory = new Cpu.Zcp3Memory(mappings);
 
-assert.equal(MemoryCompareMaxOctets, 268435456);
-assert.equal(compareOctets(new Uint8Array(0), new Uint8Array(0)), 0);
-assert.equal(compareOctets(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2, 3])), 0);
-assert.equal(compareOctets(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2, 4])), -1);
-assert.equal(compareOctets(new Uint8Array([1, 2, 4]), new Uint8Array([1, 2, 3])), 1);
-/* 无符号八位组：0x80 > 0x7f，不能按有符号 char 比较。 */
-assert.equal(compareOctets(new Uint8Array([0x7f]), new Uint8Array([0x80])), -1);
-assert.equal(compareOctets(new Uint8Array([0x80]), new Uint8Array([0x7f])), 1);
-assert.equal(compareOctets(new Uint8Array([0]), new Uint8Array([0xff])), -1);
-/* 长度不等先比公共前缀。 */
-assert.equal(compareOctets(new Uint8Array([1, 2]), new Uint8Array([1, 2, 0])), -1);
-assert.equal(compareOctets(new Uint8Array([1, 2, 0]), new Uint8Array([1, 2])), 1);
-assert.equal(compareOctets(new Uint8Array([1, 3]), new Uint8Array([1, 2, 9])), 1);
-
-/* 非 4 字节对齐的视图和 0..15 长度尾字节。 */
-for (let length = 0; length <= 16; length += 1) {
-  const base = new Uint8Array(64).fill(0x5a);
-  const left = base.subarray(1, 1 + length);
-  const right = base.subarray(17, 17 + length);
-  assert.equal(compareOctets(left, right), 0, `unaligned equal length=${String(length)}`);
-  if (length > 0) {
-    const changed = new Uint8Array(right);
-    changed[length - 1] = 0x5b;
-    assert.equal(compareOctets(left, changed), -1, `tail less length=${String(length)}`);
-    changed[length - 1] = 0x59;
-    assert.equal(compareOctets(left, changed), 1, `tail greater length=${String(length)}`);
-  }
+function compare(a, b, length) {
+  const core = new Cpu.Zcp3Core(memory);
+  core.setRegister(1, BigInt(a));
+  core.setRegister(2, BigInt(b));
+  core.setRegister(3, BigInt(length));
+  core.setRegister(4, 123n);
+  const result = core.runSlice(2);
+  return { result, value: BigInt.asIntN(64, core.getRegister(4)) };
 }
 
-/* 1 MiB 等长：最后 1 字节差异与随机扫描与宿主 Buffer.compare 一致。 */
-const bigLeft = new Uint8Array(1024 * 1024);
-const bigRight = new Uint8Array(1024 * 1024);
-for (let index = 0; index < bigLeft.length; index += 1) {
-  const value = (index * 131 + 17) & 0xff;
-  bigLeft[index] = value;
-  bigRight[index] = value;
+for (const length of [1, 7, 8, 9, 31, 32, 33, 4095, 4096, 4097, 1024 * 1024]) {
+  const a = 1;
+  const b = 3;
+  left.copy(right, b, a, a + length);
+  assert.equal(compare(leftStart + a, rightStart + b, length).value, 0n);
+  left[a + length - 1] = 0xff;
+  right[b + length - 1] = 0x7f;
+  assert.equal(compare(leftStart + a, rightStart + b, length).value, 1n);
+  assert.equal(compare(rightStart + b, leftStart + a, length).value, -1n);
 }
-assert.equal(compareOctets(bigLeft, bigRight), 0);
-bigRight[bigRight.length - 1] = (bigRight[bigRight.length - 1] + 1) & 0xff;
-assert.equal(compareOctets(bigLeft, bigRight), -1);
-assert.equal(Buffer.compare(bigLeft, bigRight), -1);
-bigRight[bigRight.length - 1] = (bigLeft[bigLeft.length - 1] - 1) & 0xff;
-assert.equal(compareOctets(bigLeft, bigRight), 1);
-assert.equal(Buffer.compare(bigLeft, bigRight), 1);
-
-let seed = 0x12345678;
-function randomByte() {
-  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-  return seed & 0xff;
+for (let test = 0; test < 64; test += 1) {
+  const length = 3 + random() % 16000;
+  const a = random() % 8192;
+  const b = random() % 8192;
+  left.copy(right, b, a, a + length);
+  right[b + (random() % length)] ^= 0x80;
+  const expected = Buffer.compare(left.subarray(a, a + length), right.subarray(b, b + length));
+  const { result, value } = compare(leftStart + a, rightStart + b, length);
+  assert.equal(result.kind, "halt");
+  assert.equal(value, BigInt(expected));
 }
-for (let round = 0; round < 200; round += 1) {
-  const length = round % 137;
-  const common = Uint8Array.from({ length }, () => randomByte());
-  const left = new Uint8Array(common);
-  const right = new Uint8Array(common);
-  const at = length > 0 ? round % length : -1;
-  if (at >= 0) {
-    right[at] = (right[at] + 1) & 0xff;
-  }
-  const expected = Buffer.compare(left, right);
-  const sign = expected < 0 ? -1 : expected > 0 ? 1 : 0;
-  assert.equal(compareOctets(left, right), sign, `random round=${String(round)}`);
-}
-
-console.log("compare test ok: unsigned order, tails, unaligned views, 1 MiB, random");
+assert.equal(compare(0xffffffff, 0xffffffff, 0).value, 0n);
+const invalid = compare(leftStart, rightStart + size - 1, 2);
+assert.equal(invalid.result.kind, "fault");
+assert.equal(invalid.result.fault.status, Cpu.Zcp3Status.Fault);
+assert.equal(invalid.value, 123n);
+console.log("compare: ZCP3 unsigned order, page/tail boundaries, 1 MiB, 64 seeded cases and range failure");

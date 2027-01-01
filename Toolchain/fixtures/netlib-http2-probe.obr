@@ -1,0 +1,346 @@
+#VERSION 2
+#DYN
+import netlib;
+import memory;
+
+const long ProbeAt = 805306368L;
+const long Text1 = ProbeAt + 1024L;
+const long Text2 = ProbeAt + 3072L;
+const long OutAt = ProbeAt + 8192L;
+const long RecvAt = ProbeAt + 32768L;
+const long Text3 = ProbeAt + 65536L;
+
+deRfun put(long index, long value): void {
+  memory::store64(value, ProbeAt + index * 8L);
+}
+deRfun textAt(long base, long count): string {
+  string out = "";
+  long index = 0L;
+  while (index < count) {
+    long value = memory::loadOctet(base + index) & 255L;
+    out = out + (char)value;
+    index = index + 1L;
+  }
+  return out;
+}
+deRfun fill(long count): string {
+  string out = "";
+  string ten = "aaaaaaaaaa";
+  long left = count;
+  while (left >= 10L) {
+    out = out + ten;
+    left = left - 10L;
+  }
+  while (left > 0L) {
+    out = out + "a";
+    left = left - 1L;
+  }
+  return out;
+}
+
+deRfun main(): int {
+  long op = memory::load64(ProbeAt);
+  if (op == 40L) {
+    long init = netlib::startFile("/etc/network.conf", 2000L);
+    put(50L, init);
+    if (init != 0L) return 0;
+    if (netlib::setTextOption(netlib::HttpOptCaBundle, "/netlib-ca.pem") != 0L) return 1;
+    long urlLen = memory::load64(ProbeAt + 1L * 8L);
+    string url = textAt(Text1, urlLen);
+    long methodLen = memory::load64(ProbeAt + 2L * 8L);
+    string method = textAt(Text2, methodLen);
+    long bodyLen = memory::load64(ProbeAt + 3L * 8L);
+    long timeout = memory::load64(ProbeAt + 4L * 8L);
+    long capacity = memory::load64(ProbeAt + 5L * 8L);
+    long extra = memory::load64(ProbeAt + 6L * 8L);
+    long keyMode = memory::load64(ProbeAt + 7L * 8L);
+    long loopMode = memory::load64(ProbeAt + 8L * 8L);
+    long proxy = memory::load64(ProbeAt + 9L * 8L);
+    if (proxy == 1L) {
+      put(51L, netlib::setTextOption(netlib::HttpOptProxy, "10.0.0.1:8888"));
+      put(52L, netlib::setTextOption(netlib::HttpOptProxyAuth, "user:pass"));
+    } else {
+      netlib::setTextOption(netlib::HttpOptProxy, "");
+      netlib::setTextOption(netlib::HttpOptProxyAuth, "");
+    }
+    netlib::clearHeaders();
+    if (extra == 1L) {
+      put(53L, netlib::header("X-Test", "netlib"));
+    } else if (extra == 2L) {
+      string big = fill(900L);
+      long hi = 0L;
+      long herr = 0L;
+      while (hi < 20L) {
+        long hs = netlib::header("X-Big", big);
+        if (hs != 0L && herr == 0L) herr = hs;
+        hi = hi + 1L;
+      }
+      put(53L, herr);
+    }
+    string keyName = "";
+    string keyValue = "";
+    if (keyMode == 1L) {
+      keyName = "Authorization";
+      keyValue = "secret-token";
+    } else if (keyMode == 2L) {
+      keyName = "X-Api-Key";
+      keyValue = "k123";
+    }
+    long bodyPtr = 0L;
+    if (bodyLen > 0L) bodyPtr = Text3;
+    HttpResult result;
+    long handle = netlib::httpOpenEx(method, url, keyName, keyValue, bodyPtr, bodyLen, timeout, &result);
+    put(10L, handle);
+    put(11L, result.status);
+    put(12L, result.peerIp);
+    put(13L, result.port);
+    put(14L, result.bodyLen);
+    put(15L, result.truncated);
+    if (handle <= 0L) {
+      if (proxy == 1L) {
+        netlib::setTextOption(netlib::HttpOptProxy, "");
+        netlib::setTextOption(netlib::HttpOptProxyAuth, "");
+      }
+      return 0;
+    }
+    put(16L, netlib::httpStatus(handle));
+    long count = netlib::httpHeaderCount(handle);
+    put(17L, count);
+    put(18L, netlib::httpHeaderGet(handle, "Set-Cookie", RecvAt, 256L));
+    put(19L, netlib::httpHeaderGet(handle, "X-Dup", RecvAt + 256L, 256L));
+    put(20L, netlib::httpHeaderGet(handle, "X-Missing", RecvAt + 512L, 256L));
+    put(21L, netlib::httpHeaderGet(handle, "X-Dup", RecvAt + 768L, 1L));
+    put(22L, netlib::httpHeaderName(handle, 0L, RecvAt + 1024L, 64L));
+    put(23L, netlib::httpHeaderValue(handle, 0L, RecvAt + 1280L, 256L));
+    put(24L, netlib::httpHeaderName(handle, count, RecvAt + 1536L, 64L));
+    long total = 0L;
+    long last = 0L;
+    if (loopMode == 1L) {
+      while (total < capacity) {
+        long got = netlib::httpRead(handle, OutAt + total, capacity - total, timeout);
+        if (got > 0L) {
+          total = total + got;
+          continue;
+        }
+        if (got == 0L) {
+          last = 0L;
+          break;
+        }
+        last = got;
+        break;
+      }
+    } else {
+      long got = netlib::httpRead(handle, OutAt, capacity, timeout);
+      if (got > 0L) total = got;
+      last = got;
+    }
+    put(25L, total);
+    put(26L, last);
+    put(27L, netlib::httpClose(handle));
+    if (proxy == 1L) {
+      netlib::setTextOption(netlib::HttpOptProxy, "");
+      netlib::setTextOption(netlib::HttpOptProxyAuth, "");
+    }
+    return 0;
+  }
+  if (op == 41L) {
+    long init = netlib::startFile("/etc/network.conf", 2000L);
+    put(50L, init);
+    if (init != 0L) return 0;
+    if (netlib::setTextOption(netlib::HttpOptCaBundle, "/netlib-ca.pem") != 0L) return 1;
+    string url = textAt(Text1, memory::load64(ProbeAt + 1L * 8L));
+    string method = textAt(Text2, memory::load64(ProbeAt + 2L * 8L));
+    long contentLength = memory::load64(ProbeAt + 3L * 8L);
+    long timeout = memory::load64(ProbeAt + 4L * 8L);
+    long splitSize = memory::load64(ProbeAt + 5L * 8L);
+    long bodyLen = memory::load64(ProbeAt + 6L * 8L);
+    long overwriteFlag = memory::load64(ProbeAt + 7L * 8L);
+    long shortFlag = memory::load64(ProbeAt + 8L * 8L);
+    long proxy = memory::load64(ProbeAt + 9L * 8L);
+    if (proxy == 1L) {
+      netlib::setTextOption(netlib::HttpOptProxy, "10.0.0.1:8888");
+      netlib::setTextOption(netlib::HttpOptProxyAuth, "user:pass");
+    } else {
+      netlib::setTextOption(netlib::HttpOptProxy, "");
+      netlib::setTextOption(netlib::HttpOptProxyAuth, "");
+    }
+    netlib::clearHeaders();
+    netlib::header("X-Upload", "yes");
+    HttpResult result;
+    long handle = netlib::httpOpenUpload(method, url, "", "", contentLength, timeout, &result);
+    put(10L, handle);
+    put(11L, result.status);
+    put(12L, result.peerIp);
+    put(13L, result.port);
+    if (handle <= 0L) {
+      if (proxy == 1L) {
+        netlib::setTextOption(netlib::HttpOptProxy, "");
+        netlib::setTextOption(netlib::HttpOptProxyAuth, "");
+      }
+      return 0;
+    }
+    put(22L, netlib::httpStatus(handle));
+    long limit = bodyLen;
+    if (shortFlag == 1L) limit = bodyLen - 1L;
+    long offset = 0L;
+    long werr = 0L;
+    while (offset < limit) {
+      long take = limit - offset;
+      if (take > splitSize) take = splitSize;
+      long w = netlib::httpWrite(handle, Text3 + offset, take, timeout);
+      if (w != 0L) {
+        werr = w;
+        break;
+      }
+      offset = offset + take;
+    }
+    put(14L, werr);
+    long over = 0L;
+    if (overwriteFlag == 1L) {
+      over = netlib::httpWrite(handle, Text3, 1L, timeout);
+    }
+    put(21L, over);
+    long fin = netlib::httpFinish(handle, timeout);
+    put(15L, fin);
+    put(16L, result.status);
+    put(17L, netlib::httpStatus(handle));
+    if (fin > 0L) {
+      long total = 0L;
+      long rr = 0L;
+      while (total < 4096L) {
+        long got = netlib::httpRead(handle, OutAt + total, 4096L - total, timeout);
+        if (got > 0L) {
+          total = total + got;
+          continue;
+        }
+        rr = got;
+        break;
+      }
+      put(18L, total);
+      put(19L, rr);
+    } else {
+      put(18L, 0L);
+      put(19L, 0L);
+    }
+    put(20L, netlib::httpClose(handle));
+    if (proxy == 1L) {
+      netlib::setTextOption(netlib::HttpOptProxy, "");
+      netlib::setTextOption(netlib::HttpOptProxyAuth, "");
+    }
+    return 0;
+  }
+  if (op == 42L) {
+    long init = netlib::startFile("/etc/network.conf", 2000L);
+    put(50L, init);
+    put(10L, netlib::apiVersion());
+    put(11L, netlib::setOption(netlib::HttpOptVerifyTls, 0L));
+    put(12L, netlib::setOption(netlib::HttpOptVerifyTls, 1L));
+    put(13L, netlib::setOption(netlib::HttpOptVerifyTls, 2L));
+    put(14L, netlib::setOption(99L, 0L));
+    put(15L, netlib::setTextOption(netlib::HttpOptProxy, "10.0.0.1:8888"));
+    put(16L, netlib::setTextOption(99L, "x"));
+    put(17L, netlib::setOption(netlib::HttpOptProxy, 1L));
+    put(18L, netlib::setTextOption(netlib::HttpOptCaBundle, "/ca.pem"));
+    put(19L, netlib::setTextOption(netlib::HttpOptProxy, ""));
+    put(20L, netlib::setTextOption(netlib::HttpOptCaBundle, ""));
+    put(21L, netlib::setTextOption(netlib::HttpOptProxyAuth, "user:pass"));
+    put(22L, netlib::setTextOption(netlib::HttpOptProxyAuth, ""));
+    HttpResult result;
+    put(23L, netlib::httpOpenEx("BAD METHOD", "http://10.0.0.1/", "", "", 0L, 0L, 500L, &result));
+    put(24L, netlib::httpOpenEx("GET", "ftp://10.0.0.1/", "", "", 0L, 0L, 500L, &result));
+    put(25L, netlib::header("X-Bad", "a\r\nb"));
+    put(26L, netlib::header("Bad Name", "x"));
+    netlib::clearHeaders();
+    string val = fill(900L);
+    long qi = 0L;
+    long firstErr = 0L;
+    while (qi < 20L) {
+      long hs = netlib::header("X-Big", val);
+      if (hs != 0L) firstErr = hs;
+      qi = qi + 1L;
+    }
+    put(27L, firstErr);
+    netlib::clearHeaders();
+    string huge = fill(4000L);
+    firstErr = 0L;
+    qi = 0L;
+    while (qi < 20L) {
+      long hs = netlib::header("X-Huge", huge);
+      if (hs != 0L && firstErr == 0L) firstErr = hs;
+      qi = qi + 1L;
+    }
+    put(28L, firstErr);
+    netlib::clearHeaders();
+    return 0;
+  }
+  if (op == 46L) {
+    long init = netlib::startFile("/etc/network.conf", 2000L);
+    put(50L, init);
+    if (init != 0L) return 0;
+    string url = textAt(Text1, memory::load64(ProbeAt + 1L * 8L));
+    long timeout = memory::load64(ProbeAt + 2L * 8L);
+    netlib::clearHeaders();
+    HttpResult r1;
+    HttpResult r2;
+    long h1 = netlib::httpOpenEx("GET", url, "", "", 0L, 0L, timeout, &r1);
+    long h2 = netlib::httpOpenEx("GET", url, "", "", 0L, 0L, timeout, &r2);
+    put(10L, h1);
+    put(11L, h2);
+    put(12L, r1.status);
+    put(13L, r2.status);
+    if (h1 <= 0L || h2 <= 0L) {
+      if (h1 > 0L) netlib::httpClose(h1);
+      if (h2 > 0L) netlib::httpClose(h2);
+      return 0;
+    }
+    long a = netlib::httpRead(h1, OutAt, 3L, timeout);
+    long b = netlib::httpRead(h2, RecvAt, 3L, timeout);
+    put(14L, a);
+    put(15L, b);
+    long total1 = 0L;
+    long total2 = 0L;
+    long got = 0L;
+    while (true) {
+      got = netlib::httpRead(h1, OutAt + 16L * 8L + total1, 4096L, timeout);
+      if (got > 0L) {
+        total1 = total1 + got;
+        continue;
+      }
+      break;
+    }
+    put(16L, total1);
+    put(17L, got);
+    while (true) {
+      got = netlib::httpRead(h2, RecvAt + 16L * 8L + total2, 4096L, timeout);
+      if (got > 0L) {
+        total2 = total2 + got;
+        continue;
+      }
+      break;
+    }
+    put(18L, total2);
+    put(19L, got);
+    put(20L, netlib::httpClose(h1));
+    put(21L, netlib::httpClose(h2));
+    return 0;
+  }
+  if (op == 47L) {
+    long init = netlib::startFile("/etc/network.conf", 2000L);
+    put(50L, init);
+    if (init != 0L) return 0;
+    string url = textAt(Text1, memory::load64(ProbeAt + 1L * 8L));
+    netlib::clearHeaders();
+    HttpResult r;
+    long h = netlib::httpOpenEx("GET", url, "", "", 0L, 0L, 2000L, &r);
+    put(10L, h);
+    put(11L, r.status);
+    if (h <= 0L) return 0;
+    put(12L, netlib::httpRead(h, OutAt, 100L, 2000L));
+    put(13L, netlib::httpRead(h, OutAt + 100L * 8L, 100L, 50L));
+    put(14L, netlib::httpRead(h, OutAt + 200L * 8L, 100L, 2000L));
+    put(15L, netlib::httpRead(h, OutAt + 300L * 8L, 100L, 2000L));
+    put(16L, netlib::httpClose(h));
+    return 0;
+  }
+  return 0;
+}

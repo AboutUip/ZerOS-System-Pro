@@ -1,0 +1,201 @@
+import drvman;
+import devicebus;
+import inputhub;
+import memory;
+import loader;
+import imagecheck;
+import proc;
+import user;
+import fd;
+import park;
+import sched;
+import clk;
+import console;
+import terminals;
+import ptty;
+import netchannel;
+import cryptodev;
+import gpuqueue;
+import devicegrid;
+import drplatform;
+import obr.text.text;
+import obr.zcp3;
+
+const long Control = 88750000L;
+deRfun get(long n): long { return memory::load64(Control + n * 8L); }
+deRfun put(long n, long value): void { memory::store64(value, Control + n * 8L); }
+
+/* Test NAS: named files, independent owner/mode, no fallback for unknown paths. */
+deRfun lookup(string path): long {
+  for (long i = 0L; i < get(10L); i++) {
+    long base = 1000000L + i * 2000000L;
+    long ok = 0L;
+    string name = obr::text::decode(base + 8L, memory::load64(base), &ok);
+    if (ok == 1L && obr::text::same(name, path) == 1L) { return base; }
+  }
+  return 0L;
+}
+deRfun fileAt(long address): long {
+  long ok = 0L;
+  string path = obr::text::decode(address + 8L, memory::load64(address), &ok);
+  return lookup(path);
+}
+deRfun obr::nas::statMeta64At(long address, long* kind, long* size, long* mode, long* uid, long* gid): long {
+  put(18L, get(18L) + 1L);
+  long base = fileAt(address);
+  if (base == 0L) { return 2L; }
+  *kind = base == 1000000L ? 2L : 1L;
+  *size = memory::load64(base + 128L);
+  *mode = memory::load64(base + 136L);
+  *uid = memory::load64(base + 144L);
+  *gid = 0L;
+  return 0L;
+}
+deRfun obr::nas::statfd(long handle, long* object, long* kind, long* size, long* stamp, long* mode, long* uid, long* gid): long {
+  *kind = 1L; *gid = 0L;
+  *size = memory::load64(handle + 128L);
+  *mode = memory::load64(handle + 136L);
+  *uid = memory::load64(handle + 144L);
+  *object = memory::load64(handle + 152L);
+  *stamp = memory::load64(handle + 160L);
+  return 0L;
+}
+deRfun obr::nas::open(string path, long mode, long* handle): long {
+  put(19L, get(19L) + 1L);
+  *handle = lookup(path);
+  if (*handle == 0L) { return 2L; }
+  put(20L, get(20L) + 1L);
+  return 0L;
+}
+deRfun obr::nas::read(long handle, long offset, long address, long count, long* got): long {
+  if (offset + count > memory::load64(handle + 128L)) { return 5L; }
+  put(21L, get(21L) + 1L);
+  memory::move(address, handle + 256L + offset, count);
+  if (handle == get(22L)) { memory::store64(memory::load64(handle + 160L) + 1L, handle + 160L); }
+  *got = count; return 0L;
+}
+deRfun obr::nas::close(long handle): long { put(20L, get(20L) - 1L); return 0L; }
+deRfun drSchedule(long core): void { put(11L, get(11L) + 1L); }
+deRfun drDwell(long ms): void {}
+deRfun loaderImageAt(): long { return 62500000L; }
+deRfun loaderReadTrusted(long address, long dest, long* size): long {
+  long base = fileAt(address);
+  if (base == 0L) { return 2L; }
+  if (memory::load64(base + 144L) != 0L || (long)(memory::load64(base + 136L) & 18L) != 0L) { return -13L; }
+  *size = memory::load64(base + 128L);
+  memory::move(dest, base + 256L, *size);
+  return 0L;
+}
+deRfun loaderValidate(long base, long size, long role): long { return imagecheckValidAt(base, size, role); }
+deRfun loaderInstallDriverVersion(long core, long path, long object, long bytes, long stamp, long* size): long {
+  long base = fileAt(path);
+  put(23L, get(23L) + 1L);
+  put(24L, object);
+  if (get(25L) != 0L) { return get(25L); }
+  if (get(26L) != 0L) { memory::store64(stamp + 1L, base + 160L); }
+  if (base == 0L || object == 0L || object != memory::load64(base + 152L)
+      || bytes != memory::load64(base + 128L) || stamp != memory::load64(base + 160L)) { return -116L; }
+  if (loaderReadTrusted(path, loaderImageAt(), size) != 0L) { return -2L; }
+  return loaderValidate(loaderImageAt(), *size, ImagecheckRoleDriver);
+}
+deRfun procState(long pid): long { return pid < 10L ? 1L : get(100L + pid); }
+deRfun procGeneration(long pid): long {
+  if (procState(pid) != 1L) { return 0L; }
+  return pid < 10L ? 1L : get(300L + pid);
+}
+deRfun terminalOwns(long pid): boolean { return false; }
+deRfun procGroupFirst(long group): long { return 0L; }
+deRfun procGroupNext(long pid): long { return 0L; }
+deRfun procUid(long pid): long { return 65534L; }
+deRfun procEuid(long pid): long { return procUid(pid); }
+deRfun procGid(long pid): long { return 65534L; }
+deRfun procEgid(long pid): long { return procGid(pid); }
+deRfun procCap(long pid, long bit): long { return (get(30L + pid) / (1L << bit)) % 2L; }
+deRfun procSignal(long pid, long sig): long {
+  put(12L, get(12L) + 1L); put(27L, pid);
+  if (sig == 9L && get(28L) == 1L) { put(100L + pid, 0L); }
+  return sig == 9L ? 0L : -1L;
+}
+deRfun procIdleCore(long exclude): long { return 6L; }
+deRfun threadChooseCore(long mask): long { return 7L; }
+deRfun procPrepareInstall(long core): long { return 73L; }
+deRfun procAbortInstall(long core, long prev, long installed): void {
+  put(13L, get(13L) + 1L); put(29L, prev); put(30L, installed);
+}
+deRfun procSpawnConfigured(long parent, long core, long table, string path, string args): long {
+  if (parent != 0L || length(args) != 0 || memory::load64(lookup(path) + 152L) != get(24L)) { return -22L; }
+  long child = get(14L) + 10L; put(14L, get(14L) + 1L); put(100L + child, 1L);
+  put(300L + child, get(300L + child) + 1L);
+  return child;
+}
+deRfun procRestrictDriver(long pid): long { put(200L + pid, 1L); return get(15L); }
+deRfun procIsRestrictedDriver(long pid): long { return get(200L + pid); }
+deRfun procExit(long pid, long code): long { put(100L + pid, 0L); drvProcessExit(pid); return 0L; }
+deRfun procWaitFor(long parent, long pid): long { return 0L; }
+deRfun procSetProgramToken(long pid, long token, long core): long { return get(16L); }
+deRfun spawnProgramToken(long path, long len): long { return 1L; }
+deRfun procSetWindowOwned(long pid, long owned): long { return 0L; }
+deRfun procSetCwd(long pid, long node): long { return 0L; }
+deRfun procSetCtty(long pid, long node): long { return 0L; }
+deRfun procUmask(long pid, long mode, long set): long { return 0L; }
+deRfun parkForget(long core): void {}
+deRfun schedClock(): long { return get(17L); }
+deRfun clkMonotonic(long* now): long { *now = get(17L); return 0L; }
+deRfun fdTableAlloc(): long { return 1L; }
+deRfun fdTableFree(long table): long { return 0L; }
+deRfun fdOpenNode(long table, long node, long flags): long { return 0L; }
+deRfun fdDup2(long table, long fd, long target): long { return target; }
+deRfun fdClose(long table, long fd): long { return 0L; }
+deRfun procSid(long pid): long { return 0L; }
+deRfun procPgid(long pid): long { return 0L; }
+deRfun procCtty(long pid): long { return -1L; }
+deRfun terminalOf(long pid): long { return -1L; }
+deRfun consoleOwnerAt(long slot): long { return 0L; }
+deRfun consoleScreenOwner(): long { return 0L; }
+deRfun consoleVisible(long slot): long { return -1L; }
+deRfun consoleRoute(long slot): long { return -1L; }
+deRfun consoleFgAt(long slot): long { return 0L; }
+deRfun pttyCreatedBy(long id, long pid): boolean { return false; }
+deRfun pttyController(long id): long { return 0L; }
+deRfun pttyEvents(long id, long role): long { return 0L; }
+deRfun pttyGetFg(long id): long { return 0L; }
+deRfun parkDeviceChanged(): void {}
+deRfun gpuChannelRevoke(long pid): long { return 0L; }
+deRfun gpuChannelOpen(long pid, long rights): long { return -13L; }
+deRfun gpuChannelClose(long pid, long fd): long { return -9L; }
+deRfun gpuChannelRead(long pid, long fd, long address, long count): long { return -9L; }
+deRfun gpuChannelWrite(long pid, long fd, long address, long count): long { return -9L; }
+deRfun gpuChannelReady(long pid, long fd, long mask): long { return -9L; }
+deRfun netChannelRevoke(long pid): long { return 0L; }
+deRfun netChannelOpen(long pid, long rights): long { return -13L; }
+deRfun netChannelClose(long pid, long fd): long { return -9L; }
+deRfun netChannelRead(long pid, long fd, long address, long count): long { return -9L; }
+deRfun netChannelWrite(long pid, long fd, long address, long count): long { return -9L; }
+deRfun netChannelReady(long pid, long fd, long mask): long { return -9L; }
+deRfun cryptoChannelOpen(long pid, long rights): long { return -13L; }
+deRfun cryptoChannelClose(long pid, long fd): long { return -9L; }
+deRfun cryptoChannelRead(long pid, long fd, long address, long count): long { return -9L; }
+deRfun cryptoChannelWrite(long pid, long fd, long address, long count): long { return -9L; }
+deRfun cryptoChannelReady(long pid, long fd, long mask): long { return -9L; }
+deRfun cryptoChannelRevoke(long pid): long { return 0L; }
+deRfun consoleGridLease(long slot, long pid, boolean acquire): long { return -13L; }
+deRfun deviceGridReady(long fd, long focus): long { return -9L; }
+deRfun deviceGridRead(long fd, long focus, long address, long count): long { return -9L; }
+deRfun deviceGridWrite(long fd, long focus, long address, long count): long { return -9L; }
+
+deRfun main(): int {
+  while (true) {
+    long op = get(0L); long pid = get(1L); long used = 0L; long result = 0L;
+    if (op == 0L) { result = drvManagerInit(); }
+    else if (op == 1L) { drvManagerPump(); }
+    else if (op == 3L) { deviceBusRevokePid(pid); }
+    else if (op == 4L) { result = procExit(pid, 0L); }
+    else if (op == 5L) { result = inputHubActiveCount(pid); }
+    else if (op == 6L) { result = deviceChannelClose(pid, get(2L)); }
+    else if (op == 22L) { result = deviceChannelOpen(pid, get(2L), get(3L)); }
+    else { result = driverRequest(pid, op, Control + 4096L, get(2L), get(3L), get(4L), &used); }
+    put(5L, result); put(6L, used);
+    obr::zcp3::yield();
+  }
+  return 0;
+}

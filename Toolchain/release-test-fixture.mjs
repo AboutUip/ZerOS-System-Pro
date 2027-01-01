@@ -1,7 +1,7 @@
 /**
  * Minimal valid release stage builder shared by H1 release tests.
  * It is intentionally small but exercises every integrity check: firmware,
- * ZPB1/ZNB1 images with relocations, dynamic import closure, protocol hashes,
+ * ZBIN images with relocations, dynamic import closure, protocol hashes,
  * VSIX entries and SDK manifest closure.
  */
 import crypto from "node:crypto";
@@ -9,70 +9,58 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createDeterministicZip } from "./release-zip.mjs";
-import { writeManifest } from "./release-check.mjs";
+import { computeProtocolFingerprint, writeManifest } from "./release-check.mjs";
 
 function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
 }
 
-function zName(name, chunks) {
-  const bytes = Buffer.from(name, "ascii");
-  if (bytes.length < 1 || bytes.length > 64) throw new Error(`bad fixture name ${name}`);
-  chunks.push(Buffer.from([bytes.length]), bytes);
+function words(...values) {
+  const bytes = Buffer.alloc(values.length * 8);
+  values.forEach((value, index) => bytes.writeBigUInt64LE(BigInt(value), index * 8));
+  return bytes;
 }
 
-function zpb1({ version = 3, kind = 1, steps = 2, exports = [], imports = [], relocs = [] } = {}) {
-  /* Each fixture instruction is a valid two-byte ProgramBinary halt (opcode 1). */
-  const count = Math.max(1, steps);
-  const payload = Buffer.alloc(count * 2);
-  for (let index = 0; index < count; index += 1) {
-    payload.writeUInt16LE(1, index * 2);
+function zbin({ kind = 1, exportName, importName, moduleName } = {}) {
+  const code = Buffer.alloc(importName ? 32 : 16);
+  if (importName) code[0] = 1; // const r0, relocated address
+  code[code.length - 16] = 40; // halt
+  const sections = [{ type: 1, align: 16, rights: 5, data: code }];
+  if (importName) sections.push({ type: 3, align: 8, rights: 3, data: Buffer.alloc(8) });
+  if (exportName || importName) {
+    const symbol = Buffer.from(exportName ?? importName, "utf8");
+    const strings = [words(symbol.length), symbol];
+    if (importName) {
+      const module = Buffer.from(moduleName, "utf8");
+      strings.push(words(module.length), module);
+    }
+    sections.push({ type: 4, align: 8, rights: 1, data: Buffer.concat(strings) });
+    sections.push({ type: 5, align: 8, rights: 1, data: importName
+      ? words(0, 0, 0, 0, 2, 8 + symbol.length + 1)
+      : words(0, 0, 0, 16, 1, 0) });
   }
-  const header = Buffer.alloc(16);
-  header.write("ZPB1", 0, "latin1");
-  header.writeUInt16LE(version, 4);
-  header.writeUInt16LE(1, 6);
-  header.writeUInt32LE(steps, 8);
-  header.writeUInt32LE(payload.length, 12);
-  const link = [];
-  const linkHeader = Buffer.alloc(16);
-  linkHeader.writeUInt16LE(kind, 0);
-  linkHeader.writeUInt16LE(0, 2);
-  linkHeader.writeUInt32LE(exports.length, 4);
-  linkHeader.writeUInt32LE(imports.length, 8);
-  linkHeader.writeUInt32LE(relocs.length, 12);
-  link.push(linkHeader);
-  for (const item of exports) {
-    zName(item.name, link);
-    const at = Buffer.alloc(4);
-    at.writeUInt32LE(item.index, 0);
-    link.push(at);
+  if (importName) {
+    sections.push({ type: 6, align: 8, rights: 1, data: words(0, 8, 0, 1, 0, 1, 0, 0, 1, 0) });
   }
-  for (const item of imports) {
-    zName(item.name, link);
-    zName(item.module, link);
-    const at = Buffer.alloc(4);
-    at.writeUInt32LE(item.site, 0);
-    link.push(at);
-  }
-  for (const item of relocs) {
-    const at = Buffer.alloc(14);
-    at.writeUInt32LE(item.site, 0);
-    at[4] = item.field;
-    at[5] = 0;
-    at.writeBigInt64LE(BigInt(item.addend), 6);
-    link.push(at);
-  }
-  return Buffer.concat([header, payload, ...link]);
-}
-
-function znb1(code = Buffer.from([0xf4])) {
-  const header = Buffer.alloc(12);
-  header.write("ZNB1", 0, "latin1");
+  const header = Buffer.alloc(64);
+  header.write("ZBIN");
   header.writeUInt16LE(1, 4);
-  header.writeUInt16LE(0, 6);
-  header.writeUInt32LE(code.length, 8);
-  return Buffer.concat([header, code]);
+  header.writeUInt16LE(kind, 6);
+  header.writeBigUInt64LE(64n, 24);
+  header.writeBigUInt64LE(BigInt(sections.length), 32);
+  if (kind === 1 || kind === 3) header.writeBigUInt64LE(4096n, 40);
+  const directory = [];
+  const payload = [];
+  let offset = 64 + sections.length * 48;
+  for (const { type, align, rights, data } of sections) {
+    const padding = (align - offset % align) % align;
+    offset += padding;
+    directory.push(words(type, offset, data.length, data.length, align, rights));
+    payload.push(Buffer.alloc(padding), data);
+    offset += data.length;
+  }
+  header.writeBigUInt64LE(BigInt(offset), 8);
+  return Buffer.concat([header, ...directory, ...payload]);
 }
 
 function writeFile(root, relative, data) {
@@ -86,7 +74,7 @@ function writeJson(root, relative, value) {
   writeFile(root, relative, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-function makeSdkManifest(sdkDir, version, vsixName, vsixSha) {
+function makeSdkManifest(sdkDir, version, toolsPkg, vsixName, vsixSha, protocolFingerprint) {
   const files = [];
   const directories = [];
   const visit = (dir) => {
@@ -117,12 +105,20 @@ function makeSdkManifest(sdkDir, version, vsixName, vsixSha) {
     treeSha256: tree.digest("hex"),
     directories,
     files: entries,
-    languageTools: { name: "objective-r-file-support", version: "1.0.0", vsix: vsixName, vsixSha256: vsixSha },
+    dependencies: { protocolFingerprint },
+    languageTools: { id: `${toolsPkg.publisher}.${toolsPkg.name}`, version: toolsPkg.version, vsix: vsixName, vsixSha256: vsixSha },
   };
   const ordered = {};
   for (const key of Object.keys(manifest).sort()) ordered[key] = manifest[key];
   fs.writeFileSync(path.join(sdkDir, "SDK-MANIFEST.json"), `${JSON.stringify(ordered, null, 2)}\n`);
 }
+
+export const FixtureGuestImages = {
+  exec: ["kernel/start", "os/sh", "bin/ls", "bin/true", "bin/login", "bin/term", "bin/ime", "app/term", "app/ime"],
+  driver: ["kernel/drv/pulse", "drivers/example.zo"],
+  library: ["lib/nic.zdll", "lib/time.zdll", "lib/obr.input.zdll", "lib/obr.input.layout.zdll", "lib/obr.term.key.zdll",
+    "lib/obr.keymap.zdll", "lib/obr.clipboard.zdll", "lib/obr.ime.zdll"],
+};
 
 export function makeReleaseStage(stageInput, version = "1.0.0", options = {}) {
   const stage = path.resolve(stageInput);
@@ -144,31 +140,43 @@ export function makeReleaseStage(stageInput, version = "1.0.0", options = {}) {
     writeFile(stage, `SDK/bin/${name}`, compilerBytes[name]);
   }
 
-  const nicLibrary = zpb1({ kind: 2, steps: 2, exports: [{ name: "nicInit", index: 0 }] });
-  const linked = zpb1({
-    kind: 1,
-    steps: 2,
-    imports: [{ name: "nicInit", module: "nic", site: 0 }],
-    relocs: [{ site: 0, field: 0, addend: 1048576 }, { site: 1, field: 1, addend: 0 }],
-  });
-  const timeLibrary = zpb1({ kind: 2, steps: 2, exports: [{ name: "timeNow", index: 0 }] });
-  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/kernel/start", znb1());
-  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/kernel/init", linked);
+  const nicLibrary = zbin({ kind: 2, exportName: "nicInit" });
+  const linked = zbin({ importName: "nicInit", moduleName: "nic" });
+  const timeLibrary = zbin({ kind: 2, exportName: "timeNow" });
+  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/kernel/start", zbin());
+  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/etc/init.conf", "[console-login]\nexec=/bin/term\narg=/bin/login\nuser=65534\ngroup=65534\nconsole=1\nrestart=always\nenabled=yes\n");
+  for (const name of ["input", "input.layout", "term.key", "keymap", "clipboard", "ime"]) {
+    writeFile(stage, `ZerOS-PRO/Hardware/Nas/Root/lib/obr.${name}.zdll`, zbin({ kind: 2, exportName: "fixtureEntry" }));
+  }
+  for (const name of ["term", "ime"]) {
+    const app = zbin({ importName: "fixtureEntry", moduleName: `obr.${name === "term" ? "input" : "ime"}` });
+    writeFile(stage, `ZerOS-PRO/Hardware/Nas/Root/bin/${name}`, app);
+    writeFile(stage, `ZerOS-PRO/Hardware/Nas/Root/app/${name}`, app);
+  }
+  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/bin/login", linked);
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/os/sh", linked);
-  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/os/display", linked);
-  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/os/session", linked);
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/bin/ls", linked);
-  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/bin/true", zpb1({ kind: 1, steps: 1, exports: [] }));
+  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/bin/true", zbin());
+  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/kernel/drv/pulse", zbin({ kind: 3 }));
+  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/drivers/example.zo", zbin({ kind: 3, importName: "nicInit", moduleName: "nic" }));
+  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/drivers/example.zo.drvmeta",
+    "obr-driver-meta 1\nmodule example\nversion 1.0.0\nabi 2\nmatch class=input.synthetic protocol=TEST\nprovides test\n");
+  writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/drivers/drivers.index", "example.zo.drvmeta\n");
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/lib/nic.zdll", nicLibrary);
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/lib/time.zdll", timeLibrary);
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/etc/os-release", "NAME=ZerOS\nVERSION=1.0.0\n");
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/etc/rc", "# ready\n");
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Root/.zeros-meta.json", "{}\n");
   writeFile(stage, "ZerOS-PRO/Hardware/Nas/Server/serve.mjs", "// fixture serve\n");
+  writeFile(stage, "Toolchain/nas-kiosk.mjs", "import './nas-launch.mjs';\nimport './browser-executable.mjs';\nexport function launchNasKiosk() { throw new Error('fixture must not be launched'); }\n");
+  writeFile(stage, "Toolchain/nas-launch.mjs", "import '../ZerOS-PRO/Hardware/Nas/Server/serve.mjs';\n");
+  writeFile(stage, "Toolchain/browser-executable.mjs", "// fixture browser lookup\n");
+  writeFile(stage, "Toolchain/release-check.mjs", "// fixture release checker\n");
+  writeFile(stage, "Toolchain/vite.config.ts", "// fixture Vite config\n");
+  writeFile(stage, "WINDOWS-README.md", "# Windows trusted launch fixture\n");
   writeFile(stage, "Toolchain/node_modules/vite/bin/vite.js", "// fixture vite\n");
-  writeFile(stage, "Toolchain/Zap/Logo", znb1());
-  writeFile(stage, "Toolchain/Zap/Bios", zpb1({ kind: 1, steps: 1, exports: [] }));
-  writeFile(stage, "Toolchain/Zap/Load", znb1());
+  writeFile(stage, "Toolchain/Dist/index.html", "<!doctype html><title>ZerOS fixture</title>\n");
+  for (const name of ["Logo", "Bios", "Load"]) writeFile(stage, `Toolchain/Zap/${name}`, zbin());
   writeFile(stage, "Tools/node/node.exe", Buffer.from(`MZ-node-${tag}\n`));
   writeFile(stage, "Tools/nic/zeros-nic.exe", Buffer.from(`MZ-nic-${tag}\n`));
   writeFile(stage, "VERSION", `${version}\n`);
@@ -236,13 +244,18 @@ export function makeReleaseStage(stageInput, version = "1.0.0", options = {}) {
     writeFile(vsixSource, "[Content_Types].xml", "<Types/>\n");
     const innerPkg = { name: toolsPkg.name, publisher: toolsPkg.publisher, version: toolsPkg.version, main: toolsPkg.main, contributes: toolsPkg.contributes };
     writeJson(vsixSource, "extension/package.json", innerPkg);
-    writeFile(vsixSource, "extension/src/extension.js", "export function activate() {}\n");
+    for (const relative of ["src/extension.js", "src/compiler.js", "src/preview.js", "src/protocolConstants.generated.js",
+      "codecs/zbinView.js", "codecs/debugSidecar.js"]) {
+      const contents = "// release verifier fixture\n";
+      writeFile(stage, `Compiler/ObrLanguageTools/${relative}`, contents);
+      writeFile(vsixSource, `extension/${relative}`, contents);
+    }
     writeFile(vsixSource, "extension/language.json", "{}\n");
     writeFile(vsixSource, "extension/theme.json", JSON.stringify({ iconDefinitions: {} }) + "\n");
     writeFile(vsixSource, "extension/syntaxes/obr.tmLanguage.json", "{}\n");
     writeFile(vsixSource, "extension/syntaxes/mr.tmLanguage.json", "{}\n");
     writeFile(vsixSource, "extension/syntaxes/zap.tmLanguage.json", "{}\n");
-    const vsixName = "objective-r-file-support-1.0.0.vsix";
+    const vsixName = `${toolsPkg.name}-${toolsPkg.version}.vsix`;
     const vsixPath = path.join(stage, "Compiler", "ObrLanguageTools", vsixName);
     fs.mkdirSync(path.dirname(vsixPath), { recursive: true });
     createDeterministicZip(vsixSource, vsixPath);
@@ -253,15 +266,17 @@ export function makeReleaseStage(stageInput, version = "1.0.0", options = {}) {
     writeFile(stage, "SDK/include/memory.mr", "// fixture memory\n");
     writeFile(stage, "SDK/include/board.mr", "// fixture board\n");
     writeFile(stage, "SDK/include/gpu.mr", "// fixture gpu\n");
+    for (const name of ["board", "gpu", "memory"]) writeFile(stage, `ZerOS-PRO/Hardware/Fixture/${name}.mr`, `// fixture ${name}\n`);
     writeFile(stage, "SDK/lib/obr/sys/nas.mr", "// fixture nas lib\n");
+    writeFile(stage, "Compiler/ObrCompiler/lib/obr/sys/nas.mr", "// fixture nas lib\n");
     writeFile(stage, "SDK/README.md", "# SDK fixture\n");
     writeFile(stage, "SDK/examples/hello.obr", "#VERSION 2\ndeRfun main(): int { return 0; }\n");
-    writeFile(stage, "SDK/docs/README.md", "# docs fixture\n");
-    makeSdkManifest(path.join(stage, "SDK"), version, vsixName, sha256(vsixBytes));
+    fs.cpSync(path.join(stage, "Documents"), path.join(stage, "SDK/docs"), { recursive: true });
+    makeSdkManifest(path.join(stage, "SDK"), version, toolsPkg, vsixName, sha256(vsixBytes), computeProtocolFingerprint(stage).fingerprint);
   } finally {
     fs.rmSync(vsixSource, { recursive: true, force: true });
   }
-  const manifest = writeManifest(stage, version);
+  const manifest = writeManifest(stage, version, { gitProvenance: false });
   if (manifest.missingRequired.length > 0 || manifest.integrity?.ok !== true) {
     throw new Error(`fixture release invalid: missing=${manifest.missingRequired.join(",")} problems=${(manifest.integrity?.problems ?? []).join("; ")}`);
   }

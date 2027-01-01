@@ -1,244 +1,27 @@
-/**
- * TLS 1.3 client certificate verification (tls::handshakeEx) E2E test.
- *
- * Uses a local Node TLS 1.3 server and the deterministic virtual Ethernet
- * harness from netlib-e2e, compiling the real tls.obr + x509.obr sources.
- * Covers verified RSA/ECDSA chains, hostname/wildcard/SAN/IP, validity,
- * untrusted roots, tampered certificate signatures, missing CA bundle,
- * default CA path and verify=0 legacy behavior.
- */
+/* tls-verify: real ZCP3 guest with an in-process Ethernet peer. */
 import assert from "node:assert/strict";
-import { guestRandom } from "./fixtures/netlib-random.mjs";
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { Duplex } from "node:stream";
-import net from "node:net";
-import tls from "node:tls";
+import { readFileSync } from "node:fs";
 import path from "node:path";
+import { Duplex } from "node:stream";
+import tls from "node:tls";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { makeScratch, netlibSources, removeScratch, expect } from "./curl-harness.mjs";
+import { compileProbe, newProbeMemory, probeBase, readBytes, readI64, runProbe, writeBytes, writeI64 } from "./fixtures/netlib-probe.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const obrc = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-const nicDir = path.join(repo, "Driver/Nic");
-const fixtureDir = path.join(here, "tls-verify-fixtures");
-const includeDirs = [
-  nicDir,
-  path.join(repo, "ZerOS-PRO/Hardware/Memory"),
-  path.join(repo, "ZerOS-PRO/Hardware/Motherboard"),
-  path.join(repo, "Compiler/ObrCompiler/lib"),
-];
-
-const { outputFiles } = await build({
-  stdin: {
-    contents: `export { ZerOS as Native } from "./Native/NativeRun";
-      export { ZerOS as State } from "./Structure/NativeState";`,
-    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
-    sourcefile: "tls-verify-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const nativeModule = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-const stepNative = nativeModule.Native.Hardware.Cpu.stepNative;
-const nativeFaultDetail = nativeModule.Native.Hardware.Cpu.nativeFaultDetail;
-const freshNativeState = nativeModule.State.Hardware.Cpu.freshNativeState;
-
-mkdirSync(path.join(repo, ".tmp-cx"), { recursive: true });
-const scratch = mkdtempSync(path.join(repo, ".tmp-cx", "tls-verify-"));
-
-const bufferBytes = 20_000_000;
-const homeBit = 16777216n;
-const entryBit = 96n;
-const probeAt = 40000000n;
-const text1Off = 8192n;
-const text2Off = 24576n;
-const recvOff = 131072n;
-const wordMask = (1n << 64n) - 1n;
-const signBit = 1n << 63n;
-
+const scratch = makeScratch("tls-verify-");
 const clientMac = 2199023255553n;
 const peerMac = 35184372088833n;
 const clientIp = 167772162;
 const peerIp = 167772161;
 const fixedNowMs = Date.UTC(2030, 0, 1);
 
-function fail(message) {
-  throw new Error(message);
-}
-function expect(condition, message) {
-  if (!condition) fail(message);
-}
-function signed(value) {
-  const bits = BigInt(value) & wordMask;
-  return bits >= signBit ? bits - (wordMask + 1n) : bits;
-}
-function readI64(memory, bit) {
-  const at = Number(bit / 8n);
-  let value = 0n;
-  for (let index = 0; index < 8; index += 1) {
-    value |= BigInt(memory[at + index] ?? 0) << BigInt(index * 8);
-  }
-  return signed(value);
-}
-function writeI64(memory, bit, value) {
-  const at = Number(bit / 8n);
-  let bits = signed(value) & wordMask;
-  for (let index = 0; index < 8; index += 1) {
-    memory[at + index] = Number(bits & 255n);
-    bits >>= 8n;
-  }
-}
-function readBytes(memory, bit, length) {
-  const at = Number(bit / 8n);
-  return Uint8Array.from(memory.subarray(at, at + Number(length)));
-}
-function writeBytes(memory, bit, bytes) {
-  memory.set(bytes, Number(bit / 8n));
-}
-function probeSlot(index) {
-  return homeBit + probeAt + BigInt(index) * 64n;
-}
-function textBit(which) {
-  return homeBit + probeAt + (which === 1 ? text1Off : text2Off);
-}
-function recvBit() {
-  return homeBit + probeAt + recvOff;
-}
-function makePort(memory) {
-  return {
-    limitBit: BigInt(memory.length) * 8n,
-    load(bit) {
-      return memory[Number(bit / 8n)] ?? 0;
-    },
-    store(bit, value) {
-      const index = Number(bit / 8n);
-      if (index < 0 || index >= memory.length) fail(`write out of range ${bit.toString()}`);
-      memory[index] = value & 255;
-    },
-    loadNumber(bit) {
-      return memory[bit >> 3] ?? 0;
-    },
-    storeNumber(bit, value) {
-      const index = Number(bit >> 3);
-      if (index < 0 || index >= memory.length) fail(`write out of range ${bit}`);
-      memory[index] = value & 255;
-    },
-  };
-}
-function loadImage(file) {
-  const bytes = readFileSync(file);
-  if (bytes.length < 16 || bytes[0] !== 0x5a || bytes[1] !== 0x4e || bytes[2] !== 0x42 || bytes[3] !== 0x31) {
-    fail(`${file} is not a native ZNB1 image`);
-  }
-  if (bytes.length > bufferBytes) fail(`${file} too large`);
-  const memory = new Uint8Array(bufferBytes);
-  memory.set(bytes, 0);
-  return memory;
-}
 
-const probeSource = `import net;
-import nic;
-import tcp;
-import tls;
-import x509;
-import memory;
-import obr.proc.proc;
-
-const long ProbeAt = 40000000L;
-const long Text1 = ProbeAt + 8192L;
-const long Text2 = ProbeAt + 24576L;
-const long RecvAt = ProbeAt + 131072L;
-
-deRfun put(long index, long value): void {
-  memory::store64(value, obr::proc::home() + ProbeAt + index * 64L);
-}
-
-deRfun textAt(long base, long count): string {
-  string out = "";
-  long index = 0L;
-  while (index < count) {
-    long value = memory::loadOctet(base + index * 8L) & 255L;
-    out = out + (char)value;
-    index = index + 1L;
-  }
-  return out;
-}
-
-deRfun main(): long {
-  long home = obr::proc::home();
-  long connectTimeout = memory::load64(home + ProbeAt + 1L * 64L);
-  long verify = memory::load64(home + ProbeAt + 2L * 64L);
-  long hostLen = memory::load64(home + ProbeAt + 3L * 64L);
-  long caLen = memory::load64(home + ProbeAt + 4L * 64L);
-  long ioTimeout = memory::load64(home + ProbeAt + 5L * 64L);
-  string host = textAt(home + Text1, hostLen);
-  string caPath = textAt(home + Text2, caLen);
-  NetConfig cfg;
-  cfg.ok = 1L;
-  cfg.mac = 2199023255553L;
-  cfg.ip = 167772162L;
-  cfg.prefix = 24L;
-  cfg.gateway = 167772161L;
-  cfg.wire = net::WireVirtual;
-  cfg.host = 0L;
-  cfg.port = 0L;
-  cfg.wireText = "";
-  cfg.dhcp = 0L;
-  cfg.dns = 167772211L;
-  put(10L, nic::configure(2L, 0L, 0L));
-  long conn = tcp::connect(home, cfg, 167772161L, 443L, connectTimeout);
-  put(11L, conn);
-  if (conn >= 0L) {
-    long status = tls::handshakeEx(home, conn, host, ioTimeout, verify, caPath);
-    put(12L, status);
-    if (status == 0L) {
-      long data = home + ProbeAt + 65536L;
-      memory::storeOctet(112L, data);
-      memory::storeOctet(105L, data + 8L);
-      memory::storeOctet(110L, data + 16L);
-      memory::storeOctet(103L, data + 24L);
-      long sent = tls::sendTimeout(home, conn, data, 4L, ioTimeout);
-      put(13L, sent);
-      if (sent == 0L) {
-        long got = tls::recv(home, conn, home + RecvAt, 64L, ioTimeout);
-        put(14L, got);
-      }
-    }
-    tcp::closeTimeout(home, conn, 0L);
-  }
-  return 0L;
-}
-`;
-
-function compileProbe() {
-  if (process.env.TLS_VERIFY_PROBE_BIN) return process.env.TLS_VERIFY_PROBE_BIN;
-  const file = path.join(scratch, "tls-verify-probe.obr");
-  writeFileSync(file, probeSource, "utf8");
-  const output = path.join(scratch, "tls-verify-probe");
-  const sources = [
-    file,
-    path.join(nicDir, "net.obr"),
-    path.join(nicDir, "niclocal.obr"),
-    path.join(nicDir, "tcp.obr"),
-    path.join(nicDir, "tls.obr"),
-    path.join(nicDir, "x509.obr"),
-    path.join(repo, "Compiler/ObrCompiler/lib/obr/proc/proc.obr"),
-  ];
-  const args = [...sources, "--legacy", ...includeDirs.flatMap((dir) => ["-I", dir]), "-o", output];
-  const result = spawnSync(obrc, args, { cwd: repo, encoding: "utf8" });
-  if (result.status !== 0) {
-    fail(`tls-verify probe compile failed\n${result.stdout ?? ""}${result.stderr ?? ""}`);
-  }
-  return output;
-}
-
-/* ---------------- virtual Ethernet / TCP peer ---------------- */
+const probeSlot = index => probeBase + BigInt(index * 8);
+const textAddress = which => probeBase + (which === 1 ? 1024n : 3072n);
+const recvAddress = () => probeBase + 16384n;
+const probeSource = readFileSync(new URL("./fixtures/tls-verify-probe.obr", import.meta.url), "utf8");
+const fixtureDir = fileURLToPath(new URL("./tls-verify-fixtures/", import.meta.url));
+const probeImage = compileProbe(probeSource, scratch, netlibSources.filter(file => !/[/\\]netlib\.obr$/.test(file)));
 
 function put8(bytes, offset, value) { bytes[offset] = value & 255; }
 function put16(bytes, offset, value) {
@@ -523,7 +306,7 @@ class PeerTcp {
 
 function makeNet(tlsKey, tlsCert, sigalgs) {
   return {
-    now: fixedNowMs,
+    now: 0,
     oneWayMs: 0,
     order: 0,
     timers: [],
@@ -539,32 +322,9 @@ function makeNet(tlsKey, tlsCert, sigalgs) {
     },
   };
 }
-function makeGuest(name, file) {
-  const memory = loadImage(file);
-  return {
-    name,
-    memory,
-    port: makePort(memory),
-    state: freshNativeState(entryBit),
-    halted: false,
-    rax: 0n,
-    waiting: false,
-    wakeAt: 0,
-    rxQueue: [],
-    pendingWaitMs: 0,
-    frames: [],
-    wireKind: 2,
-    files: new Map(),
-    openFile: null,
-    openOffset: 0,
-    heap: homeBit + 16777216n,
-    freeBlocks: [],
-  };
-}
 function scheduleToGuest(net, guest, frame, at) {
   guest.rxQueue.push({ frame: Uint8Array.from(frame), at, order: net.order++ });
   guest.rxQueue.sort((left, right) => left.at - right.at || left.order - right.order);
-  if (guest.waiting && guest.wakeAt > at) guest.wakeAt = at;
 }
 function schedulePeerFrame(net, guest, frame, at) {
   net.frames.push({ direction: "peer->guest", frame: Uint8Array.from(frame), at });
@@ -594,244 +354,6 @@ function handleGuestFrame(net, guest, frame) {
     net.tcpPeer.onGuestFrame(copy);
   }
 }
-function handleSvc(net, guest, service) {
-  const memory = guest.memory;
-  if (service === 16n) return guestRandom(memory, homeBit, readI64);
-  if (service === 5n) {
-    const len = Number(readI64(memory, homeBit + 16384n));
-    const pathText = Buffer.from(readBytes(memory, homeBit + 16448n, len)).toString("utf8");
-    if (!guest.files.has(pathText)) return 2n;
-    guest.openFile = pathText;
-    writeI64(memory, homeBit + 192n, 3n);
-    return 0n;
-  }
-  if (service === 6n) {
-    guest.openFile = null;
-    return 0n;
-  }
-  if (service === 7n) {
-    const fd = readI64(memory, homeBit + 128n);
-    const offset = Number(readI64(memory, homeBit + 192n));
-    const count = Number(readI64(memory, homeBit + 256n));
-    const address = Number(readI64(memory, homeBit + 384n) / 8n);
-    if (fd !== 3n || guest.openFile === null) return 2n;
-    const value = guest.files.get(guest.openFile);
-    const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value ?? "", "utf8");
-    if (offset > bytes.length) {
-      writeI64(memory, homeBit + 320n, 0n);
-      return 0n;
-    }
-    const take = Math.min(count, bytes.length - offset);
-    memory.set(bytes.subarray(offset, offset + take), address);
-    writeI64(memory, homeBit + 320n, BigInt(take));
-    return 0n;
-  }
-  if (service === 30n) {
-    writeI64(memory, homeBit + 128n, BigInt(net.now));
-    return 0n;
-  }
-  if (service === 65n) return homeBit;
-  if (service === 41n) {
-    writeI64(memory, homeBit + 192n, 262144n);
-    writeI64(memory, homeBit + 256n, 8n);
-    writeI64(memory, homeBit + 320n, BigInt(guest.wireKind));
-    return 0n;
-  }
-  if (service === 45n) {
-    const word = BigInt.asUintN(64, readI64(memory, homeBit + 128n));
-    const mode = Number((word / 256n) % 256n);
-    if (mode === 2) guest.wireKind = 2;
-    else if (mode === 0) guest.wireKind = 0;
-    else if (mode === 1) guest.wireKind = 1;
-    else return 7n;
-    return 0n;
-  }
-  if (service === 42n) {
-    const length = Number(readI64(memory, homeBit + 128n));
-    const address = readI64(memory, homeBit + 192n);
-    if (length < 1 || length > 262144 || address < 0n) return -7n;
-    const frame = readBytes(memory, address, length);
-    handleGuestFrame(net, guest, frame);
-    return 0n;
-  }
-  if (service === 43n) {
-    const capacity = Number(readI64(memory, homeBit + 128n));
-    const address = readI64(memory, homeBit + 192n);
-    if (capacity < 0 || capacity > 262144 || address < 0n) return -7n;
-    while (guest.rxQueue.length > 0 && guest.rxQueue[0].at <= net.now) {
-      const item = guest.rxQueue.shift();
-      if (item.frame.length > capacity) return -4n;
-      writeBytes(memory, address, item.frame);
-      return BigInt(item.frame.length);
-    }
-    const waitRaw = Number(readI64(memory, homeBit + 384n));
-    const waitMs = Number.isFinite(waitRaw) && waitRaw > 0 ? waitRaw : 0;
-    guest.pendingWaitMs = waitMs;
-    return -1n;
-  }
-  if (service === 2n) {
-    const size = readI64(memory, homeBit);
-    if (size < 1n || size > 268435456n) return 0n;
-    let aligned = size;
-    if (aligned % 64n !== 0n) aligned += 64n - aligned % 64n;
-    const found = guest.freeBlocks.findIndex((entry) => entry.cap >= aligned);
-    if (found >= 0) {
-      const [entry] = guest.freeBlocks.splice(found, 1);
-      writeI64(memory, entry.head, entry.cap);
-      writeI64(memory, entry.head + 64n, -1n);
-      return entry.head + 128n;
-    }
-    const head = guest.heap;
-    const payload = head + 128n;
-    if (payload + aligned > BigInt(memory.length) * 8n) return 0n;
-    writeI64(memory, head, aligned);
-    writeI64(memory, head + 64n, -1n);
-    guest.heap = payload + aligned;
-    return payload;
-  }
-  if (service === 3n) {
-    const block = readI64(memory, homeBit);
-    const head = block - 128n;
-    if (head < homeBit + 16777216n || head + 128n > BigInt(memory.length) * 8n) return 1n;
-    const cap = readI64(memory, head);
-    if (cap < 64n || cap > 268435456n) return 1n;
-    if (readI64(memory, head + 64n) !== -1n) return 1n;
-    writeI64(memory, head + 64n, 0n);
-    guest.freeBlocks.push({ head, cap });
-    return 0n;
-  }
-  fail(`${guest.name} unimplemented service ${service}`);
-}
-function handleEscape(net, guest, escape) {
-  const regs = escape.regs;
-  if (escape.opcode === 1) {
-    guest.state.reg[regs[0]] = 0n;
-    return "cont";
-  }
-  if (escape.opcode === 5) {
-    const service = signed(guest.state.reg[regs[1]] ?? 0n);
-    const result = handleSvc(net, guest, service);
-    guest.state.reg[regs[0]] = result;
-    if (service === 43n && result === -1n) {
-      const waitMs = guest.pendingWaitMs ?? 0;
-      guest.pendingWaitMs = 0;
-      if (waitMs > 0) {
-        guest.waiting = true;
-        guest.wakeAt = net.now + waitMs;
-        if (guest.rxQueue.length > 0 && guest.rxQueue[0].at < guest.wakeAt) {
-          guest.wakeAt = Math.max(net.now, guest.rxQueue[0].at);
-        }
-      }
-      return "yield";
-    }
-    return "cont";
-  }
-  if (escape.opcode === 11) {
-    const seat = signed(guest.state.reg[regs[1]] ?? 0n);
-    const field = signed(guest.state.reg[regs[2]] ?? 0n);
-    guest.state.reg[regs[0]] = seat === 1n && field === 8n ? homeBit : 0n;
-    return "cont";
-  }
-  if (escape.opcode === 27) {
-    const ms = Number(signed(guest.state.reg[regs[0]] ?? 0n));
-    const wait = Math.max(0, Math.min(1000, Number.isFinite(ms) ? ms : 0));
-    guest.waiting = true;
-    guest.wakeAt = net.now + wait;
-    return "yield";
-  }
-  fail(`${guest.name} unimplemented escape opcode ${escape.opcode}`);
-}
-function slice(net, guest, limit = 20_000_000) {
-  let steps = 0;
-  const deadline = Date.now() + 300000;
-  while (steps < limit) {
-    steps += 1;
-    guest.steps = (guest.steps ?? 0) + 1;
-    if ((steps & 0xfffff) === 0) {
-      if (Date.now() > deadline) {
-        fail(`${guest.name} slice timeout steps=${steps} rip=${guest.state.rip.toString()} stage=${readI64(guest.memory, homeBit + 2490368n)}`);
-      }
-    }
-    let outcome;
-    try {
-      outcome = stepNative(guest.state, guest.port);
-    } catch (error) {
-      fail(`${guest.name} fault rip=${guest.state.rip.toString()} ${nativeFaultDetail()} ${error instanceof Error ? error.message : ""}`);
-    }
-    if (outcome === "cont") continue;
-    if (outcome === "halt") {
-      guest.halted = true;
-      guest.rax = signed(guest.state.reg[0] ?? 0n);
-      return;
-    }
-    if (outcome === "fault" || outcome === "syscall" || typeof outcome === "string") {
-      fail(`${guest.name} stopped ${String(outcome)} rip=${guest.state.rip.toString()} ${nativeFaultDetail()}`);
-    }
-    if (outcome.kind !== "escape") fail(`${guest.name} unknown stop`);
-    const action = handleEscape(net, guest, outcome);
-    guest.state.rip = outcome.next;
-    if (action === "yield") return;
-  }
-}
-function fireDueTimer(net) {
-  let best = -1;
-  for (let index = 0; index < net.timers.length; index += 1) {
-    const timer = net.timers[index];
-    if (timer.at > net.now) continue;
-    if (best < 0 || timer.at < net.timers[best].at
-      || (timer.at === net.timers[best].at && timer.order < net.timers[best].order)) {
-      best = index;
-    }
-  }
-  if (best < 0) return false;
-  const [timer] = net.timers.splice(best, 1);
-  net.now = Math.max(net.now, timer.at);
-  timer.run();
-  return true;
-}
-async function flushAsync() {
-  for (let index = 0; index < 4; index += 1) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-}
-async function runNet(net, guest) {
-  let guard = 0;
-  guest.totalSlices = 0;
-  while (!guest.halted) {
-    await flushAsync();
-    while (fireDueTimer(net)) {
-      guard += 1;
-      if (guard > 500000) fail("net timer guard");
-      await flushAsync();
-    }
-    if (guest.halted) break;
-    if (!guest.waiting || guest.wakeAt <= net.now) {
-      guest.waiting = false;
-      guest.steps = (guest.steps ?? 0);
-      const before = guest.steps;
-      slice(net, guest);
-      guest.steps = guest.steps; // slice tracks via guest.steps inside
-      guard += 1;
-      if (guard > 500000) fail("net slice guard");
-      continue;
-    }
-    await flushAsync();
-    if (guest.rxQueue.length > 0 && guest.rxQueue[0].at <= net.now) continue;
-    let next = Number.POSITIVE_INFINITY;
-    if (guest.waiting && guest.wakeAt < next) next = guest.wakeAt;
-    if (guest.rxQueue.length > 0 && guest.rxQueue[0].at < next) next = guest.rxQueue[0].at;
-    for (const timer of net.timers) {
-      if (timer.at < next) next = timer.at;
-    }
-    if (!Number.isFinite(next)) {
-      fail(`virtual time deadlock now=${net.now} guest=${guest.name}:halt=${guest.halted},wait=${guest.waiting},wake=${guest.wakeAt},rx=${guest.rxQueue.length}`);
-    }
-    net.now = Math.max(net.now, next);
-  }
-}
-
-/* ---------------- certificate fixtures ---------------- */
-
 function fixture(name) {
   return readFileSync(path.join(fixtureDir, name), "utf8");
 }
@@ -853,52 +375,27 @@ const ipChain = chain("leaf-ip.pem", "inter-rsa.pem");
 const tamperedChain = chain("leaf-rsa2048-tampered.pem", "inter-rsa.pem");
 const untrustedChain = fixture("leaf-untrusted.pem");
 
-const probeImage = compileProbe();
-
 function runScenario(name, options) {
-  const guest = makeGuest(name, probeImage);
+  const memory = newProbeMemory();
   const net = makeNet(options.key, options.cert, options.sigalgs);
-  net.tcpPeer = new PeerTcp(net, guest);
-  const caPath = options.caPath ?? "/ca.pem";
-  if (options.files !== undefined) {
-    for (const [file, content] of Object.entries(options.files)) {
-      guest.files.set(file, Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8"));
-    }
-  }
-  const host = options.host;
-  const hostBuf = Buffer.from(host, "utf8");
-  const caBuf = Buffer.from(options.caPathText ?? caPath, "utf8");
-  writeBytes(guest.memory, textBit(1), hostBuf);
-  writeBytes(guest.memory, textBit(2), caBuf);
-  const slots = {
-    0: peerIp,
-    1: options.connectTimeout ?? 6000,
-    2: options.verify ?? 1,
-    3: hostBuf.length,
-    4: caBuf.length,
-    5: options.ioTimeout ?? 6000,
-  };
-  for (const [index, value] of Object.entries(slots)) {
-    writeI64(guest.memory, probeSlot(Number(index)), BigInt(value));
-  }
-  return { guest, net, run: async () => {
+  const host = Buffer.from(options.host);
+  const ca = Buffer.from(options.caPathText ?? options.caPath ?? '/ca.pem');
+  writeBytes(memory, textAddress(1), host);
+  writeBytes(memory, textAddress(2), ca);
+  [peerIp, options.connectTimeout ?? 6000, options.verify ?? 1, host.length, ca.length, options.ioTimeout ?? 6000]
+    .forEach((value, index) => writeI64(memory, probeSlot(index), value));
+  return { run: async () => {
     try {
-      await runNet(net, guest);
+      await runProbe(probeImage, memory, { name, network: net, files: options.files, epochMs: fixedNowMs,
+        omitDefaultCa: options.files?.['/etc/ssl/certs/ca-bundle.pem'] === undefined,
+        setupPeer(network, guest) { network.onFrame = handleGuestFrame; network.tcpPeer = new PeerTcp(network, guest); },
+      });
     } finally {
-      net.tcpPeer.cleanup();
+      net.tcpPeer?.cleanup();
     }
-    const result = {
-      config: Number(readI64(guest.memory, probeSlot(10))),
-      conn: Number(readI64(guest.memory, probeSlot(11))),
-      status: Number(readI64(guest.memory, probeSlot(12))),
-      sent: Number(readI64(guest.memory, probeSlot(13))),
-      recv: Number(readI64(guest.memory, probeSlot(14))),
-      data: Buffer.from(readBytes(guest.memory, recvBit(), 16)).toString("ascii"),
-      steps: guest.steps ?? 0,
-      echoed: net.tcpPeer.echoed.toString("ascii"),
-      events: net.events,
-    };
-    return result;
+    const slot = index => Number(readI64(memory, probeSlot(index)));
+    return { config: slot(10), conn: slot(11), status: slot(12), sent: slot(13), recv: slot(14),
+      data: readBytes(memory, recvAddress(), 16).toString('ascii'), echoed: net.tcpPeer.echoed.toString('ascii'), events: net.events };
   } };
 }
 
@@ -1121,89 +618,12 @@ test("empty caPath uses default /etc/ssl/certs/ca-bundle.pem", async () => {
   assert.equal(missing.status, -13, `missing default CA should fail, got ${missing.status}`);
 });
 
-const isChild = process.env.TLS_VERIFY_CHILD === "1";
-const caseFilter = process.env.TLS_VERIFY_CASE;
-const onlyFilter = process.env.TLS_VERIFY_ONLY;
-
-async function runSequential() {
-  let ran = 0;
-  for (const entry of tests) {
-    if (caseFilter !== undefined && entry.name !== caseFilter) continue;
-    if (onlyFilter && !entry.name.includes(onlyFilter)) continue;
-    ran += 1;
-    const started = Date.now();
-    console.log(`tls-verify: starting ${entry.name}`);
-    await entry.fn();
-    console.log(`tls-verify: ${entry.name} ok (${Date.now() - started}ms)`);
-  }
-  if (ran === 0) fail(`no tls-verify scenario matched ${caseFilter ?? onlyFilter ?? ""}`);
-  if (!isChild) console.log("tls-verify: all certificate verification scenarios passed");
-}
-
-async function runParallel() {
-  const limit = Math.max(1, Math.min(Number(process.env.TLS_VERIFY_JOBS) || 4, tests.length));
-  const queue = tests.map((entry, index) => ({ entry, index }));
-  const results = new Array(tests.length);
-  let next = 0;
-  let failure = null;
-  const worker = async () => {
-    while (failure === null) {
-      const item = queue[next];
-      if (item === undefined) return;
-      next += 1;
-      const { entry } = item;
-      results[item.index] = await new Promise((resolve, reject) => {
-        const env = {
-          ...process.env,
-          TLS_VERIFY_CHILD: "1",
-          TLS_VERIFY_CASE: entry.name,
-          TLS_VERIFY_PROBE_BIN: probeImage,
-        };
-        delete env.TLS_VERIFY_ONLY;
-        const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
-          cwd: repo,
-          env,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        let stdout = "";
-        let stderr = "";
-        child.stdout.setEncoding("utf8");
-        child.stderr.setEncoding("utf8");
-        child.stdout.on("data", (chunk) => { stdout += chunk; });
-        child.stderr.on("data", (chunk) => { stderr += chunk; });
-        child.on("error", reject);
-        child.on("close", (code, signal) => {
-          if (code !== 0) {
-            reject(new Error(`scenario ${entry.name} failed (code ${code ?? signal})\n${stdout}${stderr}`));
-          } else {
-            resolve({ stdout, stderr });
-          }
-        });
-      });
-    }
-  };
-  const tasks = Array.from({ length: limit }, () => (async () => {
-    try {
-      await worker();
-    } catch (error) {
-      if (failure === null) failure = error;
-    }
-  })());
-  await Promise.all(tasks);
-  if (failure !== null) throw failure;
-  for (const result of results) {
-    if (result.stdout) process.stdout.write(result.stdout);
-    if (result.stderr) process.stderr.write(result.stderr);
-  }
-  console.log("tls-verify: all certificate verification scenarios passed");
-}
-
 try {
-  if (!isChild && caseFilter === undefined && !onlyFilter && !process.env.TLS_VERIFY_SEQUENTIAL) {
-    await runParallel();
-  } else {
-    await runSequential();
+  for (const { name, fn } of tests) {
+    if (process.env.TLS_VERIFY_ONLY && !name.includes(process.env.TLS_VERIFY_ONLY)) continue;
+    await fn();
+    console.log(`tls-verify: ${name} passed`);
   }
 } finally {
-  try { rmSync(scratch, { recursive: true, force: true }); } catch { /* ignore */ }
+  removeScratch(scratch);
 }

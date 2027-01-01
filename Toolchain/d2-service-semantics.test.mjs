@@ -1,115 +1,122 @@
-/**
- * D2 service-boundary slice regression:
- * - sync svc(16) and async guest services share handle/direction/zero-length,
- *   short I/O, error and user-range validation semantics;
- * - pipe small writes are atomic, large writes may positively short-write,
- *   final writer close + drain yields EOF;
- * - spawn validates argv/env (NUL-free strict UTF-8, non-empty unique env keys,
- *   argc >= 1) and fails before any process/fd/core side effect;
- * - fault/signal exit paths clear park state and restore terminal session.
- */
-import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+/* Execute supervisor diagnostics on the shipping ZCP3 runtime with private
+ * RAM, SMP words and a deterministic clock. No guest root, ports or boot. */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { kernelSources, kernelZbinArgs, resolveObrc } from './Build/Plan.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8").replace(/\r\n/gu, "\n");
-
-const syscall = read("ZerOS-PRO/Kernel/Sys/syscall.obr");
-const user = read("ZerOS-PRO/Kernel/Sys/user.obr");
-const dispatch = read("ZerOS-PRO/Kernel/Sys/dispatch.obr");
-const spawn = read("ZerOS-PRO/Kernel/Exec/spawn.obr");
-const guestsvc = read("ZerOS-PRO/Kernel/Exec/guestsvc.obr");
-const fd = read("ZerOS-PRO/Kernel/Fs/fd.obr");
-const pipe = read("ZerOS-PRO/Kernel/Fs/pipe.obr");
-
-/* fd layer: mode enforcement, negative count -> INVALID, zero-length after handle. */
-assert.ok(fd.includes("deRfun fdReadUser(long table, long fd, long address, long count): long"));
-assert.ok(fd.includes("if (count < 0L) {\n    return -22L;\n  }"));
-assert.ok(fd.includes("openFlags == 1L || openFlags == 3L"));
-assert.ok(fd.includes("openFlags == 0L"));
-assert.ok(fd.includes("if (count == 0L) {\n    return 0L;\n  }"));
-assert.ok(fd.includes("if (flags < 0L || flags > 3L) {\n    return -22L;\n  }"));
-assert.ok(fd.includes("if (count < 0L || offset < 0L) {\n    return -22L;\n  }"));
-assert.ok(fd.includes("if (count == 0L) {\n    return fdReadUser(table, fd, address, 0L);\n  }"));
-assert.ok(fd.includes("if (count == 0L) {\n    return fdWriteUser(table, fd, address, 0L);\n  }"));
-assert.ok(fd.includes("if (openFlags != 0L) { return -9L; }"));
-assert.ok(fd.includes("if (openFlags != 1L) { return -9L; }"));
-
-/* Async guest services mirror sync zero-length/invalid order and whole-range check. */
-assert.ok(guestsvc.includes("if (flags < 0L || flags > 3L) {\n    return -22L;\n  }"));
-assert.ok(guestsvc.includes("if (count < 0L) {\n    return -22L;\n  }"));
-assert.ok(guestsvc.includes("if (count == 0L) {\n    long zero = fdReadAtUser(table, fd, 0L, 0L, 0L);"));
-assert.ok(guestsvc.includes("if (count == 0L) {\n    long zero = fdWriteAtUser(table, fd, 0L, 0L, 0L);"));
-assert.ok(guestsvc.includes("memory::store64(0L, home + 320L);"));
-assert.ok(guestsvc.indexOf("procUserAccessOk(procCurrentPid(), bytes, count) == 0L")
-  < guestsvc.indexOf("long got = fdReadAtUser(table, fd, bytes, offset, count);"));
-assert.ok(guestsvc.indexOf("procUserAccessOk(procCurrentPid(), bytes, count) == 0L")
-  < guestsvc.indexOf("long wrote = fdWriteAtUser(table, fd, bytes, offset, count);"));
-
-/* Sync syscall boundary: zero length + negative count; pointer checks before dereference. */
-assert.ok(syscall.includes("deRfun syscallUserPtrOk(long address, long bytes): long"));
-assert.ok(syscall.includes("if (a2 < 0L) {\n      return -22L;\n    }"));
-assert.ok(syscall.includes("return fdReadUser(fdTable, a0, 0L, 0L);"));
-assert.ok(syscall.includes("return fdWriteUser(fdTable, a0, 0L, 0L);"));
-for (const required of [
-  "if (a1 < 0L || a1 > 3L) {\n      return -22L;\n    }",
-  "if (a2 < 0L || a2 > 3L) {\n      return -22L;\n    }",
-  "if (a1 < 0L || procUserAccessOk(procCurrentPid(), a1, 8L) == 0L) {\n      return -14L;\n    }",
-  "if (procUserCStringOk(pid, a0, SysconfPathMax) == 0L) {\n      return -14L;\n    }\n    long node = vfsResolveUser(procCwd(pid), a0);",
-  "if (syscallUserPtrOk(a1, 144L) == 0L) {\n      return -14L;\n    }",
-  "if (a0 != 0L && syscallUserPtrOk(a0, 32L) == 0L) {\n      return -14L;\n    }",
-  "if (syscallUserPtrOk(a2, 16L) == 0L) {\n      return -14L;\n    }",
-  "if (a3 != 0L && syscallUserPtrOk(a3, 16L) == 0L) {\n      return -14L;\n    }",
-  "if (a2 != 0L && procUserAccessOk(pid, a2, 8L) == 0L) {\n      return -14L;\n    }",
-  "if (syscallUserPtrOk(a2, 32L) == 0L) { return -14L; }",
-  "if (syscallUserPtrOk(a2, 16L) == 0L) { return -14L; }",
-  "if (node < 0L && a0 >= 8L && procUserAccessOk(pid, a0 - 8L, 8L) == 1L)",
-]) {
-  assert.ok(syscall.includes(required), `syscall.obr has ${required}`);
+const root = fileURLToPath(new URL('../', import.meta.url));
+const kernel = path.join(root, 'ZerOS-PRO/Kernel');
+const source = name => path.join(kernel, name + '.obr');
+let runtime;
+async function loadRuntime() {
+  const { outputFiles } = await build({ stdin: { contents: 'export { ZerOS } from "./ZbinRuntime";',
+    resolveDir: path.join(root, 'ZerOS-PRO/Hardware/Cpu/Native') }, bundle: true, write: false, format: 'esm', platform: 'node' });
+  const { ZerOS } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`);
+  return ZerOS.Hardware.Cpu.ZbinRuntime;
 }
 
-/* Pipe: atomic small writes, positive short writes for large, failed grow atomic, EOF drain. */
-assert.ok(pipe.includes("deRfun pipeEffectiveCap(PipeBuffer ring): long"));
-assert.ok(pipe.includes("long atomic = pipeEffectiveCap(ring);"));
-assert.ok(pipe.includes("long initial = pipeGrow(ring, PipeInitialOctets);"));
-assert.ok(pipe.includes("if (count > atomic && ring.count == 0L)"));
-assert.ok(pipe.includes("if (count > ring.cap)"));
-assert.ok(pipe.includes("long grown = pipeGrow(ring, count);"));
-assert.ok(pipe.includes("if (count > atomic && room > 0L) {\n      limit = room;"));
-assert.ok(pipe.includes("if (limit > room) {\n    return -11L;\n  }"));
-assert.ok(pipe.includes("return limit;"));
-assert.ok(!pipe.includes("if (count > room) {\n    return -11L;\n  }\n  long tail"));
+function bus(start, ram) {
+  function at(address) { return Number(address); }
+  return { kind: 'bridge', start, length: BigInt(ram.length), readable: true, writable: true,
+    read(b, w) {
+      const offset = at(b);
+      if (w === 8) return ram.readBigUInt64LE(offset);
+      if (w === 7) return BigInt(ram.readUIntLE(offset, 6)) | (BigInt(ram[offset + 6]) << 48n);
+      return BigInt(ram.readUIntLE(offset, w));
+    },
+    write(b, v, w) {
+      const u = BigInt.asUintN(w * 8, v);
+      if (w === 8) ram.writeBigUInt64LE(u, at(b));
+      else if (w === 7) {
+        ram.writeUIntLE(Number(u & 0xffffffffffffn), at(b), 6);
+        ram[at(b) + 6] = Number(u >> 48n);
+      } else ram.writeUIntLE(Number(u), at(b), w);
+    },
+    readBytes: (b, n) => ram.subarray(at(b), at(b) + Number(n)),
+    writeBytes: (b, data) => ram.set(data, at(b)),
+    fillBytes: (b, n, v) => ram.fill(v, at(b), at(b) + Number(n)),
+    moveBytes(from, to, n) { ram.copyWithin(at(to), at(from), at(from) + Number(n)); return true; },
+  };
+}
 
-/* Spawn argument contract: strict UTF-8, NUL-free, env key syntax/unique, argc >= 1. */
-assert.ok(spawn.includes("deRfun userTextOk(long bit, long bytes): long"));
-assert.ok(spawn.includes("if (lead == 0L) {\n      return 0L;\n    }"));
-assert.ok(spawn.includes("lead >= 194L && lead <= 223L"));
-assert.ok(spawn.includes("lead >= 224L && lead <= 239L"));
-assert.ok(spawn.includes("lead >= 240L && lead <= 244L"));
-assert.ok(spawn.includes("lead == 224L && c1 < 160L"));
-assert.ok(spawn.includes("lead == 237L && c1 > 159L"));
-assert.ok(spawn.includes("lead == 240L && c1 < 144L"));
-assert.ok(spawn.includes("lead == 244L && c1 > 143L"));
-assert.ok(spawn.includes("deRfun userEnvKeySeen(long textBase, long lenBase, long upto, long keyBit, long keyLen): long"));
-assert.ok(spawn.includes("if (argc < 1L) {\n    return 0L;\n  }"));
-assert.ok(spawn.includes("if (userTextOk(argText + sum * 8L, len) == 0L)"));
-assert.ok(spawn.includes("while (eq < len && userArgOctet(itemBit + eq * 8L) != 61L)"));
-assert.ok(spawn.includes("if (eq < 1L || eq >= len) {\n      return 0L;\n    }"));
-assert.ok(spawn.includes("if (userEnvKeySeen(envText, base + 8448L, index, itemBit, eq) == 1L) {\n      return 0L;\n    }"));
-assert.ok(spawn.includes("long source = fdOpenNode(table, consoleNode, 2L);"));
-assert.ok(spawn.indexOf("if (userArgsOk(fromHome) == 0L)") < spawn.indexOf("loaderInstall(core, launchPath, &size)"));
+export async function diagnostic(name, modules, additions = []) {
+  const keep = process.env.KERNEL_TEST_OUTPUT;
+  const dir = keep ? path.resolve(keep) : fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-zbin-'));
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    const target = kernelSources(root, { root: dir });
+    const body = modules ? modules.map(source) : target.sources.filter(f => path.basename(f) !== 'start.obr');
+    const output = path.join(dir, name + '.zbin');
+    const args = [source('Test/' + name), ...body, ...additions.map(source), ...kernelZbinArgs,
+      ...target.includes.flatMap(d => ['-I', d]), '-o', output];
+    const built = spawnSync(resolveObrc(root), args, { cwd: root, encoding: 'utf8', windowsHide: true });
+    if (built.error) throw built.error;
+    assert.equal(built.status, 0, built.stderr + built.stdout);
+    const image = fs.readFileSync(output);
+    assert.equal(image.toString('ascii', 0, 4), 'ZBIN');
+    assert.equal(image.readUInt16LE(6), 1);
+    const Runtime = await (runtime ??= loadRuntime());
+    const ram = Buffer.alloc(128 * 1024 * 1024);
+    const clock = Buffer.alloc(512);
+    clock.writeUInt32LE(0x4b4c435a);
+    clock.writeUInt32LE(1 << 16, 4);
+    clock.writeBigUInt64LE(1000000n, 32);
+    const words = new BigInt64Array(new SharedArrayBuffer(32768));
+    const platform = { platformCall(group, op, args, cpu, address) {
+      assert.equal(address === 0n, args.length === 0);
+      if (group === 1n && op === 36n) return 0n; // supervisor core
+      if (group === 4n && op === 5n) {
+        // A local, empty NAS overlay: read-only metadata probes must miss so
+        // the VFS directory is used. No transport or host filesystem access.
+        assert.equal(args.length, 5);
+        const [port, start, length] = args;
+        assert.equal(port, 2n);
+        const request = Buffer.from(cpu.memory.readRange(start, length));
+        assert.ok([15, 17].includes(request[0]), `unexpected NAS verb ${request[0]}`);
+        assert.equal(request.readUInt16LE(8), request.length - 10);
+        assert.equal(request[10], 47);
+        return -2n;
+      }
+      if (group === 1n && op >= 43n && op <= 46n) {
+        const [offset, value, desired] = args;
+        assert.equal(offset % 8n, 0n);
+        const index = Number(offset / 8n);
+        if (op === 43n) return Atomics.load(words, index);
+        if (op === 44n) { Atomics.store(words, index, value); return 0n; }
+        if (op === 45n) {
+          const expected = BigInt.asIntN(64, value);
+          return Atomics.compareExchange(words, index, expected, desired) === expected ? 0n : 1n;
+        }
+        return Atomics.add(words, index, value);
+      }
+      throw new Error(`unexpected platform operation ${group}/${op}`);
+    } };
+    const { core } = new Runtime({ platform, addressSpace: { start: 0x10000000000n, end: 0x10100000000n },
+      extraMappings: [bus(0n, ram), bus(9663741952n, clock)] }).loadExecutable(image, { supervisor: true });
+    const started = performance.now();
+    let stop;
+    for (let i = 0; i < 1000; i++) {
+      stop = core.runSlice(1000000);
+      if (stop.kind !== 'limit') break;
+    }
+    const elapsed = performance.now() - started;
+    assert.equal(stop.kind, 'halt', `${name}: ${stop.fault?.message ?? stop.kind}`);
+    assert.equal(core.getRegister(0), 0n, `${name}: failing case`);
+    console.log(`${name}: ZCP3 halt r0=0 (${stop.state.retired} instructions, ${elapsed.toFixed(1)} ms)`);
+    return { elapsed, retired: stop.state.retired };
+  } finally {
+    if (!keep) fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
-/* Fault/signal/default-stop exit paths clear bound-core caches, release the
-   core, clean park state and run terminalExit like exit(1).
-   procUnbound clears the cached core home/span before issuing the release. */
-const proc = read("ZerOS-PRO/Kernel/Proc/proc.obr");
-assert.ok(proc.includes("deRfun procUnbound(long core): void {\n  if (core >= 0L && core < MachineCoreCount) {\n    procCoreHomes()[core] = 0L;\n    procCoreSpans()[core] = 0L;\n  }\n  obr::os::release(core);\n}"));
-assert.ok(user.includes("procUnbound(caller);\n  parkForget(caller);\n  terminalExit(pid);\n  return UserExited;"));
-assert.ok(user.includes("procUnbound(caller);\n    parkForget(caller);\n    terminalExit(pid);\n    return UserExited;"));
-assert.ok(user.includes("procUnbound(caller);\n      parkForget(caller);\n      terminalExit(pid);\n      return UserExited;"));
-assert.ok(dispatch.includes("procUnbound(core);\n  parkForget(core);\n  terminalExit(pid);\n  return UserExited;"));
-
-console.log("d2-service-semantics: I/O handle/direction/zero-len/range parity, pipe short I/O+EOF, spawn argv/env validation, exit cleanup");
+if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+  await diagnostic('conscroll-check', ['Fs/conscroll']);
+  await diagnostic('iocheck', ['Fs/iochunk']);
+  await diagnostic('irqcheck', ['Drv/zirq', 'Drv/clk']);
+  await diagnostic('wirecheck', null, ['Test/probe']);
+}

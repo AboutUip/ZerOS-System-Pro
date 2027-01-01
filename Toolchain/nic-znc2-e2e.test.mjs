@@ -7,29 +7,16 @@
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { WebSocketServer } from "ws";
+import { buildNic } from "../ZerOS-PRO/Hardware/Nic/Server/build.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const binaryCandidates = process.platform === "win32"
-  ? [
-      path.join(repo, "ZerOS-PRO/Hardware/Nic/Server/target/x86_64-pc-windows-gnu/release/zeros-nic.exe"),
-      path.join(repo, "dev/Release/nic-target/x86_64-pc-windows-gnu/release/zeros-nic.exe"),
-    ]
-  : [
-      path.join(repo, "ZerOS-PRO/Hardware/Nic/Server/target/release/zeros-nic"),
-      path.join(repo, "ZerOS-PRO/Hardware/Nic/Server/target/x86_64-pc-windows-gnu/release/zeros-nic"),
-    ];
-const binary = binaryCandidates.find((candidate) => existsSync(candidate));
-if (binary === undefined) {
-  console.log("nic-znc2-e2e: skipped (build zeros-nic first)");
-  process.exit(0);
-}
+const binary = buildNic();
 
 const { outputFiles } = await build({
   stdin: {
@@ -214,13 +201,13 @@ async function main() {
       frameBytes: 1024n * 1024n,
       batchBytes: 16n * 1024n * 1024n,
       packets: 1024n,
-      rxQueues: 8n,
+      rxQueues: 1n,
       txQueues: 8n,
     };
     const configB = { ...config, endpoint: 2n, generation: 1n };
     const url = `ws://127.0.0.1:${String(port)}/nic2`;
     const a = new NicWireSession(url, config, { timeoutMs: 3000 });
-    const b = new NicWireSession(url, configB, { timeoutMs: 3000 });
+    let b = new NicWireSession(url, configB, { timeoutMs: 3000 });
     try {
       await a.open();
       await b.open();
@@ -289,14 +276,18 @@ async function main() {
       assert.equal(sameBytes(bigRx.frames[0], big), true);
 
       /* Explicit RX queues + batches stay ordered on the same session. */
+      // The server enables RX hashing as soon as multiple queues are negotiated.
+      b.close();
+      b = new NicWireSession(url, { ...configB, rxQueues: 8n }, { timeoutMs: 3000 });
+      await b.open();
       const qFrames = [
         flowFrame(1, 60, 7000),
         flowFrame(2, 1500, 7000),
         flowFrame(3, 4096, 7000),
         flowFrame(4, 257, 7000),
       ];
-      const enableQueue = await b.receiveQueue(1, 4096);
-      assert.equal(enableQueue.status, Wire.NicWireStatus.Again);
+      const emptyQueue = await b.receiveQueue(1, 4096);
+      assert.equal(emptyQueue.status, Wire.NicWireStatus.Again);
       const queuedTx = await a.sendFramesQueue(5, qFrames);
       assert.equal(queuedTx.status, Wire.NicWireStatus.Ok);
       assert.equal(queuedTx.sent, 4n);
@@ -346,7 +337,8 @@ async function main() {
     runtime.setNicServiceUrl(url);
     try {
       assert.equal(runtime.configureWire("loopback"), 0);
-      const loopFrame = makeFrame(11, 42, 5);
+      // This flow steers to queue 1, which is the queue used by receiveFrame.
+      const loopFrame = flowFrame(11, 60, 7001);
       assert.equal(await runtime.sendFrame(loopFrame), 0);
       const loopReply = await runtime.receiveFrame(64);
       assert.equal(loopReply.status, 0);
@@ -355,15 +347,15 @@ async function main() {
       const runtimeWaitStart = Date.now();
       assert.equal((await runtime.receiveFrame(64, 60)).status, 1);
       assert.ok(Date.now() - runtimeWaitStart >= 40, "runtime receiveFrame wait too short");
-      const wakeAgain = makeFrame(12, 50, 5);
+      const wakeAgain = flowFrame(12, 60, 7001);
       assert.equal(await runtime.sendFrame(wakeAgain), 0);
       const wokeRuntime = await runtime.receiveFrame(64, 100);
       assert.equal(wokeRuntime.status, 0);
       assert.equal(sameBytes(wokeRuntime.bytes, wakeAgain), true);
       /* An oversized frame must be dropped after reporting TooLong instead of
          wedging queue head for fixed small guest buffers (DHCP/ARP retry). */
-      const oversized = makeFrame(13, 80, 5);
-      const afterOversize = makeFrame(14, 48, 5);
+      const oversized = flowFrame(13, 80, 7001);
+      const afterOversize = flowFrame(14, 60, 7001);
       assert.equal(await runtime.sendFrame(oversized), 0);
       assert.equal(await runtime.sendFrame(afterOversize), 0);
       assert.equal((await runtime.receiveFrame(64)).status, 4);

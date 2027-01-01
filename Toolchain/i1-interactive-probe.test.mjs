@@ -2,10 +2,10 @@
  * I1 96 interactive probe contract tests (no browser/Vite/NAS/Chrome/NIC
  * launch and no fixed ports touched):
  * - workload registry/default selection/fixed ports/CLI parsing;
- * - default old/new alternating plan, single and hot profiles;
+ * - independent plan, single and hot profiles;
  * - nearest-rank statistics and no-empty/no-zero-fill behavior;
  * - explicit long-task metrics: prompt-present completion vs first-output,
- *   sleep no-output honesty, page-hook fallback for the old release, raw
+ *   sleep no-output honesty, page-hook fallback for an unavailable timeline, raw
  *   progress retention, firstByteIsCompletion always false;
  * - built-in NIC peer ARP/UDP echo frame handling;
  * - SHA256SUMS UTF-8/no-NUL raw-evidence contract;
@@ -34,18 +34,37 @@ import {
   nicPeerFrameReply,
   pageInstallExpression,
   parseArgs,
+  prepareFixtures,
   resolveSelectedWorkloads,
   statsOfSamples,
   summarizeSamples,
   usage,
+  verifyFixturesAfter,
   writeSha256Sums,
 } from "./i1-interactive-probe.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, "i1-interactive-probe.mjs");
 
+{
+  const sourceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "i1-interactive-fixtures-"));
+  try {
+    const generated = prepareFixtures({ fixtureSource: null }, sourceRoot);
+    const isolatedRoot = path.join(sourceRoot, "second-root");
+    const copied = prepareFixtures({ fixtureSource: generated.source }, isolatedRoot);
+    assert.deepEqual(copied.manifest, generated.manifest);
+    assert.equal(verifyFixturesAfter(copied).ok, true);
+    assert.equal(fs.existsSync(copied.destinations[0]), false);
+    assert.equal(fs.existsSync(generated.source), true);
+    assert.equal(verifyFixturesAfter(generated).ok, true);
+    assert.equal(fs.existsSync(generated.source), false);
+  } finally {
+    fs.rmSync(sourceRoot, { recursive: true, force: true });
+  }
+}
+
 /* Fixed ports and workload registry */
-assert.deepEqual({ ...I1_INTERACTIVE_FIXED_PORTS }, { preview: 5181, nas: 8765, forbiddenPreview: 5173, nic: 8766 });
+assert.deepEqual({ ...I1_INTERACTIVE_FIXED_PORTS }, { preview: 15181, nas: 18765, forbiddenPreview: 5173, nic: 18766 });
 assert.equal(I1_INTERACTIVE_GATES.normalMaxMs, 1000);
 assert.deepEqual([...I1_INTERACTIVE_NORMAL_IDS], [
   "interactive-pwd",
@@ -89,31 +108,29 @@ assert.deepEqual(resolveSelectedWorkloads(""), [...I1_INTERACTIVE_DEFAULT_WORKLO
 {
   const help = usage();
   for (const needle of [
-    "--out=<dir>", "--old-root=<dir>", "--variants=old,new", "--profile=single|hot",
+    "--out=<dir>", "--profile=single|hot",
     "--plan-only", "--dry-run", "--nic-bin=<path>", "--progress-poll=<ms>",
-    "network-netecho", "long-sleep", "5181", "8765", "8766", "5173",
+    "network-netecho", "long-sleep", "15181", "18765", "18766", "5173",
   ]) assert.ok(help.includes(needle), `usage mentions ${needle}`);
   const planArgs = parseArgs([
     "--out=tmp-out",
     "--plan-only",
     "--workloads=normal",
-    "--variants=old,new",
-    "--first=new",
     "--profile=hot",
-    "--debug-port=9421",
+    "--debug-port=19421",
   ], {});
   assert.equal(planArgs.planOnly, true);
   assert.equal(planArgs.first, "new");
-  assert.deepEqual(planArgs.variants, ["old", "new"]);
+  assert.deepEqual(planArgs.variants, ["new"]);
   assert.equal(planArgs.rounds, 5);
   assert.equal(planArgs.warmup, 5);
   assert.equal(planArgs.scored, 30);
-  assert.equal(planArgs.debugPort, 9421);
-  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=5181"], {}), /collides/);
-  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=8765"], {}), /collides/);
-  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=8766"], {}), /collides/);
+  assert.equal(planArgs.debugPort, 19421);
+  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=15181"], {}), /collides/);
+  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=18765"], {}), /collides/);
+  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=18766"], {}), /collides/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--debug-port=5173"], {}), /collides/);
-  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--first=sideways"], {}), /--first must be old or new/);
+  assert.throws(() => parseArgs(["--out=x", "--plan-only", "--first=sideways"], {}), /unknown option/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--profile=bogus"], {}), /--profile/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--variants=old,old"], {}), /--variants/);
   assert.throws(() => parseArgs(["--out=x", "--plan-only", "--rounds=0"], {}), /--rounds/);
@@ -121,19 +138,19 @@ assert.deepEqual(resolveSelectedWorkloads(""), [...I1_INTERACTIVE_DEFAULT_WORKLO
   assert.throws(() => parseArgs(["--out=x"], { ZEROS_I1_CHROME: "", ProgramFiles: "" }), /chrome executable not found/);
 }
 
-/* plan generation: default/single/hot, old/new alternation, first=new */
+/* plan generation: default/single/hot, independent runs, first=new */
 {
   const singleNew = buildInteractivePlan({
     workloads: "normal",
     variants: ["new"],
-    first: "old",
+    first: "new",
     rounds: 1,
     warmup: 0,
     scored: 1,
     profile: "single",
     generatedAt: "2026-12-22T00:00:00.000Z",
   });
-  assert.equal(singleNew.schema, "zeros.zap-rewrite.i1-interactive-plan/1");
+  assert.equal(singleNew.schema, "zeros.performance.i1-interactive-plan/1");
   assert.deepEqual(singleNew.selection, [...I1_INTERACTIVE_NORMAL_IDS]);
   assert.deepEqual(singleNew.runs.map((run) => run.variant), ["new"]);
   assert.equal(singleNew.first, "new");
@@ -143,31 +160,31 @@ assert.deepEqual(resolveSelectedWorkloads(""), [...I1_INTERACTIVE_DEFAULT_WORKLO
 
   const hot = buildInteractivePlan({
     workloads: "all",
-    variants: ["old", "new"],
-    first: "old",
+    variants: ["new"],
+    first: "new",
     rounds: 5,
     warmup: 5,
     scored: 30,
     profile: "hot",
     generatedAt: "2026-12-22T00:00:00.000Z",
   });
-  assert.equal(hot.runs.length, 10);
-  assert.deepEqual(hot.runs.map((run) => run.variant), ["old", "new", "old", "new", "old", "new", "old", "new", "old", "new"]);
-  assert.deepEqual(hot.runs.map((run) => run.round), [1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
+  assert.equal(hot.runs.length, 5);
+  assert.deepEqual(hot.runs.map((run) => run.variant), Array(5).fill("new"));
+  assert.deepEqual(hot.runs.map((run) => run.round), [1, 2, 3, 4, 5]);
   assert.ok(hot.runs.every((run) => run.warmup === 5 && run.scored === 30));
   assert.equal(hot.gates.hotProfileSatisfied, true);
   assert.equal(hot.long.needed, true);
 
   const firstNew = buildInteractivePlan({
     workloads: "long",
-    variants: ["old", "new"],
+    variants: ["new"],
     first: "new",
     rounds: 2,
     warmup: 1,
     scored: 2,
     profile: "custom",
   });
-  assert.deepEqual(firstNew.runs.map((run) => `${String(run.round)}:${run.variant}`), ["1:new", "1:old", "2:new", "2:old"]);
+  assert.deepEqual(firstNew.runs.map((run) => `${String(run.round)}:${run.variant}`), ["1:new", "2:new"]);
   assert.equal(firstNew.long.needed, true);
   assert.equal(firstNew.network.needed, false);
   assert.equal(firstNew.network.peerNeeded, false);
@@ -271,7 +288,7 @@ assert.deepEqual(resolveSelectedWorkloads(""), [...I1_INTERACTIVE_DEFAULT_WORKLO
   assert.equal(stream.lastProgressMs, 50);
   assert.equal(stream.honest, true);
 
-  // Old release has no PerfProbe timeline: page prompt/output hooks only, nulls not zero-filled.
+  // Without a PerfProbe timeline, page prompt/output hooks keep unavailable fields null.
   const streamOld = deriveLongMetrics({
     definition: streamDefinition,
     enter: { at: 10, perfMicros: null },
@@ -291,13 +308,13 @@ assert.deepEqual(resolveSelectedWorkloads(""), [...I1_INTERACTIVE_DEFAULT_WORKLO
   assert.equal(streamOld.totalCompletionMs, 1000);
   assert.equal(streamOld.completionBasis, "page-prompt-status");
   assert.equal(streamOld.firstOutputMs, 5);
-  assert.equal(streamOld.firstOutputBasis, "page-output-ring-poll");
+  assert.equal(streamOld.firstOutputBasis, "page-terminal-grid-poll");
   assert.equal(streamOld.operationCompleteMs, null);
   assert.equal(streamOld.promptPresentMs, null);
   assert.equal(streamOld.firstByteIsCompletion, false);
   assert.equal(streamOld.intermediateProgressObserved, true);
 
-  // sleep has no output: first real result is operation-complete (new) or null (old), never first byte.
+  // sleep has no output: first real result is operation-complete or null when unobserved, never first byte.
   const sleepDefinition = I1_INTERACTIVE_WORKLOADS["long-sleep"];
   const sleepNew = deriveLongMetrics({
     definition: sleepDefinition,
@@ -570,8 +587,6 @@ assert.deepEqual(resolveSelectedWorkloads(""), [...I1_INTERACTIVE_DEFAULT_WORKLO
       `--out=${out}`,
       "--plan-only",
       "--workloads=normal",
-      "--variants=old,new",
-      "--first=old",
       "--profile=hot",
       "--generated-at=2026-12-22T00:00:00.000Z",
     ], {
@@ -583,14 +598,14 @@ assert.deepEqual(resolveSelectedWorkloads(""), [...I1_INTERACTIVE_DEFAULT_WORKLO
     assert.equal(run.status, 0, run.stderr || run.stdout);
     const stdout = JSON.parse(run.stdout);
     assert.equal(stdout.ok, true);
-    assert.equal(stdout.runs, 10);
+    assert.equal(stdout.runs, 5);
     assert.equal(stdout.rounds, 5);
     assert.equal(stdout.warmup, 5);
     assert.equal(stdout.scored, 30);
     const plan = JSON.parse(fs.readFileSync(path.join(out, "plan.json"), "utf8"));
-    assert.equal(plan.schema, "zeros.zap-rewrite.i1-interactive-plan/1");
+    assert.equal(plan.schema, "zeros.performance.i1-interactive-plan/1");
     assert.deepEqual(plan.selection, [...I1_INTERACTIVE_NORMAL_IDS]);
-    assert.deepEqual(plan.runs.map((item) => item.variant), ["old", "new", "old", "new", "old", "new", "old", "new", "old", "new"]);
+    assert.deepEqual(plan.runs.map((item) => item.variant), Array(5).fill("new"));
     assert.ok(plan.runs.every((item) => item.warmup === 5 && item.scored === 30));
     const helpRun = spawnSync(process.execPath, [script, "--help"], {
       cwd: path.resolve(here, ".."),
@@ -605,4 +620,4 @@ assert.deepEqual(resolveSelectedWorkloads(""), [...I1_INTERACTIVE_DEFAULT_WORKLO
   }
 }
 
-console.log("i1-interactive-probe: registry/ports/CLI, alternation plan, nearest-rank stats, honest long-task metrics, NIC peer, SHA256SUMS and plan-only CLI contract ok");
+console.log("i1-interactive-probe: registry/ports/CLI, run sequence, nearest-rank stats, honest long-task metrics, NIC peer, SHA256SUMS and plan-only CLI contract ok");

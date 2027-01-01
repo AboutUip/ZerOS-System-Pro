@@ -7,17 +7,6 @@ import obr.fs.stream;
 import obr.fs.watch;
 import obr.term.termio;
 import obr.sys.status;
-import obr.sys.stdout;
-import obr.proc.exit;
-import obr.text.num;
-
-deRfun finish(long code): int {
-  obr::stdout::text("PUBLIC_STDLIB_CORE_RESULT=" + obr::num::text(code) + "\n");
-  if (code == 0L) { obr::stdout::text("PUBLIC_STDLIB_CORE_OK\n"); }
-  obr::stdout::flush();
-  obr::exit::once(code);
-  return (int)code;
-}
 
 @Fails deRfun createText(string path, string body): void {
   long fd = obr::stream::open(path, obr::stream::OpenWrite);
@@ -74,8 +63,17 @@ deRfun finish(long code): int {
   return 0L;
 }
 
-@Fails deRfun directoryChecks(): long {
+@Fails deRfun directoryChecks(boolean errorCase): long {
   string dir = "@CORE_DIR@";
+  if (errorCase) {
+    createText(dir + "/alpha.txt", "hello")?;
+    try {
+      obr::directory::names(dir + "/alpha.txt")?;
+      return 29L;
+    } catch (fail bad) {
+      return bad.code == (long)obr::status::Status::NotDirectory ? 0L : 30L;
+    }
+  }
   string inner = dir + "/inner";
   obr::ops::makeDirectory(inner)?;
   createText(dir + "/alpha.txt", "hello")?;
@@ -97,7 +95,7 @@ deRfun finish(long code): int {
       sawAlpha = sawAlpha + 1L;
       if (entry.kind != obr::info::Kind::File) { return 22L; }
       if (entry.size != 5L) { return 23L; }
-      if (entry.mode <= 0L || entry.access < 0L || entry.modify < 0L || entry.change < 0L) {
+      if (entry.mode <= 0L || entry.access != -1L || entry.modify != 1704067200123L || entry.change != -1L) {
         return 24L;
       }
     } else if (entry.name == "beta.txt") {
@@ -115,15 +113,6 @@ deRfun finish(long code): int {
     return 28L;
   }
 
-  long caught = 0L;
-  try {
-    list[string] unused = obr::directory::names(dir + "/alpha.txt")?;
-    boolean unexpected = contains(unused, "alpha.txt")?;
-    if (unexpected) { return 29L; }
-  } catch (fail bad) {
-    if (bad.code == (long)obr::status::Status::NotDirectory) { caught = 1L; }
-  }
-  if (caught != 1L) { return 30L; }
   return 0L;
 }
 
@@ -236,8 +225,17 @@ deRfun finish(long code): int {
   long mode = obr::termio::mode(obr::stream::StandardOut)?;
   if (mode < 0L || mode > 7L) { return 63L; }
   obr::termio::Size size = obr::termio::size(obr::stream::StandardOut)?;
-  if (size.rows < 1L || size.cols < 1L) { return 64L; }
+  if (size.rows != 24L || size.cols != 80L) { return 64L; }
+  if ((obr::termio::setMode(obr::stream::StandardOut, 3L)?) != mode) { return 97L; }
+  if ((obr::termio::mode(obr::stream::StandardOut)?) != 3L) { return 98L; }
+  obr::termio::setForeground(obr::stream::StandardOut, 2L)?;
+  if ((obr::termio::foreground(obr::stream::StandardOut)?) != 2L) { return 99L; }
+  try { obr::termio::setMode(obr::stream::StandardOut, 8L); return 101L; }
+  catch (fail bad) { if (bad.code != (long)obr::status::Status::Invalid) { return 102L; } }
+  return 0L;
+}
 
+@Fails deRfun termioErrorChecks(): long {
   string file = "@ATTR_FILE@";
   long fd = obr::stream::open(file, obr::stream::OpenReadWrite);
   if (fd < 3L) { return 65L; }
@@ -249,31 +247,23 @@ deRfun finish(long code): int {
   } catch (fail bad) {
     if (bad.code == (long)obr::status::Status::NotTerminal) { caught = 1L; }
   }
-  if (caught != 1L) { return 68L; }
   if (obr::stream::close(fd) != 0L) { return 69L; }
+  if (caught != 1L) { return 68L; }
   if (obr::termio::isTerminal(999L)?) { return 70L; }
   return 0L;
 }
 
-@Fails deRfun checks(): long {
-  long code = watchChecks()?;
-  if (code != 0L) { return code; }
-  code = directoryChecks()?;
-  if (code != 0L) { return code; }
-  code = attrChecks()?;
-  if (code != 0L) { return code; }
-  code = termioChecks()?;
-  if (code != 0L) { return code; }
-  return 0L;
-}
-
-deRfun main(): int {
-  long code = 0L;
+deRfun main(array[string] args): int {
+  if (length(args) != 2) { return 1; }
   try {
-    code = checks()?;
+    if (args[1] == "directory") { return (int)(directoryChecks(false)?); }
+    if (args[1] == "directory-errors") { return (int)(directoryChecks(true)?); }
+    if (args[1] == "terminal") { return (int)(termioChecks()?); }
+    if (args[1] == "terminal-errors") { return (int)(termioErrorChecks()?); }
+    if (args[1] == "watch") { return (int)(watchChecks()?); }
+    if (args[1] == "attr") { return (int)(attrChecks()?); }
   } catch (fail bad) {
-    obr::stdout::text("PUBLIC_STDLIB_CORE_ERROR=" + obr::num::text(bad.code) + "\n");
-    code = 200L;
+    return (int)(100L - bad.code);
   }
-  return finish(code);
+  return 2;
 }

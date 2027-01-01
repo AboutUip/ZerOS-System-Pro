@@ -1,15 +1,17 @@
+import { installTerminalObservation, waitForTerminal, typeTerminalCommand, isTraceClosed } from "./i1-terminal-observe.mjs";
+import { probePort, probePorts, isolatedViteArguments } from "./i1-vite.mjs";
 /**
- * I1 line-99 `storage-random-sizes` probe (random incompressible data at
- * 1/16/64/512 MiB on the local NAS, old/new alternating slots).
+ * I1 `storage-random-sizes` probe (random incompressible data at
+ * 1/16/64/512 MiB on the local NAS, independent current-guest rounds).
  *
  * This file is self-contained and does not modify other probes or product
  * files.  It drives the real page over CDP with real typed keyboard input on
  * the fixed environment:
- *   - Vite preview/dev on port 5181 (strictPort; 5173 is forbidden)
- *   - one NAS process at a time on port 8765 (never two instances)
+ *   - Vite preview/dev on port 15181 (strictPort; 5173 is forbidden)
+ *   - one NAS process at a time on port 18765 (never two instances)
  *   - headed Chrome window <= 2K (default 1280x720), fresh temporary profile
  *     and fresh Chrome process per slot
- *   - /boot/debug=0 status-only trace and fixed /boot/display bytes for every
+ *   - closed host trace (/boot/debug=0) and fixed /boot/display bytes for every
  *     selected root; both flags are restored byte-for-byte in finally.
  *
  * Modes and bases (honest definitions, also written into plan.json/notes.md):
@@ -36,22 +38,16 @@
  *                 maxSuccess=null; warm data is never relabeled as cold.
  *
  * Throughput basis: effective payload MiB / submit-to-prompt wall clock
- * (page Enter keydown -> status-only trace prompt increment).  Every planned
+ * (page Enter keydown -> command prompt observed on the tty1 grid).  Every planned
  * sample slot is retained (ok/timeout/invalid/crash/missing); missing or
  * failed samples are null, never zero-filled.  Failed cells keep failure error
  * and positive maxSuccess (highest successful probe of the same variant)
  * instead of emitting zero throughput.
  *
- * Fixtures: 1/16/64 MiB fixtures in the sealed old root are verified by actual
- * SHA-256 and randomness; 512 MiB is absent there and is generated
- * deterministically (AES-256-CTR zero stream, fixed seed) into staging copies
- * for every selected root, verified for identical SHA-256, and removed in
- * finally together with guest /tmp outputs.  The sealed old root is never
- * permanently modified.
- *
- * Usage:
- *   node Toolchain/i1-storage-random-probe.mjs --out=<dir> [options]
+ * Fixtures are generated deterministically at every size, checked for size,
+ * SHA-256 and incompressibility, then cleaned up with guest /tmp outputs.
  */
+import { guestFile, isolatedGuestRoot, isZbin, nasArguments, prepareEvidenceDirectory, requireBuiltGuest, requireTerminalGuest } from "./i1-guest-root.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -64,14 +60,14 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 
-export const I1_STORAGE_RANDOM_SCHEMA = "zeros.zap-rewrite.i1-storage-random-probe/1";
-export const I1_STORAGE_RANDOM_PLAN_SCHEMA = "zeros.zap-rewrite.i1-storage-random-plan/1";
-export const I1_STORAGE_RANDOM_SUMMARY_SCHEMA = "zeros.zap-rewrite.i1-storage-random-summary/1";
-export const I1_STORAGE_RANDOM_SOURCE_STATE_SCHEMA = "zeros.zap-rewrite.i1-storage-random-source-state/1";
-export const I1_STORAGE_RANDOM_FIXTURES_SCHEMA = "zeros.zap-rewrite.i1-storage-random-fixtures/1";
-export const I1_STORAGE_RANDOM_DRY_RUN_SCHEMA = "zeros.zap-rewrite.i1-storage-random-dry-run/1";
+export const I1_STORAGE_RANDOM_SCHEMA = "zeros.performance.i1-storage-random-probe/1";
+export const I1_STORAGE_RANDOM_PLAN_SCHEMA = "zeros.performance.i1-storage-random-plan/1";
+export const I1_STORAGE_RANDOM_SUMMARY_SCHEMA = "zeros.performance.i1-storage-random-summary/1";
+export const I1_STORAGE_RANDOM_SOURCE_STATE_SCHEMA = "zeros.performance.i1-storage-random-source-state/1";
+export const I1_STORAGE_RANDOM_FIXTURES_SCHEMA = "zeros.performance.i1-storage-random-fixtures/1";
+export const I1_STORAGE_RANDOM_DRY_RUN_SCHEMA = "zeros.performance.i1-storage-random-dry-run/1";
 
-export const I1_STORAGE_RANDOM_FIXED_PORTS = Object.freeze({ preview: 5181, nas: 8765, forbiddenPreview: 5173 });
+export const I1_STORAGE_RANDOM_FIXED_PORTS = probePorts();
 export const I1_STORAGE_RANDOM_SIZES_MIB = Object.freeze([1, 16, 64, 512]);
 export const I1_STORAGE_RANDOM_MODES = Object.freeze(["cold", "hot", "read", "write", "bidirectional"]);
 export const I1_STORAGE_RANDOM_DIRECTIONS = Object.freeze(["read", "write", "bidirectional"]);
@@ -89,16 +85,9 @@ export const I1_STORAGE_RANDOM_PROFILES = Object.freeze({
     scored: I1_STORAGE_RANDOM_GATES.scoredPerRoundMin,
   }),
 });
-export const I1_STORAGE_RANDOM_CAPTURE = Object.freeze({
-  scratchBaseBits: 542607360,
-  capOut: 6144,
-  errCountBits: 542607360 + 49216,
-  errRingBits: 542607360 + 49280,
-  capErr: 2032,
-});
 
-const BUILD_ID = "2026-12-23-w57-i1-storage-random-v1";
-const DEBUG_PORT_DEFAULT = 9421;
+const BUILD_ID = "i1-storage-random-probe";
+const DEBUG_PORT_DEFAULT = probePort("debug", 19421);
 const CHROME_WINDOW_DEFAULT_WIDTH = 1280;
 const CHROME_WINDOW_DEFAULT_HEIGHT = 720;
 const MAX_DIMENSION = 2048;
@@ -184,47 +173,18 @@ export const I1_STORAGE_RANDOM_GENERATION = Object.freeze({
   chunkBytes: 1024 * 1024,
 });
 
-const OLD_FIXTURE_EXPECTATIONS = Object.freeze({
-  1: Object.freeze({
-    name: "rand-1m.bin",
-    bytes: 1024 * 1024,
-    sha256: "d26b9f0828affb171e7492e320cc2d83565c7bf71cc4bc36fd79db855208f915",
-  }),
-  16: Object.freeze({
-    name: "rand-16m.bin",
-    bytes: 16 * 1024 * 1024,
-    sha256: "3a74161f6f305011915fa74d9c3eb953210aceba35502d7897e8c5a416f78fc1",
-  }),
-  64: Object.freeze({
-    name: "rand-64m.bin",
-    bytes: 64 * 1024 * 1024,
-    sha256: "2bbc65b09ce64cfbdf44fc5c0d415b4aa563e62ff0d5fd34702a9680ef6ffb23",
-  }),
-});
-
 function makeFixtureSpec(sizeMiB) {
-  if (sizeMiB === 512) {
-    return Object.freeze({
-      sizeMiB: 512,
-      bytes: 512 * 1024 * 1024,
-      name: "rand-512m.bin",
-      guestPath: "/temp/test/rand-512m.bin",
-      source: "deterministic-generated",
-      oldExpectedSha256: null,
-      generator: I1_STORAGE_RANDOM_GENERATION,
-    });
-  }
-  const expected = OLD_FIXTURE_EXPECTATIONS[sizeMiB];
-  if (expected === undefined) throw new Error(`unsupported storage-random size ${String(sizeMiB)} MiB`);
-  return Object.freeze({
+  const name = `rand-${sizeMiB}m.bin`;
+  const bytes = sizeMiB * 1024 * 1024;
+  const generator = Object.freeze({
+    ...I1_STORAGE_RANDOM_GENERATION,
     sizeMiB,
-    bytes: expected.bytes,
-    name: expected.name,
-    guestPath: `/temp/test/${expected.name}`,
-    source: "sealed-old-fixture",
-    oldExpectedSha256: expected.sha256,
-    generator: null,
+    name,
+    guestPath: `/temp/test/${name}`,
+    bytes,
+    seed: `zeros-i1-storage-random-${sizeMiB}m-v1`,
   });
+  return Object.freeze({ sizeMiB, bytes, name, guestPath: generator.guestPath, source: "deterministic-generated", generator });
 }
 
 export const I1_STORAGE_RANDOM_FIXTURE_SPECS = Object.freeze(
@@ -369,11 +329,7 @@ export function parseArgs(argv, env = process.env) {
   const valueFlags = new Set([
     "--out",
     "--root",
-    "--old-root",
-    "--fixture-source",
     "--chrome",
-    "--variants",
-    "--first",
     "--profile",
     "--rounds",
     "--warmup",
@@ -389,17 +345,13 @@ export function parseArgs(argv, env = process.env) {
     "--limit-runs",
     "--generated-at",
   ]);
-  const envOldRoot = typeof env.ZEROS_I1_OLD_ROOT === "string" && env.ZEROS_I1_OLD_ROOT.length > 0
-    ? path.resolve(env.ZEROS_I1_OLD_ROOT)
-    : null;
   const options = {
+    guestRoot: env.ZEROS_GUEST_ROOT || null,
     out: null,
     root: repo,
-    oldRoot: envOldRoot,
-    fixtureSource: null,
     chrome: findChromeExecutable(env),
-    variants: null,
-    first: "old",
+    variants: ["new"],
+    first: "new",
     profile: "hot",
     rounds: undefined,
     warmup: undefined,
@@ -444,11 +396,7 @@ export function parseArgs(argv, env = process.env) {
     }
     if (flag === "--out") options.out = path.resolve(value);
     else if (flag === "--root") options.root = path.resolve(value);
-    else if (flag === "--old-root") options.oldRoot = path.resolve(value);
-    else if (flag === "--fixture-source") options.fixtureSource = path.resolve(value);
     else if (flag === "--chrome") options.chrome = path.resolve(value);
-    else if (flag === "--variants") options.variants = value;
-    else if (flag === "--first") options.first = value;
     else if (flag === "--profile") options.profile = value;
     else if (flag === "--rounds") options.rounds = Number(value);
     else if (flag === "--warmup") options.warmup = Number(value);
@@ -469,7 +417,6 @@ export function parseArgs(argv, env = process.env) {
   if (!(options.profile in I1_STORAGE_RANDOM_PROFILES)) {
     throw new Error(`--profile must be one of ${Object.keys(I1_STORAGE_RANDOM_PROFILES).join(", ")}`);
   }
-  if (options.first !== "old" && options.first !== "new") throw new Error("--first must be old or new");
   const profile = I1_STORAGE_RANDOM_PROFILES[options.profile];
   options.rounds = options.rounds ?? profile.rounds;
   options.warmup = options.warmup ?? profile.warmup;
@@ -505,28 +452,15 @@ export function parseArgs(argv, env = process.env) {
     I1_STORAGE_RANDOM_FIXED_PORTS.nas,
     I1_STORAGE_RANDOM_FIXED_PORTS.forbiddenPreview,
   ].includes(options.debugPort)) {
-    throw new Error("--debug-port collides with fixed probe ports 5181/8765/5173");
+    throw new Error("--debug-port collides with fixed probe ports 15181/18765/5173");
   }
   if (options.generatedAt !== undefined) {
     if (!Number.isFinite(Date.parse(options.generatedAt))) throw new Error("--generated-at must be an ISO timestamp");
   }
   options.sizes = parseIntegerList(options.sizes, [...I1_STORAGE_RANDOM_SIZES_MIB], "--sizes");
   options.modes = parseModeList(options.modes);
-  if (options.variants !== null) {
-    const parsed = String(options.variants).split(",").map((item) => item.trim()).filter((item) => item.length > 0);
-    if (parsed.length === 0 || parsed.some((item) => item !== "old" && item !== "new") || new Set(parsed).size !== parsed.length) {
-      throw new Error("--variants must be one or both of old,new (no duplicates)");
-    }
-    options.variants = parsed;
-  } else {
-    options.variants = options.oldRoot !== null ? ["old", "new"] : ["new"];
-  }
   if (options.planOnly || options.dryRun) return options;
   if (!fs.existsSync(options.root)) throw new Error(`--root does not exist: ${options.root}`);
-  if (options.variants.includes("old")) {
-    if (options.oldRoot === null) throw new Error("--old-root=<dir> (or ZEROS_I1_OLD_ROOT) is required when old variant is selected");
-    if (!fs.existsSync(options.oldRoot)) throw new Error(`--old-root does not exist: ${options.oldRoot}`);
-  }
   if (options.chrome === null || !fs.existsSync(options.chrome)) {
     throw new Error("chrome executable not found; pass --chrome=<path> or set ZEROS_I1_CHROME");
   }
@@ -535,17 +469,13 @@ export function parseArgs(argv, env = process.env) {
 
 export function usage() {
   return [
-    "I1 line-99 storage-random-sizes probe (random incompressible 1/16/64/512 MiB on local NAS)",
+    "I1 storage-random-sizes probe (random incompressible 1/16/64/512 MiB on local NAS)",
     "Usage: node Toolchain/i1-storage-random-probe.mjs --out=<dir> [options]",
     "",
     "Options:",
-    "  --out=<dir>             Evidence directory (required; cleaned at start)",
+    "  --out=<dir>             Evidence directory (new or empty)",
     "  --root=<dir>            Current product worktree root (default current worktree)",
-    "  --old-root=<dir>        Sealed old root (or ZEROS_I1_OLD_ROOT); enables old/new alternation",
-    "  --fixture-source=<dir>  Source directory for 1/16/64 MiB fixtures (default old-root temp/test)",
     "  --chrome=<path>         Chrome/Edge executable (or ZEROS_I1_CHROME / auto-detect)",
-    "  --variants=old,new      Variant list (default old,new when old-root set, else new)",
-    "  --first=old|new         First variant in alternating old/new slots (default old)",
     "  --profile=hot|single    hot: 5 rounds x 5 warmup + 30 scored (default); single: 1/0/1 smoke",
     "  --rounds=<n>            Override rounds (hot gate min 5)",
     "  --warmup=<n>            Override warmup samples per cell per slot",
@@ -554,7 +484,7 @@ export function usage() {
     "  --modes=<list>          Modes from cold,hot,read,write,bidirectional (default all)",
     "  --width=<n>             Display/Chrome width <= 2048 (default 1280)",
     "  --height=<n>            Display/Chrome height <= 2048 (default 720)",
-    "  --debug-port=<n>        CDP port (default 9421; must not collide with 5181/8765/5173)",
+    "  --debug-port=<n>        CDP port (default 19421; must not collide with 15181/18765/5173)",
     "  --timeout=<ms>          Per-sample submit-to-prompt timeout (default 300000)",
     "  --key-delay=<ms>        Per-key CDP delay (default 0)",
     "  --pre-enter-delay=<ms>  Pause after typing before Enter (default 120)",
@@ -567,11 +497,11 @@ export function usage() {
     "Modes: read=dd fixture -> /dev/null; write=dd /dev/urandom -> /tmp; bidirectional=cp fixture -> /tmp.",
     "Hot = warm path inside one session after warmup (no cache drop). Cold = refused/failed with explicit error",
     "cold-cache-drop-unavailable; a guaranteed cache drop cannot be provided here, so warm data is never labeled cold.",
-    "Fixed ports 5181 (Vite preview) and 8765 (single NAS instance); 5173 is forbidden.",
-    "Old/new slots alternate on one fixed environment; headed Chrome <=2K with fresh temporary profile per slot;",
-    "boot/debug=0 status-only trace; /boot/debug and /boot/display bytes are restored in finally.",
-    "Fixtures: old 1/16/64 MiB verified by SHA-256/randomness; missing 512 MiB is generated deterministically",
-    "(AES-256-CTR zero stream, seed zeros-i1-storage-random-512m-v1) for old/new roots, SHA-256 compared, then removed.",
+    "Fixed ports 15181 (Vite preview) and 18765 (single NAS instance); 5173 is forbidden.",
+    "Rounds run in one fixed environment; headed Chrome <=2K with fresh temporary profile per slot;",
+    "Host trace closed (boot/debug=0); /boot/debug and /boot/display bytes are restored in finally.",
+    "Fixtures: deterministic 1/16/64/512 MiB generated and checked by SHA-256 and randomness",
+    "(fixed seed per size), staged only in the isolated guest root and then removed.",
     "Failed/out-of-range cells keep error and positive maxSuccess (never zero throughput placeholders).",
     "Evidence files are UTF-8 without NUL and covered by SHA256SUMS.",
   ].join("\n");
@@ -699,13 +629,8 @@ export function buildStorageRandomPlan(options) {
     options.sizes ?? options.sizesMiB ?? I1_STORAGE_RANDOM_SIZES_MIB,
     options.modes ?? I1_STORAGE_RANDOM_MODES,
   );
-  const variants = Array.isArray(options.variants) && options.variants.length > 0
-    ? options.variants
-    : ["new"];
-  for (const variant of variants) {
-    if (variant !== "old" && variant !== "new") throw new Error(`invalid variant ${JSON.stringify(variant)}`);
-  }
-  if (new Set(variants).size !== variants.length) throw new Error("duplicate variants");
+  if (options.variants && (options.variants.length !== 1 || options.variants[0] !== "new")) throw new Error("only the current guest is supported");
+  const variants = ["new"];
   const profileName = options.profile ?? "hot";
   const profileDefaults = I1_STORAGE_RANDOM_PROFILES[profileName] ?? PROFILE_HOT;
   const rounds = options.rounds ?? profileDefaults.rounds;
@@ -714,16 +639,8 @@ export function buildStorageRandomPlan(options) {
   if (!Number.isSafeInteger(rounds) || rounds < 1) throw new Error("rounds must be a positive integer");
   if (!Number.isSafeInteger(warmup) || warmup < 0) throw new Error("warmup must be a non-negative integer");
   if (!Number.isSafeInteger(scored) || scored < 1) throw new Error("scored must be a positive integer");
-  let first = options.first ?? "old";
-  if (first !== "old" && first !== "new") throw new Error("first must be old or new");
-  let order;
-  if (variants.length === 2) {
-    if (!variants.includes(first)) first = variants[0];
-    order = [first, first === "old" ? "new" : "old"];
-  } else {
-    order = [variants[0]];
-    first = variants[0];
-  }
+  const first = "new";
+  const order = [first];
   const cells = [];
   if (selection.includeHot) {
     for (const sizeMiB of selection.sizesMiB) {
@@ -776,7 +693,6 @@ export function buildStorageRandomPlan(options) {
           name: spec.name,
           guestPath: spec.guestPath,
           source: spec.source,
-          oldExpectedSha256: spec.oldExpectedSha256,
           generator: spec.generator,
         };
       }),
@@ -801,7 +717,6 @@ export function buildStorageRandomPlan(options) {
       hotProfileSatisfied,
       completeSizeSelection: selection.completeSizes,
       completeModeSelection: selection.completeModes,
-      bothVariantsSelected: variants.length === 2 && variants.includes("old") && variants.includes("new"),
     },
     fixedPorts: { ...I1_STORAGE_RANDOM_FIXED_PORTS },
     display: {
@@ -812,7 +727,7 @@ export function buildStorageRandomPlan(options) {
       mode: display.mode,
       maxDimension: MAX_DIMENSION,
     },
-    trace: { debugFlag: 0, mode: "status-only" },
+    trace: { debugFlag: 0, mode: "closed" },
     environmentPolicy: {
       singleNasInstance: true,
       singleViteInstance: true,
@@ -831,7 +746,7 @@ export function buildStorageRandomPlan(options) {
         write: I1_STORAGE_RANDOM_MODE_DEFINITIONS.write,
         bidirectional: I1_STORAGE_RANDOM_MODE_DEFINITIONS.bidirectional,
       },
-      throughput: "effective payload MiB / submit-to-prompt seconds; submit-to-prompt = page Enter keydown to status-only trace prompt increment",
+      throughput: "effective payload MiB / submit-to-prompt seconds; submit-to-prompt = page Enter keydown to command prompt observed on the tty1 grid",
     },
     thresholds: {
       reportAllSizesAndModes: true,
@@ -1112,143 +1027,70 @@ function verifyTargetFile(target, spec, expectedSha256) {
 }
 
 export function stageFixtures(options, rootsInput, sizesMiBInput) {
-  const roots = [...new Set(rootsInput ?? [options.root])];
+  const roots = [...new Set(rootsInput ?? [isolatedGuestRoot(options.root)])];
   const selectedSizes = parseIntegerList(
     sizesMiBInput ?? options.sizes ?? I1_STORAGE_RANDOM_SIZES_MIB,
     [...I1_STORAGE_RANDOM_SIZES_MIB],
     "sizesMiB",
   );
-  const oldFixtureDir = options.oldRoot !== null && options.oldRoot !== undefined
-    ? variantPaths(options.oldRoot).fixtureDir
-    : null;
-  const newFixtureDir = variantPaths(options.root).fixtureDir;
-  const fixtureSource = options.fixtureSource
-    ?? (oldFixtureDir !== null && fs.existsSync(oldFixtureDir) ? oldFixtureDir : newFixtureDir);
   const state = {
     schema: I1_STORAGE_RANDOM_FIXTURES_SCHEMA,
     generatedAt: new Date().toISOString(),
     roots,
     selectedSizes,
-    fixtureSource,
     specs: {},
     createdFiles: [],
     createdDirs: [],
     tempRoots: [],
-    sourceChecks: [],
     preExistingChecks: [],
     beforeSnapshots: [],
     cleanup: null,
   };
-  const snapshotDirs = new Set();
-  for (const root of roots) snapshotDirs.add(variantPaths(root).fixtureDir);
-  if (oldFixtureDir !== null) snapshotDirs.add(oldFixtureDir);
-  if (fs.existsSync(fixtureSource)) snapshotDirs.add(fixtureSource);
-  for (const dir of snapshotDirs) state.beforeSnapshots.push({ dir, before: dirEntrySnapshot(dir) });
+  for (const root of roots) {
+    const dir = path.join(root, "temp", "test");
+    state.beforeSnapshots.push({ dir, before: dirEntrySnapshot(dir) });
+  }
   try {
     for (const sizeMiB of selectedSizes) {
       const spec = fixtureSpecFor(sizeMiB);
-      if (spec.source === "sealed-old-fixture") {
-        let sourcePath = null;
-        for (const candidate of [
-          path.join(fixtureSource, spec.name),
-          ...(oldFixtureDir !== null ? [path.join(oldFixtureDir, spec.name)] : []),
-          ...roots.map((root) => hostPathForGuest(root, spec.guestPath)),
-        ]) {
-          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-            sourcePath = candidate;
-            break;
-          }
+      const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i1-storage-random-"));
+      state.tempRoots.push(tempRoot);
+      const tempPath = path.join(tempRoot, spec.name);
+      const generated = generateDeterministicRandomFixture(tempPath, spec.bytes, spec.generator.seed);
+      const expectedSha = generated.sha256;
+      for (const root of roots) {
+        const target = guestFile(root, spec.guestPath);
+        if (fs.existsSync(target)) {
+          const actualSha = verifyTargetFile(target, spec, expectedSha);
+          state.preExistingChecks.push({ path: target, bytes: spec.bytes, sha256: actualSha });
+          continue;
         }
-        if (sourcePath === null) {
-          throw new Error(`fixture source missing ${spec.name} for ${String(sizeMiB)} MiB; pass --fixture-source=<dir>`);
-        }
-        const sourceAnalysis = analyzeRandomFile(sourcePath);
-        if (sourceAnalysis.bytes !== spec.bytes) {
-          throw new Error(`source fixture bytes mismatch ${sourcePath}: ${sourceAnalysis.bytes} != ${spec.bytes}`);
-        }
-        if (sourceAnalysis.sha256 !== spec.oldExpectedSha256) {
-          throw new Error(`source fixture SHA-256 mismatch ${sourcePath}: ${sourceAnalysis.sha256} != ${spec.oldExpectedSha256}`);
-        }
-        if (!sourceAnalysis.randomOk) {
-          throw new Error(`source fixture failed randomness check ${sourcePath}: ${sourceAnalysis.randomReasons.join("; ")}`);
-        }
-        state.sourceChecks.push({ path: sourcePath, bytes: spec.bytes, sha256: sourceAnalysis.sha256 });
-        for (const root of roots) {
-          const target = hostPathForGuest(root, spec.guestPath);
-          if (fs.existsSync(target)) {
-            const actualSha = verifyTargetFile(target, spec, spec.oldExpectedSha256);
-            state.preExistingChecks.push({ path: target, bytes: spec.bytes, sha256: actualSha });
-            continue;
-          }
-          ensureDirTracked(path.dirname(target), state);
-          fs.copyFileSync(sourcePath, target);
-          state.createdFiles.push(target);
-          const actualSha = verifyTargetFile(target, spec, spec.oldExpectedSha256);
-          if (actualSha !== spec.oldExpectedSha256) throw new Error("copied fixture verification failed");
-        }
-        state.specs[sizeMiB] = {
-          sizeMiB,
-          bytes: spec.bytes,
-          name: spec.name,
-          guestPath: spec.guestPath,
-          source: spec.source,
-          sourcePath,
-          oldExpectedSha256: spec.oldExpectedSha256,
-          sha256: sourceAnalysis.sha256,
-          randomness: sourceAnalysis,
-          generator: null,
-          targets: roots.map((root) => {
-            const target = hostPathForGuest(root, spec.guestPath);
-            return {
-              root,
-              path: target,
-              created: state.createdFiles.includes(target),
-              preExisting: !state.createdFiles.includes(target),
-              verifiedSha256: sourceAnalysis.sha256,
-            };
-          }),
-        };
-      } else {
-        const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i1-storage-random-512m-"));
-        state.tempRoots.push(tempRoot);
-        const tempPath = path.join(tempRoot, spec.name);
-        const generated = generateDeterministicRandomFixture(tempPath, spec.bytes, spec.generator.seed);
-        let expectedSha = generated.sha256;
-        for (const root of roots) {
-          const target = hostPathForGuest(root, spec.guestPath);
-          if (fs.existsSync(target)) {
-            const actualSha = verifyTargetFile(target, spec, expectedSha);
-            state.preExistingChecks.push({ path: target, bytes: spec.bytes, sha256: actualSha });
-            continue;
-          }
-          ensureDirTracked(path.dirname(target), state);
-          fs.copyFileSync(tempPath, target);
-          state.createdFiles.push(target);
-          verifyTargetFile(target, spec, expectedSha);
-        }
-        state.specs[sizeMiB] = {
-          sizeMiB,
-          bytes: spec.bytes,
-          name: spec.name,
-          guestPath: spec.guestPath,
-          source: spec.source,
-          sourcePath: null,
-          oldExpectedSha256: null,
-          sha256: expectedSha,
-          randomness: generated.randomness,
-          generator: generated.generator,
-          targets: roots.map((root) => {
-            const target = hostPathForGuest(root, spec.guestPath);
-            return {
-              root,
-              path: target,
-              created: state.createdFiles.includes(target),
-              preExisting: !state.createdFiles.includes(target),
-              verifiedSha256: expectedSha,
-            };
-          }),
-        };
+        ensureDirTracked(path.dirname(target), state);
+        fs.copyFileSync(tempPath, target, fs.constants.COPYFILE_EXCL);
+        state.createdFiles.push(target);
+        verifyTargetFile(target, spec, expectedSha);
       }
+      state.specs[sizeMiB] = {
+        sizeMiB,
+        bytes: spec.bytes,
+        name: spec.name,
+        guestPath: spec.guestPath,
+        source: spec.source,
+        sourcePath: null,
+        sha256: expectedSha,
+        randomness: generated.randomness,
+        generator: generated.generator,
+        targets: roots.map((root) => {
+          const target = guestFile(root, spec.guestPath);
+          return {
+            root,
+            path: target,
+            created: state.createdFiles.includes(target),
+            preExisting: !state.createdFiles.includes(target),
+            verifiedSha256: expectedSha,
+          };
+        }),
+      };
     }
   } catch (error) {
     state.cleanup = cleanupStagedFixtures(state);
@@ -1262,7 +1104,7 @@ export function stageFixtures(options, rootsInput, sizesMiBInput) {
 
 export function cleanupStagedFixtures(state) {
   if (state === null || state === undefined) {
-    return { applicable: false, ok: true, removedFiles: [], remainingCreatedFiles: [], removedTempRoots: [], removedDirs: [], remainingCreatedDirs: [], snapshotChecks: [], preExistingChecks: [], sourceChecks: [], residue: [] };
+    return { applicable: false, ok: true, removedFiles: [], remainingCreatedFiles: [], removedTempRoots: [], removedDirs: [], remainingCreatedDirs: [], snapshotChecks: [], preExistingChecks: [], residue: [] };
   }
   const removedFiles = [];
   for (const file of state.createdFiles ?? []) {
@@ -1321,20 +1163,6 @@ export function cleanupStagedFixtures(state) {
     }
     preExistingChecks.push({ path: item.path, expectedSha256: item.sha256, actualSha256, ok });
   }
-  const sourceChecks = [];
-  for (const item of state.sourceChecks ?? []) {
-    let ok = false;
-    let actualSha256 = null;
-    try {
-      if (fs.existsSync(item.path) && fs.statSync(item.path).isFile()) {
-        actualSha256 = sha256File(item.path);
-        ok = actualSha256 === item.sha256 && fs.statSync(item.path).size === item.bytes;
-      }
-    } catch {
-      ok = false;
-    }
-    sourceChecks.push({ path: item.path, expectedSha256: item.sha256, actualSha256, ok });
-  }
   const residue = [
     ...remainingCreatedFiles.map((file) => ({ kind: "file", path: file })),
     ...remainingTempRoots.map((dir) => ({ kind: "temp-root", path: dir })),
@@ -1347,8 +1175,7 @@ export function cleanupStagedFixtures(state) {
       && remainingTempRoots.length === 0
       && remainingCreatedDirs.length === 0
       && snapshotChecks.every((item) => item.ok === true)
-      && preExistingChecks.every((item) => item.ok === true)
-      && sourceChecks.every((item) => item.ok === true),
+      && preExistingChecks.every((item) => item.ok === true),
     removedFiles,
     remainingCreatedFiles,
     removedTempRoots,
@@ -1357,7 +1184,6 @@ export function cleanupStagedFixtures(state) {
     remainingCreatedDirs,
     snapshotChecks,
     preExistingChecks,
-    sourceChecks,
     residue,
   };
 }
@@ -1385,20 +1211,20 @@ export function cleanupGuestTempFiles(rootsInput) {
 
 /* --------------------------- paths / provenance ---------------------------- */
 
-function variantPaths(root) {
-  const nasRoot = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root");
+function variantPaths(root, nasRoot = isolatedGuestRoot(root)) {
+  const artifact = (...parts) => nasRoot === null ? null : path.join(nasRoot, ...parts);
   return {
     root,
     nasServer: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
     nasRoot,
-    tempRoot: path.join(nasRoot, "temp"),
-    tmpRoot: path.join(nasRoot, "tmp"),
-    fixtureDir: path.join(nasRoot, "temp", "test"),
+    tempRoot: artifact("temp"),
+    tmpRoot: artifact("tmp"),
+    fixtureDir: artifact("temp", "test"),
     viteCli: path.join(root, "Toolchain", "node_modules", "vite", "bin", "vite.js"),
-    debugFlag: path.join(nasRoot, "boot", "debug"),
-    displayFlag: path.join(nasRoot, "boot", "display"),
-    kernel: path.join(nasRoot, "kernel", "start"),
-    osSh: path.join(nasRoot, "os", "sh"),
+    debugFlag: artifact("boot", "debug"),
+    displayFlag: artifact("boot", "display"),
+    kernel: artifact("kernel", "start"),
+    osSh: artifact("os", "sh"),
   };
 }
 
@@ -1407,17 +1233,17 @@ function hostPathForGuest(root, guestPath) {
   if (!normalized.startsWith("/")) throw new Error(`guest path must be absolute: ${guestPath}`);
   if (normalized.includes("..")) throw new Error(`guest path escapes root: ${guestPath}`);
   const relative = normalized.slice(1).split("/").filter((part) => part.length > 0);
-  return path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root", ...relative);
+  return path.join(isolatedGuestRoot(root), ...relative);
 }
 
 function fileInfo(file) {
-  if (!fs.existsSync(file)) return null;
+  if (file === null || !fs.existsSync(file)) return null;
   const data = fs.readFileSync(file);
   return { path: file, bytes: data.length, sha256: sha256(data) };
 }
 
 function flagInfo(file) {
-  if (!fs.existsSync(file)) return null;
+  if (file === null || !fs.existsSync(file)) return null;
   const data = fs.readFileSync(file);
   return { path: file, bytes: data.length, hex: data.toString("hex"), values: [...data] };
 }
@@ -1520,21 +1346,13 @@ function detectHostInfo(chromePath) {
   };
 }
 
-function gitValue(root, args) {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", timeout: 15000, windowsHide: true });
-  return result.status === 0 ? cleanText(result.stdout).trim() : null;
-}
-
-function kernelInfo(root) {
-  const file = variantPaths(root).kernel;
-  if (!fs.existsSync(file)) return null;
+function kernelInfo(file) {
+  if (file === null || !fs.existsSync(file)) return null;
   const data = fs.readFileSync(file);
   let format = "unknown";
   if (data.length >= 4) {
     const magic = data.subarray(0, 4).toString("latin1");
     if (magic === "ZBIN") format = "ZBIN";
-    else if (magic.startsWith("ZNB")) format = magic;
-    else if (magic === "ZPB1") format = "ZPB1";
   }
   return { path: file, bytes: data.length, sha256: sha256(data), format };
 }
@@ -1542,15 +1360,12 @@ function kernelInfo(root) {
 function rootProvenance(root) {
   if (root === null || root === undefined) return null;
   const paths = variantPaths(root);
-  const status = gitValue(root, ["status", "--porcelain"]);
   const versionFile = path.join(root, "VERSION");
   return {
     path: root,
     exists: fs.existsSync(root),
-    gitHead: gitValue(root, ["rev-parse", "HEAD"]),
-    dirty: status === null ? null : status.length > 0,
     version: fs.existsSync(versionFile) ? cleanText(fs.readFileSync(versionFile, "utf8")).trim() : null,
-    kernel: kernelInfo(root),
+    kernel: kernelInfo(paths.kernel),
     osSh: fileInfo(paths.osSh),
     debugBefore: flagInfo(paths.debugFlag),
     displayBefore: flagInfo(paths.displayFlag),
@@ -1625,7 +1440,7 @@ async function waitHttp(url, timeoutMs) {
   while (Date.now() < end) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(1200) });
-      if (response.status > 0) return response.status;
+      if (new URL(url).pathname === "/fs" ? response.status === 426 : response.ok) return response.status;
     } catch {
       /* retry */
     }
@@ -1789,57 +1604,8 @@ export function pageInstallExpression() {
     const traceMod = await import(traceUrl);
     const boardMod = await import(boardUrl);
     const traceStatus = traceMod.ZerOS.Hardware.Diagnostics.traceStatus;
+    const terminal = globalThis.__i1Terminal;
     const page = boardMod.ZerOS.Hardware.Motherboard.Motherboard;
-    const ScratchBaseBits = __SCRATCH_BASE_BITS__;
-    const CapOut = __CAP_OUT__;
-    const ErrCountBits = __ERR_COUNT_BITS__;
-    const ErrRingBits = __ERR_RING_BITS__;
-    const CapErr = __CAP_ERR__;
-
-    async function readWord(bitAddress) {
-      const bytes = await page.ReadKernel(bitAddress, 8);
-      let value = 0n;
-      for (let index = 0; index < bytes.length && index < 8; index += 1) {
-        value |= BigInt(bytes[index] ?? 0) << BigInt(index * 8);
-      }
-      return value;
-    }
-
-    async function readCapture(origin, capacity, before, after) {
-      const count = after - before;
-      if (count <= 0n) return new Uint8Array(0);
-      const take = count > BigInt(capacity) ? BigInt(capacity) : count;
-      const start = Number((after - take) % BigInt(capacity));
-      const length = Number(take);
-      const first = Math.min(length, capacity - start);
-      const head = await page.ReadKernel(origin + start * 8, first);
-      if (first === length) return head;
-      const tail = await page.ReadKernel(origin, length - first);
-      const bytes = new Uint8Array(length);
-      bytes.set(head, 0);
-      bytes.set(tail, first);
-      return bytes;
-    }
-
-    function plainText(bytes) {
-      return new TextDecoder('utf-8', { fatal: false }).decode(bytes)
-        .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
-        .replace(/\u001b./g, '')
-        .replace(/\r/g, '')
-        .replace(/\u0000/g, '');
-    }
-
-    function visibleText(bytes, command) {
-      let text = plainText(bytes);
-      if (text.startsWith(command)) text = text.slice(command.length);
-      if (text.startsWith('\n')) text = text.slice(1);
-      const prompt = text.lastIndexOf('\u250c\u2500\u2500(');
-      if (prompt >= 0) text = text.slice(0, prompt);
-      const line = text.lastIndexOf('\n');
-      const tail = line >= 0 ? text.slice(line + 1) : text;
-      if (/^\(.*\)\[.*\]#\s*$/.test(tail)) text = line >= 0 ? text.slice(0, line) : '';
-      return text.replace(/\n$/, '');
-    }
 
     const probe = {
       installedAt: performance.now(),
@@ -1864,47 +1630,18 @@ export function pageInstallExpression() {
       return true;
     };
 
-    probe.snapshotCounts = async () => ({
-      out: String(await readWord(ScratchBaseBits)),
-      err: String(await readWord(ErrCountBits)),
-    });
-
-    probe.readResult = async (beforeOut, beforeErr, command) => {
-      let out = await readWord(ScratchBaseBits);
-      let err = await readWord(ErrCountBits);
-      for (let turn = 0; turn < 12; turn += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        const nextOut = await readWord(ScratchBaseBits);
-        const nextErr = await readWord(ErrCountBits);
-        if (nextOut === out && nextErr === err) break;
-        out = nextOut;
-        err = nextErr;
-      }
-      const beforeOutValue = BigInt(beforeOut);
-      const beforeErrValue = BigInt(beforeErr);
-      const outDelta = out >= beforeOutValue ? out - beforeOutValue : null;
-      const errDelta = err >= beforeErrValue ? err - beforeErrValue : null;
-      const outBytes = await readCapture(ScratchBaseBits + 64, CapOut, beforeOutValue, out);
-      const errBytes = await readCapture(ErrRingBits, CapErr, beforeErrValue, err);
-      return {
-        stdout: visibleText(outBytes, command),
-        stderr: plainText(errBytes),
-        outCount: String(out),
-        errCount: String(err),
-        outDelta: outDelta === null ? null : String(outDelta),
-        errDelta: errDelta === null ? null : String(errDelta),
-        outTruncated: outDelta !== null && outDelta > BigInt(CapOut),
-        errTruncated: errDelta !== null && errDelta > BigInt(CapErr),
-        outCapturedBytes: outBytes.length,
-        errCapturedBytes: errBytes.length,
-        status: traceStatus(),
-      };
+    probe.snapshotCounts = () => terminal.counts();
+    probe.readResult = () => {
+      const result = terminal.result();
+      const bytes = new TextEncoder().encode(result.text).length;
+      return { stdout: result.text, stderr: '', terminalMerged: true, outDelta: String(bytes), errDelta: null,
+        outTruncated: result.truncated, errTruncated: false, outCapturedBytes: bytes, errCapturedBytes: 0, traceStatus: traceStatus() };
     };
 
     probe.prepareTiming = () => {
       probe.generation += 1;
       const token = probe.generation;
-      probe.beforePrompts = traceStatus().Prompts;
+      probe.beforePrompts = terminal.status().Prompts;
       probe.enter = null;
       probe.waitPrompt = null;
       probe.armed = true;
@@ -1912,11 +1649,11 @@ export function pageInstallExpression() {
       (async () => {
         while (probe.generation === token) {
           let status = null;
-          try { status = traceStatus(); } catch (error) { probe.errors.push('traceStatus: ' + String(error && error.message || error)); }
+          try { status = terminal.status(); } catch (error) { probe.errors.push('terminal.status: ' + String(error && error.message || error)); }
           if (status !== null && status.Prompts > probe.beforePrompts) {
-            const at = performance.now();
+            const at = status.ObservedAt;
             probe.armed = false;
-            probe.waitPrompt = { at, prompts: status.Prompts, status: status.Status, trace: status };
+            probe.waitPrompt = { at, prompts: status.Prompts, status: status.Status };
             break;
           }
           await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1956,12 +1693,7 @@ export function pageInstallExpression() {
       })(),
     };
   })()`;
-  return raw
-    .replaceAll("__SCRATCH_BASE_BITS__", String(I1_STORAGE_RANDOM_CAPTURE.scratchBaseBits))
-    .replaceAll("__CAP_OUT__", String(I1_STORAGE_RANDOM_CAPTURE.capOut))
-    .replaceAll("__ERR_COUNT_BITS__", String(I1_STORAGE_RANDOM_CAPTURE.errCountBits))
-    .replaceAll("__ERR_RING_BITS__", String(I1_STORAGE_RANDOM_CAPTURE.errRingBits))
-    .replaceAll("__CAP_ERR__", String(I1_STORAGE_RANDOM_CAPTURE.capErr));
+  return raw;
 }
 
 function consoleErrorsFrom(events) {
@@ -1971,17 +1703,12 @@ function consoleErrorsFrom(events) {
       errors.push({
         source: "exception",
         text: cleanText(event.params?.exceptionDetails?.exception?.description ?? event.params?.exceptionDetails?.text ?? "unknown"),
-        ignored: false,
       });
     } else if (event.method === "Log.entryAdded" && event.params?.entry?.level === "error") {
       const entry = event.params.entry;
       const text = cleanText(entry.text ?? "");
       const url = cleanText(entry.url ?? "");
-      if (entry.source === "network" && /127\.0\.0\.1:8773\/session/.test(text)) {
-        errors.push({ source: "optional-shell-bridge", text, url, ignored: true });
-      } else {
-        errors.push({ source: entry.source ?? "log", text, url, ignored: false });
-      }
+      errors.push({ source: entry.source ?? "log", text, url });
     }
   }
   return errors;
@@ -2003,7 +1730,7 @@ function chromeArgsFor(options, profile) {
     "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",
     "--disable-features=CalculateNativeWinOcclusion",
-    `http://localhost:${String(I1_STORAGE_RANDOM_FIXED_PORTS.preview)}/`,
+    "about:blank",
   ];
 }
 
@@ -2021,21 +1748,21 @@ async function launchVariantSession(options, variant, runIndex, root, allProfile
   let ws = null;
   let failure = null;
   try {
-    const nas = startLoggedProcess("nas", process.execPath, [paths.nasServer], root, logsLocal, processesLocal);
+    const nas = startLoggedProcess("nas", process.execPath, nasArguments(paths.nasServer, paths.nasRoot, I1_STORAGE_RANDOM_FIXED_PORTS.nas), root, logsLocal, processesLocal);
     if (nas.__spawnError !== undefined) throw new Error(`NAS spawn failed: ${cleanText(nas.__spawnError.message)}`);
     if (nas.exitCode !== null) throw new Error(`NAS exited early with code ${String(nas.exitCode)}`);
     await waitHttp(`http://127.0.0.1:${String(I1_STORAGE_RANDOM_FIXED_PORTS.nas)}/fs`, 30000);
     const vite = startLoggedProcess(
       "vite",
       process.execPath,
-      [paths.viteCli, "--port", String(I1_STORAGE_RANDOM_FIXED_PORTS.preview), "--strictPort"],
+      isolatedViteArguments(paths.viteCli, I1_STORAGE_RANDOM_FIXED_PORTS),
       path.join(root, "Toolchain"),
       logsLocal,
       processesLocal,
     );
     if (vite.__spawnError !== undefined) throw new Error(`Vite spawn failed: ${cleanText(vite.__spawnError.message)}`);
     if (vite.exitCode !== null) throw new Error(`Vite exited early with code ${String(vite.exitCode)}`);
-    await waitHttp(`http://localhost:${String(I1_STORAGE_RANDOM_FIXED_PORTS.preview)}/`, 120000);
+    await waitHttp(`http://127.0.0.1:${String(I1_STORAGE_RANDOM_FIXED_PORTS.preview)}/`, 120000);
     const chromeArgs = chromeArgsFor(options, profile);
     startLoggedProcess("chrome", options.chrome, chromeArgs, root, logsLocal, processesLocal);
     let target = null;
@@ -2081,19 +1808,10 @@ async function launchVariantSession(options, variant, runIndex, root, allProfile
     } catch {
       /* best effort */
     }
-    let marks = [];
-    for (let attempt = 0; attempt < 900; attempt += 1) {
-      try {
-        marks = JSON.parse((await cdp.evaluate("JSON.stringify(globalThis.__zerosBoot ?? [])")) || "[]");
-      } catch {
-        marks = [];
-      }
-      if (marks.some((mark) => mark && (mark.Name === "prompt" || mark.Name === "term-up"))) break;
-      await sleep(200);
-    }
-    if (!marks.some((mark) => mark && (mark.Name === "prompt" || mark.Name === "term-up"))) {
-      throw new Error(`${variant} page did not reach prompt mark`);
-    }
+    await installTerminalObservation(cdp);
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${I1_STORAGE_RANDOM_FIXED_PORTS.preview}/?g3r=1` });
+    await waitForTerminal(cdp);
+    const marks = await cdp.evaluate("globalThis.__zerosBoot ?? []");
     await sleep(1200);
     await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 100, y: 100, button: "left", clickCount: 1 });
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 100, y: 100, button: "left", clickCount: 1 });
@@ -2181,14 +1899,6 @@ function normalizeOutputText(value) {
 
 function resultSha256Of(stdout, stderr) {
   return sha256(Buffer.from(`${normalizeOutputText(stdout)}\n--ERR--\n${normalizeOutputText(stderr)}`, "utf8"));
-}
-
-function traceIsStatusOnlyClean(status) {
-  return status !== null && typeof status === "object"
-    && Number(status.Records) === 0
-    && Number(status.Dropped) === 0
-    && Number(status.Overwritten) === 0
-    && Number(status.Rejected) === 0;
 }
 
 function inspectDestination(hostFile, cell, fixtureInfo) {
@@ -2301,11 +2011,11 @@ async function runGenericCommandSample(session, cell, meta, plan, options, fixtu
   const base = baseSampleFields(cell, meta);
   let beforeStatus;
   try {
-    beforeStatus = await cdp.evaluate("window.__i1StorageRandom.traceStatus()");
+    beforeStatus = await cdp.evaluate("globalThis.__i1Terminal.status()");
   } catch (error) {
     return makeCrashSample(cell, meta, error);
   }
-  const beforePrompts = beforeStatus?.Prompts ?? 0;
+  const beforePrompts = beforeStatus?.Prompts ?? null;
   let beforeCounts;
   try {
     beforeCounts = JSON.parse(await cdp.evaluate("(async()=>JSON.stringify(await window.__i1StorageRandom.snapshotCounts()))()"));
@@ -2319,7 +2029,7 @@ async function runGenericCommandSample(session, cell, meta, plan, options, fixtu
   }
   const typeStart = performance.now();
   try {
-    await cdp.typeText(cell.command, options.keyDelay);
+    await typeTerminalCommand(cdp, cell.command, options.keyDelay, options.timeoutMs ?? 180000);
   } catch (error) {
     return makeCrashSample(cell, meta, error);
   }
@@ -2377,23 +2087,23 @@ async function runGenericCommandSample(session, cell, meta, plan, options, fixtu
       stdout: null,
       stderr: null,
       error: error instanceof Error ? error.message : String(error),
-      status: null,
+      traceStatus: null,
     };
   }
   let traceAfter = null;
   try {
     traceAfter = await cdp.evaluate("window.__i1StorageRandom.traceStatus()");
   } catch {
-    traceAfter = output?.status ?? null;
+    traceAfter = output?.traceStatus ?? null;
   }
   const destination = destinationHost === null ? null : inspectDestination(destinationHost, cell, fixtureInfo);
   const exitCode = wait !== null && Number.isFinite(wait.status) ? wait.status : null;
-  const eventComplete = wait !== null && Number.isFinite(wait.prompts) && wait.prompts > beforePrompts;
+  const eventComplete = Number.isInteger(beforePrompts) && Number.isInteger(wait?.prompts) && wait.prompts > beforePrompts;
   const traceRecords = traceAfter?.Records ?? null;
   const traceDropped = traceAfter?.Dropped ?? null;
   const traceOverwritten = traceAfter?.Overwritten ?? null;
   const traceRejected = traceAfter?.Rejected ?? null;
-  const traceClean = traceIsStatusOnlyClean(traceAfter);
+  const traceClean = isTraceClosed(traceAfter);
   const stdout = output?.stdout === null || output?.stdout === undefined ? null : normalizeOutputText(output.stdout);
   const stderr = output?.stderr === null || output?.stderr === undefined ? null : normalizeOutputText(output.stderr);
   const durationMs = enter !== null && Number.isFinite(enter.at) && wait !== null && Number.isFinite(wait.at)
@@ -2408,7 +2118,7 @@ async function runGenericCommandSample(session, cell, meta, plan, options, fixtu
   }
   if (exitCode !== 0) reasons.push(`exit code ${String(exitCode)} != expected 0`);
   if (!eventComplete) reasons.push("prompt count did not advance");
-  if (!traceClean) reasons.push(`trace not clean Records=${String(traceRecords)} Dropped=${String(traceDropped)} Overwritten=${String(traceOverwritten)} Rejected=${String(traceRejected)}`);
+  if (!traceClean) reasons.push("missing or non-closed host trace status");
   if (stdout !== "") reasons.push(`stdout mismatch: expected empty, got ${JSON.stringify(stdout)}`);
   if (stderr !== "") reasons.push(`stderr mismatch: expected empty, got ${JSON.stringify(stderr)}`);
   if (cell.direction === "write") {
@@ -2453,6 +2163,8 @@ async function runGenericCommandSample(session, cell, meta, plan, options, fixtu
     traceOffClean: traceClean,
     stdout,
     stderr,
+    outputBasis: "merged-terminal-grid",
+    terminalOutputTruncated: output?.outTruncated ?? null,
     stdoutBytes: stdout === null ? null : Buffer.byteLength(stdout, "utf8"),
     stderrBytes: stderr === null ? null : Buffer.byteLength(stderr, "utf8"),
     stdoutSha256: stdout === null ? null : sha256(Buffer.from(stdout, "utf8")),
@@ -3089,7 +2801,7 @@ export function buildNotes(report) {
   lines.push(`- profile: ${report.plan.profile}; rounds=${String(report.plan.rounds)} warmup=${String(report.plan.warmup)} scored=${String(report.plan.scored)}`);
   lines.push(`- variants: ${report.plan.variants.join(",")}; first=${report.plan.first}; order per round=${report.plan.order.join(",")}`);
   lines.push(`- fixed ports: preview=${String(I1_STORAGE_RANDOM_FIXED_PORTS.preview)} nas=${String(I1_STORAGE_RANDOM_FIXED_PORTS.nas)} forbidden=${String(I1_STORAGE_RANDOM_FIXED_PORTS.forbiddenPreview)}`);
-  lines.push(`- display: ${String(report.plan.display.width)}x${String(report.plan.display.height)} (${report.plan.display.mode}, bytes=${report.plan.display.flagHex}); trace: debug=0 status-only`);
+  lines.push(`- display: ${String(report.plan.display.width)}x${String(report.plan.display.height)} (${report.plan.display.mode}, bytes=${report.plan.display.flagHex}); host trace closed (debug=0)`);
   lines.push(`- chrome: ${String(report.environment?.chromePath ?? "n/a")} ${String(report.environment?.chromeVersion ?? "")}`.trim());
   lines.push("");
   lines.push("## Mode definitions and basis");
@@ -3097,7 +2809,7 @@ export function buildNotes(report) {
   lines.push("- read: `dd if=/temp/test/rand-<size>m.bin of=/dev/null bs=1m status=none` (NAS read leg, bytes discarded to /dev/null).");
   lines.push("- write: `dd if=/dev/urandom of=/tmp/i1-storage-random-write-<size>m.bin bs=1m count=<size> status=none` (guest ChaCha20 DRBG bytes -> NAS write leg; destination verified/randomness-checked/removed).");
   lines.push("- bidirectional: `cp /temp/test/rand-<size>m.bin /tmp/i1-storage-random-copy-<size>m.bin` (NAS read+write legs; destination SHA-256 must equal fixture SHA-256/removed; effective throughput counts payload once, totalIoMibPerSec records 2x).");
-  lines.push("- throughput: effective payload MiB / submit-to-prompt seconds; submit-to-prompt = page Enter keydown -> status-only trace prompt increment.");
+  lines.push("- throughput: effective payload MiB / submit-to-prompt seconds; submit-to-prompt = page Enter keydown -> command prompt observed on the tty1 grid.");
   lines.push(`- hot basis: ${I1_STORAGE_RANDOM_HOT_BASIS.basis}. ${I1_STORAGE_RANDOM_HOT_BASIS.limitation}`);
   lines.push(`- cold basis: REFUSED / FAILED (${I1_STORAGE_RANDOM_COLD_BASIS.code}). ${I1_STORAGE_RANDOM_COLD_BASIS.limitation}`);
   lines.push(`- cold procedure/limitation: ${I1_STORAGE_RANDOM_COLD_BASIS.procedure}`);
@@ -3112,7 +2824,7 @@ export function buildNotes(report) {
     }
   }
   lines.push("");
-  lines.push("## Cell results (old/new)");
+  lines.push("## Cell results (current guest)");
   lines.push("");
   lines.push("| variant | size MiB | cache | direction | status | ok/total scored | stats MiB/s | failure / maxSuccess |");
   lines.push("| --- | ---: | --- | --- | --- | --- | --- | --- |");
@@ -3167,22 +2879,19 @@ export function buildDryRunReport(options) {
     generatedAt: options.generatedAt,
   });
   const variants = plan.variants;
-  const roots = [...new Set(variants.map((variant) => (variant === "old" ? options.oldRoot : options.root)).filter(Boolean))];
-  const oldFixtureDir = options.oldRoot !== null && options.oldRoot !== undefined
-    ? variantPaths(options.oldRoot).fixtureDir
-    : null;
-  const sourceDir = options.fixtureSource
-    ?? (oldFixtureDir !== null && fs.existsSync(oldFixtureDir) ? oldFixtureDir : (roots.length > 0 ? variantPaths(roots[0]).fixtureDir : null));
+  options = { ...options, guestRoot: options.guestRoot ? isolatedGuestRoot(options.root, options.guestRoot) : null };
+  const roots = [options.root];
   const rootChecks = {};
   for (const root of roots) {
-    const paths = variantPaths(root);
+    const paths = variantPaths(root, options.guestRoot);
     rootChecks[root] = {
       exists: fs.existsSync(root),
       nasServer: fs.existsSync(paths.nasServer),
       viteCli: fs.existsSync(paths.viteCli),
       debugFlag: flagInfo(paths.debugFlag),
       displayFlag: flagInfo(paths.displayFlag),
-      kernel: kernelInfo(root),
+      kernel: kernelInfo(paths.kernel),
+      shell: paths.osSh !== null && isZbin(paths.osSh),
     };
   }
   const fixtureChecks = [];
@@ -3191,8 +2900,8 @@ export function buildDryRunReport(options) {
     const specFull = fixtureSpecFor(spec.sizeMiB);
     const targetChecks = [];
     for (const root of roots) {
-      const target = hostPathForGuest(root, specFull.guestPath);
-      const exists = fs.existsSync(target);
+      const target = options.guestRoot === null ? null : guestFile(options.guestRoot, specFull.guestPath);
+      const exists = target !== null && fs.existsSync(target);
       let actualSha256 = null;
       let bytes = null;
       let shaOk = null;
@@ -3200,15 +2909,8 @@ export function buildDryRunReport(options) {
       let randomness = null;
       if (exists) {
         bytes = fs.statSync(target).size;
-        if (spec.source === "sealed-old-fixture") {
-          actualSha256 = sha256File(target);
-          shaOk = actualSha256 === spec.oldExpectedSha256;
-        } else {
-          actualSha256 = sha256File(target);
-          shaOk = true;
-          const generatedSha = hashDeterministicRandomFixture(specFull.bytes, specFull.generator.seed);
-          shaOk = actualSha256 === generatedSha;
-        }
+        actualSha256 = sha256File(target);
+        shaOk = actualSha256 === hashDeterministicRandomFixture(specFull.bytes, specFull.generator.seed);
         try {
           const analysis = analyzeRandomFile(target);
           randomness = {
@@ -3223,36 +2925,16 @@ export function buildDryRunReport(options) {
         } catch {
           randomnessOk = false;
         }
-      } else if (spec.source === "sealed-old-fixture") {
-        const sourceFile = sourceDir === null ? null : path.join(sourceDir, spec.name);
-        const sourceOk = sourceFile !== null && fs.existsSync(sourceFile) && fs.statSync(sourceFile).isFile();
-        if (sourceOk) {
-          actualSha256 = sha256File(sourceFile);
-          shaOk = actualSha256 === spec.oldExpectedSha256;
-          bytes = fs.statSync(sourceFile).size;
-          try {
-            const analysis = analyzeRandomFile(sourceFile);
-            randomnessOk = analysis.randomOk;
-            randomness = { distinctBytes: analysis.distinctBytes, chiSquare: analysis.chiSquare, adjacentRepeatRate: analysis.adjacentRepeatRate, gzipRatio: analysis.gzipRatio, randomOk: analysis.randomOk };
-          } catch {
-            randomnessOk = false;
-          }
-        } else {
-          shaOk = false;
-          randomnessOk = false;
-          fixturesReady = false;
-        }
       }
-      const ready = exists ? (shaOk === true && randomnessOk !== false) : (spec.source === "sealed-old-fixture" ? shaOk === true && randomnessOk === true : true);
+      const ready = target !== null && (!exists || (shaOk === true && randomnessOk === true && bytes === specFull.bytes));
       if (!ready) fixturesReady = false;
       targetChecks.push({
         root,
         path: target,
-        mode: exists ? "pre-existing" : (spec.source === "sealed-old-fixture" ? "copy-from-source" : "generate-deterministic-then-stage"),
+        mode: exists ? "pre-existing" : "generate-deterministic-then-stage",
         exists,
         bytes,
         sha256: actualSha256,
-        expectedSha256: spec.source === "sealed-old-fixture" ? spec.oldExpectedSha256 : null,
         shaOk,
         randomnessOk,
         randomness,
@@ -3265,7 +2947,6 @@ export function buildDryRunReport(options) {
       guestPath: spec.guestPath,
       bytes: spec.bytes,
       source: spec.source,
-      oldExpectedSha256: spec.oldExpectedSha256,
       generator: spec.generator,
       targets: targetChecks,
     });
@@ -3275,11 +2956,10 @@ export function buildDryRunReport(options) {
     nasServerPresent: roots.every((root) => rootChecks[root]?.nasServer === true),
     viteCliPresent: roots.every((root) => rootChecks[root]?.viteCli === true),
     chromePresent: options.chrome !== null && options.chrome !== undefined && fs.existsSync(options.chrome),
-    oldRootProvidedWhenOldSelected: !variants.includes("old") || (options.oldRoot !== null && fs.existsSync(options.oldRoot)),
+    guestImagesAvailable: options.guestRoot !== null && storageGuestImages(plan.selection).every((image) => isZbin(guestFile(options.guestRoot, image))),
     fixturesReady,
     sizesSelectionComplete: plan.selection.completeSizes,
     modesSelectionComplete: plan.selection.completeModes,
-    bothVariantsSelected: plan.gates.bothVariantsSelected,
     coldUnsupportedDocumented: I1_STORAGE_RANDOM_COLD_BASIS.supported === false
       && I1_STORAGE_RANDOM_COLD_BASIS.guaranteed === false
       && typeof I1_STORAGE_RANDOM_COLD_BASIS.limitation === "string"
@@ -3291,8 +2971,6 @@ export function buildDryRunReport(options) {
     ok: Object.values(checks).every((value) => value === true),
     options: {
       root: options.root,
-      oldRoot: options.oldRoot,
-      fixtureSource: options.fixtureSource,
       chrome: options.chrome,
       variants: plan.variants,
       first: plan.first,
@@ -3310,7 +2988,6 @@ export function buildDryRunReport(options) {
     plan,
     checks,
     roots: rootChecks,
-    fixtureSource: sourceDir,
     fixtures: fixtureChecks,
     coldBasis: I1_STORAGE_RANDOM_COLD_BASIS,
     hotBasis: I1_STORAGE_RANDOM_HOT_BASIS,
@@ -3332,6 +3009,8 @@ function buildSummary(report) {
     generatedAt: report.finishedAt,
     ok: report.ok,
     evidenceComplete: report.evidenceComplete,
+    hotEvidenceComplete: report.hotEvidenceComplete,
+    coldEvidenceComplete: report.coldEvidenceComplete,
     error: report.error,
     plan: {
       profile: report.plan.profile,
@@ -3391,11 +3070,20 @@ function buildSummary(report) {
   return output;
 }
 
+function storageGuestImages(selection) {
+  const images = ["/kernel/start", "/os/sh"];
+  if (selection.directions.includes("read") || selection.directions.includes("write")) images.push("/bin/dd");
+  if (selection.directions.includes("bidirectional")) images.push("/bin/cp");
+  return images;
+}
+
 async function runProbe(options) {
+  const guestRoot = isolatedGuestRoot(options.root);
+  await requireBuiltGuest(options.root, guestRoot, storageGuestImages(resolveStorageSelection(options.sizes, options.modes)));
+  requireTerminalGuest(guestRoot);
   const startedAt = new Date().toISOString();
   const outDir = options.out;
-  fs.rmSync(outDir, { recursive: true, force: true });
-  fs.mkdirSync(outDir, { recursive: true });
+  prepareEvidenceDirectory(outDir);
   const logDir = path.join(outDir, "process-logs");
   fs.mkdirSync(logDir, { recursive: true });
   const plan = buildStorageRandomPlan({
@@ -3412,7 +3100,7 @@ async function runProbe(options) {
     generatedAt: options.generatedAt,
   });
   writeJson(path.join(outDir, "plan.json"), plan);
-  const roots = [...new Set(plan.variants.map((variant) => (variant === "old" ? options.oldRoot : options.root)).filter(Boolean))];
+  const roots = [options.root];
   for (const root of roots) {
     const paths = variantPaths(root);
     if (!fs.existsSync(paths.nasServer)) throw new Error(`NAS server not found: ${paths.nasServer}`);
@@ -3484,8 +3172,7 @@ async function runProbe(options) {
   };
   const hostBefore = detectHostInfo(options.chrome);
   const provenance = {
-    newRoot: rootProvenance(options.root),
-    oldRoot: rootProvenance(options.oldRoot),
+    product: rootProvenance(options.root),
     flags: {},
     toolSha256: sha256File(fileURLToPath(import.meta.url)),
     toolPath: fileURLToPath(import.meta.url),
@@ -3505,7 +3192,7 @@ async function runProbe(options) {
       const bytes = readFlagBytes(file);
       return bytes !== null && bytes.length === 1 && bytes[0] === 0;
     });
-    fixtureState = stageFixtures(options, roots, options.sizes);
+    fixtureState = stageFixtures(options, [guestRoot], options.sizes);
     emergencyActive = true;
     process.once("exit", emergencyCleanup);
     process.once("SIGINT", emergencySignal);
@@ -3515,7 +3202,7 @@ async function runProbe(options) {
     for (let index = 0; index < plannedRuns.length; index += 1) {
       const planRun = plannedRuns[index];
       const variant = planRun.variant;
-      const root = variant === "old" ? options.oldRoot : options.root;
+      const root = options.root;
       const tag = `run-${String(planRun.position + 1).padStart(2, "0")}-${variant}`;
       const runResult = {
         position: planRun.position,
@@ -3762,33 +3449,7 @@ async function runProbe(options) {
   const modeCoverage = buildModeCoverage(cells, plan);
   const zeroAudit = auditZeroThroughputPlaceholders(runs, cells);
   const sampleInventory = verifySampleInventory(runs, plan, { limitRuns: options.limitRuns });
-  const allResultHashesMatch = (() => {
-    const byCell = new Map();
-    for (const cell of cells) {
-      if (cell.cacheState !== "hot" || cell.status !== "collected") continue;
-      for (const round of cell.verification.perRound ?? []) {
-        if (round.correctnessOk !== true || typeof round.resultSha256 !== "string") continue;
-        const key = `${String(cell.sizeMiB)}:${cell.direction}`;
-        if (!byCell.has(key)) byCell.set(key, new Map());
-        const map = byCell.get(key);
-        if (!map.has(cell.variant)) map.set(cell.variant, new Set());
-        map.get(cell.variant).add(round.resultSha256);
-      }
-    }
-    const mismatches = [];
-    for (const [key, variantMap] of byCell.entries()) {
-      if (variantMap.size < 2) continue;
-      const sets = [...variantMap.values()];
-      const first = [...sets[0]].sort().join(",");
-      for (const set of sets.slice(1)) {
-        if ([...set].sort().join(",") !== first) {
-          mismatches.push({ cell: key, hashes: Object.fromEntries([...variantMap.entries()].map(([variant, hashes]) => [variant, [...hashes]])) });
-        }
-      }
-    }
-    return { ok: mismatches.length === 0, mismatches };
-  })();
-  const fixtureHashesMatchAcrossRoots = fixtureState !== null
+  const stagedFixtureHashesVerified = fixtureState !== null
     && plan.selection.sizesMiB.every((sizeMiB) => {
       const spec = fixtureState.specs?.[sizeMiB];
       if (spec === undefined) return false;
@@ -3810,15 +3471,14 @@ async function runProbe(options) {
     hotProfileSatisfied: plan.gates.hotProfileSatisfied,
     completeSizeSelection: plan.gates.completeSizeSelection,
     completeModeSelection: plan.gates.completeModeSelection,
-    bothVariantsSelected: plan.gates.bothVariantsSelected,
     allSizesAndModesCovered: modeCoverage.length === I1_STORAGE_RANDOM_SIZES_MIB.length * I1_STORAGE_RANDOM_MODES.length
       && I1_STORAGE_RANDOM_SIZES_MIB.every((size) => modeCoverage.some((entry) => entry.sizeMiB === size))
       && I1_STORAGE_RANDOM_MODES.every((mode) => modeCoverage.some((entry) => entry.mode === mode)),
     zeroThroughputPlaceholdersAbsent: zeroAudit.ok,
     allSamplesRetained: sampleInventory.ok,
-    resultHashMatchAcrossVariants: allResultHashesMatch.ok,
-    traceOffStatusOnlyClean: runs.every((run) => (run.samples ?? []).every((sample) => sample.traceStatus === null || sample.traceStatus === undefined || sample.traceOffClean === true)
-      && (run.verifications ?? []).every((verification) => verification.traceStatus === null || verification.traceStatus === undefined || verification.traceOffClean === true)),
+    hotCellsVerified: plan.selection.includeHot && cells.filter((cell) => cell.cacheState === "hot").every((cell) => cell.ok === true),
+    traceClosed: runs.every((run) => (run.samples ?? []).every((sample) => sample.traceOffClean === true)
+      && (run.verifications ?? []).every((verification) => verification.traceOffClean === true)),
     debugFlagsZeroDuringRuns: flagsDebugZeroDuringRuns && debugFlagsStayedZero,
     debugFlagsRestored: debugRestored,
     displayFlagsRestored: displayRestored,
@@ -3828,43 +3488,38 @@ async function runProbe(options) {
     debugPortReleased,
     fixturesCleanupOk: fixturesCleanup !== null && fixturesCleanup.ok === true,
     guestTempCleanupOk: guestTempCleanup !== null && guestTempCleanup.ok === true,
-    fixtureHashesMatchAcrossRoots,
+    stagedFixtureHashesVerified,
     coldCellsExplicitAndRefused: coldCellsExplicit,
-    oldNewAlternation: plan.runs.every((run, index) => run.position === index)
-      && plan.runs.every((run) => plan.variants.length < 2
-        || plan.order.includes(run.variant))
-      && plan.runs.every((run, index) => {
-        if (plan.variants.length < 2) return true;
-        const expected = plan.order[index % plan.order.length];
-        return run.variant === expected;
-      }),
+    runOrderIntact: plan.runs.every((run, index) => run.position === index && run.round === index + 1),
   };
   const failedChecks = Object.entries(checks).filter(([, value]) => value !== true).map(([name]) => name);
   const probeOk = fatalError === null
     && sessionErrors.length === 0
     && checks.zeroThroughputPlaceholdersAbsent
     && checks.allSamplesRetained
-    && checks.allSizesAndModesCovered
+    && checks.hotCellsVerified
     && checks.coldCellsExplicitAndRefused
     && checks.debugFlagsZeroDuringRuns
     && checks.debugFlagsRestored
     && checks.displayFlagsRestored
     && checks.profilesRemoved
     && checks.processesCleaned
+    && checks.serverPortsReleased
+    && checks.debugPortReleased
     && checks.fixturesCleanupOk
     && checks.guestTempCleanupOk
-    && checks.fixtureHashesMatchAcrossRoots
-    && checks.resultHashMatchAcrossVariants
-    && checks.traceOffStatusOnlyClean
-    && checks.oldNewAlternation
+    && checks.stagedFixtureHashesVerified
+    && checks.traceClosed
+    && checks.runOrderIntact
     && checks.noFatalError;
-  const evidenceComplete = probeOk
+  const hotEvidenceComplete = probeOk
     && plan.gates.hotProfileSatisfied
     && plan.gates.completeSizeSelection
-    && plan.gates.completeModeSelection
-    && plan.gates.bothVariantsSelected
+    && plan.selection.completeDirections
     && options.limitRuns === null;
-  const ok = probeOk && evidenceComplete;
+  const coldEvidenceComplete = coldCells.length > 0 && coldCells.every((cell) => cell.status === "collected");
+  const evidenceComplete = hotEvidenceComplete && coldEvidenceComplete;
+  const ok = evidenceComplete;
   const finishedAt = new Date().toISOString();
   const report = {
     schema: I1_STORAGE_RANDOM_SCHEMA,
@@ -3874,11 +3529,11 @@ async function runProbe(options) {
     ok,
     probeOk,
     evidenceComplete,
-    error: fatalError !== null ? cleanText(fatalError) : (failedChecks.length > 0 ? `checks: ${failedChecks.join(", ")}` : null),
+    hotEvidenceComplete,
+    coldEvidenceComplete,
+    error: fatalError !== null ? cleanText(fatalError) : (failedChecks.length > 0 ? `checks: ${failedChecks.join(", ")}` : (!coldEvidenceComplete ? I1_STORAGE_RANDOM_COLD_BASIS.code : null)),
     options: {
       root: options.root,
-      oldRoot: options.oldRoot,
-      fixtureSource: options.fixtureSource,
       chrome: options.chrome,
       variants: plan.variants,
       first: plan.first,
@@ -3907,7 +3562,6 @@ async function runProbe(options) {
     fixtures: fixtureState === null ? null : {
       schema: I1_STORAGE_RANDOM_FIXTURES_SCHEMA,
       generatedAt: fixtureState.generatedAt,
-      fixtureSource: fixtureState.fixtureSource,
       roots: fixtureState.roots,
       specs: fixtureState.specs,
       createdFiles: fixtureState.createdFiles,
@@ -3942,7 +3596,6 @@ async function runProbe(options) {
   writeJson(path.join(outDir, "fixtures.json"), {
     schema: I1_STORAGE_RANDOM_FIXTURES_SCHEMA,
     generatedAt: finishedAt,
-    fixtureSource: fixtureState?.fixtureSource ?? null,
     roots,
     specs: fixtureState?.specs ?? {},
     cleanup: fixturesCleanup,
@@ -3952,10 +3605,8 @@ async function runProbe(options) {
     schema: I1_STORAGE_RANDOM_SOURCE_STATE_SCHEMA,
     generatedAt: finishedAt,
     tool: fileInfo(fileURLToPath(import.meta.url)),
-    newRoot: provenance.newRoot,
-    oldRoot: provenance.oldRoot,
+    product: provenance.product,
     fixtures: fixtureState === null ? null : {
-      fixtureSource: fixtureState.fixtureSource,
       specs: Object.fromEntries(Object.entries(fixtureState.specs).map(([size, spec]) => [size, {
         sizeMiB: spec.sizeMiB,
         name: spec.name,
@@ -3979,6 +3630,8 @@ async function runProbe(options) {
     ok: report.ok,
     probeOk: report.probeOk,
     evidenceComplete: report.evidenceComplete,
+    hotEvidenceComplete: report.hotEvidenceComplete,
+    coldEvidenceComplete: report.coldEvidenceComplete,
     error: report.error,
     outDir,
     plan: summary.plan,
@@ -4017,7 +3670,7 @@ async function main(argv) {
       height: options.height,
       generatedAt: options.generatedAt,
     });
-    fs.mkdirSync(options.out, { recursive: true });
+    prepareEvidenceDirectory(options.out);
     writeJson(path.join(options.out, "plan.json"), plan);
     process.stdout.write(`${JSON.stringify({
       ok: true,
@@ -4043,7 +3696,7 @@ async function main(argv) {
   }
   if (options.dryRun) {
     const report = buildDryRunReport(options);
-    fs.mkdirSync(options.out, { recursive: true });
+    prepareEvidenceDirectory(options.out);
     writeJson(path.join(options.out, "plan.json"), report.plan);
     writeJson(path.join(options.out, "dry-run.json"), report);
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);

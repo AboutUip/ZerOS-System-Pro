@@ -1,0 +1,216 @@
+#VERSION 2
+import imeindex;
+import imedict;
+import imecompose;
+import memory;
+import obr.zcp3;
+
+struct ImeProbeCall {
+    long op; long a; long b; long c; long d; long e;
+    long f; long g; long h; long i; long j; long k;
+}
+
+deRfun host(long op, long a, long b, long c, long d, long e): long {
+    ImeProbeCall call;
+    array[long, 8] completion;
+    call.op = op; call.a = a; call.b = b; call.c = c; call.d = d; call.e = e;
+    call.f = 0L; call.g = 0L; call.h = 0L; call.i = 0L; call.j = 0L; call.k = (long)&completion[0];
+    return obr::zcp3::svc((long)&call);
+}
+
+deRfun inputSources(ImeDict* dict, ImeIndex* idx, long chunk): long {
+    long status = 1L;
+    while (status == 1L) {
+        long len = 0L;
+        long name = imeDictName(dict, dict.active, &len);
+        if (host(1L, name, len, 0L, 0L, 0L) < 0L) return imeDictMissing(dict);
+        long got = host(2L, chunk, 1024L, 0L, 0L, 0L);
+        while (got > 0L) {
+            status = imeDictFeed(dict, idx, chunk, got);
+            if (status < 0L) return status;
+            got = host(2L, chunk, 1024L, 0L, 0L, 0L);
+        }
+        status = imeDictFinishSource(dict, idx);
+    }
+    return status;
+}
+
+deRfun diagnostics(ImeDict* dict, long status): void {
+    host(3L, status, dict.diagSource, dict.diagLine, dict.diagColumn, dict.diagOther);
+    long len = 0L;
+    long name = imeDictName(dict, dict.diagOther, &len);
+    if (len > 0L) host(13L, name, len, 0L, 0L, 0L);
+}
+
+deRfun spelling(ImeCompose* c, long chunk, long id): long {
+    long got = host(7L, chunk, id, 0L, 0L, 0L);
+    return imeComposeSet(c, chunk, got);
+}
+
+deRfun sendPage(ImeCompose* c): void {
+    host(8L, c.page, c.count, c.total, c.probes, c.ranges);
+    long slot = 0L;
+    while (slot < c.count) {
+        long len = 0L;
+        long text = imeComposeCandidate(c, slot, &len);
+        host(9L, text, len, 0L, 0L, 0L);
+        slot = slot + 1L;
+    }
+}
+
+deRfun candidates(ImeCompose* c, long chunk): long {
+    if (spelling(c, chunk, 0L) != 2L) return 31L;
+    sendPage(c);
+    if (imeComposeNext(c) != 2L) return 32L;
+    sendPage(c);
+    if (imeComposeNext(c) != 1L) return 33L;
+    sendPage(c);
+    if (imeComposeNext(c) != 0L || c.page != 2L) return 34L;
+    if (imeComposePrev(c) != 2L) return 35L;
+    sendPage(c);
+
+    if (spelling(c, chunk, 1L) != 2L) return 36L;
+    sendPage(c);
+    if (imeComposeNext(c) != 0L) return 37L;
+    if (spelling(c, chunk, 2L) != 1L) return 38L;
+    sendPage(c);
+    if (imeComposeSelect(c, 0L, chunk, 1L) != -3L || c.keyLen != 6L) return 39L;
+    long len = imeComposeSelect(c, 0L, chunk, 1024L);
+    if (len != 6L || c.keyLen != 0L || c.count != 0L) return 40L;
+    host(10L, chunk, len, 0L, 0L, 0L);
+    if (imeComposeSelect(c, 0L, chunk, 1024L) != -2L) return 41L;
+
+    if (imeComposeKey(c, 78L) != 2L || imeComposeKey(c, 73L) != 2L) return 42L;
+    if (imeComposeKey(c, 39L) != 2L || imeComposeKey(c, 39L) != -2L) return 43L;
+    if (imeComposeBackspace(c) != 2L || c.keyLen != 2L) return 44L;
+    if (spelling(c, chunk, 5L) != -2L || c.keyLen != 2L) return 45L;
+    imeComposeCancel(c);
+    if (c.keyLen != 0L || c.count != 0L || imeComposeNext(c) != 0L) return 46L;
+    if (spelling(c, chunk, 3L) != 2L) return 47L;
+    sendPage(c);
+    if (spelling(c, chunk, 4L) != 0L) return 48L;
+    if (spelling(c, chunk, 22L) != 1L) return 49L;
+    sendPage(c);
+    return 0L;
+}
+
+/* Test-only reseal to exercise the loader's structural checks after its checksum passes. */
+deRfun reseal(long arena, long len): void {
+    long hash = 2166136261L;
+    long offset = 0L;
+    while (offset < len) {
+        long word = 0L;
+        if (offset != 28L) word = memory::load32(arena + offset);
+        hash = ((hash ^ word) * 16777619L) & 4294967295L;
+        offset = offset + 4L;
+    }
+    memory::store32(hash, arena + 28L);
+}
+
+deRfun runLoad(ImeIndex* idx, ImeIndexWork* work, long arena, long cap, long chunk, long mode): long {
+    if (imeLoadStart(idx, work, arena, cap) != 0L) return -90L;
+    long got = host(11L, chunk, 1024L, 0L, 0L, 0L);
+    while (got > 0L) {
+        if (imeLoadFeed(idx, work, chunk, got) != got) return -91L;
+        got = host(11L, chunk, 1024L, 0L, 0L, 0L);
+    }
+    if (mode == 4L) reseal(arena, work.received);
+    long status = imeLoadFinish(idx, work);
+    if (status < 0L) return status;
+    while (true) {
+        status = imeLoadStep(idx, work, 113L);
+        if (status != 0L) return status;
+    }
+    return -92L;
+}
+
+deRfun performance(ImeCompose* c, long chunk): long {
+    long i = 0L;
+    while (i < 16L) {
+        long len = host(7L, chunk, 6L + i, 0L, 0L, 0L);
+        host(12L, i, 0L, 0L, 0L, 0L);
+        long count = imeComposeSet(c, chunk, len);
+        host(12L, i, 1L, c.probes, c.ranges, count);
+        if (count < 0L || c.probes > 42L || c.ranges > 6L) return 51L;
+        i = i + 1L;
+    }
+    return 0L;
+}
+
+deRfun main(): int {
+    ImeIndex idx;
+    ImeIndex next;
+    ImeIndexWork work;
+    ImeDict dict;
+    ImeCompose comp;
+    long mode = host(0L, 0L, 0L, 0L, 0L, 0L);
+    long maxRows = 128L;
+    if (mode == 1L) maxRows = 8192L;
+    long cap = imeIndexBytes(maxRows, maxRows * 32L);
+    long arena = (long)memory::alloc(cap);
+    long staged = (long)memory::alloc(cap);
+    long chunk = (long)memory::alloc(1024L);
+    long scratch = (long)memory::alloc(imeComposeBytes(2L, 32L));
+    dict.line = (long)memory::alloc(16384L);
+    dict.lineCap = 16384L;
+    dict.sourceCap = 8L;
+    dict.edgeCap = 16L;
+    dict.sources = (long)memory::alloc(imeDictSourceBytes(dict.sourceCap));
+    dict.edges = (long)memory::alloc(imeDictEdgeBytes(dict.edgeCap));
+    if (arena == 0L || staged == 0L || chunk == 0L || scratch == 0L || dict.line == 0L || dict.sources == 0L || dict.edges == 0L) return 10;
+    if (imeIndexStart(&idx, arena, cap, maxRows) != 0L || imeComposeStart(&comp, scratch, 2L, 32L) != 0L) return 11;
+    next.ready = 0L;
+    if (imeComposeAttach(&comp, &next) != -1L) return 12;
+
+    if (mode != 2L && mode != 4L) {
+        long nameLen = host(14L, chunk, 0L, 0L, 0L, 0L);
+        if (mode == 1L) host(16L, 0L, 0L, cap, 0L, 0L);
+        long status = imeDictStart(&dict, chunk, nameLen);
+        if (status == 0L) status = inputSources(&dict, &idx, chunk);
+        diagnostics(&dict, status);
+        host(4L, dict.bytes, dict.lines, dict.rowsChecked, dict.rowsAccepted, dict.sourcesDone);
+        if (status < 0L) return 0;
+        if (mode == 1L) host(16L, 0L, 1L, cap, 0L, 0L);
+        if (imeDictBuildStart(&dict, &idx, &work) != 0L) return 13;
+        long previous = 0L;
+        status = imeBuildStep(&idx, &work, 127L);
+        while (status == 0L) {
+            if (work.done <= previous || work.done >= work.total || idx.ready != 0L) return 14;
+            previous = work.done;
+            status = imeBuildStep(&idx, &work, 127L);
+        }
+        if (status != 1L || work.done != work.total || idx.ready != 1L) return 15;
+        host(5L, work.stage, work.done, work.total, idx.rows, idx.size);
+        if (mode == 1L) host(16L, 1L, 1L, cap, 0L, 0L);
+        if (imeComposeAttach(&comp, &idx) != 0L) return 16;
+        if (mode == 1L) return (int)performance(&comp, chunk);
+        if (mode == 3L) {
+            if (spelling(&comp, chunk, 0L) != 0L) return 17;
+        } else {
+            status = candidates(&comp, chunk);
+            if (status != 0L) return (int)status;
+            if (spelling(&comp, chunk, 0L) != 2L || comp.keyLen != 2L) return 18;
+        }
+        long offset = 0L;
+        long sent = imeIndexPull(&idx, offset, chunk, 37L);
+        while (sent > 0L) {
+            host(6L, chunk, sent, 0L, 0L, 0L);
+            offset = offset + sent;
+            sent = imeIndexPull(&idx, offset, chunk, 37L);
+        }
+        if (sent != 0L || offset != idx.size) return 19;
+    }
+
+    long loaded = runLoad(&next, &work, staged, cap, chunk, mode);
+    host(15L, loaded, work.done, work.total, next.ready, 0L);
+    if (loaded != 1L) {
+        if (imeComposeAttach(&comp, &next) != -1L || (mode == 0L && comp.keyLen != 2L)) return 20;
+        return 0;
+    }
+    if (work.done != work.total || imeComposeAttach(&comp, &next) != 0L || comp.keyLen != 0L || comp.count != 0L) return 21;
+    if (mode == 3L) {
+        if (spelling(&comp, chunk, 0L) != 0L) return 22;
+        return 0;
+    }
+    return (int)candidates(&comp, chunk);
+}

@@ -21,25 +21,26 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
+import { compilerTool } from "./Build/CheckRuntime.mjs";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const suffix = process.platform === "win32" ? ".exe" : "";
-const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
-const obrld = path.join(repo, "Compiler/ObrCompiler", `obrld${suffix}`);
-const obrar = path.join(repo, "Compiler/ObrCompiler", `obrar${suffix}`);
-const zbinTool = path.join(repo, "Compiler/ObrCompiler", `zbin-tool${suffix}`);
-const zcp3Tool = path.join(repo, "Compiler/ObrCompiler", `zcp3-tool${suffix}`);
+const obrc = compilerTool("obrc");
+const obrld = compilerTool("obrld");
+const obrar = compilerTool("obrar");
+const zbinTool = compilerTool("zbin-tool");
+const zcp3Tool = compilerTool("zcp3-tool");
 for (const [label, tool] of [["obrc", obrc], ["obrld", obrld], ["obrar", obrar], ["zbin-tool", zbinTool], ["zcp3-tool", zcp3Tool]]) {
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 const require = createRequire(import.meta.url);
 const zbinView = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/zbinView.js"));
-const debugSidecar = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/debugSidecar.js"));
 const fixtures = path.join(repo, "Compiler/ObrCompiler/tests");
 const libInclude = path.join(repo, "Compiler/ObrCompiler/lib");
 const memoryInclude = path.join(repo, "ZerOS-PRO/Hardware/Memory");
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "w40-c1close-"));
+const work = languageTestWork("w40-c1close");
+process.on("exit", () => fs.rmSync(work, { recursive: true, force: true }));
 
 async function loadRuntime() {
   const { outputFiles } = await build({
@@ -405,13 +406,17 @@ deRfun main(): int {
 deRfun f(float32 a, float32 b): float32 { return a + b; }
 deRfun main(): int { return (int)f(1.0F32, 2.0F32); }
 `,
+  platform: `#VERSION 2
+import obr.sys.os;
+deRfun main(): long { return obr::os::core(); }
+`,
   f128op: `#VERSION 2
 deRfun f(long double a, long double b): long double { return a + b; }
 deRfun main(): int { return (int)f(1.0LD, 2.0LD); }
 `,
 };
 const registry = JSON.parse(run(zcp3Tool, ["registry", "--json"]).stdout);
-assert.equal(registry.length, 56);
+assert.equal(registry.length, 57);
 assert.deepEqual(registry.map((item) => item.name).sort(), Object.keys(snippets).sort(),
   "W40 coverage table must contain every registered opcode exactly once");
 
@@ -427,7 +432,9 @@ for (const info of registry) {
   const sourceName = `${name}.obr`;
   writeUtf8(sourceName, snippets[name]);
   const outName = `${name}.zbin`;
-  run(obrc, [sourceName, "-zbin", "-debug", "-I", libInclude, "-I", memoryInclude, "--no-zcp3-opt", "-o", outName]);
+  // Exercise each snippet without letting process startup or exit satisfy
+  // coverage of svc, move or other instructions on the snippet's behalf.
+  run(obrc, [sourceName, "--freestanding", "-debug", "-I", libInclude, "-I", memoryInclude, "--no-zcp3-opt", "-o", outName]);
   const imageBytes = fs.readFileSync(path.join(work, outName));
   const image = zbinView.parseZbin(imageBytes);
   const codeIndex = image.sections.findIndex((section) => section.name === "CODE");
@@ -513,8 +520,8 @@ for (const info of registry) {
   covered += 1;
   void helperOnly;
 }
-assert.equal(covered, 56);
-console.log(`w40 opcode coverage: ${covered}/56 registered opcodes have writable Obr form + asm/disasm/step + located debug/error mapping`);
+assert.equal(covered, 57);
+console.log(`w40 opcode coverage: ${covered}/57 registered opcodes have writable Obr form + asm/disasm/step + located debug/error mapping`);
 
 /* ---------------------------------------------------------------------- */
 /* 2. W35 language gaps fixture: deterministic compile + ZbinRuntime run.  */
@@ -602,11 +609,14 @@ assert.equal(linkedInstalled.core.getRegister(0), 0n, "linked archive program re
 fs.copyFileSync(path.join(work, "strlib.zlo"), path.join(work, "nosidecar.zlo"));
 const missingSidecar = run(obrar, ["r", "nosidecar.zla", "nosidecar.zlo", "--zbin", "--debug"], 1);
 assert.match(missingSidecar.stderr, /缺少成员侧车/);
+assert.equal(fs.existsSync(path.join(work, "nosidecar.zla")), false);
+assert.equal(fs.existsSync(path.join(work, "nosidecar.zla.debug")), false);
 fs.writeFileSync(path.join(work, "truncated.zla"), fs.readFileSync(path.join(work, "lib.zla")));
 fs.writeFileSync(path.join(work, "truncated.zla.debug"), Buffer.from("obr-zbin-archive-debug 1\nmember zz 2 2\n", "utf8"));
 const badArchive = run(obrld, ["strmain.zlo", "truncated.zla", "-zbin", "--entry", "main", "--stack", "65536", "-debug", "-o", "bad.zbin"], 1);
 assert.match(badArchive.stderr, /archive debug|ZBIN archive debug/);
 assert.equal(fs.existsSync(path.join(work, "bad.zbin")), false);
+assert.equal(fs.existsSync(path.join(work, "bad.zbin.debug")), false);
 
 /* Shared library reproducibility and read-only mapping plan (CODE/RO never writable). */
 writeUtf8("w40lib.obr", "#VERSION 2\nimport memory;\nexport deRfun value(): long { static long v = 7L; return v; }\n");
@@ -628,4 +638,4 @@ const libraryOnlyRuntime = new Runtime.ZbinRuntime();
 assert.equal(libraryOnlyRuntime.installLibrary("w40lib", libBytes), null);
 assert.ok(libraryOnlyRuntime.libraryNames().includes("w40lib"));
 
-console.log("w40-c1close: 56/56 opcode coverage, W40 language gaps runtime, archive debug sidecars, reproducible archive/shared and read-only mapping ok");
+console.log("w40-c1close: 57/57 opcode coverage, W40 language gaps runtime, archive debug sidecars, reproducible archive/shared and read-only mapping ok");

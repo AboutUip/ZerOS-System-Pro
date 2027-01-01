@@ -1,5 +1,7 @@
+import { installTerminalObservation, waitForTerminal, typeTerminalCommand, isTraceClosed } from "./i1-terminal-observe.mjs";
+import { probePort, probePorts, isolatedViteArguments } from "./i1-vite.mjs";
 /**
- * I1 line-104 network probe (reusable, self-contained, honest bases).
+ * I1 network probe (reusable, self-contained, honest bases).
  *
  * Fixed-environment workloads from Toolchain/i1-workload-manifest.mjs:
  *   - network-internal-1mib-data
@@ -17,7 +19,7 @@
  *
  * Honest bases and harnesses (also written to plan.json/notes.md):
  *   nic-wire-znc2
- *      Real zeros-nic server (`--wire virtual`) on fixed port 8766, two real
+ *      Real zeros-nic server (`--wire virtual`) on fixed port 18766, two real
  *      ZNC2 `/nic2` WebSocket virtual ports in an isolated segment
  *      (`virtual:i1bench`).  The 1 MiB sample sends one 1 MiB Ethernet frame;
  *      the 64 MiB sample sends 64 such frames in ZNC2 batches.  The receiver
@@ -31,8 +33,8 @@
  *      once.  This limitation is recorded in every cell.
  *   guest-page
  *      Real headed product page over CDP with real keyboard input, fixed
- *      ports 5181/8765/8766, clean temporary Chrome profile, debug=0
- *      status-only trace and flags restored in finally.  Silent destination
+ *      ports 15181/18765/18766, clean temporary Chrome profile, debug=0
+ *      closed host trace and flags restored in finally.  Silent destination
  *      runs `/app/netecho` against a virtual-switch peer in three modes:
  *        normal    ARP+UDP echo (must answer promptly, not sleep 800 ms)
  *        silent    no ARP reply (silent at network level)
@@ -47,18 +49,7 @@
  *      mode only verifies those preconditions and never fabricates a transfer:
  *      planned samples are retained as status="blocked" with null values and
  *      the detected blockers/preconditions recorded (never zero-filled or
- *      relabeled).  Optional `--controlled-link=virtual-time` runs a
- *      deterministic virtual wire/peer with real compiled product OBR guests
- *      (tcp.obr/net.obr/niclib.obr) on the native CPU emulator, exact 20 ms
- *      RTT propagation, 0 loss, 100 Mbit/s strict serialization, and the
- *      product's real max window.  That mode is labelled
- *      `basis: "virtual-time-emulation"`, `realTime: false`,
- *      `fixedEnvironmentEligible: false`; it is a diagnostic comparison and
- *      never claims a real fixed-environment pass, and it still records
- *      window-insufficient when applicable.
- *
- * Usage:
- *   node Toolchain/i1-network-probe.mjs --out=<dir> [options]
+ *      relabeled). A real, shaped guest-to-peer transfer is required for acceptance.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -66,27 +57,22 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { createRequire } from "node:module";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { guestFile, isolatedGuestRoot, isZbin, nasArguments, prepareEvidenceDirectory, requireBuiltGuest, requireTerminalGuest, requireGuestImages } from "./i1-guest-root.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 
-export const I1_NETWORK_SCHEMA = "zeros.zap-rewrite.i1-network-probe/1";
-export const I1_NETWORK_PLAN_SCHEMA = "zeros.zap-rewrite.i1-network-plan/1";
-export const I1_NETWORK_SUMMARY_SCHEMA = "zeros.zap-rewrite.i1-network-summary/1";
-export const I1_NETWORK_DRY_RUN_SCHEMA = "zeros.zap-rewrite.i1-network-dry-run/1";
-export const I1_NETWORK_SOURCE_STATE_SCHEMA = "zeros.zap-rewrite.i1-network-source-state/1";
+export const I1_NETWORK_SCHEMA = "zeros.performance.i1-network-probe/1";
+export const I1_NETWORK_PLAN_SCHEMA = "zeros.performance.i1-network-plan/1";
+export const I1_NETWORK_SUMMARY_SCHEMA = "zeros.performance.i1-network-summary/1";
+export const I1_NETWORK_DRY_RUN_SCHEMA = "zeros.performance.i1-network-dry-run/1";
+export const I1_NETWORK_SOURCE_STATE_SCHEMA = "zeros.performance.i1-network-source-state/1";
 
-export const I1_NETWORK_FIXED_PORTS = Object.freeze({
-  preview: 5181,
-  nas: 8765,
-  forbiddenPreview: 5173,
-  nic: 8766,
-});
-export const I1_NETWORK_NIC_URL = "ws://127.0.0.1:8766/nic";
-export const I1_NETWORK_NIC2_URL = "ws://127.0.0.1:8766/nic2";
+export const I1_NETWORK_FIXED_PORTS = probePorts({ nic: true });
+export const I1_NETWORK_NIC_URL = `ws://127.0.0.1:${I1_NETWORK_FIXED_PORTS.nic}/nic`;
+export const I1_NETWORK_NIC2_URL = `ws://127.0.0.1:${I1_NETWORK_FIXED_PORTS.nic}/nic2`;
 export const I1_NETWORK_BENCH_SEGMENT = "i1bench";
 export const I1_NETWORK_GATES = Object.freeze({
   hotRoundsMin: 5,
@@ -101,21 +87,14 @@ export const I1_NETWORK_PROFILES = Object.freeze({
     scored: I1_NETWORK_GATES.scoredPerRoundMin,
   }),
 });
-export const I1_NETWORK_CAPTURE = Object.freeze({
-  scratchBaseBits: 542607360,
-  capOut: 6144,
-  errCountBits: 542607360 + 49216,
-  errRingBits: 542607360 + 49280,
-  capErr: 2032,
-});
 
-const DEBUG_PORT_DEFAULT = 9421;
+const DEBUG_PORT_DEFAULT = probePort("debug", 19421);
 const CHROME_WINDOW_WIDTH_DEFAULT = 1280;
 const CHROME_WINDOW_HEIGHT_DEFAULT = 900;
 const MAX_DIMENSION = 2048;
 const NORMAL_TIMEOUT_MS_DEFAULT = 15000;
 const PRE_ENTER_DELAY_MS_DEFAULT = 120;
-const BUILD_ID = "2026-12-23-w57-i1-network-v1";
+const BUILD_ID = "i1-network-probe";
 const GUEST_TEMP_PREFIX = "i1-network-";
 const MIB = 1024 * 1024;
 
@@ -132,7 +111,7 @@ export const I1_NETWORK_HARNESSES = Object.freeze({
     real: true,
     fixedEnvironmentEligible: true,
     route: "internal-link",
-    description: "real zeros-nic --wire virtual server on 8766 with two raw ZNC2 /nic2 WebSocket virtual ports in isolated segment virtual:i1bench (receiver in a separate Node process); wall-clock TX-submit to RX-complete; full byte verification",
+    description: "real zeros-nic --wire virtual server on 18766 with two raw ZNC2 /nic2 WebSocket virtual ports in isolated segment virtual:i1bench (receiver in a separate Node process); wall-clock TX-submit to RX-complete; full byte verification",
     limitation: "measures the real NIC internal virtual wire path host-side; it does not drive a browser guest transfer application, so it is not a guest-app end-to-end claim",
     payloadCountedOnce: true,
   }),
@@ -141,7 +120,7 @@ export const I1_NETWORK_HARNESSES = Object.freeze({
     real: true,
     fixedEnvironmentEligible: true,
     route: "guest-virtual-ui",
-    description: "real headed product page over CDP with real keyboard input, fixed preview 5181 + single NAS 8765 + NIC virtual wire 8766, clean temporary profile, debug=0 status-only trace",
+    description: "real headed product page over CDP with real keyboard input, fixed preview 15181 + single NAS 18765 + NIC virtual wire 18766, clean temporary profile, host trace closed (debug=0), prompt and exit status from tty1 grid",
     limitation: "commands are limited to shipped guest binaries (/app/netecho, ping); explicit long wait uses ping -W user-visible semantics and is reported separately",
   }),
   "controlled-link-detect": Object.freeze({
@@ -151,15 +130,7 @@ export const I1_NETWORK_HARNESSES = Object.freeze({
     route: "detect-and-block",
     description: "detects NIC wire impairment support, host traffic-control availability and product TCP receive window vs BDP; never fabricates a transfer: all planned samples are retained as blocked with null values and the detected blockers/preconditions recorded",
   }),
-  "virtual-time-emulation": Object.freeze({
-    id: "virtual-time-emulation",
-    real: false,
-    realTime: false,
-    fixedEnvironmentEligible: false,
-    route: "virtual-time-guest-link",
-    description: "deterministic virtual wire with real compiled product OBR guest images (tcp.obr/net.obr/niclib.obr) on native CPU emulator, exact 20 ms RTT propagation, 0 loss, 100 Mbit/s strict serialization, real product max receive window; logical virtual time",
-    limitation: "diagnostic emulation only; NOT a real wall-clock fixed-environment run and never eligible for a real-environment pass claim; window-insufficient is still recorded if the product max window is below BDP",
-  }),
+
 });
 
 export const I1_NETWORK_SILENT_CELLS = Object.freeze({
@@ -320,7 +291,7 @@ export const I1_NETWORK_BLOCKERS = Object.freeze({
   "controlled-link-transfer-not-run": Object.freeze({
     code: "controlled-link-transfer-not-run",
     summary: "Controlled-link preconditions are detected, but detect mode does not execute a real transfer.",
-    detail: "`--controlled-link=detect` is capability detection only. Use a dedicated real shaped-link harness run for acceptance evidence; blocked samples retain value=null/measured=null/maxSuccess=null.",
+    detail: "`--controlled-link=detect` is capability detection only. The local ZCP3 TCP simulation and standalone ZNC2 wall-clock run in nic-shaped-link.mjs are diagnostic evidence; product acceptance still needs a shaped whole-guest transfer. Blocked samples retain value=null/measured=null/maxSuccess=null.",
   }),
   "window-insufficient": Object.freeze({
     code: "window-insufficient",
@@ -348,7 +319,6 @@ export const I1_NETWORK_BASES = Object.freeze({
   nicWire: I1_NETWORK_HARNESSES["nic-wire-znc2"],
   guestPage: I1_NETWORK_HARNESSES["guest-page"],
   controlledDetect: I1_NETWORK_HARNESSES["controlled-link-detect"],
-  virtualTime: I1_NETWORK_HARNESSES["virtual-time-emulation"],
   hostControl: Object.freeze({
     id: "loopback-tcp-binary-transfer",
     real: true,
@@ -442,17 +412,18 @@ export function resolveSelectedWorkloads(spec) {
   return out;
 }
 
+
 export function parseArgs(argv, env = process.env) {
   const options = {
     help: false,
     out: null,
     root: repo,
-    oldRoot: env.ZEROS_I1_OLD_ROOT ?? null,
+    guestRoot: env.ZEROS_GUEST_ROOT || null,
     chrome: findChromeExecutable(env),
     nicBin: env.ZEROS_I1_NIC_BIN ?? null,
     workloads: "all",
-    variants: null,
-    first: "old",
+    variants: ["new"],
+    first: "new",
     profile: "single",
     rounds: null,
     warmup: null,
@@ -469,17 +440,12 @@ export function parseArgs(argv, env = process.env) {
     planOnly: false,
     dryRun: false,
   };
-  // allow a fresh default first only when old root will be selected later
-  options.first = null;
   const flagMap = {
     "--out": "out",
     "--root": "root",
-    "--old-root": "oldRoot",
     "--chrome": "chrome",
     "--nic-bin": "nicBin",
     "--workloads": "workloads",
-    "--variants": "variants",
-    "--first": "first",
     "--profile": "profile",
     "--rounds": "rounds",
     "--warmup": "warmup",
@@ -514,15 +480,12 @@ export function parseArgs(argv, env = process.env) {
     const value = arg.slice(eq + 1);
     if (!(key in flagMap)) throw new Error(`unknown option ${key}`);
     const field = flagMap[key];
-    if (field === "variants") options.variants = value;
-    else options[field] = value;
+    options[field] = value;
   }
   if (options.help) return options;
   if (options.out === null || options.out.length === 0) throw new Error("--out=<dir> is required");
   options.out = path.resolve(options.out);
   options.root = path.resolve(options.root);
-  if (options.oldRoot !== null && options.oldRoot.length > 0) options.oldRoot = path.resolve(options.oldRoot);
-  else options.oldRoot = null;
   if (typeof options.nicBin === "string" && options.nicBin.length > 0) options.nicBin = path.resolve(options.nicBin);
   else options.nicBin = null;
   if (typeof options.chrome === "string" && options.chrome.length > 0) options.chrome = path.resolve(options.chrome);
@@ -548,7 +511,7 @@ export function parseArgs(argv, env = process.env) {
     I1_NETWORK_FIXED_PORTS.forbiddenPreview,
     I1_NETWORK_FIXED_PORTS.nic,
   ].includes(options.debugPort)) {
-    throw new Error("--debug-port collides with fixed probe ports 5181/8765/8766/5173");
+    throw new Error("--debug-port collides with fixed probe ports 15181/18765/18766/5173");
   }
   if (!Number.isFinite(Number(options.keyDelay)) || Number(options.keyDelay) < 0) throw new Error("--key-delay must be >= 0");
   options.keyDelay = Number(options.keyDelay);
@@ -556,34 +519,22 @@ export function parseArgs(argv, env = process.env) {
   options.preEnterDelayMs = Number(options.preEnterDelayMs);
   options.normalTimeoutMs = parsePositiveInt(options.normalTimeoutMs, "--normal-timeout");
   if (options.limitRuns !== null) options.limitRuns = parsePositiveInt(options.limitRuns, "--limit-runs");
-  if (options.controlledLink !== "detect" && options.controlledLink !== "virtual-time") {
-    throw new Error("--controlled-link must be detect or virtual-time");
+  if (options.controlledLink !== "detect") {
+    throw new Error("--controlled-link must be detect");
   }
   if (options.generatedAt !== undefined) {
     if (!Number.isFinite(Date.parse(options.generatedAt))) throw new Error("--generated-at must be an ISO timestamp");
   }
-  if (options.variants !== null) {
-    const parsed = options.variants.split(",").map((item) => item.trim()).filter((item) => item.length > 0);
-    if (parsed.length === 0 || parsed.some((item) => item !== "old" && item !== "new") || new Set(parsed).size !== parsed.length) {
-      throw new Error("--variants must be one or both of old,new (no duplicates)");
-    }
-    options.variants = parsed;
-  } else {
-    options.variants = options.oldRoot !== null ? ["old", "new"] : ["new"];
-  }
-  if (options.first === null || options.first === undefined) {
-    options.first = options.variants.includes("old") ? "old" : "new";
-  }
-  if (options.first !== "old" && options.first !== "new") throw new Error("--first must be old or new");
-  // Keep a valid first for single-variant plans.
-  if (!options.variants.includes(options.first)) options.first = options.variants[0];
   resolveSelectedWorkloads(options.workloads);
-  if (options.planOnly || options.dryRun) return options;
-  if (!fs.existsSync(options.root)) throw new Error(`--root does not exist: ${options.root}`);
-  if (options.variants.includes("old")) {
-    if (options.oldRoot === null) throw new Error("--old-root=<dir> (or ZEROS_I1_OLD_ROOT) is required when old variant is selected");
-    if (!fs.existsSync(options.oldRoot)) throw new Error(`--old-root does not exist: ${options.oldRoot}`);
+  if (options.planOnly) return options;
+  if (options.guestRoot !== null) options.guestRoot = isolatedGuestRoot(options.root, options.guestRoot);
+  if (options.dryRun) return options;
+  options.guestRoot = isolatedGuestRoot(options.root, options.guestRoot);
+  requireGuestImages(options.guestRoot);
+  if (resolveSelectedWorkloads(options.workloads).includes("network-silent-destination")) {
+    requireGuestImages(options.guestRoot, ["/app/netecho", "/bin/ping"]);
   }
+  if (!fs.existsSync(options.root)) throw new Error(`--root does not exist: ${options.root}`);
   if (options.chrome === null || !fs.existsSync(options.chrome)) {
     throw new Error("chrome executable not found; pass --chrome=<path> or set ZEROS_I1_CHROME");
   }
@@ -592,30 +543,26 @@ export function parseArgs(argv, env = process.env) {
 
 export function usage() {
   return [
-    "I1 line-104 honest network probe (fixed environment: headed Chrome <=2K, Vite 5181, single NAS 8765, NIC 8766; 5173 forbidden)",
+    "I1 honest network probe (fixed environment: headed Chrome <=2K, Vite 15181, single NAS 18765, NIC 18766; 5173 forbidden)",
     "Usage: node Toolchain/i1-network-probe.mjs --out=<dir> [options]",
     "",
     "Options:",
     "  --out=<dir>                Evidence output directory (required)",
     "  --root=<dir>               Current product worktree root (default current worktree)",
-    "  --old-root=<dir>           Sealed old root (or ZEROS_I1_OLD_ROOT); enables old/new alternation",
     "  --chrome=<path>            Chrome/Edge executable (or ZEROS_I1_CHROME / auto-detect)",
     "  --nic-bin=<path>           zeros-nic binary (or ZEROS_I1_NIC_BIN; per-variant auto-discovery otherwise)",
     "  --workloads=<list>         Workload ids, or all (default all)",
-    "  --variants=old,new         Variant list (default old,new when old-root set, else new)",
-    "  --first=old|new            First variant in alternating old/new rounds (default old when selected)",
     "  --profile=single|hot       single: 1 round/0 warmup/1 scored; hot: 5/5/30",
     "  --rounds=<n>               Override rounds",
     "  --warmup=<n>               Override warmup samples per workload per run",
     "  --scored=<n>               Override scored samples per workload per run",
     "  --width=<n> --height=<n>   Chrome window (default 1280x900, both <=2048, headed)",
-    "  --debug-port=<n>           CDP port (default 9421; must not collide with 5181/8765/8766/5173)",
+    "  --debug-port=<n>           CDP port (default 19421; must not collide with 15181/18765/18766/5173)",
     "  --key-delay=<ms>           Per-key CDP delay (default 0)",
     "  --pre-enter-delay=<ms>     Pause after typing before Enter (default 120)",
     "  --normal-timeout=<ms>      Page command timeout (default 15000)",
-    "  --controlled-link=detect|virtual-time",
+    "  --controlled-link=detect",
     "                             detect: capability/precondition detection only; never fabricates a transfer (default)",
-    "                             virtual-time: deterministic virtual-time guest-only diagnostic, not real-time/fixed-env pass evidence",
     "  --limit-runs=<n>           Debug only: limit planned variant runs (incomplete evidence)",
     "  --generated-at=<iso>       Fixed generatedAt timestamp",
     "  --plan-only                Write plan.json only; no filesystem validation/browser/ports",
@@ -623,7 +570,7 @@ export function usage() {
     "  --help                     Show this help",
     "",
     `Workloads: ${I1_NETWORK_WORKLOAD_IDS.join(", ")}`,
-    "Fixed ports: 5181 (Vite), 8765 (single NAS), 8766 (NIC virtual), 5173 forbidden; debug-port must not collide.",
+    "Fixed ports: 15181 (Vite), 18765 (single NAS), 18766 (NIC virtual), 5173 forbidden; debug-port must not collide.",
     "True 20 ms RTT / 0 loss / 100 Mbit/s controlled impairment is NOT faked: detect mode records",
     "  detected blockers (controlled-link-impairment-unavailable, window-insufficient) or preconditions met",
     "  (TcpMaxWindow >= BDP 250000 B) and never claims a transfer it did not run.",
@@ -811,44 +758,35 @@ export function computeFirstFlightStopAndWait(frames) {
 
 /* ------------------------------- capabilities ------------------------------ */
 
-function variantPaths(root) {
-  const nasRoot = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root");
+function variantPaths(root, nasRoot = null) {
+  const artifact = (...parts) => nasRoot === null ? null : path.join(nasRoot, ...parts);
   return {
     root,
     nasServer: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
     nasRoot,
-    tempRoot: path.join(nasRoot, "temp"),
-    tmpRoot: path.join(nasRoot, "tmp"),
+    tempRoot: artifact("temp"),
+    tmpRoot: artifact("tmp"),
     viteCli: path.join(root, "Toolchain", "node_modules", "vite", "bin", "vite.js"),
-    debugFlag: path.join(nasRoot, "boot", "debug"),
-    displayFlag: path.join(nasRoot, "boot", "display"),
-    kernel: path.join(nasRoot, "kernel", "start"),
-    osSh: path.join(nasRoot, "os", "sh"),
+    debugFlag: artifact("boot", "debug"),
+    displayFlag: artifact("boot", "display"),
+    kernel: artifact("kernel", "start"),
+    osSh: artifact("os", "sh"),
     tcpSource: path.join(root, "Driver", "Nic", "tcp.obr"),
     nicMainSource: path.join(root, "ZerOS-PRO", "Hardware", "Nic", "Server", "src", "main.rs"),
     nicZnc2Source: path.join(root, "ZerOS-PRO", "Hardware", "Nic", "Server", "src", "znc2.rs"),
     nicSwitchSource: path.join(root, "ZerOS-PRO", "Hardware", "Nic", "Server", "src", "switch.rs"),
     nicWireSource: path.join(root, "ZerOS-PRO", "Hardware", "Nic", "Server", "src", "wire.rs"),
-    obrc: path.join(root, "Compiler", "ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc"),
   };
 }
 
-function hostPathForGuest(root, guestPath) {
-  const normalized = path.posix.normalize(String(guestPath));
-  if (!normalized.startsWith("/")) throw new Error(`guest path must be absolute: ${guestPath}`);
-  if (normalized.includes("..")) throw new Error(`guest path escapes root: ${guestPath}`);
-  const relative = normalized.slice(1).split("/").filter((part) => part.length > 0);
-  return path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root", ...relative);
-}
-
 function fileInfo(file) {
-  if (!fs.existsSync(file)) return null;
+  if (file === null || !fs.existsSync(file)) return null;
   const data = fs.readFileSync(file);
   return { path: file, bytes: data.length, sha256: sha256(data) };
 }
 
 function flagInfo(file) {
-  if (!fs.existsSync(file)) return null;
+  if (file === null || !fs.existsSync(file)) return null;
   const data = fs.readFileSync(file);
   return { path: file, bytes: data.length, hex: data.toString("hex"), values: [...data] };
 }
@@ -881,41 +819,27 @@ function displayBytesInfo(width, height, mode) {
     : { mode: "auto", bytes: displayAutoBytes().length, hex: displayAutoBytes().toString("hex") };
 }
 
-function kernelInfo(root) {
-  const file = variantPaths(root).kernel;
-  if (!fs.existsSync(file)) return null;
+function kernelInfo(file) {
+  if (file === null || !fs.existsSync(file)) return null;
   const data = fs.readFileSync(file);
   let format = "unknown";
   if (data.length >= 4) {
     const magic = data.subarray(0, 4).toString("latin1");
     if (magic === "ZBIN") format = "ZBIN";
-    else if (magic.startsWith("ZNB")) format = magic;
-    else if (magic === "ZPB1") format = "ZPB1";
   }
   return { path: file, bytes: data.length, sha256: sha256(data), format };
 }
 
-function gitValue(root, args) {
-  try {
-    const result = spawnSync("git", args, { cwd: root, encoding: "utf8", timeout: 15000, windowsHide: true });
-    return result.status === 0 ? cleanText(result.stdout).trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-function rootProvenance(root) {
+function rootProvenance(root, guestRoot) {
   if (root === null || root === undefined) return null;
-  const paths = variantPaths(root);
-  const status = gitValue(root, ["status", "--porcelain"]);
+  const paths = variantPaths(root, guestRoot);
   const versionFile = path.join(root, "VERSION");
   return {
     path: root,
     exists: fs.existsSync(root),
-    gitHead: gitValue(root, ["rev-parse", "HEAD"]),
-    dirty: status === null ? null : status.length > 0,
     version: fs.existsSync(versionFile) ? cleanText(fs.readFileSync(versionFile, "utf8")).trim() : null,
-    kernel: kernelInfo(root),
+    guestRoot,
+    kernel: kernelInfo(paths.kernel),
     osSh: fileInfo(paths.osSh),
     debugBefore: flagInfo(paths.debugFlag),
     displayBefore: flagInfo(paths.displayFlag),
@@ -958,11 +882,9 @@ export function detectNicServerWireCapabilities(root) {
   for (const file of present) combined += fs.readFileSync(file, "utf8");
   const helpMatch = /zeros-nic \[--addr[^\n"]*--wire ([^\n"]+)/.exec(combined);
   const helpWire = helpMatch ? helpMatch[1].trim() : null;
-  const impairmentPatterns = [
-    /--delay\b/, /--latency\b/, /--rate\b/, /--loss\b/, /--impair\b/, /--shaper\b/,
-    /\bnetem\b/i, /token_bucket/i, /traffic[_-]?control/i, /rate[_-]?limit/i,
-  ];
-  const matched = impairmentPatterns.filter((pattern) => pattern.test(combined)).map((pattern) => pattern.source);
+  const impairmentOptions = ["--delay-ms", "--rate-mbit", "--loss-percent"];
+  const matched = impairmentOptions.filter((option) => combined.includes(`"${option}" =>`));
+  const supportsRttLossRateImpairment = matched.length === impairmentOptions.length;
   const wireModes = [];
   if (/virtual/.test(combined)) wireModes.push("virtual");
   if (/virtual:/.test(combined)) wireModes.push("virtual:SEGMENT");
@@ -979,15 +901,15 @@ export function detectNicServerWireCapabilities(root) {
     sourceFilesMissing: files.filter((file) => !fs.existsSync(file)).map((file) => path.basename(file)),
     helpWire,
     wireModes,
-    impairmentOptionsSupported: matched.length > 0,
+    impairmentOptionsSupported: supportsRttLossRateImpairment,
     impairmentMatchedPatterns: matched,
-    supportsRttLossRateImpairment: matched.length > 0,
+    supportsRttLossRateImpairment,
     maxFrameBytesExpr: maxFrame ? maxFrame[1].trim() : null,
     maxBatchBytesExpr: maxBatch ? maxBatch[1].trim() : null,
     maxPacketsExpr: maxPackets ? maxPackets[1].trim() : null,
-    note: matched.length > 0
-      ? "NIC server sources expose shaping options; detection scans server sources for explicit delay/rate/loss options."
-      : "NIC reference wire forwards Ethernet frames through VirtualSwitch with no delay/loss/rate impairment options; detection scans server sources for explicit shaping options.",
+    note: supportsRttLossRateImpairment
+      ? "NIC server sources parse explicit delay/rate/loss options; this is not runtime shaping evidence."
+      : "NIC server sources do not show all required delay/rate/loss shaping options.",
   };
 }
 
@@ -1048,8 +970,6 @@ export function detectControlledLinkCapability(options, roots = []) {
     blockers,
     blockerDetails: blockers.map((code) => I1_NETWORK_BLOCKERS[code]),
     mode: options?.controlledLink ?? "detect",
-    virtualTimeHarnessAvailable: true,
-    virtualTimeHarnessBasis: I1_NETWORK_HARNESSES["virtual-time-emulation"],
     realControlledHarnessAvailable: impairmentAvailable || hostTrafficControl.available,
     honestVerdict: blockers.length === 0
       ? "real controlled-link preconditions detected (NIC shaping options and product window >= BDP); a real shaped transfer run is required for acceptance evidence and detect mode does not fabricate one"
@@ -1058,35 +978,24 @@ export function detectControlledLinkCapability(options, roots = []) {
   };
 }
 
-function analyzeRootCapabilities(root, options, plan) {
-  const paths = variantPaths(root);
-  const nicBin = findNicBinaryForRoot(options, root, plan.variants.find((variant) => (variant === "old" ? options.oldRoot : options.root) === root) ?? "new");
-  const apps = {
-    netecho: {
-      guestPath: "/app/netecho",
-      hostFile: hostPathForGuest(root, "/app/netecho"),
-      present: fs.existsSync(hostPathForGuest(root, "/app/netecho")),
-    },
-    ping: {
-      guestPath: "/bin/ping",
-      hostFile: hostPathForGuest(root, "/bin/ping"),
-      present: fs.existsSync(hostPathForGuest(root, "/bin/ping")),
-    },
-    optionalNetfetch: {
-      guestPath: "/app/nethttp/fetch",
-      hostFile: hostPathForGuest(root, "/app/nethttp/fetch"),
-      present: fs.existsSync(hostPathForGuest(root, "/app/nethttp/fetch")),
-    },
+function analyzeRootCapabilities(root, options) {
+  const paths = variantPaths(root, options.guestRoot);
+  const nicBin = findNicBinaryForRoot(options, root, "new");
+  const app = (guestPath) => {
+    const hostFile = paths.nasRoot === null ? null : guestFile(paths.nasRoot, guestPath);
+    return { guestPath, hostFile, present: hostFile !== null && fs.existsSync(hostFile), zbin: hostFile !== null && isZbin(hostFile) };
   };
+  const apps = { netecho: app("/app/netecho"), ping: app("/bin/ping"), optionalNetfetch: app("/app/nethttp/fetch") };
   return {
     root,
     exists: fs.existsSync(root),
     nasServer: fs.existsSync(paths.nasServer),
     viteCli: fs.existsSync(paths.viteCli),
-    obrc: fs.existsSync(paths.obrc),
+    guestRoot: paths.nasRoot,
     debugFlag: flagInfo(paths.debugFlag),
     displayFlag: flagInfo(paths.displayFlag),
-    kernel: kernelInfo(root),
+    kernel: kernelInfo(paths.kernel),
+    shell: paths.osSh !== null && isZbin(paths.osSh),
     apps,
     tcp: detectTcpMaxWindow(root),
     nicWire: detectNicServerWireCapabilities(root),
@@ -1101,30 +1010,18 @@ function analyzeRootCapabilities(root, options, plan) {
 
 export function buildNetworkPlan(options) {
   const selection = resolveSelectedWorkloads(options.workloads ?? "all");
-  const variants = Array.isArray(options.variants) && options.variants.length > 0 ? options.variants : ["new"];
-  for (const variant of variants) {
-    if (variant !== "old" && variant !== "new") throw new Error(`invalid variant ${JSON.stringify(variant)}`);
-  }
-  if (new Set(variants).size !== variants.length) throw new Error("duplicate variants");
+  if (options.variants && (options.variants.length !== 1 || options.variants[0] !== "new")) throw new Error("only the current guest is supported");
+  const variants = ["new"];
   const rounds = options.rounds ?? 1;
   const warmup = options.warmup ?? 0;
   const scored = options.scored ?? 1;
   if (!Number.isSafeInteger(rounds) || rounds < 1) throw new Error("rounds must be a positive integer");
   if (!Number.isSafeInteger(warmup) || warmup < 0) throw new Error("warmup must be a non-negative integer");
   if (!Number.isSafeInteger(scored) || scored < 1) throw new Error("scored must be a positive integer");
-  let first = options.first ?? "old";
-  if (first !== "old" && first !== "new") throw new Error("first must be old or new");
-  let order;
-  if (variants.length === 2) {
-    if (!variants.includes(first)) first = variants[0];
-    const second = first === "old" ? "new" : "old";
-    order = [first, second];
-  } else {
-    order = [variants[0]];
-    first = variants[0];
-  }
+  const first = "new";
+  const order = [first];
   const controlledLinkMode = options.controlledLink ?? "detect";
-  if (controlledLinkMode !== "detect" && controlledLinkMode !== "virtual-time") throw new Error("controlledLink must be detect or virtual-time");
+  if (controlledLinkMode !== "detect") throw new Error("controlledLink must be detect");
   const runs = [];
   for (let round = 1; round <= rounds; round += 1) {
     for (const variant of order) {
@@ -1148,14 +1045,12 @@ export function buildNetworkPlan(options) {
       metric: def.metric,
       metricField: def.metricField,
       unit: def.unit,
-      harness: id === "network-rtt20-100mbit-16mib" ? (controlledLinkMode === "virtual-time" ? "virtual-time-emulation" : "controlled-link-detect") : def.harness,
+      harness: def.harness,
       threshold: def.threshold,
       requiresNic: def.requiresNic,
       requiresHostControl: def.requiresHostControl === true,
       requiresPageRuntime: def.requiresPageRuntime === true,
-      basis: id === "network-rtt20-100mbit-16mib"
-        ? (controlledLinkMode === "virtual-time" ? I1_NETWORK_HARNESSES["virtual-time-emulation"] : I1_NETWORK_HARNESSES["controlled-link-detect"])
-        : def.basis,
+      basis: def.basis,
     };
     if (def.cells !== undefined) metadata.cells = def.cells;
     if (def.load !== undefined) metadata.load = def.load;
@@ -1165,7 +1060,6 @@ export function buildNetworkPlan(options) {
   }
   const requiresNic = selection.some((id) => I1_NETWORK_WORKLOADS[id].requiresNic === true);
   const requiresPageRuntime = selection.some((id) => id === "network-silent-destination" || I1_NETWORK_WORKLOADS[id].requiresPageRuntime === true);
-  const rttActive = selection.includes("network-rtt20-100mbit-16mib") && controlledLinkMode === "virtual-time";
   const rttBlocked = selection.includes("network-rtt20-100mbit-16mib") && controlledLinkMode === "detect";
   const anyRuntimeSession = selection.some((id) => id !== "network-rtt20-100mbit-16mib" && I1_NETWORK_WORKLOADS[id].requiresPageRuntime === true);
   return {
@@ -1199,11 +1093,10 @@ export function buildNetworkPlan(options) {
       requiresNic,
       requiresPageRuntime,
       requiresHostControl: selection.includes("network-internal-64mib-throughput"),
-      rttActiveVirtualTime: rttActive,
       rttBlockedByDetect: rttBlocked,
       chrome: { headed: true, width: options.width, height: options.height, maxDimension: MAX_DIMENSION, cleanTemporaryProfile: true, foreground: true },
-      trace: { debugFlagValue: 0, statusOnly: true, traceOffForScoring: true, flagsRestoredInFinally: true },
-      note: "Headed Chrome <=2K, Vite 5181, single NAS 8765 and NIC 8766 are used only in run mode; virtual-time diagnostic 20ms/100Mbit mode is guest-only and not real-time fixed-environment evidence.",
+      trace: { debugFlagValue: 0, mode: "closed", traceOffForScoring: true, flagsRestoredInFinally: true },
+      note: "Headed Chrome <=2K, Vite 15181, single NAS 18765 and NIC 18766 are used only in run mode.",
     },
     workloads,
     bases: {
@@ -1211,7 +1104,7 @@ export function buildNetworkPlan(options) {
       guestPage: I1_NETWORK_BASES.guestPage,
       hostControl: I1_NETWORK_BASES.hostControl,
       internalWireTransfer: I1_NETWORK_BASES.internalWireTransfer,
-      controlledLink: controlledLinkMode === "virtual-time" ? I1_NETWORK_HARNESSES["virtual-time-emulation"] : I1_NETWORK_HARNESSES["controlled-link-detect"],
+      controlledLink: I1_NETWORK_HARNESSES["controlled-link-detect"],
       silentCells: I1_NETWORK_SILENT_CELLS,
     },
   };
@@ -1231,10 +1124,10 @@ export function buildDryRunReport(options) {
     width: options.width,
     height: options.height,
   });
-  const roots = [...new Set(plan.variants.map((variant) => (variant === "old" ? options.oldRoot : options.root)).filter(Boolean))];
+  const roots = [options.root];
   const rootChecks = {};
   for (const root of roots) {
-    rootChecks[root] = analyzeRootCapabilities(root, options, plan);
+    rootChecks[root] = analyzeRootCapabilities(root, options);
   }
   const controlledLink = detectControlledLinkCapability(options, roots);
   const neededNicRoots = roots.filter(() => plan.runtime.requiresNic);
@@ -1242,7 +1135,7 @@ export function buildDryRunReport(options) {
     const info = rootChecks[root];
     return {
       root,
-      variant: plan.variants.find((variant) => (variant === "old" ? options.oldRoot : options.root) === root) ?? null,
+      variant: "new",
       needed: plan.runtime.requiresNic,
       binary: info.nicBinary,
       present: info.nicBinaryPresent,
@@ -1256,19 +1149,19 @@ export function buildDryRunReport(options) {
   }));
   const checks = {
     rootExists: roots.length > 0 && roots.every((root) => rootChecks[root].exists === true),
+    guestImagesAvailable: !plan.runtime.anySession || roots.every((root) => rootChecks[root].kernel?.format === "ZBIN" && rootChecks[root].shell),
     nasServerPresent: roots.length > 0 && roots.every((root) => rootChecks[root].nasServer === true),
     viteCliPresent: roots.length > 0 && roots.every((root) => rootChecks[root].viteCli === true),
     chromePresent: options.chrome !== null && fs.existsSync(options.chrome),
-    oldRootProvidedWhenOldSelected: !plan.variants.includes("old") || options.oldRoot !== null,
     nicBinaryAvailableWhenNeeded: !plan.runtime.requiresNic || nicChecks.every((item) => item.present === true),
-    silentGuestAppsAvailableWhenNeeded: !silentSelected || silentApps.every((item) => item.netecho.present === true && item.ping.present === true),
+    silentGuestAppsAvailableWhenNeeded: !silentSelected || silentApps.every((item) => item.netecho.zbin && item.ping.zbin),
     controlledLinkHonestyRecorded: controlledLink.honestVerdict.length > 0 && Array.isArray(controlledLink.blockers),
     rttDetectBlockerRecorded: !plan.selection.includes("network-rtt20-100mbit-16mib")
       || plan.controlledLinkMode !== "detect"
       || controlledLink.blockers.every((code) => Object.hasOwn(I1_NETWORK_BLOCKERS, code)),
     windowConditionExplicit: typeof controlledLink.detected.windowSufficient === "boolean"
       && controlledLink.detected.bdpBytes === 250000,
-    fixedPortsRecorded: plan.fixedPorts.preview === 5181 && plan.fixedPorts.nas === 8765 && plan.fixedPorts.nic === 8766 && plan.fixedPorts.forbiddenPreview === 5173,
+    fixedPortsRecorded: Object.entries(I1_NETWORK_FIXED_PORTS).every(([key, port]) => plan.fixedPorts[key] === port),
   };
   return {
     schema: I1_NETWORK_DRY_RUN_SCHEMA,
@@ -1276,7 +1169,7 @@ export function buildDryRunReport(options) {
     ok: Object.values(checks).every((value) => value === true),
     options: {
       root: options.root,
-      oldRoot: options.oldRoot,
+      guestRoot: options.guestRoot,
       chrome: options.chrome,
       nicBin: options.nicBin,
       workloads: options.workloads,
@@ -1300,19 +1193,11 @@ export function buildDryRunReport(options) {
     controlledLink,
     blockers: {
       "network-rtt20-100mbit-16mib": plan.selection.includes("network-rtt20-100mbit-16mib")
-        ? (plan.controlledLinkMode === "virtual-time"
-          ? {
-              mode: "virtual-time",
-              realBasis: false,
-              fixedEnvironmentEligible: false,
-              detectedBlockers: controlledLink.blockers,
-              note: "virtual-time diagnostic runs real compiled guest TCP stack on a deterministic 20ms/0-loss/100Mbit virtual wire; it is not real wall clock and never claims a real fixed-environment pass; window-insufficient is recorded if detected.",
-            }
-          : {
-              mode: "detect",
-              blockers: controlledLink.blockers.map((code) => I1_NETWORK_BLOCKERS[code]),
-              note: "detect mode performs capability detection only; planned samples are retained as status=blocked, value=null, measured=null, maxSuccess=null with detected blockers/preconditions; no 20ms/100Mbit faking.",
-            })
+        ? {
+            mode: "detect",
+            blockers: controlledLink.blockers.map((code) => I1_NETWORK_BLOCKERS[code]),
+            note: "detect mode performs capability detection only; samples remain blocked with null values.",
+          }
         : null,
     },
     harnesses: I1_NETWORK_HARNESSES,
@@ -2238,57 +2123,8 @@ export function pageInstallExpression() {
     const traceMod = await import(traceUrl);
     const boardMod = await import(boardUrl);
     const traceStatus = traceMod.ZerOS.Hardware.Diagnostics.traceStatus;
+    const terminal = globalThis.__i1Terminal;
     const page = boardMod.ZerOS.Hardware.Motherboard.Motherboard;
-    const ScratchBaseBits = __SCRATCH_BASE_BITS__;
-    const CapOut = __CAP_OUT__;
-    const ErrCountBits = __ERR_COUNT_BITS__;
-    const ErrRingBits = __ERR_RING_BITS__;
-    const CapErr = __CAP_ERR__;
-
-    async function readWord(bitAddress) {
-      const bytes = await page.ReadKernel(bitAddress, 8);
-      let value = 0n;
-      for (let index = 0; index < bytes.length && index < 8; index += 1) {
-        value |= BigInt(bytes[index] ?? 0) << BigInt(index * 8);
-      }
-      return value;
-    }
-
-    async function readCapture(origin, capacity, before, after) {
-      const count = after - before;
-      if (count <= 0n) return new Uint8Array(0);
-      const take = count > BigInt(capacity) ? BigInt(capacity) : count;
-      const start = Number((after - take) % BigInt(capacity));
-      const length = Number(take);
-      const first = Math.min(length, capacity - start);
-      const head = await page.ReadKernel(origin + start * 8, first);
-      if (first === length) return head;
-      const tail = await page.ReadKernel(origin, length - first);
-      const bytes = new Uint8Array(length);
-      bytes.set(head, 0);
-      bytes.set(tail, first);
-      return bytes;
-    }
-
-    function plainText(bytes) {
-      return new TextDecoder('utf-8', { fatal: false }).decode(bytes)
-        .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
-        .replace(/\u001b./g, '')
-        .replace(/\r/g, '')
-        .replace(/\u0000/g, '');
-    }
-
-    function visibleText(bytes, command) {
-      let text = plainText(bytes);
-      if (text.startsWith(command)) text = text.slice(command.length);
-      if (text.startsWith('\n')) text = text.slice(1);
-      const prompt = text.lastIndexOf('\u250c\u2500\u2500(');
-      if (prompt >= 0) text = text.slice(0, prompt);
-      const line = text.lastIndexOf('\n');
-      const tail = line >= 0 ? text.slice(line + 1) : text;
-      if (/^\(.*\)\[.*\]#\s*$/.test(tail)) text = line >= 0 ? text.slice(0, line) : '';
-      return text.replace(/\n$/, '');
-    }
 
     const probe = {
       installedAt: performance.now(),
@@ -2316,47 +2152,18 @@ export function pageInstallExpression() {
       return true;
     };
 
-    probe.snapshotCounts = async () => ({
-      out: String(await readWord(ScratchBaseBits)),
-      err: String(await readWord(ErrCountBits)),
-    });
-
-    probe.readResult = async (beforeOut, beforeErr, command) => {
-      let out = await readWord(ScratchBaseBits);
-      let err = await readWord(ErrCountBits);
-      for (let turn = 0; turn < 12; turn += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        const nextOut = await readWord(ScratchBaseBits);
-        const nextErr = await readWord(ErrCountBits);
-        if (nextOut === out && nextErr === err) break;
-        out = nextOut;
-        err = nextErr;
-      }
-      const beforeOutValue = BigInt(beforeOut);
-      const beforeErrValue = BigInt(beforeErr);
-      const outDelta = out >= beforeOutValue ? out - beforeOutValue : null;
-      const errDelta = err >= beforeErrValue ? err - beforeErrValue : null;
-      const outBytes = await readCapture(ScratchBaseBits + 64, CapOut, beforeOutValue, out);
-      const errBytes = await readCapture(ErrRingBits, CapErr, beforeErrValue, err);
-      return {
-        stdout: visibleText(outBytes, command),
-        stderr: plainText(errBytes),
-        outCount: String(out),
-        errCount: String(err),
-        outDelta: outDelta === null ? null : String(outDelta),
-        errDelta: errDelta === null ? null : String(errDelta),
-        outTruncated: outDelta !== null && outDelta > BigInt(CapOut),
-        errTruncated: errDelta !== null && errDelta > BigInt(CapErr),
-        outCapturedBytes: outBytes.length,
-        errCapturedBytes: errBytes.length,
-        status: traceStatus(),
-      };
+    probe.snapshotCounts = () => terminal.counts();
+    probe.readResult = () => {
+      const result = terminal.result();
+      const bytes = new TextEncoder().encode(result.text).length;
+      return { stdout: result.text, stderr: '', terminalMerged: true, outDelta: String(bytes), errDelta: null,
+        outTruncated: result.truncated, errTruncated: false, outCapturedBytes: bytes, errCapturedBytes: 0, traceStatus: traceStatus() };
     };
 
     probe.prepareTiming = () => {
       probe.generation += 1;
       const token = probe.generation;
-      probe.beforePrompts = traceStatus().Prompts;
+      probe.beforePrompts = terminal.status().Prompts;
       probe.enter = null;
       probe.waitPrompt = null;
       probe.armed = true;
@@ -2364,11 +2171,11 @@ export function pageInstallExpression() {
       (async () => {
         while (probe.generation === token) {
           let status = null;
-          try { status = traceStatus(); } catch (error) { probe.errors.push('traceStatus: ' + String(error && error.message || error)); }
+          try { status = terminal.status(); } catch (error) { probe.errors.push('terminal.status: ' + String(error && error.message || error)); }
           if (status !== null && status.Prompts > probe.beforePrompts) {
-            const at = performance.now();
+            const at = status.ObservedAt;
             probe.armed = false;
-            probe.waitPrompt = { at, prompts: status.Prompts, status: status.Status, trace: status };
+            probe.waitPrompt = { at, prompts: status.Prompts, status: status.Status };
             break;
           }
           await new Promise((resolve) => setTimeout(resolve, 0));
@@ -2400,12 +2207,7 @@ export function pageInstallExpression() {
     probe.startKeyHook();
     return { ok: true, installedAt: probe.installedAt, trace: traceStatus(), errors: probe.errors };
   })()`;
-  return raw
-    .replace("__SCRATCH_BASE_BITS__", String(I1_NETWORK_CAPTURE.scratchBaseBits))
-    .replace("__CAP_OUT__", String(I1_NETWORK_CAPTURE.capOut))
-    .replace("__ERR_COUNT_BITS__", String(I1_NETWORK_CAPTURE.errCountBits))
-    .replace("__ERR_RING_BITS__", String(I1_NETWORK_CAPTURE.errRingBits))
-    .replace("__CAP_ERR__", String(I1_NETWORK_CAPTURE.capErr));
+  return raw;
 }
 
 /* ------------------------------ CDP helpers -------------------------------- */
@@ -2535,7 +2337,7 @@ async function waitHttp(url, timeoutMs) {
   while (Date.now() < end) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(1200) });
-      if (response.status > 0) return response.status;
+      if (new URL(url).pathname === "/fs" ? response.status === 426 : response.ok) return response.status;
     } catch { /* retry */ }
     await sleep(250);
   }
@@ -2778,7 +2580,7 @@ function chromeArgsFor(options, profile) {
     "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",
     "--disable-features=CalculateNativeWinOcclusion",
-    `http://localhost:${String(I1_NETWORK_FIXED_PORTS.preview)}/`,
+    "about:blank",
   ];
 }
 
@@ -3118,7 +2920,7 @@ async function launchVariantSession(options, variant, runIndex, root, plan, allP
   if (plan.runtime.requiresNic && await isPortOpen(I1_NETWORK_FIXED_PORTS.nic)) {
     throw new Error(`port ${String(I1_NETWORK_FIXED_PORTS.nic)} is already in use`);
   }
-  const paths = variantPaths(root);
+  const paths = variantPaths(root, options.guestRoot);
   if (!fs.existsSync(paths.nasServer)) throw new Error(`NAS server not found: ${paths.nasServer}`);
   if (!fs.existsSync(paths.viteCli)) throw new Error(`Vite CLI not found: ${paths.viteCli}`);
   const logsLocal = {};
@@ -3146,21 +2948,21 @@ async function launchVariantSession(options, variant, runIndex, root, plan, allP
     browserForeground: true,
   };
   try {
-    const nas = startLoggedProcess("nas", process.execPath, [paths.nasServer], root, logsLocal, processesLocal);
+    const nas = startLoggedProcess("nas", process.execPath, nasArguments(paths.nasServer, paths.nasRoot, I1_NETWORK_FIXED_PORTS.nas), root, logsLocal, processesLocal);
     if (nas.__spawnError !== undefined) throw new Error(`NAS spawn failed: ${cleanText(nas.__spawnError.message)}`);
     if (nas.exitCode !== null) throw new Error(`NAS exited early with code ${String(nas.exitCode)}`);
     await waitHttp(`http://127.0.0.1:${String(I1_NETWORK_FIXED_PORTS.nas)}/fs`, 30000);
     const vite = startLoggedProcess(
       "vite",
       process.execPath,
-      [paths.viteCli, "--port", String(I1_NETWORK_FIXED_PORTS.preview), "--strictPort"],
+      isolatedViteArguments(paths.viteCli, I1_NETWORK_FIXED_PORTS, true),
       path.join(root, "Toolchain"),
       logsLocal,
       processesLocal,
     );
     if (vite.__spawnError !== undefined) throw new Error(`Vite spawn failed: ${cleanText(vite.__spawnError.message)}`);
     if (vite.exitCode !== null) throw new Error(`Vite exited early with code ${String(vite.exitCode)}`);
-    await waitHttp(`http://localhost:${String(I1_NETWORK_FIXED_PORTS.preview)}/`, 120000);
+    await waitHttp(`http://127.0.0.1:${String(I1_NETWORK_FIXED_PORTS.preview)}/`, 120000);
     if (plan.runtime.requiresNic) {
       session.nic = await startNicServerForSession(options, root, variant, logsLocal, processesLocal);
     }
@@ -3204,19 +3006,10 @@ async function launchVariantSession(options, variant, runIndex, root, plan, allP
         mobile: false,
       });
     } catch { /* best effort */ }
-    let marks = [];
-    for (let attempt = 0; attempt < 900; attempt += 1) {
-      try {
-        marks = JSON.parse((await cdp.evaluate("JSON.stringify(globalThis.__zerosBoot ?? [])")) || "[]");
-      } catch {
-        marks = [];
-      }
-      if (marks.some((mark) => mark && (mark.Name === "prompt" || mark.Name === "term-up"))) break;
-      await sleep(200);
-    }
-    if (!marks.some((mark) => mark && (mark.Name === "prompt" || mark.Name === "term-up"))) {
-      throw new Error(`${variant} page did not reach prompt mark`);
-    }
+    await installTerminalObservation(cdp);
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${I1_NETWORK_FIXED_PORTS.preview}/?g3r=1` });
+    await waitForTerminal(cdp);
+    const marks = await cdp.evaluate("globalThis.__zerosBoot ?? []");
     session.marksCount = marks.length;
     await sleep(800);
     await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 100, y: 100, button: "left", clickCount: 1 });
@@ -3308,10 +3101,6 @@ function consoleErrorsFrom(events) {
       const text = cleanText(entry.text ?? "log error");
       const url = cleanText(entry.url ?? "");
       if (text.includes("favicon") || url.includes("favicon")) continue;
-      if (entry.source === "network" && /127\.0\.0\.1:8773\/session/.test(text)) {
-        errors.push({ source: "optional-shell-bridge", text, url, ignored: true });
-        continue;
-      }
       errors.push({ source: "log", text, url });
     }
   }
@@ -3328,14 +3117,6 @@ function resultSha256Of(stdout, stderr) {
   return sha256(Buffer.from(`${normalizeOutputText(stdout)}\n--ERR--\n${normalizeOutputText(stderr)}`, "utf8"));
 }
 
-function traceIsStatusOnlyClean(status) {
-  return status !== null && typeof status === "object"
-    && Number(status.Records) === 0
-    && Number(status.Dropped) === 0
-    && Number(status.Overwritten) === 0
-    && Number(status.Rejected) === 0;
-}
-
 async function runCommandCell(session, cell, options) {
   const cdp = session.cdp;
   const peer = session.nic?.peer ?? null;
@@ -3345,15 +3126,15 @@ async function runCommandCell(session, cell, options) {
   }
   const peerBefore = peer?.snapshot?.() ?? null;
   let beforeStatus = null;
-  try { beforeStatus = await cdp.evaluate("window.__i1Network.traceStatus()"); } catch { beforeStatus = null; }
-  const beforePrompts = Number(beforeStatus?.Prompts ?? 0);
+  try { beforeStatus = await cdp.evaluate("globalThis.__i1Terminal.status()"); } catch { beforeStatus = null; }
+  const beforePrompts = beforeStatus?.Prompts ?? null;
   let beforeCounts = { out: "0", err: "0" };
   try {
     beforeCounts = JSON.parse(await cdp.evaluate("(async()=>JSON.stringify(await window.__i1Network.snapshotCounts()))()"));
   } catch { /* keep zero */ }
   await cdp.evaluate("(()=>JSON.stringify(window.__i1Network.prepareTiming()))()");
   const typeStart = performance.now();
-  await cdp.typeText(cell.command, options.keyDelay);
+  await typeTerminalCommand(cdp, cell.command, options.keyDelay, options.timeoutMs ?? 180000);
   if (options.preEnterDelayMs > 0) await sleep(options.preEnterDelayMs);
   const hostEnterBefore = performance.now();
   await cdp.pressEnter();
@@ -3387,7 +3168,7 @@ async function runCommandCell(session, cell, options) {
       resultSha256: null,
       eventComplete: false,
       traceOffClean: false,
-      traceStatus: beforeStatus,
+      traceStatus: null,
       peerDelta: null,
       peerConnected: peer !== null,
       typedMs: hostEnterBefore - typeStart,
@@ -3404,7 +3185,7 @@ async function runCommandCell(session, cell, options) {
   } catch (error) {
     output = { stdout: "", stderr: "", error: error instanceof Error ? error.message : String(error) };
   }
-  let traceAfter = output.status ?? null;
+  let traceAfter = output.traceStatus ?? null;
   if (!traceAfter) {
     try { traceAfter = await cdp.evaluate("window.__i1Network.traceStatus()"); } catch { traceAfter = null; }
   }
@@ -3424,8 +3205,8 @@ async function runCommandCell(session, cell, options) {
   const stdout = normalizeOutputText(output.stdout ?? "");
   const stderr = normalizeOutputText(output.stderr ?? "");
   const exitCode = Number.isFinite(wait.status) ? wait.status : null;
-  const eventComplete = Number.isFinite(wait.prompts) && wait.prompts > beforePrompts;
-  const traceOffClean = traceIsStatusOnlyClean(traceAfter);
+  const eventComplete = Number.isInteger(beforePrompts) && Number.isInteger(wait.prompts) && wait.prompts > beforePrompts;
+  const traceOffClean = isTraceClosed(traceAfter);
   const submitToPromptMs = enter && Number.isFinite(enter.at) && Number.isFinite(wait.at) ? wait.at - enter.at : null;
   const exitMatched = exitCode === cell.expectedExitCode;
   const stdoutMatched = cell.expectedStdoutIncludes === null || cell.expectedStdoutIncludes === undefined
@@ -3448,7 +3229,7 @@ async function runCommandCell(session, cell, options) {
     message = "prompt event incomplete";
   } else if (!traceOffClean) {
     status = "invalid";
-    message = "trace off status-only check failed";
+    message = "missing or non-closed host trace status";
   }
   if (cell.peerMode === "echo" && peer === null) {
     status = "invalid";
@@ -3470,6 +3251,8 @@ async function runCommandCell(session, cell, options) {
     stdoutMatched,
     stdout,
     stderr,
+    outputBasis: "merged-terminal-grid",
+    terminalOutputTruncated: output.outTruncated ?? null,
     resultSha256: resultSha256Of(stdout, stderr),
     eventComplete,
     promptsBefore: beforePrompts,
@@ -3562,6 +3345,7 @@ async function runSilentVerification(session, options, meta) {
     },
     resultSha256: sha256(Buffer.from(JSON.stringify(canonical), "utf8")),
     allCellsOk: allOk,
+    traceOffClean: Object.values(cells).every(item => item.traceOffClean === true),
     message: allOk ? null : Object.entries(cells).filter(([, item]) => item.status !== "ok").map(([id, item]) => `${id}:${item.status}:${item.message ?? ""}`).join("; "),
     at: new Date().toISOString(),
   };
@@ -3918,643 +3702,6 @@ async function runHostControlSample(session, payload, options, meta) {
   }
 }
 
-/* ---------------------- virtual-time controlled-link ----------------------- */
-
-function guestClientSource(windowBytes) {
-  return `import net;
-import tcp;
-import memory;
-const long Home = 16777216L;
-const long PayloadAt = 37748736L;
-const long StatsAt = 33554432L;
-const long Chunk = 1048576L;
-const long Chunks = 16L;
-const long Total = 16777216L;
-deRfun put(long index, long value): void { memory::store64(value, Home + 65536L + index * 64L); }
-deRfun main(): int {
-  long home = Home;
-  if (tcp::setOptions(home, ${windowBytes}L, 1460L) != 0L) { put(0L, -100L); return 1; }
-  if (tcp::setTiming(home, 1000L, 200L, 60000L, 0L, 8L) != 0L) { put(0L, -101L); return 1; }
-  NetConfig cfg;
-  cfg.ok = 1L;
-  cfg.mac = 2199023255553L;
-  cfg.ip = 167772162L;
-  cfg.prefix = 24L;
-  cfg.gateway = 167772161L;
-  cfg.wire = net::WireVirtual;
-  cfg.host = 0L;
-  cfg.port = 0L;
-  cfg.wireText = "virtual:lab";
-  if (net::ready(home, cfg) != net::StatusOk) { put(0L, -103L); return 2; }
-  long conn = tcp::connect(home, cfg, 167772161L, 7000L, 5000L);
-  put(1L, conn);
-  if (conn < 0L) { return 3; }
-  long sent = 0L;
-  long chunk = 0L;
-  while (chunk < Chunks) {
-    long rc = tcp::sendTimeout(home, conn, home + PayloadAt, Chunk, 30000L);
-    if (rc != 0L) { put(4L, rc); put(2L, sent); return 5; }
-    sent = sent + Chunk;
-    chunk = chunk + 1L;
-  }
-  put(2L, sent);
-  if (tcp::stats(home, conn, home + StatsAt) != 0L) { return 4; }
-  return sent == Total ? 0 : 6;
-}
-`;
-}
-
-function guestServerSource(windowBytes) {
-  return `import net;
-import tcp;
-import memory;
-const long Home = 16777216L;
-const long StatsAt = 33554432L;
-const long DeliveryAt = 262144L;
-const long Expect = 16777216L;
-deRfun put(long index, long value): void { memory::store64(value, Home + 65536L + index * 64L); }
-deRfun octet(long address): long { return memory::loadOctet(address) & 255L; }
-deRfun main(): int {
-  long home = Home;
-  if (tcp::setOptions(home, ${windowBytes}L, 1460L) != 0L) { put(0L, -100L); return 1; }
-  if (tcp::setTiming(home, 1000L, 200L, 60000L, 0L, 8L) != 0L) { put(0L, -101L); return 1; }
-  NetConfig cfg;
-  cfg.ok = 1L;
-  cfg.mac = 35184372088833L;
-  cfg.ip = 167772161L;
-  cfg.prefix = 24L;
-  cfg.gateway = 167772162L;
-  cfg.wire = net::WireVirtual;
-  cfg.host = 0L;
-  cfg.port = 0L;
-  cfg.wireText = "virtual:lab";
-  if (net::ready(home, cfg) != net::StatusOk) { put(0L, -103L); return 2; }
-  long conn = tcp::accept(home, cfg, 7000L, 5000L);
-  put(1L, conn);
-  if (conn < 0L) { return 3; }
-  long got = 0L;
-  long ok = 1L;
-  while (got < Expect) {
-    long n = tcp::recv(home, conn, 30000L);
-    if (n <= 0L) { put(4L, n); break; }
-    long check = 0L;
-    while (check < 3L && check < n) {
-      long pos = 0L;
-      if (check == 1L) { pos = n / 2L; }
-      if (check == 2L) { pos = n - 1L; }
-      long idx = (got + pos) % 1048576L;
-      long want = (idx * 3L + 7L) % 256L;
-      if (octet(home + DeliveryAt + pos * 8L) != want) { ok = 0L; }
-      check = check + 1L;
-    }
-    got = got + n;
-  }
-  put(2L, got);
-  put(3L, ok);
-  if (tcp::stats(home, conn, home + StatsAt) != 0L) { return 5; }
-  return (got == Expect && ok == 1L) ? 0 : 6;
-}
-`;
-}
-
-const VIRTUAL_HOME_BIT = 16777216n;
-const VIRTUAL_ENTRY_BIT = 96n;
-const VIRTUAL_BUFFER_BYTES = 20_000_000;
-const VIRTUAL_PAYLOAD_AT = 37748736n;
-const VIRTUAL_STATS_AT = 33554432n;
-const VIRTUAL_RESULT_AT = 65536n;
-const VIRTUAL_DELIVERY_AT = 262144n;
-const VIRTUAL_CLIENT_MAC = 2199023255553n;
-const VIRTUAL_PEER_MAC = 35184372088833n;
-const VIRTUAL_PEER_IP = 167772161;
-const VIRTUAL_GUEST_IP = 167772162;
-
-function virtualReadI64(memory, bit) {
-  const at = Number(bit / 8n);
-  let value = 0n;
-  const signBit = 1n << 63n;
-  const wordMask = (1n << 64n) - 1n;
-  for (let index = 0; index < 8; index += 1) value |= BigInt(memory[at + index] ?? 0) << BigInt(index * 8);
-  const masked = value & wordMask;
-  return masked >= signBit ? masked - (wordMask + 1n) : masked;
-}
-
-function virtualReadBytes(memory, bit, length) {
-  const at = Number(bit / 8n);
-  return Uint8Array.from(memory.subarray(at, at + length));
-}
-
-function virtualWriteBytes(memory, bit, bytes) {
-  memory.set(bytes, Number(bit / 8n));
-}
-
-function virtualMakeGuest(name, bytes) {
-  if (!(bytes instanceof Uint8Array) || bytes.length < 16 || bytes[0] !== 0x5a || bytes[1] !== 0x4e || bytes[2] !== 0x42 || bytes[3] !== 0x31) {
-    throw new Error(`${name} is not a ZNB1 native image`);
-  }
-  if (bytes.length > VIRTUAL_BUFFER_BYTES) throw new Error(`${name} image too large`);
-  const memory = new Uint8Array(VIRTUAL_BUFFER_BYTES);
-  memory.set(bytes, 0);
-  return {
-    name,
-    script: false,
-    memory,
-    state: null,
-    halted: false,
-    rax: 0n,
-    waiting: false,
-    wakeAt: 0,
-    rxQueue: [],
-    pendingWaitMs: 0,
-    port: {
-      limitBit: BigInt(memory.length) * 8n,
-      load(bit) {
-        return memory[Number(bit / 8n)] ?? 0;
-      },
-      store(bit, value) {
-        const index = Number(bit / 8n);
-        if (index < 0 || index >= memory.length) throw new Error(`virtual write out of range ${bit.toString()}`);
-        memory[index] = value & 255;
-      },
-      loadNumber(bit) {
-        return memory[bit >> 3] ?? 0;
-      },
-      storeNumber(bit, value) {
-        const index = bit >> 3;
-        if (index < 0 || index >= memory.length) throw new Error(`virtual write out of range ${bit.toString()}`);
-        memory[index] = value & 255;
-      },
-    },
-  };
-}
-
-function virtualResultWord(side, index) {
-  return virtualReadI64(side.memory, VIRTUAL_HOME_BIT + VIRTUAL_RESULT_AT + BigInt(index) * 64n);
-}
-
-function virtualStatWord(side, index) {
-  return virtualReadI64(side.memory, VIRTUAL_HOME_BIT + VIRTUAL_STATS_AT + BigInt(index) * 64n);
-}
-
-function virtualPreparePayload(guest, length) {
-  const at = Number((VIRTUAL_HOME_BIT + VIRTUAL_PAYLOAD_AT) / 8n);
-  for (let index = 0; index < length; index += 1) {
-    guest.memory[at + index] = (index * 3 + 7) & 255;
-  }
-}
-
-function virtualParseTcpSummary(frame) {
-  const info = parseTcpFrame(frame);
-  return info === null ? null : { seq: info.seq, ack: info.ack, flags: info.flags, payloadLength: info.payload.length };
-}
-
-function virtualRecordTcpFrame(net, from, frame, at) {
-  const parsed = virtualParseTcpSummary(frame);
-  if (parsed === null) return;
-  net.frames.push({ from: from.name, to: "", tcp: parsed, sentAt: net.now, at });
-}
-
-function virtualMakeNet(link) {
-  return {
-    now: 0,
-    link,
-    order: 0,
-    timers: [],
-    nodes: [],
-    frames: [],
-    dropped: 0,
-    dataStartAt: null,
-    dataEndAt: null,
-  };
-}
-
-function virtualScheduleToGuest(net, guest, frame, at) {
-  guest.rxQueue.push({ frame: Uint8Array.from(frame), at, order: net.order });
-  net.order += 1;
-  guest.rxQueue.sort((left, right) => left.at - right.at || left.order - right.order);
-  if (guest.waiting && guest.wakeAt > at) guest.wakeAt = at;
-}
-
-function virtualSendFromGuest(net, from, frame) {
-  const copy = Uint8Array.from(frame);
-  const dest = net.nodes.find((node) => node !== from && !node.script);
-  const direction = from.name === "client" ? "c2s" : "s2c";
-  const reverse = from.name === "client" ? "s2c" : "c2s";
-  const link = net.link;
-  const parsedArp = parseArpFrame(copy);
-  const tx = planVirtualTransmission(link, direction, copy.length, net.now);
-  if (tx.dropped) {
-    net.dropped += 1;
-    return;
-  }
-  if (dest !== undefined && parsedArp !== null && parsedArp.op === 1 && parsedArp.targetIp === VIRTUAL_PEER_IP) {
-    virtualRecordTcpFrame(net, from, copy, tx.deliveryAt);
-    const guestMac = (() => {
-      let mac = 0n;
-      for (let index = 6; index < 12; index += 1) mac = (mac << 8n) | BigInt(copy[index] ?? 0);
-      return mac;
-    })();
-    const guestIp = from.name === "client" ? VIRTUAL_GUEST_IP : VIRTUAL_PEER_IP;
-    const reply = buildArpReplyVirtual(guestMac, guestIp, VIRTUAL_PEER_MAC, VIRTUAL_PEER_IP);
-    const replyTx = planVirtualTransmission(link, reverse, reply.length, tx.deliveryAt);
-    if (replyTx.dropped) {
-      net.dropped += 1;
-      return;
-    }
-    virtualRecordTcpFrame(net, { name: from.name === "client" ? "server" : "client" }, reply, replyTx.deliveryAt);
-    virtualScheduleToGuest(net, from, reply, replyTx.deliveryAt);
-    return;
-  }
-  virtualRecordTcpFrame(net, from, copy, tx.deliveryAt);
-  if (dest === undefined) return;
-  virtualScheduleToGuest(net, dest, copy, tx.deliveryAt);
-}
-
-function virtualFireDueTimer(net) {
-  let best = -1;
-  for (let index = 0; index < net.timers.length; index += 1) {
-    const timer = net.timers[index];
-    if (timer.at > net.now) continue;
-    if (best < 0 || timer.at < net.timers[best].at || (timer.at === net.timers[best].at && timer.order < net.timers[best].order)) best = index;
-  }
-  if (best < 0) return false;
-  const [timer] = net.timers.splice(best, 1);
-  net.now = Math.max(net.now, timer.at);
-  timer.run();
-  return true;
-}
-
-function virtualHandleSvc(net, side, service) {
-  const memory = side.memory;
-  if (service === 5n) return 2n;
-  if (service === 30n) {
-    const at = Number((VIRTUAL_HOME_BIT + 128n) / 8n);
-    const now = BigInt(Math.max(0, Math.round(net.now)));
-    for (let index = 0; index < 8; index += 1) memory[at + index] = Number((now >> BigInt(index * 8)) & 255n);
-    return 0n;
-  }
-  if (service === 65n) return VIRTUAL_HOME_BIT;
-  if (service === 41n) {
-    const write = (offset, value) => {
-      const at = Number((VIRTUAL_HOME_BIT + offset) / 8n);
-      const big = BigInt(value);
-      for (let index = 0; index < 8; index += 1) memory[at + index] = Number((big >> BigInt(index * 8)) & 255n);
-    };
-    write(192n, 262144n);
-    write(256n, 8n);
-    write(320n, 2n);
-    return 0n;
-  }
-  if (service === 45n) {
-    const at = Number((VIRTUAL_HOME_BIT + 256n) / 8n);
-    for (let index = 0; index < 8; index += 1) memory[at + index] = 0;
-    return 0n;
-  }
-  if (service === 42n) {
-    const length = Number(virtualReadI64(memory, VIRTUAL_HOME_BIT + 128n));
-    const address = Number(virtualReadI64(memory, VIRTUAL_HOME_BIT + 192n));
-    if (length < 1 || length > 262144 || address < 0) return -7n;
-    const frame = virtualReadBytes(memory, BigInt(address), length);
-    virtualSendFromGuest(net, side, frame);
-    return 0n;
-  }
-  if (service === 43n) {
-    const capacity = Number(virtualReadI64(memory, VIRTUAL_HOME_BIT + 128n));
-    const address = Number(virtualReadI64(memory, VIRTUAL_HOME_BIT + 192n));
-    if (capacity < 0 || capacity > 262144 || address < 0) return -7n;
-    while (side.rxQueue.length > 0 && side.rxQueue[0].at <= net.now) {
-      const item = side.rxQueue.shift();
-      if (item.frame.length > capacity) return -4n;
-      virtualWriteBytes(memory, BigInt(address), item.frame);
-      return BigInt(item.frame.length);
-    }
-    const waitRaw = Number(virtualReadI64(memory, VIRTUAL_HOME_BIT + 384n));
-    side.pendingWaitMs = Number.isFinite(waitRaw) && waitRaw > 0 ? waitRaw : 0;
-    return -1n;
-  }
-  throw new Error(`${side.name} unimplemented virtual service ${service}`);
-}
-
-function virtualHandleEscape(net, side, escape) {
-  const regs = escape.regs;
-  if (escape.opcode === 1) {
-    side.state.reg[regs[0]] = 0n;
-    return "cont";
-  }
-  if (escape.opcode === 5) {
-    const rawService = side.state.reg[regs[1]] ?? 0n;
-    const signedService = rawService >= (1n << 63n) ? rawService - (1n << 64n) : rawService;
-    const result = virtualHandleSvc(net, side, signedService);
-    side.state.reg[regs[0]] = result;
-    if (signedService === 43n && result === -1n) {
-      const waitMs = side.pendingWaitMs ?? 0;
-      side.pendingWaitMs = 0;
-      if (waitMs > 0) {
-        side.waiting = true;
-        side.wakeAt = net.now + waitMs;
-        if (side.rxQueue.length > 0 && side.rxQueue[0].at < side.wakeAt) {
-          side.wakeAt = Math.max(net.now, side.rxQueue[0].at);
-        }
-      }
-      return "yield";
-    }
-    return "cont";
-  }
-  if (escape.opcode === 11) {
-    const rawSeat = side.state.reg[regs[1]] ?? 0n;
-    const rawField = side.state.reg[regs[2]] ?? 0n;
-    const seatValue = rawSeat >= (1n << 63n) ? rawSeat - (1n << 64n) : rawSeat;
-    const fieldValue = rawField >= (1n << 63n) ? rawField - (1n << 64n) : rawField;
-    side.state.reg[regs[0]] = seatValue === 1n && fieldValue === 8n ? VIRTUAL_HOME_BIT : 0n;
-    return "cont";
-  }
-  if (escape.opcode === 27) {
-    const rawMs = side.state.reg[regs[0]] ?? 0n;
-    const signedMs = rawMs >= (1n << 63n) ? rawMs - (1n << 64n) : rawMs;
-    const ms = Number(signedMs);
-    const wait = Math.max(0, Math.min(1000, Number.isFinite(ms) ? ms : 0));
-    side.waiting = true;
-    side.wakeAt = net.now + wait;
-    return "yield";
-  }
-  throw new Error(`${side.name} unimplemented virtual escape opcode ${escape.opcode}`);
-}
-
-async function virtualSlice(native, net, side, limit = 50_000_000) {
-  let steps = 0;
-  while (steps < limit) {
-    steps += 1;
-    let outcome;
-    try {
-      outcome = native.stepNative(side.state, side.port);
-    } catch (error) {
-      throw new Error(`${side.name} fault rip=${side.state.rip.toString()} ${native.nativeFaultDetail()} ${error instanceof Error ? error.message : ""}`);
-    }
-    if (outcome === "cont") continue;
-    if (outcome === "halt") {
-      side.halted = true;
-      side.rax = virtualReadI64(side.state.reg, 0n);
-      return;
-    }
-    if (outcome === "fault" || outcome === "syscall" || typeof outcome === "string") {
-      throw new Error(`${side.name} stopped ${String(outcome)} rip=${side.state.rip.toString()} ${native.nativeFaultDetail()}`);
-    }
-    if (outcome.kind !== "escape") throw new Error(`${side.name} unknown virtual stop`);
-    const action = virtualHandleEscape(net, side, outcome);
-    side.state.rip = outcome.next;
-    if (action === "yield") return;
-  }
-  throw new Error(`${side.name} virtual instruction limit rip=${side.state.rip.toString()} now=${net.now}`);
-}
-
-async function virtualRunNet(native, net) {
-  let guard = 0;
-  while (true) {
-    const guests = net.nodes.filter((node) => !node.script);
-    if (guests.every((guest) => guest.halted)) return;
-    while (virtualFireDueTimer(net)) {
-      guard += 1;
-      if (guard > 5_000_000) throw new Error("virtual net timer guard");
-    }
-    for (const guest of guests) {
-      if (guest.halted) continue;
-      if (!guest.waiting || guest.wakeAt <= net.now) {
-        guest.waiting = false;
-        await virtualSlice(native, net, guest);
-        guard += 1;
-        if (guard > 5_000_000) throw new Error("virtual net slice guard");
-      }
-    }
-    while (virtualFireDueTimer(net)) {
-      guard += 1;
-      if (guard > 5_000_000) throw new Error("virtual net timer guard 2");
-    }
-    if (guests.every((guest) => guest.halted)) return;
-    const runnable = guests.some((guest) => !guest.halted && (!guest.waiting || guest.wakeAt <= net.now));
-    if (runnable) continue;
-    let next = Number.POSITIVE_INFINITY;
-    for (const guest of guests) {
-      if (!guest.halted && guest.waiting && guest.wakeAt < next) next = guest.wakeAt;
-      if (guest.rxQueue.length > 0 && guest.rxQueue[0].at < next) next = guest.rxQueue[0].at;
-    }
-    for (const timer of net.timers) if (timer.at < next) next = timer.at;
-    if (!Number.isFinite(next)) {
-      throw new Error(`virtual time deadlock now=${net.now} guests=${guests.map((guest) => `${guest.name}:halt=${guest.halted},wait=${guest.waiting},wake=${guest.wakeAt}`).join(";")}`);
-    }
-    net.now = Math.max(net.now, next);
-  }
-}
-
-async function loadVirtualNativeModules(root) {
-  const toolchainRequire = createRequire(path.join(repo, "Toolchain", "package.json"));
-  const { build } = toolchainRequire("esbuild");
-  const { outputFiles } = await build({
-    stdin: {
-      contents: `export { ZerOS as NativeRoot } from "./ZerOS-PRO/Hardware/Cpu/Native/NativeRun.ts";
-        export { ZerOS as StateRoot } from "./ZerOS-PRO/Hardware/Cpu/Structure/NativeState.ts";`,
-      resolveDir: root,
-      sourcefile: "i1-network-virtual-entry.ts",
-    },
-    bundle: true,
-    write: false,
-    format: "esm",
-    platform: "node",
-    target: "es2022",
-  });
-  const mod = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-  return {
-    stepNative: mod.NativeRoot.Hardware.Cpu.stepNative,
-    nativeFaultDetail: mod.NativeRoot.Hardware.Cpu.nativeFaultDetail,
-    freshNativeState: mod.StateRoot.Hardware.Cpu.freshNativeState,
-  };
-}
-
-function compileVirtualGuest(root, scratch, name, source) {
-  const paths = variantPaths(root);
-  const obrc = fs.existsSync(paths.obrc)
-    ? paths.obrc
-    : path.join(root, "Compiler", "ObrCompiler", "obrc");
-  if (!fs.existsSync(obrc)) throw new Error(`obrc not found for ${root}: ${obrc}`);
-  const sourcePath = path.join(scratch, `${name}.obr`);
-  const output = path.join(scratch, name);
-  fs.writeFileSync(sourcePath, source, "utf8");
-  const includes = [
-    path.join(root, "Driver", "Nic"),
-    path.join(root, "ZerOS-PRO", "Hardware", "Memory"),
-    path.join(root, "ZerOS-PRO", "Hardware", "Motherboard"),
-    path.join(root, "Compiler", "ObrCompiler", "lib"),
-  ];
-  const sources = [
-    sourcePath,
-    path.join(root, "Driver", "Nic", "tcp.obr"),
-    path.join(root, "Driver", "Nic", "net.obr"),
-    path.join(root, "Driver", "Nic", "niclib.obr"),
-    path.join(root, "Compiler", "ObrCompiler", "lib", "obr", "proc", "proc.obr"),
-  ];
-  const args = [...sources, ...includes.flatMap((dir) => ["-I", dir]), "-o", output];
-  const result = spawnSync(obrc, args, { cwd: root, encoding: "utf8", timeout: 120000, windowsHide: true });
-  if (result.status !== 0 || !fs.existsSync(output)) {
-    throw new Error(`${name} guest compile failed status=${String(result.status)} ${cleanText(result.stdout ?? "")}${cleanText(result.stderr ?? "")}`);
-  }
-  return { output, sourcePath, log: cleanText(`${result.stdout ?? ""}${result.stderr ?? ""}`) };
-}
-
-async function ensureVirtualHarness(root, cache, logs) {
-  if (cache.has(root)) return cache.get(root);
-  const entry = { ok: false, error: null, scratch: null, native: null, clientBytes: null, serverBytes: null, maxWindowBytes: null, compileLogs: [] };
-  cache.set(root, entry);
-  try {
-    const maxWindow = detectTcpMaxWindow(root);
-    if (!maxWindow.available) throw new Error(`TcpMaxWindow unavailable: ${maxWindow.reason}`);
-    const windowBytes = Math.min(maxWindow.maxWindowBytes, 1048576);
-    entry.maxWindowBytes = maxWindow.maxWindowBytes;
-    entry.configuredWindowBytes = windowBytes;
-    entry.scratch = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i1-network-virtual-"));
-    const native = await loadVirtualNativeModules(root);
-    entry.native = native;
-    const client = compileVirtualGuest(root, entry.scratch, "virtual-client", guestClientSource(windowBytes));
-    const server = compileVirtualGuest(root, entry.scratch, "virtual-server", guestServerSource(windowBytes));
-    entry.clientBytes = fs.readFileSync(client.output);
-    entry.serverBytes = fs.readFileSync(server.output);
-    entry.compileLogs.push({ name: "virtual-client", log: client.log }, { name: "virtual-server", log: server.log });
-    entry.ok = true;
-    logs[`virtual-compile-${path.basename(root)}`] = entry.compileLogs.map((item) => `[${item.name}]\n${item.log}`).join("\n");
-  } catch (error) {
-    entry.error = cleanText(error instanceof Error ? error.message : String(error));
-    logs[`virtual-compile-${path.basename(root)}`] = entry.error;
-  }
-  return entry;
-}
-
-async function runVirtualTimeSample(root, harness, meta) {
-  const constants = I1_NETWORK_CONTROLLED_LINK_CONSTANTS;
-  const base = {
-    phase: meta.phase,
-    round: meta.round,
-    variant: meta.variant,
-    slot: meta.slot,
-    workloadId: "network-rtt20-100mbit-16mib",
-    metric: "throughput-mbit-s",
-    harness: "virtual-time-emulation",
-    realTime: false,
-    fixedEnvironmentEligible: false,
-  };
-  if (harness === null || harness.ok !== true) {
-    return {
-      ...base,
-      status: "failed",
-      value: null,
-      throughputMbitS: null,
-      message: `virtual-time harness unavailable: ${harness?.error ?? "not prepared"}`,
-      at: new Date().toISOString(),
-    };
-  }
-  const bdpBytes = computeBdpBytes(constants.rttMs, constants.linkMbit);
-  const configuredWindowBytes = harness.configuredWindowBytes;
-  const windowSufficient = configuredWindowBytes >= bdpBytes;
-  const preconditionMet = windowSufficient && constants.rttMs === 20 && constants.loss === 0 && constants.linkMbit === 100;
-  const link = createVirtualLinkState({ rttMs: constants.rttMs, linkMbit: constants.linkMbit, loss: constants.loss });
-  const net = virtualMakeNet(link);
-  const client = virtualMakeGuest("client", harness.clientBytes);
-  const server = virtualMakeGuest("server", harness.serverBytes);
-  client.state = harness.native.freshNativeState(VIRTUAL_ENTRY_BIT);
-  server.state = harness.native.freshNativeState(VIRTUAL_ENTRY_BIT);
-  virtualPreparePayload(client, MIB);
-  net.nodes.push(client, server);
-  const wallStart = performance.now();
-  try {
-    await virtualRunNet(harness.native, net);
-  } catch (error) {
-    return {
-      ...base,
-      status: "failed",
-      value: null,
-      throughputMbitS: null,
-      message: cleanText(error instanceof Error ? error.message : String(error)),
-      windowBytes: configuredWindowBytes,
-      maxWindowBytes: harness.maxWindowBytes,
-      bdpBytes,
-      windowSufficient,
-      preconditionMet,
-      at: new Date().toISOString(),
-    };
-  }
-  const wallMs = performance.now() - wallStart;
-  const clientRax = client.rax;
-  const serverRax = server.rax;
-  const clientResult = {
-    conn: virtualResultWord(client, 1),
-    sent: virtualResultWord(client, 2),
-    stats: Array.from({ length: 14 }, (_, index) => virtualStatWord(client, index)),
-  };
-  const serverResult = {
-    conn: virtualResultWord(server, 1),
-    got: virtualResultWord(server, 2),
-    payloadOk: virtualResultWord(server, 3),
-    recvCode: virtualResultWord(server, 4),
-    stats: Array.from({ length: 14 }, (_, index) => virtualStatWord(server, index)),
-  };
-  const clientData = net.frames.filter((entry) => entry.from === "client" && (entry.tcp?.payloadLength ?? 0) > 0);
-  const dataStartAt = clientData.length > 0 ? Math.min(...clientData.map((entry) => entry.sentAt)) : null;
-  const dataEndAt = clientData.length > 0 ? Math.max(...clientData.map((entry) => entry.at)) : null;
-  const transferMs = dataStartAt !== null && dataEndAt !== null ? dataEndAt - dataStartAt : null;
-  const effectiveMbit = transferMs !== null && transferMs > 0
-    ? computeThroughputMbitS(constants.payloadBytes, transferMs)
-    : null;
-  const stopAndWait = computeFirstFlightStopAndWait(net.frames);
-  const correctnessOk = clientRax === 0n
-    && serverRax === 0n
-    && clientResult.sent === BigInt(constants.payloadBytes)
-    && serverResult.got === BigInt(constants.payloadBytes)
-    && serverResult.payloadOk === 1n
-    && net.dropped === 0;
-  const measurementOk = correctnessOk && effectiveMbit !== null && effectiveMbit > 0;
-  return {
-    ...base,
-    status: measurementOk ? "ok" : "failed",
-    value: measurementOk ? effectiveMbit : null,
-    throughputMbitS: measurementOk ? effectiveMbit : null,
-    transferMs: transferMs !== null && transferMs > 0 ? transferMs : null,
-    wallMs,
-    virtualNowMs: net.now,
-    payloadBytes: constants.payloadBytes,
-    rttMs: constants.rttMs,
-    loss: constants.loss,
-    linkMbit: constants.linkMbit,
-    windowBytes: configuredWindowBytes,
-    maxWindowBytes: harness.maxWindowBytes,
-    bdpBytes,
-    windowSufficient,
-    preconditionMet,
-    stopAndWait: stopAndWait.stopAndWait,
-    firstFlightSegments: stopAndWait.firstFlightSegments,
-    dataSegmentsBeforeFirstAck: stopAndWait.dataSegmentsBeforeFirstAck,
-    dataSegments: stopAndWait.dataSegments,
-    retransmitsClient: clientResult.stats[10] ?? null,
-    retransmitsServer: serverResult.stats[10] ?? null,
-    clientRax: clientRax.toString(),
-    serverRax: serverRax.toString(),
-    clientResult: {
-      conn: clientResult.conn.toString(),
-      sent: clientResult.sent.toString(),
-      stats: clientResult.stats.map((value) => value.toString()),
-    },
-    serverResult: {
-      conn: serverResult.conn.toString(),
-      got: serverResult.got.toString(),
-      payloadOk: serverResult.payloadOk.toString(),
-      recvCode: serverResult.recvCode.toString(),
-      stats: serverResult.stats.map((value) => value.toString()),
-    },
-    correctnessOk,
-    preconditionBlocker: preconditionMet ? null : (windowSufficient ? null : I1_NETWORK_BLOCKERS["window-insufficient"]),
-    message: measurementOk
-      ? (preconditionMet ? null : "measured virtual-time transfer; precondition window-sufficient not met (window-insufficient)")
-      : "virtual-time guest transfer failed or was not verified",
-    at: new Date().toISOString(),
-  };
-}
-
 function controlledLinkDetectBlockers(capability) {
   const codes = capability.blockers.length > 0 ? capability.blockers : ["controlled-link-transfer-not-run"];
   return codes.map((code) => I1_NETWORK_BLOCKERS[code] ?? { code });
@@ -4678,82 +3825,42 @@ function makeVariantReport(workloadId, variant, plan, runs, options) {
     if (!verificationOk) reasons.push("verification not ok");
     if (targetApplicable && !checks.ratioWithinThreshold) reasons.push(ratio === null ? "ratio unavailable (missing internal or host control samples)" : `internal/host median ratio ${ratio.toFixed(4)} < ${def.threshold.hostControlRatioMin}`);
   } else if (workloadId === "network-rtt20-100mbit-16mib") {
-    if (plan.controlledLinkMode === "detect") {
-      const blockedAll = samples.length === expectedCount
-        && samples.every((sample) => sample.status === "blocked" && sample.value === null && sample.measured === null && sample.maxSuccess === null);
-      const blockersFromSamples = [...new Set(samples.flatMap((sample) => (sample.blockers ?? []).map((item) => item.code)))];
-      checks.samplesAllOk = false;
-      checks.verificationOk = false;
-      checks.blockedExplicitly = blockedAll;
-      checks.measuredNull = mainStats.stats === null;
-      checks.maxSuccessNull = maxSuccess === null;
-      targetPass = false;
-      measured = null;
-      status = "blocked";
-      const detectBlockerCodes = blockersFromSamples.length > 0
-        ? blockersFromSamples
-        : (options.controlledLink?.blockers?.length > 0 ? options.controlledLink.blockers : ["controlled-link-transfer-not-run"]);
-      const detected = options.controlledLink?.detected ?? {};
-      extra = {
-        blockers: detectBlockerCodes.map((code) => I1_NETWORK_BLOCKERS[code] ?? { code }),
-        blockedSamples: samples.filter((sample) => sample.status === "blocked").length,
-        plannedSamples: expectedCount,
-        measuredNull: mainStats.stats === null,
-        maxSuccessNull: maxSuccess === null,
-        detectedWindowBytes: detected.maxWindowBytes ?? null,
-        requiredWindowBytes: detected.requiredWindowBytes ?? 250000,
-        windowSufficient: detected.windowSufficient ?? null,
-        nicImpairmentSupported: detected.nicImpairmentSupported ?? null,
-        note: detectBlockerCodes.includes("controlled-link-transfer-not-run")
-          ? "detect mode performs capability detection only and did not execute a real controlled transfer; planned samples retained blocked with value=null/measured=null/maxSuccess=null."
-          : "No fake 20ms/100Mbit claim: preconditions are not met; planned samples retained with value=null/measured=null/maxSuccess=null.",
-      };
-      failure = {
-        code: detectBlockerCodes[0] ?? "controlled-link-transfer-not-run",
-        message: `blocked honestly: ${detectBlockerCodes.join(", ")}; detected TcpMaxWindow=${String(detected.maxWindowBytes ?? "unknown")} B, BDP=${String(detected.bdpBytes ?? 250000)} B`,
-        reasons: [...detectBlockerCodes],
-        detail: I1_NETWORK_BLOCKERS[detectBlockerCodes[0] ?? "controlled-link-transfer-not-run"] ?? null,
-      };
-      reasons.push(...failure.reasons);
-    } else {
-      const samplesVirtualOk = samples.length === expectedCount && samples.every((sample) => sample.status === "ok");
-      const preconditionAll = samples.length > 0 && samples.every((sample) => sample.preconditionMet === true && sample.windowSufficient === true);
-      const stopAndWaitAll = samples.length > 0 && samples.every((sample) => sample.stopAndWait === false);
-      checks.samplesAllOk = samplesVirtualOk;
-      checks.verificationOk = verificationOk;
-      checks.preconditionWindowSufficient = preconditionAll;
-      checks.effectiveAtLeast70 = mainStats.stats !== null && mainStats.stats.p50 >= def.threshold.minEffectiveMbit;
-      checks.forbidPerSegmentStopAndWait = stopAndWaitAll;
-      checks.realTimeFixedEnvironmentEvidence = false;
-      targetPass = false; // diagnostic only, never a real fixed-environment pass
-      status = mainStats.stats !== null ? "failed" : "blocked";
-      extra = {
-        basis: I1_NETWORK_HARNESSES["virtual-time-emulation"],
-        realTime: false,
-        fixedEnvironmentEligible: false,
-        diagnosticThresholdPass: samplesVirtualOk && verificationOk && preconditionAll && checks.effectiveAtLeast70 && stopAndWaitAll,
-        windowSufficient: samples.every((sample) => sample.windowSufficient === true),
-        measuredWindowBytes: samples[0]?.windowBytes ?? null,
-        bdpBytes: samples[0]?.bdpBytes ?? null,
-        preconditionMet: preconditionAll,
-        stopAndWaitForbidden: stopAndWaitAll,
-        effectiveMedianMbitS: mainStats.stats?.p50 ?? null,
-        note: "deterministic virtual-time emulation with real compiled product OBR guest images; diagnostic only, NOT real wall-clock fixed-environment pass evidence; window-insufficient still recorded.",
-      };
-      if (!samplesVirtualOk) reasons.push(`virtual-time samples not all ok (${samples.length}/${expectedCount})`);
-      if (!verificationOk) reasons.push("virtual-time verification not ok");
-      if (!preconditionAll) reasons.push("precondition not met: sufficient window (TcpMaxWindow below BDP)");
-      if (!checks.effectiveAtLeast70) reasons.push(mainStats.stats === null ? "no valid virtual-time samples" : `virtual median effective ${mainStats.stats.p50.toFixed(3)} < ${def.threshold.minEffectiveMbit} Mbit/s`);
-      if (!stopAndWaitAll) reasons.push("per-segment stop-and-wait detected");
-      reasons.push("virtual-time-emulation is not real-time fixed-environment evidence");
-      const harnessFailed = samples.some((sample) => sample.status === "failed" && typeof sample.windowBytes !== "number");
-      failure = {
-        code: harnessFailed ? "virtual-time-harness-failed" : (preconditionAll ? "virtual-time-diagnostic-only" : "window-insufficient"),
-        message: reasons.join("; "),
-        reasons: [...reasons],
-        detail: harnessFailed ? null : (preconditionAll ? null : I1_NETWORK_BLOCKERS["window-insufficient"]),
-      };
-    }
+    const blockedAll = samples.length === expectedCount
+      && samples.every((sample) => sample.status === "blocked" && sample.value === null && sample.measured === null && sample.maxSuccess === null);
+    const blockersFromSamples = [...new Set(samples.flatMap((sample) => (sample.blockers ?? []).map((item) => item.code)))];
+    checks.samplesAllOk = false;
+    checks.verificationOk = false;
+    checks.blockedExplicitly = blockedAll;
+    checks.measuredNull = mainStats.stats === null;
+    checks.maxSuccessNull = maxSuccess === null;
+    targetPass = false;
+    measured = null;
+    status = "blocked";
+    const detectBlockerCodes = blockersFromSamples.length > 0
+      ? blockersFromSamples
+      : (options.controlledLink?.blockers?.length > 0 ? options.controlledLink.blockers : ["controlled-link-transfer-not-run"]);
+    const detected = options.controlledLink?.detected ?? {};
+    extra = {
+      blockers: detectBlockerCodes.map((code) => I1_NETWORK_BLOCKERS[code] ?? { code }),
+      blockedSamples: samples.filter((sample) => sample.status === "blocked").length,
+      plannedSamples: expectedCount,
+      measuredNull: mainStats.stats === null,
+      maxSuccessNull: maxSuccess === null,
+      detectedWindowBytes: detected.maxWindowBytes ?? null,
+      requiredWindowBytes: detected.requiredWindowBytes ?? 250000,
+      windowSufficient: detected.windowSufficient ?? null,
+      nicImpairmentSupported: detected.nicImpairmentSupported ?? null,
+      note: detectBlockerCodes.includes("controlled-link-transfer-not-run")
+        ? "detect mode performs capability detection only and did not execute a real controlled transfer; planned samples retained blocked with value=null/measured=null/maxSuccess=null."
+        : "No fake 20ms/100Mbit claim: preconditions are not met; planned samples retained with value=null/measured=null/maxSuccess=null.",
+    };
+    failure = {
+      code: detectBlockerCodes[0] ?? "controlled-link-transfer-not-run",
+      message: `blocked honestly: ${detectBlockerCodes.join(", ")}; detected TcpMaxWindow=${String(detected.maxWindowBytes ?? "unknown")} B, BDP=${String(detected.bdpBytes ?? 250000)} B`,
+      reasons: [...detectBlockerCodes],
+      detail: I1_NETWORK_BLOCKERS[detectBlockerCodes[0] ?? "controlled-link-transfer-not-run"] ?? null,
+    };
+    reasons.push(...failure.reasons);
   } else if (workloadId === "network-silent-destination") {
     const normalPromptPass = normalStats?.stats !== null
       && normalStats.stats.max < 800
@@ -4867,7 +3974,7 @@ function makeVariantReport(workloadId, variant, plan, runs, options) {
 }
 
 export function buildNetworkReport(plan, options, context) {
-  const { runs, capability, controlledLink, provenance, environment, cleanup, sessionErrors, fatalError, logs, scratchCleanup } = context;
+  const { runs, capability, controlledLink, provenance, environment, cleanup, sessionErrors, fatalError, logs } = context;
   const workloads = {};
   const targetVariant = plan.variants.includes("new") ? "new" : plan.variants[0];
   let allTargetsPass = true;
@@ -4879,22 +3986,6 @@ export function buildNetworkReport(plan, options, context) {
     }
     const targetOk = variants[targetVariant].ok;
     if (!targetOk) allTargetsPass = false;
-    const hashSets = plan.variants.map((variant) => variants[variant].verificationHashes);
-    const hashMatch = plan.variants.length < 2
-      ? null
-      : hashSets.every((set) => set.length === hashSets[0].length && set.every((value, index) => value === hashSets[0][index]));
-    const baselineComparable = plan.variants.every((variant) => variants[variant].verificationOk);
-    const reasons = [];
-    const baselineReasons = [];
-    if (!hashMatch && hashMatch !== null) {
-      if (baselineComparable) {
-        reasons.push("verification result hash mismatch across variants");
-        allTargetsPass = false;
-      } else {
-        baselineReasons.push("old baseline verification failed or is unsupported; result hash comparison recorded as mismatch");
-      }
-    }
-    const targetPass = targetOk && (baselineComparable ? hashMatch !== false : true);
     const blocked = plan.variants.some((variant) => variants[variant].status === "blocked");
     workloads[workloadId] = {
       workloadId,
@@ -4904,19 +3995,9 @@ export function buildNetworkReport(plan, options, context) {
       unit: def.unit,
       threshold: def.threshold,
       targetVariant,
-      targetPass,
+      targetPass: targetOk,
       blocked,
-      resultHashMatch: hashMatch,
-      baselineComparable,
-      reasons: [
-        ...reasons,
-        ...baselineReasons,
-        ...plan.variants.flatMap((variant) => (variants[variant].ok || variant !== targetVariant ? [] : [`${variant}: ${variants[variant].reasons.join("; ")}`])),
-      ],
-      baselineReasons: [
-        ...baselineReasons,
-        ...plan.variants.flatMap((variant) => (variant === targetVariant || variants[variant].ok ? [] : [`${variant}: ${variants[variant].reasons.join("; ")}`])),
-      ],
+      reasons: variants[targetVariant].reasons,
       variants,
     };
   }
@@ -4961,14 +4042,16 @@ export function buildNetworkReport(plan, options, context) {
       }
     }
   }
-  const traceFalse = allSamples.filter((item) => item.traceOffClean !== undefined && item.traceOffClean !== null && item.traceOffClean !== true);
-  const realConsoleErrors = runs.flatMap((run) => (run.consoleErrors ?? []).filter((item) => item.ignored !== true));
+  // Standalone wire/host cells have no guest trace; browser command cells do.
+  const traceFalse = allSamples.filter((item) => item.traceOffClean === false
+    || (item.workloadId === "network-silent-destination" && item.traceOffClean !== true));
+  const realConsoleErrors = runs.flatMap((run) => run.consoleErrors ?? []);
   const evidenceChecks = {
     noFatalError: fatalError === null,
     noSessionErrors: (sessionErrors ?? []).length === 0,
     allSamplesRetained: inventoryProblems.length === 0,
     zeroFillAbsent: zeroFillProblems.length === 0,
-    traceOffStatusOnlyClean: traceFalse.length === 0,
+    traceClosed: traceFalse.length === 0,
     debugFlagsZeroDuringRuns: cleanup.flags.debugFlagsZeroDuringRuns === true,
     debugFlagsRestored: cleanup.flags.debugRestored === true,
     displayFlagsRestored: cleanup.flags.displayRestored === true,
@@ -4984,8 +4067,7 @@ export function buildNetworkReport(plan, options, context) {
     hostControlMeasuredFor64MiB: !plan.selection.includes("network-internal-64mib-throughput")
       || plan.variants.every((variant) => (workloads["network-internal-64mib-throughput"]?.variants?.[variant]?.extra?.hostControl?.scoredCount ?? 0) > 0
         && workloads["network-internal-64mib-throughput"]?.variants?.[variant]?.extra?.hostControl?.countedOnce === true),
-    virtualTimeNotClaimedReal: !plan.selection.includes("network-rtt20-100mbit-16mib") || plan.controlledLinkMode !== "virtual-time"
-      || plan.variants.every((variant) => workloads["network-rtt20-100mbit-16mib"]?.variants?.[variant]?.checks?.realTimeFixedEnvironmentEvidence === false),
+
   };
   const evidenceFailed = Object.entries(evidenceChecks).filter(([, value]) => value !== true).map(([name]) => name);
   const probeOk = fatalError === null
@@ -5002,14 +4084,12 @@ export function buildNetworkReport(plan, options, context) {
     && cleanup.debugPortReleased === true
     && realConsoleErrors.length === 0
     && evidenceChecks.rttDetectBlockedExplicitly === true
-    && evidenceChecks.hostControlMeasuredFor64MiB === true
-    && evidenceChecks.virtualTimeNotClaimedReal === true;
-  const evidenceComplete = probeOk
-    && plan.gates.hotProfileSatisfied
-    && plan.variants.length === 2
-    && options.limitRuns === null;
+    && evidenceChecks.hostControlMeasuredFor64MiB === true;
   const targetsPass = allTargetsPass && Object.values(workloads).every((item) => item.targetPass === true);
-  const ok = evidenceComplete && targetsPass;
+  const evidenceComplete = probeOk && targetsPass
+    && plan.gates.hotProfileSatisfied
+    && options.limitRuns === null;
+  const ok = evidenceComplete;
   const finishedAt = new Date().toISOString();
   const report = {
     schema: I1_NETWORK_SCHEMA,
@@ -5027,7 +4107,6 @@ export function buildNetworkReport(plan, options, context) {
     zeroFillProblems,
     options: {
       root: options.root,
-      oldRoot: options.oldRoot,
       chrome: options.chrome,
       nicBin: options.nicBin,
       workloads: options.workloads,
@@ -5056,7 +4135,6 @@ export function buildNetworkReport(plan, options, context) {
     runs,
     sessionErrors,
     cleanup,
-    scratchCleanup,
     processLogs: Object.keys(logs ?? {}),
     notes: buildNotes({
       plan,
@@ -5079,7 +4157,7 @@ export function buildNotes(reportOrInput) {
   const report = reportOrInput?.report ?? reportOrInput;
   const plan = reportOrInput?.plan ?? report?.plan;
   const lines = [];
-  lines.push("# I1 line-104 network probe notes");
+  lines.push("# I1 network probe notes");
   lines.push("");
   lines.push("## Bases (honest definitions)");
   lines.push("");
@@ -5091,13 +4169,13 @@ export function buildNotes(reportOrInput) {
   lines.push("## Workload mapping");
   lines.push("");
   lines.push("- `network-internal-1mib-data`: real zeros-nic virtual wire ZNC2 segment `virtual:i1bench`, one 1 MiB frame, full byte verification; data phase = wall clock TX submit -> RX complete; p95 <= 20 ms.");
-  lines.push("- `network-internal-64mib-throughput`: real zeros-nic virtual wire 64 MiB = 64 x 1 MiB frames in ZNC2 batches with the receiver ZNC2 endpoint in a separate Node process (independent JS event loop; every byte verified in that receiver process); payload counted once; compared to same-run same-host loopback TCP 64 MiB binary control (ephemeral 127.0.0.1 port, receiving server also in a separate Node process, counted once); internal/host median ratio >= 0.5 for the new variant. The old baseline records the same measurements without gating new-variant thresholds.");
-  lines.push("- `network-rtt20-100mbit-16mib`: default `--controlled-link=detect` performs capability detection only (NIC shaping options, host traffic-control availability, TcpMaxWindow vs BDP 250000 B) and never fabricates a transfer; planned samples are retained blocked with value=null/measured=null/maxSuccess=null and the detected blockers/preconditions recorded. Optional `--controlled-link=virtual-time` runs a deterministic virtual-time guest harness (real compiled OBR guest images, exact 20 ms RTT propagation, 0 loss, 100 Mbit/s strict serialization, real product max window) and is explicitly labelled non-real-time, not fixed-environment eligible, and never claims a pass if window-insufficient.");
+  lines.push("- `network-internal-64mib-throughput`: real zeros-nic virtual wire 64 MiB = 64 x 1 MiB frames in ZNC2 batches with the receiver ZNC2 endpoint in a separate Node process (independent JS event loop; every byte verified in that receiver process); payload counted once; compared to same-run same-host loopback TCP 64 MiB binary control (ephemeral 127.0.0.1 port, receiving server also in a separate Node process, counted once); internal/host median ratio >= 0.5.");
+  lines.push("- `network-rtt20-100mbit-16mib`: `--controlled-link=detect` checks NIC shaping capabilities and TcpMaxWindow against BDP (250000 B; `window-insufficient` when below BDP). No transfer is timed: the planned samples remain blocked with null values. Acceptance requires a real 16 MiB transfer at >=70 Mbit/s and no per-segment stop-and-wait.");
   lines.push("- `network-silent-destination`: real headed page + `/app/netecho` + local virtual-switch peer modes: normal (ARP+UDP echo, must answer promptly <800 ms), silent (no ARP reply, total deadline <=800 ms), arp-only application-silent (secondary), explicit long wait `ping -c 1 -W 1.5 10.0.0.1` reported separately with user-visible `-W` semantics.");
   lines.push("");
   lines.push("## Fixed environment");
   lines.push("");
-  lines.push("- Headed Chrome <= 2K, clean temporary profile, foreground page; Vite fixed port 5181 (strictPort; 5173 forbidden); single NAS on 8765; NIC virtual wire on 8766; `/boot/debug` forced to 0 status-only trace and restored byte-for-byte; display flag set to fixed requested size and restored byte-for-byte.");
+  lines.push("- Headed Chrome <= 2K, clean temporary profile, foreground page; Vite fixed port 15181 (strictPort; 5173 forbidden); single NAS on 18765; NIC virtual wire on 18766; `/boot/debug` forced to 0 with host trace closed and restored byte-for-byte; display flag set to fixed requested size and restored byte-for-byte.");
   lines.push("- Raw samples retained (including blocked/failed/missing); failed/blocked values are null, never zero-filled; host control counted once; evidence UTF-8 without NUL and covered by SHA256SUMS except SHA256SUMS itself.");
   lines.push("");
   if (report?.controlledLink !== undefined) {
@@ -5135,20 +4213,9 @@ export function buildNotes(reportOrInput) {
     lines.push(`- profilesRemoved: ${String(report.cleanup.profilesRemoved)}; processesCleaned: ${String(report.cleanup.processesCleaned)}; serverPortsReleased: ${String(report.cleanup.serverPortsReleased)}; debugPortReleased: ${String(report.cleanup.debugPortReleased)}`);
     lines.push("");
   }
-  lines.push("## Later run commands (only when ports 5181/8765/8766 are free)");
+  lines.push("## Reproduction");
   lines.push("");
-  lines.push("```powershell");
-  lines.push("node Toolchain/i1-network-probe.mjs --out=<evidence-dir> --plan-only --variants=old,new --first=old --profile=hot");
-  lines.push("node Toolchain/i1-network-probe.mjs --out=<evidence-dir> --dry-run --root=<worktree-root> --old-root=<sealed-old-root> --chrome=<chrome-path>");
-  lines.push("node Toolchain/i1-network-probe.mjs --out=<evidence-dir> --root=<worktree-root> --old-root=<sealed-old-root> --variants=old,new --first=old --profile=single --workloads=network-internal-1mib-data,network-internal-64mib-throughput,network-silent-destination --nic-bin=<zeros-nic.exe> --width=1280 --height=900 --debug-port=9421");
-  lines.push("```");
-  lines.push("");
-  lines.push("For the virtual-time diagnostic (guest-only, not real-time fixed-environment evidence):");
-  lines.push("");
-  lines.push("```powershell");
-  lines.push("node Toolchain/i1-network-probe.mjs --out=<dir> --profile=single --workloads=network-rtt20-100mbit-16mib --controlled-link=virtual-time --variants=new");
-  lines.push("```");
-  lines.push("");
+  lines.push("Use an isolated `ZEROS_GUEST_ROOT` and separate, empty output directories. See `Toolchain/i1-measurement.md`.");
   return `${lines.join("\n")}\n`;
 }
 
@@ -5280,42 +4347,6 @@ async function runWorkloadForRun(runResult, planRun, workloadId, session, option
     runResult.verifications.push(blockedControlledLinkVerification({ round: planRun.round, variant: planRun.variant }, context.controlledLink));
     return;
   }
-  if (workloadId === "network-rtt20-100mbit-16mib" && plan.controlledLinkMode === "virtual-time") {
-    const root = planRun.variant === "old" ? options.oldRoot : options.root;
-    const harness = await ensureVirtualHarness(root, context.virtualHarnessCache, context.logs);
-    const verifyMeta = { phase: "verify", round: planRun.round, variant: planRun.variant, slot: 0 };
-    const verifySample = await runVirtualTimeSample(root, harness, verifyMeta);
-    runResult.verifications.push({
-      status: verifySample.status === "ok" ? "ok" : verifySample.status,
-      phase: "verify",
-      round: planRun.round,
-      variant: planRun.variant,
-      slot: 0,
-      workloadId,
-      frameSha256: null,
-      payloadBytes: I1_NETWORK_CONTROLLED_LINK_CONSTANTS.payloadBytes,
-      verified: verifySample.status === "ok" && verifySample.correctnessOk === true,
-      transfer: verifySample,
-      resultSha256: verifySample.status === "ok" ? sha256(Buffer.from(JSON.stringify({
-        payloadBytes: verifySample.payloadBytes,
-        clientRax: verifySample.clientRax,
-        serverRax: verifySample.serverRax,
-        clientSent: verifySample.clientResult?.sent ?? null,
-        serverGot: verifySample.serverResult?.got ?? null,
-        serverPayloadOk: verifySample.serverResult?.payloadOk ?? null,
-      }), "utf8")) : null,
-      message: verifySample.message ?? null,
-      at: new Date().toISOString(),
-    });
-    for (const [phase, count] of phases) {
-      for (let slot = 0; slot < count; slot += 1) {
-        const sample = await runVirtualTimeSample(root, harness, { phase, round: planRun.round, variant: planRun.variant, slot });
-        runResult.samples.push(sample);
-        if (phase === "scored") process.stderr.write(`[i1-network] ${planRun.label} ${workloadId} ${phase}[${String(slot)}] ${sample.status} Mbit/s=${sample.value === null ? "null" : Number(sample.value).toFixed(3)} windowSufficient=${String(sample.windowSufficient)} stopAndWait=${String(sample.stopAndWait)}\n`);
-      }
-    }
-    return;
-  }
   if (workloadId === "network-internal-1mib-data" || workloadId === "network-internal-64mib-throughput") {
     const payloadBytes = workloadId === "network-internal-1mib-data" ? MIB : 64 * MIB;
     const pair = await ensureBenchPair(session);
@@ -5441,10 +4472,10 @@ async function runWorkloadForRun(runResult, planRun, workloadId, session, option
 }
 
 async function runProbe(options) {
+  const guestImages = await requireBuiltGuest(options.root, options.guestRoot);
   const startedAt = new Date().toISOString();
   const outDir = options.out;
-  fs.rmSync(outDir, { recursive: true, force: true });
-  fs.mkdirSync(outDir, { recursive: true });
+  prepareEvidenceDirectory(outDir);
   const logDir = path.join(outDir, "process-logs");
   fs.mkdirSync(logDir, { recursive: true });
   const plan = buildNetworkPlan({
@@ -5462,8 +4493,9 @@ async function runProbe(options) {
   });
   writeJson(path.join(outDir, "plan.json"), plan);
   const selection = plan.selection;
-  const roots = [...new Set(plan.variants.map((variant) => (variant === "old" ? options.oldRoot : options.root)).filter(Boolean))];
-  const capability = Object.fromEntries(roots.map((root) => [root, analyzeRootCapabilities(root, options, plan)]));
+  if (plan.runtime.requiresPageRuntime) requireTerminalGuest(options.guestRoot);
+  const roots = [options.root];
+  const capability = Object.fromEntries(roots.map((root) => [root, analyzeRootCapabilities(root, options)]));
   const controlledLink = detectControlledLinkCapability(options, roots);
   const hostBefore = detectHostInfo(options.chrome);
   const logs = {};
@@ -5473,8 +4505,6 @@ async function runProbe(options) {
   const allProfiles = [];
   const flagBackups = new Map();
   const displayBackups = new Map();
-  const virtualHarnessCache = new Map();
-  const scratchDirs = new Set();
   let fatalError = null;
   let debugFlagsZeroDuringRuns = false;
   let debugRestored = true;
@@ -5486,9 +4516,9 @@ async function runProbe(options) {
   let payload64 = null;
   let displayWritten = { mode: "auto", width: options.width, height: options.height, hex: null };
   const provenance = {
+    guestImages,
     schema: I1_NETWORK_SOURCE_STATE_SCHEMA,
-    newRoot: rootProvenance(options.root),
-    oldRoot: rootProvenance(options.oldRoot),
+    product: rootProvenance(options.root, options.guestRoot),
     toolPath: fileURLToPath(import.meta.url),
     toolSha256: sha256File(fileURLToPath(import.meta.url)),
     flags: {},
@@ -5499,7 +4529,7 @@ async function runProbe(options) {
     }
     if (plan.runtime.anySession) {
       for (const root of roots) {
-        const paths = variantPaths(root);
+        const paths = variantPaths(root, options.guestRoot);
         flagBackups.set(paths.debugFlag, readFlagBytes(paths.debugFlag));
         displayBackups.set(paths.displayFlag, readFlagBytes(paths.displayFlag));
         fs.mkdirSync(path.dirname(paths.debugFlag), { recursive: true });
@@ -5508,12 +4538,12 @@ async function runProbe(options) {
       const displayBytes = displayFixedBytes(options.width, options.height);
       displayWritten = { mode: "fixed", width: options.width, height: options.height, bytes: displayBytes.length, hex: displayBytes.toString("hex") };
       for (const root of roots) {
-        const paths = variantPaths(root);
+        const paths = variantPaths(root, options.guestRoot);
         fs.mkdirSync(path.dirname(paths.displayFlag), { recursive: true });
         fs.writeFileSync(paths.displayFlag, displayBytes);
       }
       debugFlagsZeroDuringRuns = roots.every((root) => {
-        const bytes = readFlagBytes(variantPaths(root).debugFlag);
+        const bytes = readFlagBytes(variantPaths(root, options.guestRoot).debugFlag);
         return bytes !== null && bytes.length === 1 && bytes[0] === 0;
       });
     } else {
@@ -5524,7 +4554,7 @@ async function runProbe(options) {
     const plannedRuns = options.limitRuns !== null ? plan.runs.slice(0, options.limitRuns) : plan.runs;
     for (let index = 0; index < plannedRuns.length; index += 1) {
       const planRun = plannedRuns[index];
-      const root = planRun.variant === "old" ? options.oldRoot : options.root;
+      const root = options.root;
       const tag = `run-${String(planRun.position + 1).padStart(2, "0")}-${planRun.variant}`;
       const runResult = {
         position: planRun.position,
@@ -5586,7 +4616,6 @@ async function runProbe(options) {
               plan,
               controlledLink,
               payload64,
-              virtualHarnessCache,
               logs,
             });
           } catch (error) {
@@ -5640,7 +4669,7 @@ async function runProbe(options) {
     processesCleaned = processesCleaned && processes.every((entry) => entry.child === undefined || entry.child.exitCode !== null || entry.child.signalCode !== null || entry.child.__spawnError !== undefined);
     if (plan.runtime.anySession) {
       debugFlagsZeroDuringRuns = debugFlagsZeroDuringRuns && roots.every((root) => {
-        const bytes = readFlagBytes(variantPaths(root).debugFlag);
+        const bytes = readFlagBytes(variantPaths(root, options.guestRoot).debugFlag);
         return bytes !== null && bytes.length === 1 && bytes[0] === 0;
       });
     }
@@ -5654,14 +4683,6 @@ async function runProbe(options) {
     }
     debugRestored = Object.values(debugRestoredMap).every((value) => value === true);
     displayRestored = Object.values(displayRestoredMap).every((value) => value === true);
-    for (const dir of scratchDirs) {
-      try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* ignore */ }
-    }
-    for (const entry of virtualHarnessCache.values()) {
-      if (entry?.scratch) {
-        try { fs.rmSync(entry.scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* ignore */ }
-      }
-    }
     provenance.flags = {
       debugBefore: Object.fromEntries([...flagBackups].map(([file, bytes]) => [file, bytes === null ? null : { bytes: bytes.length, hex: bytes.toString("hex") }])),
       displayBefore: Object.fromEntries([...displayBackups].map(([file, bytes]) => [file, bytes === null ? null : { bytes: bytes.length, hex: bytes.toString("hex") }])),
@@ -5705,10 +4726,6 @@ async function runProbe(options) {
     chromeProfiles: allProfiles.length,
     note: plan.runtime.anySession === false ? "no fixed-environment session launched for this selection; flags/ports untouched" : null,
   };
-  const scratchCleanup = {
-    dirsAttempted: [...scratchDirs, ...Object.values(Object.fromEntries(virtualHarnessCache)).map((entry) => entry?.scratch).filter(Boolean)],
-    removed: true,
-  };
   for (const [name, text] of Object.entries(logs)) writeText(path.join(logDir, `${name}.log`), text);
   const report = buildNetworkReport(plan, options, {
     runs,
@@ -5723,13 +4740,12 @@ async function runProbe(options) {
       width: options.width,
       height: options.height,
       debugFlagValueDuringRuns: plan.runtime.anySession ? 0 : null,
-      traceMode: "status-only debug=0 during runs; restored after",
+      traceMode: "host trace closed (debug=0) during runs; flags restored after",
     },
     cleanup,
     sessionErrors,
     fatalError,
     logs,
-    scratchCleanup,
     startedAt,
   });
   const summary = {
@@ -5774,7 +4790,6 @@ async function runProbe(options) {
     workloads: Object.fromEntries(Object.entries(report.workloads).map(([id, item]) => [id, {
       targetPass: item.targetPass,
       blocked: item.blocked,
-      resultHashMatch: item.resultHashMatch,
       reasons: item.reasons,
       variants: Object.fromEntries(Object.entries(item.variants).map(([variant, data]) => [variant, {
         ok: data.ok,
@@ -5847,7 +4862,7 @@ export async function main(argv) {
       width: options.width,
       height: options.height,
     });
-    fs.mkdirSync(options.out, { recursive: true });
+    prepareEvidenceDirectory(options.out);
     writeJson(path.join(options.out, "plan.json"), plan);
     process.stdout.write(`${JSON.stringify({
       ok: true,
@@ -5870,7 +4885,7 @@ export async function main(argv) {
   }
   if (options.dryRun) {
     const report = buildDryRunReport(options);
-    fs.mkdirSync(options.out, { recursive: true });
+    prepareEvidenceDirectory(options.out);
     writeJson(path.join(options.out, "plan.json"), report.plan);
     writeJson(path.join(options.out, "dry-run.json"), report);
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);

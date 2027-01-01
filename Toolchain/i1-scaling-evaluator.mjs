@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * Draft W57 I1 line-107 scaling evaluator (preparation only, not wired into
- * any Toolchain package/build/probe).
+ * Offline evaluator for current-guest scaling measurements.
  *
  * Pure data evaluator: it never launches a browser, NAS, Vite, headless
  * machine, build or benchmark. It validates a raw bundle captured elsewhere
@@ -15,23 +14,21 @@
  *     machineCoreCount and actual worker/user cores / observed cores);
  *   - multi-core non-blocking checks (other group starts while multi-core run
  *     is active; independent orchestration groups not blocked by scaling);
- *   - explicit deferred/excluded 60-minute mixed stress record (per user
- *     policy; never marks I1 line 107 complete without an actually evaluated
- *     soak).
+ *   - explicit status for the separately evaluated 60-minute mixed stress run.
  *
- * Input schema:  zeros.zap-rewrite.i1-scaling-run/1
- * Output schema: zeros.zap-rewrite.i1-scaling-report/1
+ * Input schema:  zeros.performance.i1-scaling-run/1
+ * Output schema: zeros.performance.i1-scaling-report/1
  *
  * Usage:
- *   node scaling-evaluator.mjs --input=<bundle.json> --out=<report.json>
+ *   node Toolchain/i1-scaling-evaluator.mjs --input=<bundle.json> --out=<report.json>
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const INPUT_SCHEMA = "zeros.zap-rewrite.i1-scaling-run/1";
-export const REPORT_SCHEMA = "zeros.zap-rewrite.i1-scaling-report/1";
+export const INPUT_SCHEMA = "zeros.performance.i1-scaling-run/1";
+export const REPORT_SCHEMA = "zeros.performance.i1-scaling-report/1";
 export const CORE_LABELS = Object.freeze(["1", "4", "7"]);
 export const ABSOLUTE16_LABEL = "16";
 
@@ -49,8 +46,8 @@ export const DEFAULT_GATES = Object.freeze({
   absolute16RoundsMin: 5,
   absolute16WarmupPerRoundMin: 5,
   absolute16ScoredPerRoundMin: 30,
-  fixedPreviewPort: 5181,
-  fixedNasPort: 8765,
+  fixedPreviewPort: probePorts().preview,
+  fixedNasPort: probePorts().nas,
   forbiddenPreviewPort: 5173,
 });
 
@@ -990,7 +987,7 @@ function evaluateStressPolicy(input, diag) {
     report.checked = false;
     report.itemComplete = false;
     report.reason = reason;
-    diag.warn("stress", "soak-not-evaluated-by-draft", "stressMixed60Min.executed=true but this draft evaluator does not validate drain/resource-baseline soak evidence; line 107 cannot be marked complete");
+    diag.warn("stress", "soak-not-evaluated-by-draft", "stressMixed60Min.executed=true but this evaluator does not validate the resource-drain evidence required for soak acceptance");
     if (!requiresApproval) {
       diag.error("stress", "soak-policy-invalid", "executed soak record must preserve requiresExplicitApproval=true policy");
     }
@@ -1010,6 +1007,49 @@ function evaluateStressPolicy(input, diag) {
   if (raw.durationSeconds !== undefined && raw.durationSeconds !== 3600) {
     diag.warn("stress", "soak-duration-policy", `stress policy durationSeconds recorded as ${String(raw.durationSeconds)} (expected 3600)`, { durationSeconds: raw.durationSeconds });
   }
+  return report;
+}
+
+function evaluateUnboundCpuwork(input, report, diag) {
+  report.workload = { id: "cpuwork", ...CPUWORK, placement: CPUWORK_PLACEMENT };
+  report.fixedCoreEligible = false;
+  report.subparts = { fixedCoreScaling: "unavailable", absolute16: "unavailable", nonBlocking: "unverified", stressMixed60Min: "deferred-excluded" };
+  report.threadCountDiagnostic = {};
+  if (!Array.isArray(input.samples)) {
+    diag.error("input", "missing-cpuwork-samples", "scheduler-managed bundle must contain samples");
+  }
+  for (const [index, sample] of (Array.isArray(input.samples) ? input.samples : []).entries()) {
+    if (!isPlainObject(sample) || ![1, 4, 7, CPUWORK.absolute16Workers].includes(sample.workers)) {
+      diag.error("input", "invalid-cpuwork-sample", `sample ${index}: invalid worker count`);
+      continue;
+    }
+    const group = report.threadCountDiagnostic[sample.workers] ??= { samples: [] };
+    const entry = { index, round: sample.round ?? null, phase: sample.phase ?? null,
+      status: sample.status ?? "missing", guestMonotonicNs: null, hostWallMs: null };
+    group.samples.push(entry);
+    if (sample.status !== "ok") continue;
+    try {
+      if (sample.exitCode !== 0 || sample.coresObserved != null || sample.perCoreWork != null) {
+        throw new Error("successful unbound sample requires exit 0 and cannot declare per-core evidence");
+      }
+      const result = parseCpuworkOutput(sample.stdout, { workers: sample.workers });
+      entry.guestMonotonicNs = result.elapsedNs;
+      entry.resultSha256 = result.resultSha256;
+      entry.hostWallMs = Number.isFinite(sample.hostWallMs) && sample.hostWallMs > 0 ? sample.hostWallMs : null;
+    } catch (error) {
+      entry.status = "invalid";
+      diag.error("input", "invalid-cpuwork-evidence", `sample ${index}: ${error.message}`);
+    }
+  }
+  for (const group of Object.values(report.threadCountDiagnostic)) {
+    const scored = group.samples.filter(sample => sample.status === "ok" && sample.phase === "scored");
+    group.guestMonotonicNs = scored.length ? summarizeValues(scored.map(sample => sample.guestMonotonicNs)) : null;
+    const wall = scored.filter(sample => sample.hostWallMs !== null).map(sample => sample.hostWallMs);
+    group.hostWallMs = wall.length ? summarizeValues(wall) : null;
+  }
+  diag.warn("profiles", "fixed-core-placement-unavailable", "ZKABI2 thread does not bind a worker to a requested CPU; thread-count timings are diagnostic only");
+  report.errors = diag.errors;
+  report.warnings = diag.warnings;
   return report;
 }
 
@@ -1053,6 +1093,7 @@ export function evaluateScalingBundle(input, options = {}) {
   if (input.schema !== INPUT_SCHEMA) {
     diag.error("input", "invalid-schema", `input schema must be ${INPUT_SCHEMA}, got ${String(input.schema)}`);
   }
+  if (input.workload?.placement === CPUWORK_PLACEMENT) return evaluateUnboundCpuwork(input, report, diag);
   validateEnvironment(input.environment, gates, diag);
   report.environment = isPlainObject(input.environment) ? { ...input.environment } : null;
   const workload = validateWorkload(input.workload, diag);
@@ -1123,7 +1164,7 @@ function main() {
     process.exit(2);
   }
   if (options.help || options.input === null || options.out === null) {
-    process.stdout.write("Usage: node scaling-evaluator.mjs --input=<bundle.json> --out=<report.json>\n");
+    process.stdout.write("Usage: node Toolchain/i1-scaling-evaluator.mjs --input=<bundle.json> --out=<report.json>\n");
     process.exit(options.help ? 0 : 2);
   }
   let input;
@@ -1155,3 +1196,5 @@ function main() {
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
   main();
 }
+import { probePorts } from "./i1-vite.mjs";
+import { CPUWORK, CPUWORK_PLACEMENT, parseCpuworkOutput } from "./i1-scaling-cpuwork.mjs";

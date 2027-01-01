@@ -1,0 +1,264 @@
+#VERSION 2
+import termgrid;
+import memory;
+import obr.zcp3;
+
+const long FIXTURE_BYTES = 1024L;
+
+deRfun host(long op, long arg, long address, long length): long {
+    array[long, 12] request;
+    array[long, 8] completion;
+    request[0] = op; request[1] = arg; request[2] = address; request[3] = length;
+    request[11] = (long)&completion[0];
+    return obr::zcp3::svc((long)&request[0]);
+}
+
+deRfun control(long address, long length): long { return host(1L, 0L, address, length); }
+deRfun reportCopy(long id, long address, long length): long { return host(2L, id, address, length); }
+
+deRfun input(TermGrid* g, long id, long buf): long {
+    long len = host(0L, id, buf, FIXTURE_BYTES);
+    if (len < 0L) return len;
+    return gridFeed(g, buf, len) == len ? 0L : -1L;
+}
+
+deRfun word(long data, long index): long { return memory::load64(data + index * 8L); }
+deRfun span(long data, long cols, long index): long { return data + 48L + index * (24L + cols * 16L); }
+deRfun scalar(long row, long col): long { return word(row, 3L + col * 2L); }
+deRfun attr(long row, long col): long { return word(row, 4L + col * 2L); }
+
+deRfun fragments(long buf, long out): long {
+    long len = host(0L, 0L, buf, FIXTURE_BYTES);
+    long split = 0L;
+    while (split <= len + 1L) {
+        TermGrid g;
+        if (gridInit(&g, 6L, 3L, 2L) != 0L) return 11L;
+        gridEpoch(&g, 723L);
+        gridControl(&g, &control);
+        host(3L, split, 0L, 0L);
+        if (gridPresent(&g, out, 167L) != -28L) return 12L;
+        if (gridPresent(&g, out, 168L) != 168L || word(out, 0L) != 723L || word(out, 4L) != 1L) return 13L;
+        if (gridPresent(&g, out, 65536L) != 288L || word(span(out, 6L, 0L), 0L) != 1L) return 14L;
+        if (gridPresent(&g, 0L, 0L) != 0L) return 15L;
+        if (split <= len) {
+            if (gridFeed(&g, buf, split) != split) return 16L;
+            host(6L, split, 0L, 0L);
+            if (gridFeed(&g, buf + split, len - split) != len - split) return 16L;
+        } else {
+            long i = 0L;
+            while (i < len) {
+                if (gridFeed(&g, buf + i, 1L) != 1L) return 17L;
+                i = i + 1L;
+                host(6L, i, 0L, 0L);
+            }
+        }
+        if (gridPresent(&g, out, 65536L) != 168L) return 18L;
+        if (word(out, 1L) != 1L || word(out, 2L) != 0L || word(out, 3L) != 5L || word(out, 4L) != 1L || word(out, 5L) != 0L) return 19L;
+        long row = span(out, 6L, 0L);
+        if (word(row, 0L) != 0L || word(row, 1L) != 0L || word(row, 2L) != 6L) return 20L;
+        if (scalar(row, 0L) != 65L || scalar(row, 1L) != 0x4e2dL || scalar(row, 2L) != 0L ||
+            scalar(row, 3L) != 0x1f600L || scalar(row, 4L) != 0L || scalar(row, 5L) != 33L) {
+            host(4L, split, row, 120L);
+            return 21L;
+        }
+        if (attr(row, 1L) != 0x0200000000d0d0d0L || attr(row, 2L) != 0xd0d0d0L ||
+            attr(row, 3L) != 0x0200ff0000010203L || attr(row, 4L) != 0x0000ff0000010203L ||
+            attr(row, 5L) != 0x0100000000d0d0d0L) return 22L;
+        gridSelect(&g, 0L, 4L, 1L);
+        gridSelect(&g, 0L, 2L, 2L);
+        gridSelect(&g, 0L, 2L, 3L);
+        if (gridCopy(&g, 0L, 0L) != 7L || gridCopy(&g, out, 6L) != -28L || gridCopy(&g, out, 7L) != 7L) return 23L;
+        reportCopy(0L, out, 7L);
+        if (gridPresent(&g, out, 65536L) != 408L) return 24L;
+        if (attr(row, 0L) != 0x0100000000d0d0d0L || attr(row, 1L) != 0x0200335577ffffffL ||
+            attr(row, 2L) != 0x0000335577ffffffL || attr(row, 4L) != 0x0000335577ffffffL) return 25L;
+        gridDispose(&g);
+        split = split + 1L;
+    }
+    return 0L;
+}
+
+deRfun history(long buf, long out): long {
+    TermGrid g;
+    if (gridInit(&g, 6L, 3L, 2L) != 0L || input(&g, 1L, buf) != 0L) return 31L;
+    if (gridPresent(&g, out, 65536L) != 408L || word(out, 2L) != 2L || word(out, 3L) != 4L) return 32L;
+    if (scalar(span(out, 6L, 0L), 0L) != 0x4e09L || scalar(span(out, 6L, 2L), 0L) != 102L) return 33L;
+    gridScrollBack(&g, 99L);
+    if (gridPresent(&g, out, 65536L) != 408L || word(out, 1L) != 0L || scalar(span(out, 6L, 0L), 0L) != 111L) return 34L;
+    gridSelect(&g, 1L, 0L, 1L);
+    gridSelect(&g, 2L, 1L, 3L);
+    long len = gridCopy(&g, out, 65536L);
+    if (len != 7L) return 35L;
+    reportCopy(1L, out, len);
+    if (input(&g, 2L, buf) != 0L || gridPresent(&g, out, 65536L) != 408L || scalar(span(out, 6L, 0L), 0L) != 116L) return 36L;
+    if (gridCopy(&g, 0L, 0L) != 7L) return 37L;
+    if (input(&g, 3L, buf) != 0L || gridCopy(&g, 0L, 0L) != 0L) return 38L;
+    if (input(&g, 4L, buf) != 0L || gridAlternate(&g) != 1L) return 39L;
+    gridScrollBack(&g, 1L);
+    if (gridPresent(&g, out, 65536L) != 408L || word(out, 1L) != 1L || scalar(span(out, 6L, 0L), 0L) != 65L) return 40L;
+    if (input(&g, 5L, buf) != 0L || gridAlternate(&g) != 0L) return 41L;
+    if (gridPresent(&g, out, 65536L) != 408L || word(out, 1L) != 0L || scalar(span(out, 6L, 0L), 0L) != 0x4e09L) return 42L;
+    gridScrollBack(&g, -99L);
+    if (gridResize(&g, 4L, 2L) != 0L || gridPresent(&g, out, 65536L) != 224L) return 43L;
+    if (word(out, 2L) != 1L || word(out, 3L) != 3L || scalar(span(out, 4L, 0L), 0L) != 115L ||
+        scalar(span(out, 4L, 1L), 0L) != 115L || scalar(span(out, 4L, 1L), 2L) != 118L) return 44L;
+    gridScrollBack(&g, 2L);
+    if (gridPresent(&g, out, 65536L) != 224L || scalar(span(out, 4L, 0L), 0L) != 102L) return 45L;
+    if (gridResize(&g, 256L, 512L) != -12L || gridPresent(&g, out, 65536L) != 0L) return 46L;
+    gridEpoch(&g, 9L);
+    if (gridPresent(&g, out, 65536L) != 224L || word(out, 0L) != 9L || scalar(span(out, 4L, 0L), 0L) != 102L) return 47L;
+    gridDispose(&g);
+    return 0L;
+}
+
+deRfun edits(long buf, long out): long {
+    TermGrid g;
+    if (gridInit(&g, 6L, 3L, 4L) != 0L || input(&g, 6L, buf) != 0L) return 51L;
+    if (gridPresent(&g, out, 65536L) != 408L) return 52L;
+    long row = span(out, 6L, 0L);
+    if (scalar(row, 0L) != 65L || scalar(row, 1L) != 32L || scalar(row, 2L) != 32L || scalar(row, 3L) != 66L ||
+        word(out, 3L) != 2L) return 53L;
+    if (input(&g, 7L, buf) != 0L || gridPresent(&g, out, 48L) != 48L || word(out, 2L) != 1L || word(out, 3L) != 4L || word(out, 4L) != 0L) return 54L;
+    if (input(&g, 8L, buf) != 0L || gridPresent(&g, out, 48L) != 48L || word(out, 1L) != 0L) return 55L;
+    if (input(&g, 9L, buf) != 0L || gridPresent(&g, out, 65536L) != 408L) return 56L;
+    if (scalar(row, 4L) != 0x4e2dL || scalar(row, 5L) != 0L) return 57L;
+    gridSelect(&g, 0L, 0L, 1L);
+    gridSelect(&g, 1L, 2L, 3L);
+    long len = gridCopy(&g, out, 65536L);
+    if (len != 10L) return 58L;
+    reportCopy(2L, out, len);
+    if (gridResize(&g, 5L, 3L) != 0L || gridPresent(&g, out, 65536L) != 360L) return 59L;
+    if (scalar(row, 4L) != 32L || attr(row, 4L) != 0x0100000000d0d0d0L || gridCopy(&g, 0L, 0L) != 0L) return 60L;
+    gridDispose(&g);
+    if (gridInit(&g, 16L, 2L, 0L) != 0L || input(&g, 10L, buf) != 0L || gridPresent(&g, out, 65536L) != 608L) return 61L;
+    if (scalar(row, 0L) != 0xfffdL || scalar(row, 1L) != 65L || scalar(row, 2L) != 0xfffdL ||
+        scalar(row, 3L) != 66L || scalar(row, 4L) != 90L || word(out, 3L) != 5L) return 62L;
+    gridDispose(&g);
+    return 0L;
+}
+
+deRfun pressure(long buf, long out): long {
+    TermGrid g;
+    if (gridInit(&g, 4090L, 2L, 1L) != 0L) return 71L;
+    if (gridPresent(&g, out, 100000L) != 65512L || word(out, 4L) != 1L || word(span(out, 4090L, 0L), 0L) != 0L) return 72L;
+    if (gridPresent(&g, out, 65536L) != 65512L || word(out, 4L) != 1L || word(span(out, 4090L, 0L), 0L) != 1L) return 73L;
+    byte* reserve = memory::alloc(800000L);
+    if (reserve == null) return 74L;
+    long len = host(0L, 4L, buf, FIXTURE_BYTES);
+    if (gridFeed(&g, buf, len) != 7L || gridAlternate(&g) != 0L) return 75L;
+    if (gridFeed(&g, buf + 7L, len - 7L) != -12L) return 76L;
+    memory::free(reserve);
+    if (gridFeed(&g, buf + 7L, len - 7L) != len - 7L || gridAlternate(&g) != 1L) return 77L;
+    gridDispose(&g);
+    long i = 0L;
+    while (i < 12L) {
+        if (gridInit(&g, 4090L, 2L, 1L) != 0L || gridFeed(&g, buf, len) != len) return 78L;
+        gridDispose(&g);
+        i = i + 1L;
+    }
+    return 0L;
+}
+
+deRfun regions(long buf, long out): long {
+    TermGrid g;
+    if (gridInit(&g, 6L, 4L, 4L) != 0L || input(&g, 11L, buf) != 0L) return 81L;
+    gridScrollBack(&g, 4L);
+    if (gridPresent(&g, out, 65536L) != 528L || word(out, 1L) != 1L) return 82L;
+    long first = span(out, 6L, 0L);
+    long second = span(out, 6L, 1L);
+    if (scalar(first, 0L) != 65L || scalar(first, 1L) != 68L ||
+        scalar(second, 0L) != 67L || scalar(second, 1L) != 32L || scalar(second, 2L) != 32L ||
+        scalar(span(out, 6L, 2L), 0L) != 88L || scalar(span(out, 6L, 3L), 0L) != 68L) return 83L;
+    gridDispose(&g);
+    return 0L;
+}
+
+deRfun reuse(long buf, long out, boolean limited): long {
+    TermGrid g;
+    long limit = limited ? 128L : 32L;
+    if (gridInit(&g, 80L, 24L, limit) != 0L) return 91L;
+    byte* reserve = null;
+    if (limited) {
+        reserve = memory::alloc(900000L);
+        if (reserve == null) return 94L;
+    }
+    long len = host(0L, 12L, buf, FIXTURE_BYTES);
+    long i = 0L;
+    while (i < 1024L) {
+        long previous = g.used;
+        if (gridFeed(&g, buf, len) != len) return 92L;
+        if (g.used < previous) return 95L;
+        i = i + 1L;
+    }
+    if (g.used < 16L || (limited && g.used == limit)) return 96L;
+    gridScrollBack(&g, 999L);
+    if (gridPresent(&g, out, 65536L) != 31344L || word(out, 1L) != 0L || scalar(span(out, 80L, 0L), 0L) != 97L) return 93L;
+    gridDispose(&g);
+    memory::free(reserve);
+    return 0L;
+}
+
+deRfun resizePressure(long buf, long out): long {
+    TermGrid g;
+    if (gridInit(&g, 110L, 27L, 512L) != 0L) return 121L;
+    if (input(&g, 4L, buf) != 0L || input(&g, 5L, buf) != 0L) return 122L;
+    long n = host(0L, 12L, buf, FIXTURE_BYTES);
+    for (long i = 0L; i < 544L; i++) {
+        if (gridFeed(&g, buf, n) != n) return 123L;
+    }
+    if (g.used < 400L || input(&g, 4L, buf) != 0L || gridAlternate(&g) != 1L) return 124L;
+    for (long turn = 0L; turn < 4L; turn++) {
+        if (gridResize(&g, 87L, 19L) != 0L) return 125L;
+        if (gridResize(&g, 110L, 27L) != 0L || gridAlternate(&g) != 1L) return 126L;
+        if (gridPresent(&g, out, 65536L) != 48216L || scalar(span(out, 110L, 0L), 0L) != 65L) return 127L;
+    }
+    if (g.used < 400L || input(&g, 5L, buf) != 0L || gridAlternate(&g) != 0L) return 128L;
+    gridScrollBack(&g, 32L);
+    if (gridPresent(&g, out, 65536L) != 48216L || scalar(span(out, 110L, 0L), 0L) != 97L) return 129L;
+    gridDispose(&g);
+    return 0L;
+}
+
+deRfun cursor(long buf, long out): long {
+    TermGrid g;
+    if (gridInit(&g, 6L, 3L, 2L) != 0L || g.blinkMillis != 500L || g.blink != 1L) return 101L;
+    gridEpoch(&g, 19L);
+    if (gridPresent(&g, out, 65536L) != 408L) return 102L;
+    g.cursorLit = false;
+    if (gridPresent(&g, out, 48L) != 48L || word(out, 0L) != 19L || word(out, 1L) != 0L || word(out, 4L) != 0L) return 103L;
+    if (gridPresent(&g, out, 48L) != 0L) return 104L;
+    g.cursorLit = true;
+    if (gridPresent(&g, out, 48L) != 48L || word(out, 1L) != 1L) return 105L;
+    if (input(&g, 13L, buf) != 0L || g.blink != 0L || input(&g, 14L, buf) != 0L || g.blink != 1L) return 106L;
+    long len = host(0L, 15L, buf, FIXTURE_BYTES);
+    if (gridFeed(&g, buf, len - 1L) != len - 1L || g.blinkMillis != 500L) return 107L;
+    if (gridFeed(&g, buf + len - 1L, 1L) != 1L || g.blinkMillis != 250L) return 108L;
+    if (input(&g, 16L, buf) != 0L || g.blinkMillis != 250L) return 109L;
+    if (input(&g, 17L, buf) != 0L || g.blinkMillis != 0L) return 110L;
+    long before = g.cursorChange;
+    if (input(&g, 18L, buf) != 0L || g.cursorChange == before || gridPresent(&g, out, 48L) != 0L) return 111L;
+    if (input(&g, 8L, buf) != 0L || gridPresent(&g, out, 48L) != 48L || word(out, 1L) != 0L) return 112L;
+    gridDispose(&g);
+    return 0L;
+}
+
+deRfun main(): long {
+    long buf = (long)memory::alloc(FIXTURE_BYTES);
+    long out = (long)memory::alloc(65536L);
+    if (buf == 0L || out == 0L) return 1L;
+    long status = 0L;
+    long mode = host(5L, 0L, 0L, 0L);
+    if (mode == 4L) status = resizePressure(buf, out);
+    else if (mode == 1L) status = pressure(buf, out);
+    else if (mode >= 2L) status = reuse(buf, out, mode == 3L);
+    else {
+        status = fragments(buf, out);
+        if (status == 0L) status = history(buf, out);
+        if (status == 0L) status = edits(buf, out);
+        if (status == 0L) status = regions(buf, out);
+        if (status == 0L) status = cursor(buf, out);
+    }
+    memory::free((byte*)buf);
+    memory::free((byte*)out);
+    return status;
+}

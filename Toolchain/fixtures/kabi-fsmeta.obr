@@ -1,0 +1,149 @@
+/* Single supervisor with a private physical test page. Real VFS, permission,
+   security, FD, openAt and ZNP2 metadata code are linked by the test. */
+import obr.zcp3;
+import obr.text.text;
+import memory;
+import vfs;
+import Share;
+import fd;
+import kabi;
+import fsmeta;
+
+const long Control = 88000000L;
+const long Input = Control + 128L;
+const long Output = Control + 66000L;
+deRfun kabiLoad(long address): long { return memory::load64(address); }
+deRfun kabiStore(long address, long value): void { memory::store64(value, address); }
+deRfun kabiCopy(long pair, long skip, long dest, long n, boolean scatter): void {
+  if (scatter || pair != Control + 48L || skip < 0L || n < 0L || skip + n > kabiLoad(Control + 8L)) {
+    kabiStore(Control + 96L, -1L); return;
+  }
+  memory::move(dest, Input + skip, n);
+}
+deRfun kabiExpired(long sq): boolean { return kabiLoad(Control + 48L) != 0L; }
+deRfun kabiAlloc(long bytes): long {
+  long used = kabiLoad(Control + 88L);
+  if (bytes <= 0L || bytes + used > 262144L) { return 0L; }
+  kabiStore(Control + 88L, used + bytes);
+  return 90000000L + used;
+}
+deRfun kabiFree(long address, long bytes): void {
+  long used = kabiLoad(Control + 88L);
+  if (address + bytes != 90000000L + used) { kabiStore(Control + 96L, -2L); }
+  kabiStore(Control + 88L, used - bytes);
+}
+deRfun kabiStatus(long err): long {
+  if (err >= 0L) { return 0L; }
+  if (err == -1L) { return 3L; }
+  if (err == -13L) { return 31L; }
+  if (err == -2L) { return 10L; }
+  if (err == -9L) { return 24L; }
+  if (err == -116L) { return 9L; }
+  if (err == -20L) { return 18L; }
+  if (err == -21L) { return 19L; }
+  if (err == -36L) { return 22L; }
+  if (err == -17L) { return 17L; }
+  if (err == -22L) { return 1L; }
+  return 14L;
+}
+deRfun kabiPath(long pid, long sq, long skip, long n, long buf): long {
+  long raw = buf + VfsPathRawOffset;
+  kabiCopy(sq + 48L, skip, raw, n, false);
+  if (memory::span(raw, n, 1L, 255L) != n) { return -22L; }
+  memory::storeOctet(0L, raw + n);
+  long status = vfsNormalizePid(pid, raw, buf + 8L);
+  return status < 0L ? status : buf + 16L;
+}
+deRfun procCurrentPid(): long { return 41L; }
+deRfun procFdTable(long pid): long { return 0L; }
+deRfun procUid(long pid): long { return 81L; }
+deRfun procEuid(long pid): long { return kabiLoad(Control + 24L); }
+deRfun procGid(long pid): long { return 82L; }
+deRfun procEgid(long pid): long { return 18L; }
+deRfun procUmask(long pid, long mode, long set): long { return 18L; }
+deRfun procLimitRead(long pid, long resource, long* current, long* maximum): long { return 0L; }
+deRfun procIsRestrictedDriver(long pid): long { return kabiLoad(Control + 40L); }
+deRfun procCapsEffective(long pid): long { return kabiLoad(Control + 32L); }
+deRfun procCapsPermitted(long pid): long { return procCapsEffective(pid); }
+deRfun procCapsBounding(long pid): long { return procCapsEffective(pid); }
+deRfun procSupervised(long pid): boolean { return false; }
+deRfun procFileRuleSize(long pid): long { return 0L; }
+deRfun procFileDenied(long pid, long path, long dev, long ino, long node): boolean { return ino > 0L && ino == kabiLoad(Control + 56L); }
+deRfun procCap(long pid, long bit): long { return (procCapsEffective(pid) / (1L << bit)) % 2L; }
+deRfun procGroupCount(long pid): long { return 0L; }
+deRfun procGroupAt(long pid, long index): long { return -1L; }
+deRfun procInGroup(long pid, long gid): long { return gid == 18L ? 1L : 0L; }
+deRfun procPgid(long pid): long { return pid; }
+deRfun procCwd(long pid): long { return 0L; }
+deRfun procCwdPath(long pid, long scratch): string { return vfsPathOf(procCwd(pid)); }
+deRfun procCtty(long pid): long { return -1L; }
+deRfun terminalOf(long pid): long { return -1L; }
+deRfun clkRealtime(long* count): long { *count = 9000000009L; return 0L; }
+deRfun syscallOpenNode(long table, long node, long flags, long pid): long {
+  if (vfsPermitPid(node, pid, procCapsEffective(pid), 4L) != 0L) { return -13L; }
+  return fdOpenNode(table, node, flags);
+}
+deRfun guestPath(long home): long { return -1L; }
+deRfun syscallRenameNas(long oldCounted, long newCounted, long pid): long { return -1L; }
+deRfun consoleBurst(long address, long count): long { return -1L; }
+deRfun consoleWriteSpan(long address, long count): long { return -1L; }
+deRfun consoleInputCount(): long { return 0L; }
+deRfun consoleCheckReader(): long { return -1L; }
+deRfun consoleReadLine(long address, long count): long { return -1L; }
+deRfun consoleEnded(): long { return 1L; }
+deRfun consoleCapacity(): long { return 8L; }
+deRfun consoleRoute(long index): long { return 0L; }
+deRfun pipeAcquire(): long { return -1L; }
+deRfun pipeEvents(long id, boolean writing): long { return -1L; }
+deRfun pipeRef(long id, long flags, long delta): void {}
+deRfun pipeSend(long id, long pos, long count): long { return -1L; }
+deRfun pipeReceive(long id, long pos, long count): long { return -1L; }
+deRfun pipePut(long id, long value): long { return -1L; }
+deRfun pipeGet(long id): long { return -1L; }
+deRfun pipeReadable(long id): long { return -1L; }
+deRfun pttyRelease(long id, long role): long { return -1L; }
+deRfun pttyMasterRead(long id, long address, long count): long { return -1L; }
+deRfun pttyMasterWrite(long id, long address, long count): long { return -1L; }
+deRfun pttySlaveRead(long id, long address, long count): long { return -1L; }
+deRfun pttySlaveWrite(long id, long address, long count): long { return -1L; }
+deRfun pttyGetFg(long id): long { return -1L; }
+deRfun pttyEvents(long id, long role): long { return -1L; }
+deRfun rngBytes(long address, long count): long { return -1L; }
+deRfun swqEventQueueFor(long which, long id): long { return 0L; }
+deRfun parkDropStop(long pid): void {}
+deRfun kabiList(long pid, long snapshot, long cursor, long path, long room, long buf, long* used): long { return 2L; }
+deRfun kabiRelease(long pid, long snapshot): long { return 2L; }
+deRfun kabiForgetMemory(long pid): void {}
+deRfun kabiRevokeSubject(long pid): void {}
+deRfun auditAppend(long pid, long kind, long arg0, long arg1, long result): long { return 0L; }
+deRfun sessionStreamBound(long table, long fd): boolean { return false; }
+deRfun sessionRead(long index, long address): long { return -1L; }
+deRfun wtmpCount(): long { return 0L; }
+deRfun wtmpRead(long index, long address): long { return -1L; }
+
+deRfun main(): int {
+  if (vfsInitFill() != 0L || fdTableAlloc() != 0L) { return 1; }
+  vfsContextInit(); vfsScanEnd(2L, 294L); vfsIndexRebuild(); fdBeginBinding(0L);
+  if (vfsLookup("/tmp/out") != 14L) { return 3; }
+  long ofd = ofdAlloc(14L, 2L, 0L);
+  fdNasSet(ofd, 77L);
+  obr::text::put(Input, "/remote/a");
+  fdNasSetCounted(ofd, Input);
+  if (fdTakeSlot(0L, ofd) != 3L) { return 2; }
+  while (true) {
+    obr::zcp3::yield();
+    long op = kabiLoad(Control);
+    long used = 0L;
+    long status = 0L;
+    if (op == 1L) { status = fdCloseExec(0L); }
+    else if (op == 2L) { status = vfsCreateUser(0L, Input, 438L, 17L, 18L, 0L); }
+    else if (op == 3L) {
+      for (long i = 0L; i < 257L; i++) { fsEventString("/tmp/out", FsEventModify); }
+    } else if (op == 32L) {
+      status = kabiFs(41L, op, Control, kabiLoad(Control + 8L), kabiLoad(Control + 16L), Output, &used);
+    } else { status = fsmetaRequest(41L, op, Control, kabiLoad(Control + 8L), kabiLoad(Control + 16L), Output, &used); }
+    kabiStore(Control + 64L, status); kabiStore(Control + 72L, used); kabiStore(Control + 80L, fsEventCurrent());
+    kabiStore(Control + 104L, fdWireUsed(0L));
+  }
+  return 0;
+}

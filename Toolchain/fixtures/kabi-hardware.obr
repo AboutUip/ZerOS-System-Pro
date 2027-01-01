@@ -1,0 +1,126 @@
+#VERSION 2
+import probe;
+import kabi;
+import proc;
+import fd;
+import ptty;
+import terminals;
+import console;
+import Share;
+
+private deRfun sample(long sq, long seat, long field, long index, long value): boolean {
+  return probeCall(sq, 111L, 24L, 16L, seat, field, index, 0L, 8L) && kabiLoad(sq + 384L) == value;
+}
+
+private deRfun invalid(long sq, long seat, long field, long index): boolean {
+  return probeCall(sq, 111L, 24L, 8L, seat, field, index, 1L, 0L);
+}
+
+private deRfun displayRequest(long sq, long mode, long width, long height, long status): boolean {
+  return probeCall(sq, 112L, 24L, 0L, mode, width, height, status, 0L);
+}
+
+private deRfun hardwareQueries(long sq): int {
+  if (!probeCall(sq, 111L, 23L, 8L, 1L, 0L, 0L, 1L, 0L)
+      || !probeCall(sq, 111L, 25L, 8L, 1L, 0L, 0L, 1L, 0L)) return 2;
+  probePrepare(sq, 111L, 24L, 7L, 1L, 0L, 0L);
+  if (!probeResult(sq, 11L, 0L, 8L)) return 3;
+  probePrepare(sq, 111L, 24L, 8L, 1L, 0L, 0L);
+  kabiStore(sq + 40L, 1L);
+  if (!probeResult(sq, 1L, 0L, 0L)) return 4;
+  if (!invalid(sq, -1L, 0L, 0L) || !invalid(sq, 0L, 4L, 0L) || !invalid(sq, 6L, 0L, 0L)
+      || !invalid(sq, 1L, -1L, 0L) || !invalid(sq, 1L, 2L, -1L)) return 5;
+  for (long field = 7L; field <= 24L; field++) {
+    if (!invalid(sq, 1L, field, 0L)) return 6;
+  }
+  for (long seat = 1L; seat <= 3L; seat++) {
+    if (!invalid(sq, seat, 0L, 1L) || !invalid(sq, seat, 1L, 1L)
+        || !invalid(sq, seat, 5L, 1L) || !invalid(sq, seat, 6L, 1L)) return 7;
+    for (long field = 2L; field <= 4L; field++) {
+      if (!invalid(sq, seat, field, 64L) || !sample(sq, seat, field, 0L, 64L + seat * 5L + field)
+          || !sample(sq, seat, field, 63L, 0L)) return 8;
+    }
+  }
+  if (!invalid(sq, 2L, 0L, 0L) || !invalid(sq, 2L, 1L, 0L) || !invalid(sq, 2L, 5L, 0L)
+      || !invalid(sq, 3L, 5L, 0L) || !invalid(sq, 3L, 7L, 0L) || !invalid(sq, 4L, 2L, 1L)
+      || !invalid(sq, 4L, 3L, 0L) || !invalid(sq, 5L, 0L, 4L) || !invalid(sq, 5L, 4L, 0L)
+      || !invalid(sq, 5L, 1L, 256L) || !invalid(sq, 5L, 3L, -1L)) return 9;
+  if (!sample(sq, 1L, 0L, 0L, 16L) || !sample(sq, 1L, 1L, 0L, 64L)
+      || !sample(sq, 1L, 5L, 0L, 4L) || !sample(sq, 1L, 6L, 0L, 3500000000L)) return 10;
+  if (!sample(sq, 3L, 0L, 0L, 1024L) || !sample(sq, 3L, 1L, 0L, 768L)
+      || !sample(sq, 4L, 0L, 0L, 1280L) || !sample(sq, 4L, 1L, 0L, 720L)
+      || !sample(sq, 4L, 2L, 0L, 60L)) return 11;
+  if (!sample(sq, 5L, 0L, 3L, 2L) || !sample(sq, 5L, 1L, 64L, 0L)
+      || !sample(sq, 5L, 1L, 192L, 90L) || !sample(sq, 5L, 2L, 193L, 0L)
+      || !sample(sq, 5L, 3L, 255L, 0L)) return 12;
+  return 0;
+}
+
+private deRfun digestRequests(long sq): int {
+  if (!probeCall(sq, 115L, 8L, 32L, 44L, 0L, 0L, 1L, 0L)
+      || !probeCall(sq, 115L, 24L, 32L, 44L, 3L, 0L, 1L, 0L)
+      || !probeCall(sq, 115L, 16L, 32L, 44L, 0L, 0L, 1L, 0L)
+      || !probeCall(sq, 115L, 16L, 32L, 44L, 4194305L, 0L, 1L, 0L)
+      || !probeCall(sq, 115L, 16L, 32L, 9223372036854775806L, 3L, 0L, 4L, 0L)) return 40;
+  probePrepare(sq, 115L, 16L, 31L, 44L, 3L, 0L);
+  if (!probeResult(sq, 11L, 0L, 32L)) return 41;
+  // Three failures: stale binding, bad address, and a malformed short hardware reply.
+  if (!probeCall(sq, 115L, 16L, 32L, 44L, 3L, 0L, 9L, 0L)
+      || !probeCall(sq, 115L, 16L, 32L, 44L, 3L, 0L, 4L, 0L)
+      || !probeCall(sq, 115L, 16L, 32L, 44L, 3L, 0L, 15L, 0L)) return 42;
+  if (!probeCall(sq, 115L, 16L, 64L, 44L, 3L, 0L, 0L, 32L)
+      || kabiLoad(sq + 384L) != (long)((0xEACF018FL << 32L) | 0xBF1678BAL)
+      || kabiLoad(sq + 408L) != (long)((0xAD1500F2L << 32L) | 0x61FF10B4L)) return 43;
+  return 0;
+}
+
+deRfun main(): int {
+  long sq = probeStart();
+  long owner = procCurrentPid();
+  if (sq <= 0L || procBindCore(owner, 4L) != 0L) return 1;
+  int check = hardwareQueries(sq);
+  if (check != 0) return check;
+  check = digestRequests(sq);
+  if (check != 0) return check;
+  long bridge = 1L << CapPlatformBridge;
+  if (procSetCaps(owner, bridge, bridge) != 0L || !displayRequest(sq, 1L, 0L, 0L, 3L)) return 13;
+  /* Leave an existing screen visible during attachment to avoid a repaint. */
+  if (consoleSetOwner(1L) != 0L || terminalAttach(owner, 1L) != 0L || !terminalOwns(owner)) return 14;
+  long id = pttyOpenMaster(procUid(owner), owner);
+  if (id < 0L || pttyUnlock(id) != 0L || pttyOpenSlave(id, procUid(owner)) != 0L) return 15;
+  long child = procFork(owner);
+  if (child <= 0L || procBindCore(child, 5L) != 0L) return 16;
+  terminalInherit(child, owner);
+  if (procSetCtty(child, PtyFirstNode + id) != 0L || procSetPgid(child, 0L) != 0L
+      || pttyConfigure(id, owner, 80L, 24L, 0L, child) != 0L || procSetCurrent(child) != 0L) return 17;
+  if (procCap(child, CapPlatformBridge) != 1L || !displayRequest(sq, 1L, 0L, 0L, 3L)) return 18;
+  if (consoleVisible(1L) != 1L || !sample(sq, 1L, 5L, 0L, 5L) || !sample(sq, 1L, 6L, 0L, 2800000000L)) return 19;
+  if (consoleRoute(1L) != 1L || consoleSetOwner(1L) != 0L || !displayRequest(sq, 1L, 0L, 0L, 3L)
+      || consoleSetOwner(owner) != 0L || consoleSetFg(child) != 0L || !displayRequest(sq, 1L, 0L, 0L, 3L)
+      || consoleSetFg(owner) != 0L) return 31;
+  if (!displayRequest(sq, 0L, 0L, 1L, 1L) || !displayRequest(sq, 0L, 1L, -1L, 1L)
+      || !displayRequest(sq, 0L, 32769L, 1L, 1L) || !displayRequest(sq, 0L, 1L, 32769L, 1L)
+      || !displayRequest(sq, 0L, 8192L, 8193L, 1L) || !displayRequest(sq, 0L, 9223372036854775807L, 2L, 1L)
+      || !displayRequest(sq, 1L, 1L, 0L, 1L) || !displayRequest(sq, 1L, 0L, 1L, 1L)
+      || !displayRequest(sq, 2L, 0L, 0L, 1L) || !probeCall(sq, 112L, 16L, 0L, 1L, 0L, 0L, 1L, 0L)) return 20;
+  /* The test clock advances once per sample. Expire after dispatch admission. */
+  long deadline = kabiLoad(sq + 152L) + 2L;
+  probePrepare(sq, 112L, 24L, 0L, 0L, 800L, 600L);
+  kabiStore(sq + 80L, deadline);
+  if (!probeResult(sq, 13L, 0L, 0L)) return 21;
+  if (!displayRequest(sq, 0L, 32768L, 2048L, 0L) || !probeCall(sq, 112L, 24L, 16L, 1L, 0L, 0L, 0L, 0L)) return 22;
+  if (!displayRequest(sq, 0L, 1L, 1L, 14L)) return 23;
+  if (pttySetFg(id, owner) != 0L || !displayRequest(sq, 1L, 0L, 0L, 3L)) return 24;
+  if (pttySetFg(id, child) != 0L || pttyGetFg(id) != child) return 25;
+  long permitted = procCapsPermitted(child); long effective = procCapsEffective(child);
+  if (procSetCaps(child, permitted, effective & ~(1L << CapPlatformBridge)) != 0L
+      || !displayRequest(sq, 1L, 0L, 0L, 3L) || !sample(sq, 1L, 5L, 0L, 5L)) return 26;
+  if (procSetCaps(child, permitted, effective) != 0L || pttyHangup(id) != 0L || !displayRequest(sq, 1L, 0L, 0L, 3L)) return 27;
+  procSupervise(child);
+  if (!probeCall(sq, 115L, 16L, 32L, 44L, 3L, 0L, 3L, 0L)) return 44;
+  if (!probeCall(sq, 111L, 24L, 8L, 1L, 0L, 0L, 3L, 0L) || !displayRequest(sq, 1L, 0L, 0L, 3L)) return 28;
+  if (procSetCurrent(owner) != 0L || procRestrictDriver(owner) != 0L) return 29;
+  if (!probeCall(sq, 115L, 16L, 32L, 44L, 3L, 0L, 3L, 0L)) return 45;
+  if (!probeCall(sq, 111L, 24L, 8L, 1L, 0L, 0L, 3L, 0L) || !displayRequest(sq, 1L, 0L, 0L, 3L)) return 30;
+  return 0;
+}

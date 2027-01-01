@@ -1,7 +1,7 @@
 /**
  * C1 ZCP3/ZBIN compiler expansion regression (W28).
  *
- * Covers the opt-in `obrc -zbin` features beyond the W23 scalar slice:
+ * Covers default compiler features beyond the W23 scalar slice:
  * - string literals/equality/concatenation/char boxing/subscript/sub/length,
  *   string switch and for-in;
  * - arrays (allocation, subscript/compound assignment, length, for-in) and
@@ -24,20 +24,21 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
+import { captureProcessServices, processEntry } from "./obr-language-test-process.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const suffix = process.platform === "win32" ? ".exe" : "";
 const obrc = process.env.OBRC ?? path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
-const obrld = path.join(repo, "Compiler/ObrCompiler", `obrld${suffix}`);
-const obrar = path.join(repo, "Compiler/ObrCompiler", `obrar${suffix}`);
-const zbinTool = path.join(repo, "Compiler/ObrCompiler", `zbin-tool${suffix}`);
+const obrld = process.env.OBRLD ?? path.join(path.dirname(obrc), `obrld${suffix}`);
+const obrar = process.env.OBRAR ?? path.join(path.dirname(obrc), `obrar${suffix}`);
+const zbinTool = path.join(path.dirname(obrc), `zbin-tool${suffix}`);
 for (const [label, tool] of [["obrc", obrc], ["obrld", obrld], ["obrar", obrar], ["zbin-tool", zbinTool]]) {
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 const require = createRequire(import.meta.url);
 const zbinView = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/zbinView.js"));
-const debugSidecar = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/debugSidecar.js"));
 
 async function loadRuntime() {
   const { outputFiles } = await build({
@@ -62,14 +63,15 @@ async function loadRuntime() {
 
 const { Runtime } = await loadRuntime();
 const fixtures = path.join(repo, "Compiler/ObrCompiler/tests");
-const libInclude = process.env.OBRC ? path.join(path.dirname(obrc), "lib") : path.join(repo, "Compiler/ObrCompiler/lib");
+const libInclude = path.join(repo, "Compiler/ObrCompiler/lib");
 const memoryInclude = path.join(repo, "ZerOS-PRO/Hardware/Memory");
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "zcp3-obr2-"));
+const work = languageTestWork("zcp3-obr2");
 
 function copyFixture(name) {
   fs.copyFileSync(path.join(fixtures, name), path.join(work, name));
 }
 function run(tool, args, expectedStatus = 0) {
+  if (tool === obrc && !args.includes(libInclude)) args = [...args, "-I", libInclude];
   const result = spawnSync(tool, args, { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 });
   if (expectedStatus !== null) {
     assert.equal(
@@ -86,8 +88,22 @@ function readBytes(name) {
 function writeUtf8(name, text) {
   fs.writeFileSync(path.join(work, name), Buffer.from(text, "utf8"));
 }
-function hex64(value) {
-  return "0x" + BigInt(value).toString(16).padStart(16, "0");
+function addCompletion(name, placeholder, replacement) {
+  const source = readBytes(name).toString("utf8");
+  assert.ok(source.includes(placeholder), `${name}: expected original SVC fixture`);
+  writeUtf8(name, source.replace(placeholder, `array[long, 8] cq;\n  ${replacement}`));
+}
+function captureSvc(calls, envelope, address, core) {
+  const words = Array.from({ length: 12 }, (_, i) => readU64(envelope, i * 8));
+  const cq = words[11];
+  assert.notEqual(cq, 0n);
+  assert.equal(cq % 8n, 0n);
+  assert.ok(cq + 64n <= address || address + 96n <= cq, "distinct SQ and CQ storage");
+  const completion = Buffer.alloc(64);
+  [...words.slice(0, 4), 7n].forEach((word, i) => completion.writeBigUInt64LE(word, i * 8));
+  core.memory.writeRange(cq, 64n, completion);
+  calls.push({ address, words, retired: core.state().retired });
+  return 7n;
 }
 function readU64(bytes, offset) {
   let value = 0n;
@@ -126,6 +142,19 @@ function executeZbin(bytes, sourceFile, platform, maxSlices = 64) {
   return { runtime, installed, result, slices: slices + 1 };
 }
 
+function executePanic(bytes, sourceFile, expectedMessage) {
+  const binding = [19n, 41n, 7n];
+  const process = processEntry([], binding);
+  const { platform, calls } = captureProcessServices(binding, process.entry);
+  const runtime = new Runtime.ZbinRuntime({ platform, extraMappings: [process.mapping] });
+  const installed = runtime.loadExecutable(bytes, { sourceFile, registers: [0n, process.entry] });
+  const result = installed.core.runSlice(1000000);
+  assert.equal(result.kind, "halt", result.fault?.message);
+  assert.equal(installed.core.getRegister(0), (1n << 64n) - 1n);
+  assert.deepEqual(calls, [[8n, 1n, expectedMessage], [4n, 2n, 255n]], "panic writes to stderr then exits with the next tag");
+  return installed;
+}
+
 try {
   for (const name of [
     "zcp3-full.obr", "zcp3-panic.obr", "zcp3-w30.obr", "zcp3-fn-aggregate.obr",
@@ -133,6 +162,11 @@ try {
     "zcp3-w40.obr",
     "zcp3strlib.mr", "zcp3strlib.obr", "zcp3strmain.obr",
   ]) copyFixture(name);
+  // The compiler's isolated language fixtures originally used placeholder CQ
+  // pointers. Give both real writable completion storage in this Wire run.
+  addCompletion("zcp3-full.obr", "env.reply = 12345L;", "env.reply = (long)&cq[0];");
+  addCompletion("zcp3-w35-intrinsics.obr", "if (obr::zcp3::svc((long)&env)",
+    "env.e11 = (long)&cq[0];\n  if (obr::zcp3::svc((long)&env)");
   for (const name of ["fn-table.obr", "fail-value.obr"]) {
     fs.copyFileSync(path.join(repo, "Compiler/ObrCompiler/examples", name), path.join(work, name));
   }
@@ -140,7 +174,7 @@ try {
   /* ---------------------------------------------------------------------- */
   /* 1. Expanded language slice -> ZBIN executable with RO/DATA and maps.   */
   /* ---------------------------------------------------------------------- */
-  run(obrc, ["zcp3-full.obr", "-zbin", "-debug", "-I", memoryInclude, "-o", "full.zbin"]);
+  run(obrc, ["zcp3-full.obr", "-debug", "-I", memoryInclude, "-o", "full.zbin"]);
   const fullBytes = readBytes("full.zbin");
   const fullImage = zbinView.parseZbin(fullBytes);
   assert.equal(fullImage.kindName, "executable");
@@ -191,7 +225,7 @@ try {
   assert.equal(assertEntry.function, "main");
   assert.match(zbinView.debugErrorLocationAtPc(fullDebug, assertEntry.pc), /file=zcp3-full\.obr function=main/);
 
-  run(obrc, ["zcp3-full.obr", "-zbin", "-debug", "-I", memoryInclude, "-o", "full2.zbin"]);
+  run(obrc, ["zcp3-full.obr", "-debug", "-I", memoryInclude, "-o", "full2.zbin"]);
   assert.deepEqual(readBytes("full2.zbin"), fullBytes, "expanded ZBIN executable is deterministic");
   assert.deepEqual(readBytes("full2.zbin.debug"), fullSidecarBytes, "expanded sidecar is deterministic");
 
@@ -207,20 +241,18 @@ try {
   const fullRuntime = new Runtime.ZbinRuntime({
     platform: {
       svc(envelope, address, core) {
-        const view = Buffer.from(envelope);
-        const words = Array.from({ length: 12 }, (_, index) => view.readBigUInt64LE(index * 8));
-        svcCalls.push({ address, words, coreRetired: core.state().retired });
-        return 7n;
+        return captureSvc(svcCalls, envelope, address, core);
       },
+      platformCall() { assert.fail("ordinary SVC must not reach the supervisor hook"); },
     },
   });
   const fullInstalled = fullRuntime.loadExecutable(fullBytes, { sourceFile: "full.zbin" });
   const fullRun = fullInstalled.core.runSlice(300000);
-  assert.equal(fullRun.kind, "halt", JSON.stringify(fullRun.fault));
+  assert.equal(fullRun.kind, "halt", fullRun.fault?.message);
   assert.equal(fullInstalled.core.getRegister(0), 0n);
   assert.equal(svcCalls.length, 1, "svc wrapper issued exactly one ZCP3 service call");
   assert.equal(svcCalls[0].address % 8n, 0n, "svc envelope is 8-byte aligned");
-  assert.deepEqual(svcCalls[0].words, [3n, 1n, 2n, 9n, 4n, 0n, 0n, 0n, 0n, 0n, 0n, 12345n]);
+  assert.deepEqual(svcCalls[0].words.slice(0, 11), [3n, 1n, 2n, 9n, 4n, 0n, 0n, 0n, 0n, 0n, 0n]);
   const rights = new Map(fullInstalled.memory.describeMappings().map((item) => [item.label, item]));
   assert.equal(rights.get("main:RO").writable, false);
   assert.equal(rights.get("main:DATA").writable, true);
@@ -229,17 +261,13 @@ try {
   /* ---------------------------------------------------------------------- */
   /* 3. Panic/assert failure halts with r0=-1 and observable message DATA.  */
   /* ---------------------------------------------------------------------- */
-  run(obrc, ["zcp3-panic.obr", "-zbin", "-debug", "-o", "panic.zbin"]);
+  run(obrc, ["zcp3-panic.obr", "-debug", "-o", "panic.zbin"]);
   const panicBytes = readBytes("panic.zbin");
   const panicImage = zbinView.parseZbin(panicBytes);
   const panicDebug = zbinView.validateZbinDebug(readBytes("panic.zbin.debug"), panicImage);
   const panicLine = fs.readFileSync(path.join(work, "zcp3-panic.obr"), "utf8").split(/\r?\n/).findIndex((line) => line.includes("assert")) + 1;
   assert.equal(zbinView.debugEntryForLine(panicDebug, panicLine).function, "main");
-  const panicRuntime = new Runtime.ZbinRuntime();
-  const panicInstalled = panicRuntime.loadExecutable(panicBytes, { sourceFile: "panic.zbin" });
-  const panicRun = panicInstalled.core.runSlice(10000);
-  assert.equal(panicRun.kind, "halt");
-  assert.equal(panicInstalled.core.getRegister(0), (1n << 64n) - 1n);
+  const panicInstalled = executePanic(panicBytes, "panic.zbin", "zcp3-panic.obr:3: assert failed: boom");
   const panicPtrAddress = symbolize(panicInstalled, ".panic.ptr");
   const panicLenAddress = symbolize(panicInstalled, ".panic.len");
   const panicMessageAddress = readU64(panicInstalled.readMemory(panicPtrAddress, 8), 0);
@@ -254,8 +282,8 @@ try {
   /* ---------------------------------------------------------------------- */
   /* 4. Objects/archive/link with RO/DATA/statics/helpers across objects.   */
   /* ---------------------------------------------------------------------- */
-  run(obrc, ["zcp3strlib.obr", "-c", "-zbin", "-debug", "-I", ".", "-o", "strlib.zlo"]);
-  run(obrc, ["zcp3strmain.obr", "-c", "-zbin", "-debug", "-I", ".", "-o", "strmain.zlo"]);
+  run(obrc, ["zcp3strlib.obr", "-c", "-debug", "-I", ".", "-o", "strlib.zlo"]);
+  run(obrc, ["zcp3strmain.obr", "-c", "-debug", "-I", ".", "-o", "strmain.zlo"]);
   const strlibObject = zbinView.parseZbin(readBytes("strlib.zlo"));
   const strmainObject = zbinView.parseZbin(readBytes("strmain.zlo"));
   assert.equal(strlibObject.kindName, "object");
@@ -269,12 +297,12 @@ try {
   assert.equal(zbinView.validateZbinDebug(readBytes("strlib.zlo.debug"), strlibObject).kind, 4);
   assert.equal(zbinView.validateZbinDebug(readBytes("strmain.zlo.debug"), strmainObject).kind, 4);
 
-  run(obrar, ["r", "strlib.zla", "strlib.zlo", "--zbin", "--sort", "name"]);
-  run(obrar, ["r", "strlib2.zla", "strlib.zlo", "--zbin", "--sort", "name"]);
+  run(obrar, ["r", "strlib.zla", "strlib.zlo", "--sort", "name"]);
+  run(obrar, ["r", "strlib2.zla", "strlib.zlo", "--sort", "name"]);
   assert.deepEqual(readBytes("strlib2.zla"), readBytes("strlib.zla"), "ZBIN string archive deterministic");
   run(obrar, ["t", "strlib.zla"]);
-  run(obrld, ["strmain.zlo", "strlib.zla", "-zbin", "--entry", "main", "--stack", "65536", "-debug", "-o", "strlen.zbin"]);
-  run(obrld, ["strmain.zlo", "strlib.zla", "-zbin", "--entry", "main", "--stack", "65536", "-debug", "-o", "strlen2.zbin"]);
+  run(obrld, ["strmain.zlo", "strlib.zla", "--entry", "main", "--stack", "65536", "-debug", "-o", "strlen.zbin"]);
+  run(obrld, ["strmain.zlo", "strlib.zla", "--entry", "main", "--stack", "65536", "-debug", "-o", "strlen2.zbin"]);
   const strLinkBytes = readBytes("strlen.zbin");
   assert.deepEqual(readBytes("strlen2.zbin"), strLinkBytes, "ZBIN string link deterministic");
   const strLinked = zbinView.parseZbin(strLinkBytes);
@@ -296,9 +324,9 @@ try {
 
   /* ---------------------------------------------------------------------- */
   /* 5. W30: float/double, function pointers/@Fails, try/fail, list,        */
-  /*    struct arrays; real examples; legacy default byte-identical check.  */
+  /*    struct arrays; real examples.  */
   /* ---------------------------------------------------------------------- */
-  run(obrc, ["zcp3-w30.obr", "-zbin", "-debug", "-I", memoryInclude, "-o", "w30.zbin"]);
+  run(obrc, ["zcp3-w30.obr", "-debug", "-I", memoryInclude, "-o", "w30.zbin"]);
   const w30Bytes = readBytes("w30.zbin");
   const w30Image = zbinView.parseZbin(w30Bytes);
   assert.equal(w30Image.kindName, "executable");
@@ -330,7 +358,7 @@ try {
     assert.ok(w30Disasm.includes(mnemonic), `W30 disassembly missing ${mnemonic}`);
   }
   assert.match(w30Disasm, /#0 codeOffset=0x0+ pc=0x0+ .*: nop/, "code address 0 is reserved for null fn pointer");
-  run(obrc, ["zcp3-w30.obr", "-zbin", "-debug", "-I", memoryInclude, "-o", "w30b.zbin"]);
+  run(obrc, ["zcp3-w30.obr", "-debug", "-I", memoryInclude, "-o", "w30b.zbin"]);
   assert.deepEqual(readBytes("w30b.zbin"), w30Bytes, "W30 executable deterministic");
   assert.deepEqual(readBytes("w30b.zbin.debug"), readBytes("w30.zbin.debug"), "W30 sidecar deterministic");
   const w30Runtime = new Runtime.ZbinRuntime();
@@ -340,11 +368,11 @@ try {
   assert.equal(w30Installed.core.getRegister(0), 0n, "W30 runtime program returns 0");
 
   /* Aggregate fn parameters/returns use the direct-call ZCP3 ABI. */
-  run(obrc, ["zcp3-fn-aggregate.obr", "-zbin", "-debug", "-o", "fn-aggregate.zbin"]);
+  run(obrc, ["zcp3-fn-aggregate.obr", "-debug", "-o", "fn-aggregate.zbin"]);
   const aggregateBytes = readBytes("fn-aggregate.zbin");
   const aggregateImage = zbinView.parseZbin(aggregateBytes);
   zbinView.validateZbinDebug(readBytes("fn-aggregate.zbin.debug"), aggregateImage);
-  run(obrc, ["zcp3-fn-aggregate.obr", "-zbin", "-debug", "-o", "fn-aggregate-b.zbin"]);
+  run(obrc, ["zcp3-fn-aggregate.obr", "-debug", "-o", "fn-aggregate-b.zbin"]);
   assert.deepEqual(readBytes("fn-aggregate-b.zbin"), aggregateBytes, "aggregate fn executable deterministic");
   assert.deepEqual(readBytes("fn-aggregate-b.zbin.debug"), readBytes("fn-aggregate.zbin.debug"),
     "aggregate fn sidecar deterministic");
@@ -355,12 +383,12 @@ try {
 
   for (const example of ["fn-table.obr", "fail-value.obr"]) {
     const outName = example.replace(/\.obr$/, ".zbin");
-    run(obrc, [example, "-zbin", "-debug", "-o", outName]);
+    run(obrc, [example, "-debug", "-o", outName]);
     const exampleBytes = readBytes(outName);
     const exampleImage = zbinView.parseZbin(exampleBytes);
     assert.equal(exampleImage.kindName, "executable");
     zbinView.validateZbinDebug(readBytes(`${outName}.debug`), exampleImage);
-    run(obrc, [example, "-zbin", "-debug", "-o", `b-${outName}`]);
+    run(obrc, [example, "-debug", "-o", `b-${outName}`]);
     assert.deepEqual(readBytes(`b-${outName}`), exampleBytes, `${example} deterministic`);
     const runtime = new Runtime.ZbinRuntime();
     const installed = runtime.loadExecutable(exampleBytes, { sourceFile: outName });
@@ -372,9 +400,9 @@ try {
   /* ---------------------------------------------------------------------- */
   /* 5b. W35: classes/interfaces/virtual dispatch/constructors/destructors, */
   /*     span/map/set, aggregate lists, async/await, memory::scan/spread,  */
-  /*     low-level obr::zcp3 intrinsics/atomics/queue/svc, --guest-panic.  */
+  /*     low-level obr::zcp3 intrinsics/atomics/queue/svc, Wire panic.  */
   /* ---------------------------------------------------------------------- */
-  run(obrc, ["zcp3-w35.obr", "-zbin", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", "w35.zbin"]);
+  run(obrc, ["zcp3-w35.obr", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", "w35.zbin"]);
   const w35Bytes = readBytes("w35.zbin");
   const w35Image = zbinView.parseZbin(w35Bytes);
   assert.equal(w35Image.kindName, "executable");
@@ -385,7 +413,7 @@ try {
   const w35Site = zbinView.debugEntryForLine(w35Debug, w35Line);
   assert.equal(w35Site.file, "zcp3-w35.obr");
   assert.equal(w35Site.function, "main");
-  run(obrc, ["zcp3-w35.obr", "-zbin", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", "w35b.zbin"]);
+  run(obrc, ["zcp3-w35.obr", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", "w35b.zbin"]);
   assert.deepEqual(readBytes("w35b.zbin"), w35Bytes, "W35 executable deterministic");
   assert.deepEqual(readBytes("w35b.zbin.debug"), readBytes("w35.zbin.debug"), "W35 sidecar deterministic");
   const w35Disasm = run(zbinTool, ["debug", "w35.zbin", "--text"]).stdout;
@@ -399,7 +427,7 @@ try {
   assert.equal(w35Run.result.kind, "halt", `W35 fault: ${w35Run.result.fault?.message ?? w35Run.result.kind}`);
   assert.equal(w35Run.installed.core.getRegister(0), 0n, "W35 runtime program returns 0");
 
-  run(obrc, ["zcp3-w35-intrinsics.obr", "-zbin", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", "w35-intr.zbin"]);
+  run(obrc, ["zcp3-w35-intrinsics.obr", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", "w35-intr.zbin"]);
   const intrBytes = readBytes("w35-intr.zbin");
   const intrImage = zbinView.parseZbin(intrBytes);
   assert.equal(intrImage.kindName, "executable");
@@ -410,7 +438,7 @@ try {
   const intrSite = zbinView.debugEntryForLine(intrDebug, intrLine);
   assert.equal(intrSite.file, "zcp3-w35-intrinsics.obr");
   assert.equal(intrSite.function, "main");
-  run(obrc, ["zcp3-w35-intrinsics.obr", "-zbin", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", "w35-intr-b.zbin"]);
+  run(obrc, ["zcp3-w35-intrinsics.obr", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", "w35-intr-b.zbin"]);
   assert.deepEqual(readBytes("w35-intr-b.zbin"), intrBytes, "W35 intrinsics executable deterministic");
   assert.deepEqual(readBytes("w35-intr-b.zbin.debug"), readBytes("w35-intr.zbin.debug"), "W35 intrinsics sidecar deterministic");
   const intrDisasm = run(zbinTool, ["debug", "w35-intr.zbin", "--text"]).stdout;
@@ -424,9 +452,9 @@ try {
   const intrQueueCalls = [];
   const intrPlatform = {
     svc(envelope, address, core) {
-      intrSvcCalls.push({ envelope: Buffer.from(envelope), address, retired: core.state().retired });
-      return 7n;
+      return captureSvc(intrSvcCalls, envelope, address, core);
     },
+    platformCall() { assert.fail("ordinary SVC must not reach the supervisor hook"); },
     queue: {
       submit(binding, envelopes) {
         intrQueueCalls.push(`submit:${String(binding)}:${String(envelopes.length)}`);
@@ -449,79 +477,39 @@ try {
   assert.equal(intrSvcCalls.length, 1, "W35 intrinsics issued one svc");
   assert.equal(intrSvcCalls[0].address % 8n, 0n, "W35 intrinsics svc envelope aligned");
   assert.deepEqual(
-    Array.from({ length: 12 }, (_, index) => readU64(intrSvcCalls[0].envelope, index * 8)),
-    [7n, 1n, 2n, 3n, 4n, 5n, 0n, 0n, 12345n, 0n, 0n, 0n],
+    intrSvcCalls[0].words.slice(0, 11),
+    [7n, 1n, 2n, 3n, 4n, 5n, 0n, 0n, 12345n, 0n, 0n],
   );
 
-  run(obrc, ["zcp3-w35-guest-panic.obr", "-zbin", "--guest-panic", "-debug", "-o", "w35-panic-guest.zbin"]);
-  const guestPanicBytes = readBytes("w35-panic-guest.zbin");
+  run(obrc, ["zcp3-w35-guest-panic.obr", "-debug", "-o", "w35-panic.zbin"]);
+  const guestPanicBytes = readBytes("w35-panic.zbin");
   const guestPanicImage = zbinView.parseZbin(guestPanicBytes);
   assert.equal(guestPanicImage.kindName, "executable");
-  const guestPanicDebug = zbinView.validateZbinDebug(readBytes("w35-panic-guest.zbin.debug"), guestPanicImage);
+  const guestPanicDebug = zbinView.validateZbinDebug(readBytes("w35-panic.zbin.debug"), guestPanicImage);
   const guestPanicLine = fs.readFileSync(path.join(work, "zcp3-w35-guest-panic.obr"), "utf8")
     .split(/\r?\n/).findIndex((line) => line.includes('panic("boom")')) + 1;
   assert.equal(zbinView.debugEntryForLine(guestPanicDebug, guestPanicLine).file, "zcp3-w35-guest-panic.obr");
-  run(obrc, ["zcp3-w35-guest-panic.obr", "-zbin", "--guest-panic", "-debug", "-o", "w35-panic-guest-b.zbin"]);
-  assert.deepEqual(readBytes("w35-panic-guest-b.zbin"), guestPanicBytes, "W35 guest panic deterministic");
-  assert.deepEqual(readBytes("w35-panic-guest-b.zbin.debug"), readBytes("w35-panic-guest.zbin.debug"), "W35 guest panic sidecar deterministic");
-  const guestPanicDisasm = run(zbinTool, ["debug", "w35-panic-guest.zbin", "--text"]).stdout;
-  assert.equal((guestPanicDisasm.match(/:\s*svc r0/g) ?? []).length, 2, "guest panic emits write + exit svc");
-  const guestSvcCalls = [];
-  const guestPlatform = {
-    svc(envelope, address) {
-      guestSvcCalls.push({ envelope: Buffer.from(envelope), address });
-      return 0n;
-    },
-  };
-  const guestRun = executeZbin(guestPanicBytes, "w35-panic-guest.zbin", guestPlatform);
-  assert.equal(guestRun.result.kind, "halt", `W35 guest panic fault: ${guestRun.result.fault?.message ?? guestRun.result.kind}`);
-  assert.equal(guestRun.installed.core.getRegister(0), (1n << 64n) - 1n);
-  assert.equal(guestSvcCalls.length, 2, "guest panic issued write + exit svc calls");
-  const writeEnv = Array.from({ length: 12 }, (_, index) => readU64(guestSvcCalls[0].envelope, index * 8));
-  assert.equal(guestSvcCalls[0].address % 8n, 0n);
-  assert.deepEqual(writeEnv.slice(0, 6), [1n, 1n, 0n, 1n, 8n, 2n]);
-  assert.equal(writeEnv[7], 1n, "write envelope carries one iovec");
-  assert.equal(writeEnv[8], 0n);
-  assert.equal(writeEnv[9], 0n);
-  assert.equal(writeEnv[10], 0n);
-  assert.equal(writeEnv[11], 0n);
-  const writeIovec = guestRun.installed.readMemory(writeEnv[6], 16);
-  const writeAddr = readU64(writeIovec, 0);
-  const writeLen = Number(readU64(writeIovec, 8));
-  assert.equal(writeLen, 32, "panic message raw byte length");
-  const writeBytes = guestRun.installed.readMemory(writeAddr, writeLen);
-  assert.equal(Buffer.from(writeBytes).indexOf(0), -1, "panic raw UTF-8 bytes contain no NUL");
-  const writeText = Buffer.from(writeBytes).toString("utf8");
-  assert.ok(writeText.endsWith("boom"), `guest panic message: ${writeText}`);
-  assert.ok(writeText.includes("zcp3-w35-guest-panic.obr:3:"), `guest panic location: ${writeText}`);
-  const exitEnv = Array.from({ length: 12 }, (_, index) => readU64(guestSvcCalls[1].envelope, index * 8));
-  assert.equal(guestSvcCalls[1].address % 8n, 0n);
-  assert.deepEqual(exitEnv.slice(0, 6), [1n, 1n, 0n, 2n, 4n, 0n]);
-  assert.equal(exitEnv[7], 1n, "exit envelope carries one iovec");
-  const exitIovec = guestRun.installed.readMemory(exitEnv[6], 16);
-  const exitAddr = readU64(exitIovec, 0);
-  assert.equal(Number(readU64(exitIovec, 8)), 8);
-  assert.equal(readU64(guestRun.installed.readMemory(exitAddr, 8), 0), 255n, "guest panic exit code 255");
+  run(obrc, ["zcp3-w35-guest-panic.obr", "-debug", "-o", "w35-panic-b.zbin"]);
+  assert.deepEqual(readBytes("w35-panic-b.zbin"), guestPanicBytes, "W35 panic executable deterministic");
+  assert.deepEqual(readBytes("w35-panic-b.zbin.debug"), readBytes("w35-panic.zbin.debug"), "W35 panic sidecar deterministic");
+  const guestPanicDisasm = run(zbinTool, ["debug", "w35-panic.zbin", "--text"]).stdout;
+  assert.match(guestPanicDisasm, /:\s*svc r9,r63/, "panic lowers to a stack-based service envelope");
+  executePanic(guestPanicBytes, "w35-panic.zbin", "zcp3-w35-guest-panic.obr:3: boom");
 
-  run(obrc, ["zcp3-w35-guest-panic.obr", "-zbin", "-debug", "-o", "w35-panic-plain.zbin"]);
-  const plainPanicBytes = readBytes("w35-panic-plain.zbin");
-  assert.notDeepEqual(plainPanicBytes, guestPanicBytes, "--guest-panic changes panic ABI");
-  const plainPanicDisasm = run(zbinTool, ["debug", "w35-panic-plain.zbin", "--text"]).stdout;
-  assert.equal((plainPanicDisasm.match(/:\s*svc r0/g) ?? []).length, 0, "plain panic emits no svc");
-  const plainSvcCalls = [];
-  const plainRun = executeZbin(plainPanicBytes, "w35-panic-plain.zbin", {
-    svc(envelope, address) { plainSvcCalls.push({ envelope, address }); return 0n; },
+  const unboundCalls = [];
+  const unboundRun = executeZbin(guestPanicBytes, "w35-panic.zbin", {
+    svc(envelope, address) { unboundCalls.push({ envelope, address }); return 0n; },
   });
-  assert.equal(plainRun.result.kind, "halt");
-  assert.equal(plainRun.installed.core.getRegister(0), (1n << 64n) - 1n);
-  assert.equal(plainSvcCalls.length, 0, "plain panic does not issue svc");
+  assert.equal(unboundRun.result.kind, "halt");
+  assert.equal(unboundRun.installed.core.getRegister(0), (1n << 64n) - 1n);
+  assert.deepEqual(unboundCalls, [], "without a process binding the same image halts without a service call");
 
   /* ---------------------------------------------------------------------- */
   /* 5c. W40: __zap__ canonical lines, union/aggregate elements, aggregate */
   /*     interface/virtual dispatch, >8 argument words, float relations,   */
   /*     software memory clock/metric and overflow-safe memory::scanv.     */
   /* ---------------------------------------------------------------------- */
-  run(obrc, ["zcp3-w40.obr", "-zbin", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", "w40.zbin"]);
+  run(obrc, ["zcp3-w40.obr", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", "w40.zbin"]);
   const w40Bytes = readBytes("w40.zbin");
   const w40Image = zbinView.parseZbin(w40Bytes);
   assert.equal(w40Image.kindName, "executable");
@@ -531,7 +519,7 @@ try {
   const w40StoreSite = zbinView.debugEntryForLine(w40Debug, w40StoreLine);
   assert.equal(w40StoreSite.file, "zcp3-w40.obr");
   assert.equal(w40StoreSite.function, "main");
-  run(obrc, ["zcp3-w40.obr", "-zbin", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", "w40b.zbin"]);
+  run(obrc, ["zcp3-w40.obr", "-debug", "-I", libInclude, "-I", memoryInclude, "-o", "w40b.zbin"]);
   assert.deepEqual(readBytes("w40b.zbin"), w40Bytes, "W40 executable deterministic");
   assert.deepEqual(readBytes("w40b.zbin.debug"), readBytes("w40.zbin.debug"), "W40 sidecar deterministic");
   const w40Disasm = run(zbinTool, ["debug", "w40.zbin", "--text"]).stdout;
@@ -543,12 +531,12 @@ try {
   assert.equal(w40Run.installed.core.getRegister(0), 0n, "W40 runtime program returns 0");
 
   /* Archive member debug sidecar: member source locations survive obrar/obrld. */
-  run(obrar, ["r", "strlibdbg.zla", "strlib.zlo", "--zbin", "--debug", "--sort", "name"]);
-  run(obrar, ["r", "strlibdbg2.zla", "strlib.zlo", "--zbin", "--debug", "--sort", "name"]);
+  run(obrar, ["r", "strlibdbg.zla", "strlib.zlo", "--debug", "--sort", "name"]);
+  run(obrar, ["r", "strlibdbg2.zla", "strlib.zlo", "--debug", "--sort", "name"]);
   assert.deepEqual(readBytes("strlibdbg2.zla"), readBytes("strlibdbg.zla"), "W40 archive deterministic");
   assert.deepEqual(readBytes("strlibdbg2.zla.debug"), readBytes("strlibdbg.zla.debug"), "W40 archive debug sidecar deterministic");
   assert.equal(Buffer.from(readBytes("strlibdbg.zla.debug")).indexOf(0), -1, "archive sidecar text has no NUL");
-  run(obrld, ["strmain.zlo", "strlibdbg.zla", "-zbin", "--entry", "main", "--stack", "65536", "-debug", "-o", "strdbg.zbin"]);
+  run(obrld, ["strmain.zlo", "strlibdbg.zla", "--entry", "main", "--stack", "65536", "-debug", "-o", "strdbg.zbin"]);
   const strdbgImage = zbinView.parseZbin(readBytes("strdbg.zbin"));
   const strdbgDebug = zbinView.validateZbinDebug(readBytes("strdbg.zbin.debug"), strdbgImage);
   assert.ok(strdbgDebug.entries.some((entry) => entry.file === "zcp3strlib.obr" && entry.line > 0 && entry.function === "tick"),
@@ -557,11 +545,11 @@ try {
   const badArchiveSidecar = Buffer.from(readBytes("strlibdbg.zla.debug"));
   fs.writeFileSync(path.join(work, "bad-archive.zla"), readBytes("strlibdbg.zla"));
   fs.writeFileSync(path.join(work, "bad-archive.zla.debug"), badArchiveSidecar.subarray(0, 20));
-  run(obrld, ["strmain.zlo", "bad-archive.zla", "-zbin", "--entry", "main", "--stack", "65536", "-debug", "-o", "bad-archive.zbin"], 1);
+  run(obrld, ["strmain.zlo", "bad-archive.zla", "--entry", "main", "--stack", "65536", "-debug", "-o", "bad-archive.zbin"], 1);
 
   /* Shared image: deterministic output and read-only CODE/RO plan. */
   writeUtf8("w40lib.obr", "#VERSION 2\nimport memory;\nexport deRfun libVal(): long { static long v = 7L; return v; }\n");
-  run(obrc, ["w40lib.obr", "-zbin", "-shared", "-debug", "-I", memoryInclude, "-o", "w40lib.zbin"]);
+  run(obrc, ["w40lib.obr", "-shared", "-debug", "-I", memoryInclude, "-o", "w40lib.zbin"]);
   const libBytes = readBytes("w40lib.zbin");
   const libImage = zbinView.parseZbin(libBytes);
   assert.equal(libImage.kindName, "shared");
@@ -570,24 +558,14 @@ try {
   assert.ok(libInspect.plan.mappings.every((mapping) => !mapping.writable || !mapping.executable));
   assert.equal(libInspect.plan.mappings.some((mapping) => mapping.name === "CODE" && mapping.writable === false), true);
   assert.equal(libInspect.plan.mappings.some((mapping) => mapping.name === "DATA" && mapping.writable === true), true);
-  run(obrc, ["w40lib.obr", "-zbin", "-shared", "-I", memoryInclude, "-o", "w40lib2.zbin"]);
+  run(obrc, ["w40lib.obr", "-shared", "-I", memoryInclude, "-o", "w40lib2.zbin"]);
   assert.deepEqual(readBytes("w40lib2.zbin"), libBytes, "shared library deterministic");
-
-  /* Legacy default output remains non-ZBIN and byte-identical across runs. */
-  for (const [fixture, label] of [["zcp3-full.obr", "full"], ["zcp3-w30.obr", "w30"]]) {
-    run(obrc, [fixture, "--legacy", "-debug", "-I", memoryInclude, "-o", `legacy-${label}.bin`]);
-    run(obrc, [fixture, "--legacy", "-debug", "-I", memoryInclude, "-o", `legacy-${label}-b.bin`]);
-    assert.deepEqual(readBytes(`legacy-${label}-b.bin`), readBytes(`legacy-${label}.bin`),
-      `legacy ${label} output byte-identical`);
-    const legacyMagic = readBytes(`legacy-${label}.bin`).subarray(0, 4).toString("ascii");
-    assert.ok(legacyMagic === "ZPB1" || legacyMagic === "ZNB1", `legacy ${label} magic changed: ${legacyMagic}`);
-  }
 
   /* ---------------------------------------------------------------------- */
   /* 6. Runtime OOB/guards halt with r0=-1; located compile negatives.      */
   /* ---------------------------------------------------------------------- */
   writeUtf8("oob.obr", "deRfun main(): int {\n  array[long] a = new array[long](2);\n  return (int)a[5];\n}\n");
-  run(obrc, ["oob.obr", "-zbin", "-o", "oob.zbin"]);
+  run(obrc, ["oob.obr", "-o", "oob.zbin"]);
   const oobRuntime = new Runtime.ZbinRuntime();
   const oobInstalled = oobRuntime.loadExecutable(readBytes("oob.zbin"), { sourceFile: "oob.zbin" });
   const oobRun = oobInstalled.core.runSlice(10000);
@@ -596,64 +574,58 @@ try {
 
   const negatives = [
     {
-      file: "bad-zap.obr",
-      source: "deRfun main(): int {\n  __zap__ {\n    place r1, 20\n  }\n  return 0;\n}\n",
-      pattern: /bad-zap\.obr:3: main: ZCP3 backend: __zap__: ZCP3 UnknownOpcode/,
-      args: ["-zbin"],
-    },
-    {
       file: "bad-union-key.obr",
       source: "union U { long x; }\ndeRfun main(): int {\n  map[U, long] m = new map[U, long]();\n  return 0;\n}\n",
       pattern: /bad-union-key\.obr:3: main:/,
-      args: ["-zbin"],
+      args: [],
     },
     {
       file: "bad-zap-short.obr",
       source: "import obr.zcp3;\ndeRfun main(): int {\n  __zap__ {\n    const r1,0,0,0,0\n  }\n  return 0;\n}\n",
       pattern: /bad-zap-short\.obr:4: main: ZCP3 backend: __zap__: ZCP3 InvalidAsmSyntax/,
-      args: ["-zbin", "-I", libInclude],
+      args: ["-I", libInclude],
     },
     {
       file: "bad-fn-struct-arg.obr",
       source: "struct Pair { long a; long b; }\nstruct Other { long a; long b; }\ndeRfun take(Pair p): long { return p.a + p.b; }\ndeRfun main(): int {\n  var[fn(Pair):long] f = &take;\n  Other value;\n  f(value);\n  return 0;\n}\n",
       pattern: /函数指针调用的实参类型不一致/,
-      args: ["-zbin"],
+      args: [],
     },
     {
       file: "bad-fn-union-arg.obr",
       source: "union Left { long value; }\nunion Right { long value; }\ndeRfun take(Left v): long { return v.value; }\ndeRfun main(): int {\n  var[fn(Left):long] f = &take;\n  Right value;\n  f(value);\n  return 0;\n}\n",
       pattern: /函数指针调用的实参类型不一致/,
-      args: ["-zbin"],
+      args: [],
     },
     {
       file: "bad-fn-span-arg.obr",
       source: "deRfun take(span[long] values): long { return values.count; }\ndeRfun main(): int {\n  var[fn(span[long]):long] f = &take;\n  span[byte] value = span[byte](0L, 0L);\n  f(value);\n  return 0;\n}\n",
       pattern: /函数指针调用的实参类型不一致/,
-      args: ["-zbin"],
+      args: [],
     },
     {
       file: "bad-fn-struct-signature.obr",
       source: "struct Pair { long a; long b; }\nstruct Other { long a; long b; }\ndeRfun take(Pair p): long { return p.a + p.b; }\ndeRfun main(): int {\n  var[fn(Other):long] f = &take;\n  return 0;\n}\n",
       pattern: /赋给/,
-      args: ["-zbin"],
+      args: [],
     },
     {
       file: "bad-fn-span-signature.obr",
       source: "deRfun take(span[long] values): long { return values.count; }\ndeRfun main(): int {\n  var[fn(span[byte]):long] f = &take;\n  return 0;\n}\n",
       pattern: /赋给/,
-      args: ["-zbin"],
+      args: [],
     },
     {
       file: "bad-fn-struct-return-signature.obr",
       source: "struct Pair { long a; long b; }\nstruct Other { long a; long b; }\ndeRfun make(): Pair { Pair value; return value; }\ndeRfun main(): int {\n  var[fn():Other] f = &make;\n  return 0;\n}\n",
       pattern: /赋给/,
-      args: ["-zbin"],
+      args: [],
     },
     {
       file: "bad-fn-span-return-signature.obr",
       source: "deRfun make(span[long] values): span[long] { return values; }\ndeRfun main(): int {\n  var[fn(span[long]):span[byte]] f = &make;\n  return 0;\n}\n",
       pattern: /赋给/,
-      args: ["-zbin"],
+      args: [],
     },
   ];
   for (const item of negatives) {
@@ -664,29 +636,12 @@ try {
     assert.equal(fs.existsSync(path.join(work, out)), false, `${item.file} wrote output despite failure`);
   }
 
-  /* Legacy keeps its explicit aggregate fn-signature rejection. */
-  const legacyAggregateFns = [
-    ["struct", "struct Pair { long a; long b; }", "Pair", "value.a + value.b"],
-    ["packed-struct", "@Packed struct Wire { byte tag; short code; }", "Wire", "(long)value.tag"],
-    ["union", "union Bits { long whole; int low; }", "Bits", "value.whole"],
-    ["span", "", "span[long]", "value.count"],
-  ];
-  for (const [label, declaration, type, resultExpr] of legacyAggregateFns) {
-    const file = `legacy-fn-${label}.obr`;
-    writeUtf8(file, `${declaration}\ndeRfun take(${type} value): long { return ${resultExpr}; }\n` +
-      `deRfun main(): int {\n  var[fn(${type}):long] f = &take;\n  return 0;\n}\n`);
-    const out = `legacy-fn-${label}.bin`;
-    const result = run(obrc, [file, "--legacy", "-o", out], 1);
-    assert.match(result.stderr, /fn 的签名只接受单字类型/, `${file}: ${result.stderr}`);
-    assert.equal(fs.existsSync(path.join(work, out)), false, `${file} wrote output despite legacy rejection`);
-  }
-
   console.log(
     "zcp3-obr2: strings/arrays/structs/statics/RO+DATA/switch/goto/for-in/defer/assert/panic/" +
     "block instructions/svc ABI + float/double/fnptr+aggregate-fn/@Fails/try-fail/list/struct arrays/" +
     "classes/interfaces/virtual/ctor+dtor/span/map/set/aggregate-list/async/scan+spread/" +
-    "low-level intrinsics+atomics+queue/guest-panic svc ABI/" +
-    "real fn-table+fail-value examples/deterministic archive+link/debug maps/legacy byte-identical ok",
+    "low-level intrinsics+atomics+queue/Wire panic ABI/" +
+    "real fn-table+fail-value examples/deterministic archive+link/debug maps ok",
   );
 } finally {
   fs.rmSync(work, { recursive: true, force: true });

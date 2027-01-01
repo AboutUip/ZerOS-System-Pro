@@ -1,0 +1,11 @@
+#VERSION 2
+import obr.zcp3;
+export deRfun observeThread(long expected, long fail): long {
+  long address = obr::zcp3::threadBase();
+  if (address != expected || address == 0L) return 11L;
+  long* tag = (long*)(address + 8L);
+  if (*tag != 0L) return 12L;
+  *tag = 36L;
+  if (fail != 0L) panic("故障🚀");
+  return 73L;
+}

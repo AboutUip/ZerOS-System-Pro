@@ -1,0 +1,300 @@
+/* Keep an actual keyboard record in flight while a foreground member
+   creates a detached session, offers streams and exits. No timing delay. */
+import probe;
+import kabi;
+import proc;
+import fd;
+import Share;
+import ptty;
+import session;
+import terminals;
+import devicebus;
+import memory;
+import user;
+import kabipty;
+import dispatch;
+import park;
+import obr.text.text;
+
+private deRfun echoBytes(long id, long buf, string expected): boolean {
+  if (length(expected) == 0) { return pttyMasterRead(id, buf, 1L) == -11L; }
+  long n = obr::text::encode(buf + 128L, 128L, expected);
+  return n >= 0L && pttyMasterRead(id, buf, 128L) == n && memory::compare(buf, buf + 128L, n) == 0L
+      && pttyMasterRead(id, buf, 1L) == -11L;
+}
+
+private deRfun echoLines(long sq, long owner): int {
+  if (!probeCall(sq, 45L, 16L, 16L, 80L, 24L, 0L, 0L, 16L)) { return 140; }
+  long table = procFdTable(owner);
+  long master = fdResolveHandle(table, kabiLoad(sq + 384L));
+  long slave = fdResolveHandle(table, kabiLoad(sq + 392L));
+  long id = fdPty(table, master, 1L);
+  long buf = kabiAlloc(256L);
+  if (id < 0L || buf <= 0L) { return 141; }
+  defer kabiFree(buf, 256L);
+  defer fdClose(table, master);
+  defer fdClose(table, slave);
+
+  /* Enter must return the cursor to column zero before the next ^C;
+     the slave still gets exactly one LF and never the signal byte. */
+  long n = obr::text::encode(buf, 128L, "foreground-only\r");
+  if (n != 16L || pttyMasterWrite(id, buf, n) != n || !echoBytes(id, buf, "foreground-only\r\n")
+      || pttySlaveRead(id, buf, 128L) != n || memory::compare(buf, buf + 128L, n - 1L) != 0L
+      || memory::loadOctet(buf + n - 1L) != 10L) { return 142; }
+  memory::store64(0x00000000031c1a0aL, buf);
+  if (pttyMasterWrite(id, buf, 4L) != 4L || !echoBytes(id, buf, "\r\n^Z\r\n^\\\r\n^C\r\n")
+      || pttyTakeSignal(id) != 2L || pttyTakeSignal(id) != 0L
+      || pttySlaveRead(id, buf, 128L) != 1L || memory::loadOctet(buf) != 10L
+      || pttySlaveRead(id, buf, 128L) != -11L || (long)(procSignalPending(owner) & 1048584L) != 1048584L
+      || procClearSignal(owner, 20L) != 0L || procClearSignal(owner, 3L) != 0L) { return 143; }
+  memory::store64(0x047f6261L, buf);
+  if (pttyMasterWrite(id, buf, 4L) != 4L || !echoBytes(id, buf, "ab" + (char)8 + " " + (char)8)
+      || pttySlaveRead(id, buf, 128L) != 1L || memory::loadOctet(buf) != 97L) { return 147; }
+  memory::storeOctet(4L, buf);
+  if (pttyMasterWrite(id, buf, 1L) != 1L || !echoBytes(id, buf, "")
+      || pttySlaveRead(id, buf, 128L) != 0L || pttySlaveRead(id, buf, 128L) != -11L) { return 148; }
+
+  /* Canonical no-echo still normalizes input and raises signals silently. */
+  pttyTermios(id, 1L, 5L);
+  memory::store64(0x030d61L, buf);
+  if (pttyMasterWrite(id, buf, 3L) != 3L || !echoBytes(id, buf, "") || pttyTakeSignal(id) != 2L
+      || pttySlaveRead(id, buf, 128L) != 2L || memory::load16(buf) != 0x0a61L) { return 144; }
+
+  /* Noncanonical ECHO without ISIG publishes the original LF, CR and ^C. */
+  pttyTermios(id, 1L, 2L);
+  memory::store64(0x030d0aL, buf);
+  if (pttyMasterWrite(id, buf, 3L) != 3L || pttyMasterRead(id, buf + 128L, 128L) != 3L
+      || memory::compare(buf, buf + 128L, 3L) != 0L || pttyTakeSignal(id) != 0L
+      || pttySlaveRead(id, buf + 128L, 128L) != 3L || memory::compare(buf, buf + 128L, 3L) != 0L) { return 145; }
+  pttyTermios(id, 1L, 0L);
+  if (pttyMasterWrite(id, buf, 3L) != 3L || !echoBytes(id, buf, "") || pttyTakeSignal(id) != 0L
+      || pttySlaveRead(id, buf, 128L) != 3L || memory::load16(buf) != 0x0d0aL
+      || memory::loadOctet(buf + 2L) != 3L || pttySlaveWrite(id, buf, 1L) != 1L
+      || !echoBytes(id, buf, "\n")) { return 146; }
+  return 0;
+}
+
+private deRfun childOf(long parent): long {
+  long child = procFork(parent);
+  if (child <= 0L) { return -1L; }
+  terminalInherit(child, parent);
+  long core = threadCore(threadPrimary(child));
+  if (procByCore(core) != 0L || procBindCore(child, core) != 0L) { return -1L; }
+  return child;
+}
+
+private deRfun quitMember(long sq, long pid): boolean {
+  if (procSetCurrent(pid) != 0L) { return false; }
+  probePrepare(sq, 4L, 8L, 0L, 0L, 0L, 0L);
+  return kabiDispatch(procCore(pid), pid, sq) == UserExited && procState(pid) == 2L;
+}
+
+private deRfun guardedByte(long sq, long master, long sub, long serial, long ch, long status): boolean {
+  probePrepare(sq, 85L, 33L, 8L, master, sub, serial);
+  kabiStore(sq + 280L, 1L); kabiStore(sq + 288L, ch);
+  return probeResult(sq, status, status == 0L ? 8L : 0L, 0L);
+}
+
+private deRfun setJob(long sq, long slave, long group, long mode, long status): boolean {
+  probePrepare(sq, 47L, 40L, 0L, slave, 80L, 24L);
+  kabiStore(sq + 280L, mode); kabiStore(sq + 288L, group);
+  return probeResult(sq, status, 0L, 0L);
+}
+
+/* The pending read occupies its own SQ. On BG, CONT must retry without
+   stealing a byte; on FG the original request must complete exactly once. */
+private deRfun readJob(long sq, long owner, long job, long id, long slave, long master, long sub, long buf): int {
+  if (procSetCurrent(job) != 0L) { return 101; }
+  long background = childOf(job);
+  if (background <= 0L || procSetPgid(background, 0L) != 0L) { return 102; }
+  long selected = -1L;
+  if (kabiJobTerminal(job, 1L, 0L, 0L, &selected) != 0L || pttyGetFg(id) != job) { return 103; }
+  long reader = kabiAlloc(512L);
+  long window = kabiAlloc(4096L);
+  if (reader <= 0L || window <= 0L || procSetWindow(background, window, 4096L, 0L, 0L) != 0L) { return 104; }
+  memory::repeat(reader, 0L, 512L);
+  long core = procCore(background);
+  if (procSetCurrent(background) != 0L || !setJob(sq, slave, background, 0L, 3L)
+      || kabiJobTerminal(background, 2L, slave, 0L, &selected) == 0L || pttyGetFg(id) != job) { return 105; }
+  if (!probeCall(sq, 49L, 16L, 0L, background, job, 0L, 3L, 0L)) { return 106; }
+  memory::storeOctet(81L, buf);
+  if (pttyMasterWrite(id, buf, 1L) != 1L || fdWatch(procFdTable(background), fdResolveHandle(procFdTable(background), slave), 1L) != 0L) { return 107; }
+  probePrepare(reader, 7L, 16L, 9L, slave, 1L, 0L);
+  memory::store64(reader, 88750000L);
+  memory::store64(core, 88750008L);
+  dispatchWire(core);
+  for (long round = 0L; round < 2L; round++) {
+    if (pttyBytesIn() != 1L || parkWaitKind(background, core) != -1L || kabiLoad(reader + 120L) != 0L) { return 108; }
+    if (procSetCurrent(job) != 0L || !probeCall(sq, 83L, 16L, 24L, background, 3L, 0L, 0L, 24L)
+        || kabiLoad(sq + 384L) != background || kabiLoad(sq + 392L) != 2L || kabiLoad(sq + 400L) != 21L) { return 109; }
+    if (!probeCall(sq, 83L, 16L, 24L, background, 3L, 0L, 0L, 24L) || kabiLoad(sq + 384L) != 0L) { return 110; }
+    if (round == 1L && !setJob(sq, slave, background, 0L, 0L)) { return 111; }
+    if (!probeCall(sq, 29L, 16L, 0L, background, 3L, 0L, 0L, 0L)) { return 112; }
+    dispatchSignalPump(); dispatchSyncPoll(); dispatchSignalPump();
+  }
+  if (kabiLoad(reader + 120L) != kabiLoad(reader + 24L) || kabiLoad(reader + 128L) != 0L || kabiLoad(reader + 136L) != 9L
+      || kabiLoad(reader + 384L) != 1L || memory::loadOctet(reader + 392L) != 81L || pttyBytesIn() != 0L) { return 113; }
+  memory::store64(0L, 88750000L);
+  if (!quitMember(sq, background) || procSetCurrent(job) != 0L || procWaitFor(job, background) != background
+      || pttyGetFg(id) != 0L || !setJob(sq, slave, job, 0L, 0L) || pttyGetFg(id) != job) { return 114; }
+  kabiFree(reader, 512L); kabiFree(window, 4096L);
+  /* First member can be reaped before the tail. The terminal still owns
+     this generation, never the now-absent leader's process record. */
+  long first = childOf(job); long last = childOf(job);
+  if (first < 1L || last < 1L || procSetPgid(first, 0L) != 0L || procSetPgid(last, first) != 0L) { return 115; }
+  long generation = procGroupGeneration(owner, first);
+  /* A real descriptor zero must pass. Reservation captures its generation;
+     replacement by a non-PTY after validation denies a stale commit. */
+  long jobTable = procFdTable(job);
+  long slaveFd = fdResolveHandle(jobTable, slave);
+  if (fdDup2(jobTable, slaveFd, 0L) != 0L || fdHandle(jobTable, 0L) != 0L
+      || kabiJobTerminal(job, 2L, 0L, 4L, &selected) != 0L || fdClose(jobTable, 0L) != 0L
+      || kabiJobHandoff(job, id, first, 4L) != -116L || pttyGetFg(id) != job) { return 126; }
+  if (generation <= 0L || kabiJobTerminal(job, 2L, slave, 4L, &selected) != 0L || selected != id) { return 116; }
+  if (deviceChannelRead(owner, sub, buf, 24L) != 24L) { return 117; }
+  long old = kabiLoad(buf); long oldEpoch = kabiLoad(buf + 16L);
+  if (kabiJobHandoff(job, id, first, 4L) != 0L || pttyGetFg(id) != first || pttyTermios(id, 0L, 0L) != 4L
+      || deviceChannelRead(owner, sub, buf, 24L) != 24L || kabiLoad(buf) != old + 1L || kabiLoad(buf + 16L) != oldEpoch + 1L) { return 118; }
+  if (kabiJobHandoff(job, id, first, 4L) == 0L || deviceChannelRead(owner, sub, buf, 24L) != -11L) { return 119; }
+  if (procSetCurrent(owner) != 0L || !setJob(sq, master, owner, 0L, 3L) || pttyGetFg(id) != first) { return 127; }
+  if (procSetCurrent(last) != 0L || !setJob(sq, slave, job, 0L, 3L) || pttyGetFg(id) != first) { return 128; }
+  if (!quitMember(sq, first) || procSetCurrent(job) != 0L || procWaitFor(job, first) != first || pttyGetFg(id) != first
+      || procGroupGeneration(owner, first) != generation || deviceChannelRead(owner, sub, buf, 24L) != -11L) { return 120; }
+  if (procSetCurrent(owner) != 0L || !probeCall(sq, 8L, 19L, 8L, master, 3L, 0x1c1a03L, 0L, 8L)) { return 121; }
+  if (procSignalPending(last) != 1048588L || (long)(procSignalPending(job) & 1048588L) != 0L) { return 122; }
+  if (!quitMember(sq, last) || procSetCurrent(job) != 0L || procWaitFor(job, last) != last || pttyGetFg(id) != 0L) { return 123; }
+  long outsider = childOf(job);
+  if (outsider <= 0L || outsider == first || procSetPgid(outsider, 0L) != 0L
+      || procGroupGeneration(owner, first) != 0L || procSetCurrent(outsider) != 0L
+      || !setJob(sq, slave, outsider, 0L, 3L) || !setJob(sq, slave, job, 0L, 3L)
+      || pttyGetFg(id) != 0L || procSetCurrent(job) != 0L) { return 129; }
+  if (!setJob(sq, slave, job, 0L, 0L) || pttyGetFg(id) != job || pttyTermios(id, 0L, 0L) != 0L) { return 124; }
+  if (procGroupHold(owner, first, generation, -1L) != -116L || !quitMember(sq, outsider)
+      || procSetCurrent(job) != 0L || procWaitFor(job, outsider) != outsider) { return 130; }
+  if (procSetCurrent(owner) != 0L || deviceChannelRead(owner, sub, buf, 24L) != 24L) { return 125; }
+  return 0;
+}
+
+private deRfun nestedReturn(long sq, long owner, long job, long id, long slave, long sub, long buf): int {
+  if (procSetCurrent(job) != 0L) { return 131; }
+  long inner = childOf(job);
+  if (inner <= 0L || procSetPgid(inner, 0L) != 0L || !setJob(sq, slave, inner, 0L, 0L)
+      || procSetCurrent(inner) != 0L) { return 132; }
+  long tail = childOf(inner);
+  if (tail <= 0L || procSetPgid(tail, 0L) != 0L || !setJob(sq, slave, tail, 0L, 0L)
+      || procSetCurrent(job) != 0L || !setJob(sq, slave, job, 0L, 3L)) { return 133; }
+  long innerGeneration = procGroupGeneration(owner, inner);
+  if (innerGeneration <= 0L || !quitMember(sq, inner) || procSetCurrent(job) != 0L
+      || procWaitFor(job, inner) != inner || procGroupHold(owner, inner, innerGeneration, -1L) != -116L) { return 134; }
+  /* Revoking the intermediate grant cannot authorize an older holder to
+     displace the still-running foreground job. */
+  if (!setJob(sq, slave, job, 0L, 3L) || pttyGetFg(id) != tail) { return 135; }
+  // The intermediate parent has been reaped. Its adopted child has no
+  // waiter and must be reaped in the very same exit transaction.
+  if (procPpid(tail) != 1L || procState(tail) != 1L || procSetCurrent(tail) != 0L) { return 136; }
+  probePrepare(sq, 4L, 8L, 0L, 0L, 0L, 0L);
+  if (kabiDispatch(procCore(tail), tail, sq) != UserExited || procState(tail) != 0L) { return 142; }
+  if (pttyGetFg(id) != 0L) { return 138; }
+  if (procSetCurrent(job) != 0L) { return 139; }
+  if (!setJob(sq, slave, job, 0L, 0L)) { return 140; }
+  if (pttyGetFg(id) != job) { return 141; }
+  if (procSetCurrent(owner) != 0L || deviceChannelRead(owner, sub, buf, 24L) != 24L) { return 137; }
+  return 0;
+}
+
+deRfun main(): int {
+  long sq = probeStart();
+  if (sq == 0L) { return 1; }
+  long owner = procCurrentPid();
+  if (terminalAttach(owner, 0L) != 0L) { return 2; }
+  if (!probeCall(sq, 45L, 16L, 16L, 80L, 24L, 0L, 0L, 16L)) { return 3; }
+  long master = kabiLoad(sq + 384L); long slave = kabiLoad(sq + 392L);
+  long id = fdPty(procFdTable(owner), fdResolveHandle(procFdTable(owner), master), 1L);
+  long job = childOf(owner);
+  if (job <= 0L || id < 0L || procSetCtty(job, PtyFirstNode + id) != 0L || procSetPgid(job, 0L) != 0L) { return 4; }
+  if (pttyConfigure(id, owner, 80L, 24L, 0L, job) != 0L) { return 5; }
+  long raw = deviceChannelOpen(owner, 4L, 1L);
+  long screen = deviceChannelOpen(owner, 7L, 3L);
+  long sub = deviceChannelOpen(owner, 8L, 1L);
+  long buf = kabiAlloc(256L);
+  if (raw <= 0L || screen <= 0L || sub <= 0L || buf <= 0L || deviceChannelRead(owner, raw, buf, 32L) != 32L) { return 6; }
+  if (deviceChannelRead(owner, sub, buf, 24L) != 24L) { return 7; }
+  long serial = kabiLoad(buf); long epoch = kabiLoad(buf + 16L);
+  long driver = procAlloc(1L);
+  if (deviceBusBindTask(driver, 5L, 17L) != 0L || deviceBusGrant(driver, 1L, 1L) != 0L) { return 8; }
+  long source = deviceChannelOpen(driver, 1L, 1L);
+  long sink = deviceChannelOpen(driver, 2L, 2L);
+  if (source <= 0L || sink <= 0L) { return 9; }
+  long mailbox = DeviceBusBaseBytes + DeviceBusMailboxBase + 5L * DeviceBusMailboxStride;
+  for (long login = 0L; login <= 1L; login++) {
+    if (login == 1L) {
+      array[long] groups = new array[long](1L);
+      if (procCommitIdentity(job, 17L, 18L, groups, 0L) != 0L) { return 10; }
+      sessionIdentityChanged(job);
+      if (deviceChannelCurrent(owner, sub, serial, id) || deviceChannelRead(owner, sub, buf, 24L) != 24L
+          || kabiLoad(buf + 16L) <= epoch || deviceChannelRead(owner, raw, buf, 32L) != 32L || kabiLoad(buf) != 5L) { return 11; }
+      if (deviceChannelRead(owner, sub, buf, 24L) != -11L) { return 12; }
+      serial++; epoch++;
+    }
+    long helper = childOf(job); long detached = childOf(helper);
+    if (helper <= 0L || detached <= 0L) { return 13; }
+    long data = mailbox + DeviceBusRingData + login * 57L;
+    memory::repeat(data, 0L, 57L);
+    memory::store64(login + 1L, data); memory::store64(1L, data + 16L);
+    memory::store64(5L, data + 32L); memory::store64(1L, data + 48L);
+    memory::storeOctet(97L + login, data + 56L);
+    memory::store64((login + 1L) * 57L, mailbox + DeviceBusRingProducer);
+    if (deviceChannelRead(driver, source, buf, 15L) != 15L) { return 14; }
+    if (procSetCurrent(detached) != 0L || !probeCall(sq, 48L, 0L, 16L, 0L, 0L, 0L, 0L, 16L)) { return 15; }
+    if (deviceChannelRead(driver, source, buf + 15L, 42L) != 42L || deviceChannelWrite(driver, sink, buf, 57L) != 57L) { return 16; }
+    if (procSetCurrent(helper) != 0L) { return 17; }
+    long table = procFdTable(helper);
+    long r1 = 0L; long w1 = 0L; long r2 = 0L; long w2 = 0L;
+    if (fdPipe(table, &r1, &w1) != 0L || fdPipe(table, &r2, &w2) != 0L) { return 18; }
+    probePrepare(sq, 86L, 32L, 0L, slave, 1L, fdHandle(table, w1));
+    kabiStore(sq + 280L, fdHandle(table, r2));
+    if (!probeResult(sq, login == 1L ? 0L : 3L, 0L, 0L)) { return 19; }
+    if (!quitMember(sq, helper) || procSetCurrent(owner) != 0L) { return 20; }
+    if (login == 1L) {
+      if (deviceChannelRead(owner, sub, buf, 24L) != 24L || kabiLoad(buf) != serial + 1L || kabiLoad(buf + 16L) != epoch) { return 21; }
+      serial++;
+      if (!probeCall(sq, 87L, 16L, 24L, master, 1L, 0L, 0L, 24L) || kabiLoad(sq + 400L) != 17L) { return 22; }
+    }
+    if (deviceChannelRead(owner, sub, buf, 24L) != -11L) { return 23; }
+    if (deviceChannelRead(owner, raw, buf, 256L) != 89L || kabiLoad(buf) != 1L) { return 24; }
+    long key = memory::loadOctet(buf + 88L);
+    if (key != 97L + login || !guardedByte(sq, master, sub, serial, key, 0L)) { return 25; }
+    if (procSetCurrent(job) != 0L || pttySlaveRead(id, buf, 1L) != 1L || memory::loadOctet(buf) != key
+        || procSetCurrent(owner) != 0L) { return 26; }
+  }
+  int exercised = readJob(sq, owner, job, id, slave, master, sub, buf);
+  if (exercised != 0) { return exercised; }
+  exercised = nestedReturn(sq, owner, job, id, slave, sub, buf);
+  if (exercised != 0) { return exercised; }
+  serial = kabiLoad(buf); epoch = kabiLoad(buf + 16L);
+  /* An immediate group switch out and back must still invalidate the serial. */
+  if (pttySetFg(id, owner) != 0L || pttySetFg(id, job) != 0L || !guardedByte(sq, master, sub, serial, 120L, 9L)) { return 27; }
+  if (deviceChannelRead(owner, sub, buf, 24L) != 24L || kabiLoad(buf + 16L) != epoch + 2L) { return 28; }
+  serial = kabiLoad(buf);
+  /* A short-lived process with a different effective subject cannot make an
+     old write valid by leaving before the frontend reads its next notice. */
+  long mixed = childOf(job);
+  if (mixed <= 0L || procSetUidForced(mixed, 101L, 102L) != 0L) { return 30; }
+  if (!guardedByte(sq, master, sub, serial, 120L, 9L)) { return 31; }
+  sessionIdentityChanged(mixed);
+  if (!quitMember(sq, mixed) || procSetCurrent(owner) != 0L || !guardedByte(sq, master, sub, serial, 120L, 9L)) { return 32; }
+  if (procSetCurrent(job) != 0L || pttySlaveRead(id, buf, 1L) != -11L || procSetCurrent(owner) != 0L
+      || deviceChannelRead(owner, sub, buf, 24L) != 24L
+      || kabiLoad(buf + 16L) <= epoch + 2L) { return 33; }
+  serial = kabiLoad(buf);
+  if (!deviceChannelCurrent(owner, sub, serial, id)) { return 34; }
+  if (!quitMember(sq, job) || procSetCurrent(owner) != 0L || deviceChannelCurrent(owner, sub, serial, id)) { return 29; }
+  if (deviceChannelRead(owner, sub, buf, 24L) != 24L || kabiLoad(buf) <= serial || deviceChannelCurrent(owner, sub, kabiLoad(buf), id)) { return 35; }
+  int echo = echoLines(sq, owner);
+  if (echo != 0) { return echo; }
+  long table = procFdTable(owner);
+  if (fdClose(table, fdResolveHandle(table, slave)) != 0L || fdClose(table, fdResolveHandle(table, master)) != 0L) { return 149; }
+  long self = pttyInit();
+  if (self != 0L) { return (int)(160L - self); }
+  return 0;
+}

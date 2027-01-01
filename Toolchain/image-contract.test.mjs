@@ -1,18 +1,20 @@
 /**
  * W16 D1 shared image contract regression:
- * - one validator/effective imageBytes contract for ZBIN/ZNB1/ZPB1/ZZAP
+ * - ZBIN validation and strict rejection of retired formats
  * - 2/16/32/64 MiB generated boundary fixtures + over-budget/truncation/trailing negatives
  * - RO/X mapping plan, atomic mapping swap preserving old space, content-keyed parse cache
  * - consumer integration across Boot/Kernel/System/Sandbox/CPU/provision/install media
  */
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import console from "node:console";
+import { performance } from "node:perf_hooks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { buildZapImage } from "./zap-image.mjs";
 import { validateRootfsImages } from "./image-contract-host.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -20,7 +22,12 @@ const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
 const { outputFiles } = await build({
-  entryPoints: [path.resolve(repo, "ZerOS-PRO/Hardware/Cpu/Native/ImageContract.ts")],
+  stdin: {
+    resolveDir: repo,
+    contents: `export { ZerOS } from './ZerOS-PRO/Hardware/Cpu/Native/ImageContract';
+      export { ZerOS as Sandbox } from './ZerOS-PRO/Hardware/Sandbox/Provider/ReferenceSandboxProvider';
+      export { ZerOS as Jobs } from './ZerOS-PRO/Hardware/Sandbox/Bootstrap/SandboxRuntime';`,
+  },
   bundle: true,
   write: false,
   format: "esm",
@@ -48,9 +55,6 @@ function concat(...parts) {
 }
 function u16(value) {
   return [value & 0xff, (value >>> 8) & 0xff];
-}
-function u32(value) {
-  return [value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff];
 }
 function u64(value) {
   let current = BigInt(value);
@@ -154,70 +158,6 @@ function zbinShared(exportName = "fn") {
       { type: 5, bytes: sym },
     ],
   });
-}
-
-function buildZpB1({ version = 3, kind = 1, steps = 2, exports = [], imports = [], relocs = [], trailing = [] } = {}) {
-  const count = Math.max(1, steps);
-  const payload = new Uint8Array(count * 2);
-  for (let index = 0; index < count; index += 1) payload[index * 2] = 1;
-  const header = new Uint8Array(version === 3 ? 16 : 12);
-  header.set(Buffer.from("ZPB1", "latin1"), 0);
-  header.set(u16(version), 4);
-  header.set(u16(1), 6);
-  header.set(u32(steps), 8);
-  if (version === 3) header.set(u32(payload.length), 12);
-  if (version === 1) return concat(header, payload, trailing);
-  const link = [];
-  const linkHeader = new Uint8Array(16);
-  linkHeader.set(u16(kind), 0);
-  linkHeader.set(u16(0), 2);
-  linkHeader.set(u32(exports.length), 4);
-  linkHeader.set(u32(imports.length), 8);
-  linkHeader.set(u32(relocs.length), 12);
-  link.push(linkHeader);
-  for (const item of exports) {
-    const name = utf8(item.name);
-    link.push(Uint8Array.from([name.length]), name, u32(item.index));
-  }
-  for (const item of imports) {
-    const sym = utf8(item.name);
-    const mod = utf8(item.module);
-    link.push(Uint8Array.from([sym.length]), sym, Uint8Array.from([mod.length]), mod, u32(item.site));
-  }
-  for (const item of relocs) {
-    const at = new Uint8Array(14);
-    at.set(u32(item.site), 0);
-    at[4] = item.field;
-    at[5] = 0;
-    const addend = BigInt(item.addend);
-    let value = addend < 0n ? BigInt.asUintN(64, addend) : addend;
-    for (let index = 0; index < 8; index += 1) {
-      at[6 + index] = Number(value & 0xffn);
-      value >>= 8n;
-    }
-    link.push(at);
-  }
-  return concat(header, payload, ...link, trailing);
-}
-
-function nativeImage(codeLength) {
-  const bytes = new Uint8Array(12 + codeLength);
-  bytes.set([0x5a, 0x4e, 0x42, 0x31, 1, 0, 0, 0]);
-  bytes.set(u32(codeLength), 8);
-  bytes[12] = 1;
-  return bytes;
-}
-
-function zapWithZeroDigest(payloadText) {
-  const payload = Buffer.from(payloadText, "utf8");
-  const image = Buffer.alloc(64 + payload.length);
-  image.write("ZZAP", 0, "latin1");
-  image.writeUInt16LE(1, 4);
-  image.writeUInt16LE(64, 6);
-  image.writeUInt32LE(1, 8);
-  image.writeUInt32LE(payload.length, 12);
-  payload.copy(image, 64);
-  return new Uint8Array(image);
 }
 
 function expectCode(fn, code) {
@@ -330,29 +270,29 @@ for (const mib of [2, 16, 32, 64]) {
 /* -------------------------------------------------------------------------- */
 
 {
-  const first = nativeImage(64 * 1024);
+  const first = zbinExecutableWithEffective(131072n);
   const sameContent = Uint8Array.from(first);
   const changedContent = Uint8Array.from(first);
   changedContent[changedContent.length - 1] = 0x90;
   const cache = contract.createImageParseCache(2, 4 * 1024 * 1024);
   const a = contract.inspectImage(first, { role: "exec", cache });
-  assert.equal(a.format, "ZNB1");
+  assert.equal(a.format, "ZBIN");
   let stats = cache.stats();
   assert.deepEqual([stats.hits, stats.misses, stats.entries], [0, 1, 1]);
   const b = contract.inspectImage(sameContent, { role: "exec", cache });
-  assert.equal(b.effectiveImageBytes, BigInt(first.length));
+  assert.equal(b.effectiveImageBytes, 131072n);
   stats = cache.stats();
   assert.deepEqual([stats.hits, stats.misses, stats.entries], [1, 1, 1], "identical content hits regardless of array identity");
   assert.throws(() => {
     const output = contract.inspectImage(sameContent, { role: "library", cache });
     void output;
-  }, (error) => error.code === "IMAGE_ROLE");
+  }, (error) => error.code === "ZBIN_ROLE");
   assert.equal(cache.stats().hits, 2, "role validation still runs on a cached parse");
   const c = contract.inspectImage(changedContent, { role: "exec", cache });
-  assert.equal(c.format, "ZNB1");
+  assert.equal(c.format, "ZBIN");
   stats = cache.stats();
   assert.deepEqual([stats.hits, stats.misses, stats.entries], [2, 2, 2], "same path/length but changed content misses");
-  const third = nativeImage(128);
+  const third = zbinExecutableWithEffective(262144n);
   contract.inspectImage(third, { role: "exec", cache });
   stats = cache.stats();
   assert.equal(stats.entries, 2);
@@ -362,123 +302,23 @@ for (const mib of [2, 16, 32, 64]) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 4. Legacy ZPB1/ZZAP compatibility and strict negatives                     */
-/* -------------------------------------------------------------------------- */
-
-{
-  const exec = buildZpB1({ kind: 1, steps: 2, exports: [{ name: "main", index: 0 }], imports: [{ name: "ext", module: "mod.a", site: 1 }], relocs: [{ site: 1, field: 1, addend: 0 }, { site: 0, field: 0, addend: 4096 }] });
-  const parsed = contract.inspectImage(exec, { role: "exec" });
-  assert.equal(parsed.format, "ZPB1");
-  assert.equal(parsed.kind, 1);
-  assert.equal(parsed.effectiveImageBytes, BigInt(exec.length));
-  assert.equal(parsed.readOnlyImage, true);
-  assert.equal(parsed.program?.steps.length, 2);
-  const shared = buildZpB1({ kind: 2, steps: 2, exports: [{ name: "fn", index: 0 }] });
-  assert.equal(contract.inspectImage(shared, { role: "library" }).kind, 2);
-  expectCode(() => contract.inspectImage(shared, { role: "exec" }), "IMAGE_ROLE");
-  expectCode(() => contract.inspectImage(exec, { role: "library" }), "IMAGE_ROLE");
-  expectCode(() => contract.inspectImage(concat(exec, [0]), { role: "exec" }), "IMAGE_FORMAT");
-  expectCode(() => contract.inspectImage(exec.slice(0, exec.length - 1), { role: "exec" }), "IMAGE_FORMAT");
-  const badVersion = exec.slice();
-  badVersion[4] = 9;
-  expectCode(() => contract.inspectImage(badVersion, { role: "exec" }), "IMAGE_FORMAT");
-  expectCode(() => contract.inspectImage(buildZpB1({ kind: 1, steps: 2, exports: [{ name: "dup", index: 0 }, { name: "dup", index: 1 }] }), { role: "exec" }), "IMAGE_SYMBOL");
-  expectCode(() => contract.inspectImage(buildZpB1({ kind: 1, steps: 2, relocs: [{ site: 0, field: 0, addend: 0 }] }), { role: "exec" }), "IMAGE_RELOCATION");
-  expectCode(() => contract.inspectImage(buildZpB1({ kind: 1, steps: 2, relocs: [{ site: 0, field: 1, addend: 2 }] }), { role: "exec" }), "IMAGE_RELOCATION");
-  const legacyV2 = buildZpB1({ version: 2, kind: 1, steps: 2 });
-  assert.equal(contract.inspectImage(legacyV2, { role: "exec" }).version, 2);
+for (const magic of ["ZPB1", "ZNB1", "ZZAP"]) {
+  const bytes = zbinExecutableWithEffective(131072n);
+  bytes.set(Buffer.from(magic));
+  expectCode(() => contract.inspectImage(bytes, { role: "exec" }), "IMAGE_MAGIC");
 }
 
-{
-  const zap = new Uint8Array(buildZapImage("halt\n"));
-  const inspected = contract.inspectImage(zap, { role: "exec" });
-  assert.equal(inspected.format, "ZZAP");
-  assert.equal(inspected.zap?.digestVerified, true);
-  assert.deepEqual(inspected.zap?.lines, ["halt"]);
-  const legacyZeroDigest = zapWithZeroDigest("halt\nyield\n");
-  const legacyInspection = contract.inspectImage(legacyZeroDigest, { role: "exec" });
-  assert.equal(legacyInspection.zap?.digestVerified, false);
-  assert.deepEqual(legacyInspection.zap?.lines, ["halt", "yield"]);
-  expectCode(() => contract.inspectImage(zap, { role: "library" }), "IMAGE_ROLE");
-  const badDigest = zap.slice();
-  badDigest[48] ^= 0xff;
-  expectCode(() => contract.inspectImage(badDigest, { role: "exec" }), "IMAGE_DIGEST");
-  const noExec = zap.slice();
-  noExec[8] = 0;
-  expectCode(() => contract.inspectImage(noExec, { role: "exec" }), "IMAGE_PERMISSION");
-  expectCode(() => contract.inspectImage(concat(zap, [0]), { role: "exec" }), "IMAGE_TRAILING_BYTES");
-  expectCode(() => contract.inspectImage(zap.slice(0, zap.length - 1), { role: "exec" }), "IMAGE_TRUNCATED");
-  const badVersion = zap.slice();
-  badVersion[4] = 2;
-  expectCode(() => contract.inspectImage(badVersion, { role: "exec" }), "IMAGE_VERSION");
-  const badUtf8 = zapWithZeroDigest("halt\n");
-  badUtf8[64] = 0xff;
-  expectCode(() => contract.inspectImage(badUtf8, { role: "exec" }), "IMAGE_UTF8");
-}
-
-/* -------------------------------------------------------------------------- */
 /* 5. Consumer integration: Boot/Kernel/System/Sandbox/CPU/provision/install   */
 /* -------------------------------------------------------------------------- */
 
+const { firmwareTargets, kernelTarget } = await import("./Build/Plan.mjs");
 const boot = read("ZerOS-PRO/Boot/Load.obr");
-const loader = read("ZerOS-PRO/Kernel/Exec/loader.obr");
-const dynbind = read("ZerOS-PRO/Kernel/Exec/dynbind.obr");
-const imagecheck = read("ZerOS-PRO/Kernel/Exec/imagecheck.obr");
-const systemLoader = read("ZerOS-PRO/System/Loader/loader.obr");
-const cpuRuntime = read("ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
-const cpuDispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CpuDispatch.ts");
-const coreDispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
-const sandboxRuntime = read("ZerOS-PRO/Hardware/Sandbox/Bootstrap/SandboxRuntime.ts");
-const provision = read("ZerOS-PRO/Hardware/Nas/Server/provision.mjs");
-const releaseCheck = read("Toolchain/release-check.mjs");
-const plan = read("Toolchain/Build/Plan.mjs");
-const buildGuest = read("ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs");
-const vite = read("Toolchain/vite.config.ts");
-
-for (const [name, source] of [
-  ["Boot/Load", boot],
-  ["K/Exec loader", loader],
-  ["K/Exec dynbind", dynbind],
-  ["System Loader", systemLoader],
-]) {
-  assert.ok(source.includes("import imagecheck;"), `${name} imports shared OBR imagecheck`);
-  assert.ok(source.includes("imagecheckValidAt("), `${name} calls shared imagecheckValidAt`);
-}
-assert.ok(boot.includes("MachineImageBudgetOctets") && loader.includes("MachineImageBudgetOctets"));
-assert.ok(dynbind.includes("MachineImageBudgetOctets") && systemLoader.includes("MachineImageBudgetOctets"));
-assert.ok(loader.includes("ImagecheckRoleExec") && dynbind.includes("ImagecheckRoleLibrary"));
-assert.ok(systemLoader.includes("ImagecheckRoleLibrary") && systemLoader.includes("ImagecheckRoleExec"));
-assert.ok(imagecheck.includes("MachineImageBudgetOctets"));
-assert.ok(plan.includes("imagecheck.obr"), "kernel target links shared imagecheck.obr");
-assert.ok(buildGuest.includes('...serialKernel.sources') && buildGuest.includes('...kernelZbinArgs'),
-  'serial guest build uses the common ZBIN kernel target and its image checks');
-assert.ok(vite.includes("imagecheck.obr"), "firmware Load build links shared imagecheck.obr");
-
-assert.ok(cpuRuntime.includes("ImageContractRoot.Hardware.Cpu.inspectImage"));
-assert.ok(cpuRuntime.includes("createImageParseCache"));
-assert.ok(cpuRuntime.includes("cache: imageParseCache"));
-assert.ok(cpuRuntime.includes("inspectImage(octets,"));
-{
-  const attachStart = cpuRuntime.indexOf("async function attachImage(");
-  const attachEnd = cpuRuntime.indexOf("async function zeroInstalledStatics(");
-  const attachBlock = cpuRuntime.slice(attachStart, attachEnd);
-  const commitAt = attachBlock.indexOf("targetCore.installed = prefix.concat(library);");
-  const lastValidation = attachBlock.lastIndexOf("attachFail(");
-  assert.ok(attachStart >= 0 && commitAt > lastValidation,
-    "attach validates/rebuilds atomically before committing targetCore state");
-  assert.ok(attachBlock.includes("scheduleProgramPrefetch(target, targetCore, targetCore.installed, attachedKey)"));
-}
-assert.ok(cpuDispatch.includes("inspectImage(binary, {"));
-assert.ok(cpuDispatch.includes("inspectImage(image, {"));
-assert.ok(coreDispatch.includes("Machine.ImageBudgetOctets"));
-assert.ok(sandboxRuntime.includes("ImageContractRoot.Hardware.Cpu.inspectImage"));
-assert.ok(sandboxRuntime.includes("validateImage(octets: Uint8Array): ImageInspection"));
-const provisionImages = read("ZerOS-PRO/Hardware/Nas/Server/provision-images.mjs");
-assert.ok(provision.includes("provision-images.mjs") && provision.includes("validateProvisionedImages"));
-assert.ok(provisionImages.includes("validateRootfsImages") && provisionImages.includes("validateProvisionedImages"));
-assert.ok(provisionImages.includes("inspectProvisionedImages"));
-assert.ok(releaseCheck.includes("inspectProvisionedImages"));
-assert.ok(releaseCheck.includes("imageContract.problems"));
+assert.ok(boot.includes("imagecheckValidAt(") && boot.includes("MachineImageBudgetOctets"));
+const rom = firmwareTargets(repo);
+assert.equal(rom.length, 3);
+assert.ok(rom.every(t => t.kind === 1 && t.flags.includes("--freestanding")));
+assert.ok(rom.find(t => t.name === "Load").sources.some(f => f.endsWith("imagecheck.obr")));
+assert.ok(kernelTarget(repo).sources.some(f => f.endsWith("imagecheck.obr")));
 
 /* Host provisioning/install-media scanner catches malformed/corrupted images. */
 {
@@ -490,28 +330,69 @@ assert.ok(releaseCheck.includes("imageContract.problems"));
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, bytes);
     };
-    write("kernel/start", nativeImage(32));
-    write("kernel/init", buildZpB1({ kind: 1, steps: 2 }));
-    write("bin/true", buildZpB1({ kind: 1, steps: 2 }));
-    write("lib/nic.zdll", buildZpB1({ kind: 2, steps: 2, exports: [{ name: "nicInit", index: 0 }] }));
-    write("drivers/drv.zo", buildZpB1({ kind: 1, steps: 2 }));
+    const executable = zbinExecutableWithEffective(131072n);
+    for (const name of ["kernel/start", "bin/true"]) write(name, executable);
+    write("lib/nic.zdll", zbinShared());
+    write("drivers/drv.zo", buildZbin({kind:3, stackBytes:65536n, sections:[{type:1,bytes:new Uint8Array(16)}]}));
     const valid = validateRootfsImages(root);
     assert.equal(valid.ok, true, valid.problems.join("; "));
-    assert.equal(valid.checked, 5);
-    assert.equal(valid.formats.ZNB1, 1);
-    assert.equal(valid.formats.ZPB1, 4);
-    write("bin/broken", concat(buildZpB1({ kind: 1, steps: 2 }), [0]));
+    assert.equal(valid.checked, 4);
+    assert.equal(valid.formats.ZBIN, 4);
+    write("bin/broken", concat(executable, [0]));
     const broken = validateRootfsImages(root);
     assert.equal(broken.ok, false);
     assert.ok(broken.problems.some((problem) => problem.includes("image bin/broken")), broken.problems.join("; "));
     fs.rmSync(path.join(root, "bin", "broken"));
-    write("lib/nic.zdll", buildZpB1({ kind: 1, steps: 2, exports: [{ name: "nicInit", index: 0 }] }));
+    write("lib/nic.zdll", executable);
     const wrongRole = validateRootfsImages(root);
     assert.equal(wrongRole.ok, false);
-    assert.ok(wrongRole.problems.some((problem) => problem.includes("lib/nic.zdll") && problem.includes("IMAGE_ROLE")));
+    assert.ok(wrongRole.problems.some((problem) => problem.includes("lib/nic.zdll") && problem.includes("ZBIN_ROLE")));
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 }
 
-console.log("image-contract: shared ZBIN/ZNB1/ZPB1/ZZAP validation, 2/16/32/64 MiB effective imageBytes, readonly plans, atomic swap and content-keyed cache verified across consumers");
+{
+  const provider = module.Sandbox.Hardware.Sandbox.ReferenceSandboxProvider;
+  const sandbox = module.Jobs.Hardware.Sandbox.createSandboxRuntime({jobs: 1});
+  const deadline = () => BigInt(Math.floor(performance.now() * 1e6)) + 500000000n;
+  const code = new Uint8Array(32);
+  code[0] = 1;
+  code[8] = 42;
+  code[16] = 40;
+  const image = () => buildZbin({kind: 1, stackBytes: 4096n, sections: [{type: 1, bytes: code}]});
+  const create = (file, budget = 65536n) => concat(u64(budget), u64(file.length), file);
+  const asWord = result => new DataView(result.buffer, result.byteOffset).getBigUint64(0, true);
+  const run = id => concat(u64(id), u64(0));
+  const input = create(image());
+  provider.Boot();
+  const job = await provider.Queue(1, 1, 0, [input.slice(0,5),input.slice(5)], [8]);
+  assert.equal(job.status, 0);
+  const id = asWord(job.result);
+  const execute = deadlineNs => provider.Queue(1, 2, 0, [run(id)], [16], deadlineNs);
+  assert.equal((await execute(0n)).status, 1);
+  assert.equal((await execute(1n)).status, 13);
+  const finished = await execute(deadline());
+  assert.equal(finished.status, 0);
+  assert.equal(asWord(finished.result), 42n);
+  assert.equal((await execute(deadline())).status, 9);
+  assert.equal((await provider.Queue(1, 4, 0, [u64(id)], [])).status, 0);
+  assert.equal((await provider.Queue(1, 3, 0, [u64(id)], [24])).status, 9);
+  for (const bytes of [zbinShared(), image().slice(0,64), Buffer.from('ZZAP')]) {
+    assert.notEqual((await sandbox.submit(1, create(bytes), 8, 0n)).status, 0);
+  }
+  assert.equal((await sandbox.submit(1, create(image(), 4096n), 8, 0n)).status, 6);
+  code.fill(0); code[0] = 28; code[16] = 40;
+  const pending = await sandbox.submit(1, create(image()), 8, 0n);
+  assert.equal(pending.status, 0);
+  assert.equal((await sandbox.submit(1, create(image()), 8, 0n)).status, 6);
+  const second = asWord(pending.result);
+  const wait = sandbox.submit(2, run(second), 16, deadline());
+  assert.equal(asWord((await sandbox.submit(3, u64(second), 24, 0n)).result), 1n);
+  assert.equal((await sandbox.submit(4, u64(second), 0, 0n)).status, 0);
+  assert.equal((await wait).status, 12);
+  code[0] = 27; // svc without a binding must stay inside the job
+  const failing = await sandbox.submit(1, create(image()), 8, 0n);
+  assert.equal((await sandbox.submit(2, run(asWord(failing.result)), 16, deadline())).status, 4);
+}
+console.log("image-contract: ZBIN roles, 2/16/32/64 MiB, immutable plans, rollback, cache, retired-format rejection and isolated sandbox passed");

@@ -1,4 +1,4 @@
-/* Native set[T] for-in in both legacy ZNB1 and ZCP3/ZBIN. Result 0. */
+/* ZCP3/ZBIN set[T] for-in. Result 0. */
 #VERSION 2
 
 enum Stage: long {

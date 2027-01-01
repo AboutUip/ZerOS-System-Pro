@@ -1,41 +1,101 @@
 #VERSION 2
-#DYN
-import obr.proc.exit;
-import obr.proc.proc;
+import obr.abi.core;
+import obr.crypto;
+import obr.text.base;
 import memory;
-import board;
-import obr.sys.os;
 
-deRfun probe(long home): long {
-  long at = obr::proc::bytes(home);
-  if (obr::proc::cryptoOffer(home, at + 1L, 16L, 32L) != -14L) { return 1L; }
-  if (obr::proc::cryptoOffer(home, home - 8L, 16L, 1L) != -14L) { return 2L; }
-  if (obr::proc::cryptoOffer(home, at, 65537L, 1L) != -22L) { return 3L; }
-  if (obr::proc::cryptoOffer(home, at, 16L, 65537L) != -22L) { return 4L; }
-  long end = home + query(1L, 9L, obr::os::core());
-  if (end <= home + 128L) { return 11L; }
-  if (obr::proc::cryptoOffer(home, end - 128L, 17L, 1L) != -14L) { return 12L; }
-  if (obr::proc::cryptoOffer(home, end - 128L, 16L, 17L) != -14L) { return 13L; }
-  memory::repeat(at, 0L, 256L);
-  long key = at;
-  long iv = at + 128L;
-  long tag = at + 256L;
-  long plain = at + 384L;
-  long encrypted = at + 512L;
-  long decrypted = at + 640L;
-  if (obr::proc::cryptoRun(2L, key, 16L, 0L, 0L, plain, 16L, encrypted, iv, tag) != 0L) { return 5L; }
-  if (memory::loadOctet(encrypted) != 3L || memory::loadOctet(tag) != 171L) { return 6L; }
-  memory::repeat(decrypted, 42L, 16L);
-  memory::storeOctet(0L, tag);
-  if (obr::proc::cryptoRun(3L, key, 16L, 0L, 0L, encrypted, 16L, decrypted, iv, tag) != -13L) { return 7L; }
-  if (memory::span(decrypted, 16L, 42L, 42L) != 16L) { return 8L; }
-  memory::storeOctet(171L, tag);
-  if (obr::proc::cryptoRun(3L, key, 16L, 0L, 0L, encrypted, 16L, decrypted, iv, tag) != 0L) { return 9L; }
-  if (memory::compare(plain, decrypted, 16L) != 0L) { return 10L; }
+deRfun checkResult(string step, long actual, long expected): boolean {
+  if (actual == expected) return true;
+  obr::abi::writeText(1L, "zcr1-probe: " + step + " got " + obr::base::text(actual, 10L)
+    + " expected " + obr::base::text(expected, 10L) + "\n");
+  return false;
+}
+
+deRfun gcmFrame(long frame, long op, long data): long {
+  long bytes = op == 2L ? 16L : 32L;
+  memory::repeat(frame, 0L, 44L + bytes);
+  memory::storeOctet(op, frame);
+  memory::storeOctet(16L, frame + 4L);
+  memory::storeOctet(12L, frame + 8L);
+  memory::storeOctet(bytes, frame + 12L);
+  if (op == 3L) memory::moveBytes(frame + 44L, data, bytes);
+  return 44L + bytes;
+}
+
+deRfun probe(long frame, long out): long {
+  long n = gcmFrame(frame, 2L, 0L);
+  if (obr::crypto::exchange(0L, n, out, 32L) != -14L) return 1L;
+  if (obr::crypto::exchange(frame, n, 0L, 32L) != -14L) return 2L;
+  if (obr::crypto::exchange(frame, 65537L, out, 32L) != -22L) return 3L;
+  if (obr::crypto::exchange(frame, n, out, 65537L) != -22L) return 4L;
+  if (obr::crypto::exchange(0x7ffffffffffffff0L, n, out, 32L) != -14L) return 21L;
+  if (obr::crypto::exchange(frame, n, 0x7ffffffffffffff0L, 32L) != -14L) return 22L;
+
+  long fd = obr::crypto::open();
+  if (fd <= 0L || fd % 4294967296L != 0x40000003L) return 5L;
+  if (!checkResult("open second", obr::crypto::open(), -16L)) return 6L;
+  long mono = 0L;
+  long wall = 0L;
+  if (!checkResult("clock before watch", obr::abi::clock(&mono, &wall), 0L)) return 28L;
+  long deadline = mono + 5000000000L;
+  if (!checkResult("watch after open", obr::abi::watch(fd, 7L, deadline), 2L)) return 23L;
+  array[long, 2] pair;
+  pair[0] = fd; pair[1] = 7L;
+  long events = 0L;
+  if (!checkResult("watchMany status", obr::abi::watchMany((long)&pair[0], 1L, (long)&events, deadline), 0L)) return 29L;
+  if (!checkResult("watchMany events", events, 2L)) return 30L;
+  if (!checkResult("malformed write", obr::abi::write(fd, frame, n - 1L), -22L)) return 7L;
+  if (!checkResult("watch after reject", obr::abi::watch(fd, 7L, deadline), 2L)) return 24L;
+  if (!checkResult("valid write", obr::abi::write(fd, frame, n), n)) return 8L;
+  if (!checkResult("watch pending reply", obr::abi::watch(fd, 7L, deadline), 1L)) return 25L;
+  if (obr::abi::write(fd, frame, n) != -16L) return 9L;
+  memory::repeat(out, 42L, 32L);
+  if (obr::abi::read(fd, out, 31L) != -34L || memory::span(out, 32L, 42L, 42L) != 32L) return 10L;
+  if (!checkResult("full read", obr::abi::read(fd, out, 32L), 32L)) return 11L;
+  if (!checkResult("watch after read", obr::abi::watch(fd, 7L, deadline), 2L)) return 26L;
+  if (!checkResult("close", obr::abi::close(fd), 0L)) return 12L;
+  if (!checkResult("watch after close", obr::abi::watch(fd, 4L, deadline), 4L)) return 27L;
+
+  array[long, 4] sealed;
+  long vector = (long)&sealed[0];
+  memory::store32(0xceda8803L, vector);
+  memory::store32(0x92a3b660L, vector + 4L);
+  memory::store32(0xb9c228f3L, vector + 8L);
+  memory::store32(0x78feb271L, vector + 12L);
+  memory::store32(0xd4476eabL, vector + 16L);
+  memory::store32(0xbd13ec2cL, vector + 20L);
+  memory::store32(0xb2673af5L, vector + 24L);
+  memory::store32(0xdfbd5712L, vector + 28L);
+  if (memory::compare(out, vector, 32L) != 0L) return 13L;
+  n = gcmFrame(frame, 3L, out);
+  memory::repeat(out, 42L, 32L);
+  memory::storeOctet(0L, frame + n - 1L);
+  if (obr::crypto::exchange(frame, n, out, 16L) != -13L) return 14L;
+  if (memory::span(out, 32L, 42L, 42L) != 32L) return 15L;
+  memory::storeOctet(223L, frame + n - 1L);
+  if (obr::crypto::exchange(frame, n, out, 17L) != -5L) return 16L;
+  if (memory::span(out, 32L, 42L, 42L) != 32L) return 17L;
+  if (obr::crypto::exchange(frame, n, out, 16L) != 16L || memory::span(out, 16L, 0L, 0L) != 16L) return 18L;
+  // NIST empty-plaintext tag: a successful zero-byte result still consumes one reply.
+  memory::storeOctet(16L, frame + 12L);
+  memory::store32(0xcefce258L, frame + 44L);
+  memory::store32(0x61307efaL, frame + 48L);
+  memory::store32(0x571d7f36L, frame + 52L);
+  memory::store32(0x5a45e7a4L, frame + 56L);
+  if (obr::crypto::exchange(frame, 60L, 0L, 0L) != 0L) return 19L;
+  memory::storeOctet(99L, frame);
+  if (obr::crypto::exchange(frame, 60L, out, 16L) != -95L) return 20L;
   return 0L;
 }
 
 deRfun main(): int {
-  obr::exit::once(probe(obr::proc::home()));
-  return 0;
+  array[long, 16] storage;
+  long frame = (long)&storage[0] + 1L;
+  long out = frame + 80L;
+  obr::abi::writeText(1L, "zcr1-probe: entered\n");
+  long status = probe(frame, out);
+  memory::repeat(frame, 0L, 112L);
+  obr::abi::writeText(1L, "zcr1-probe: exit=" + obr::base::text(status, 10L) + "\n");
+  obr::abi::exit(status);
+  return (int)status;
 }

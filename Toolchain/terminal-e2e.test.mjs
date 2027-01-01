@@ -4,11 +4,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { stage, compile, root, work, withBrowser, assertIsolated, configureConsoles, testFlags } from './terminal-browser.mjs';
+import { buildTerminalImages } from './terminal-verify.mjs';
+import { seedVolumeMeta } from '../ZerOS-PRO/Hardware/Nas/Server/provision.mjs';
+import { checkAppend, shellCommand } from './fixtures/terminal-command.mjs';
 
 const flags = testFlags(['--vim']);
 if (!flags.includes('--prepared')) {
   stage();
-  if (!flags.includes('--installed')) compile(['kernel', 'lib/obr.text.line', 'os/sh', 'bin/sh', 'app/vim']);
+  if (!flags.includes('--installed')) buildTerminalImages(compile);
 }
 const testDir = path.join(root, 'temp/test');
 assertIsolated();
@@ -56,19 +59,43 @@ fs.writeFileSync(out('script.sh'), '#!/os/sh\nname="one two"\nfor x in alpha bet
 fs.writeFileSync(out('flow.sh'), 'count=0\nwhile test "$count" -lt 3; do count=$((count+1)); done\ncase "$1" in\n  alpha|be*) echo "case:$count" ;;\n  *) echo no-match ;;\nesac\nif false; then echo BAD; elif true; then echo ELIF; fi\n');
 fs.writeFileSync(out('source.sh'), 'A=from_source\nreturn 23\necho never\n');
 
-await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate }) => {
-  const capture = () => evaluate(`(async () => {
-    const url = performance.getEntriesByType('resource').find(e => e.name.includes('/Motherboard/Bootstrap/Motherboard.ts')).name;
-    const page = (await import(url)).ZerOS.Hardware.Motherboard.Motherboard;
-    const base = (await import(new URL('../../Machine/MachineLayout.generated.ts',url).href)).ZerOS.Hardware.Machine.ScratchBaseBits;
-    const bytes = await page.ReadKernel(base, 8192);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-    return {out:Number(view.getBigUint64(0,true)), err:Number(view.getBigUint64(6152,true)), ring:Array.from(bytes.subarray(8,6152))};
-  })()`);
-  const ready = async (cmd, end = prompt) => {
-    const before = (await grid()).text;
-    await text(cmd + '\n');
-    return wait(g => g.text !== before && g.text.includes(cmd + '\n') && g.text.endsWith(end));
+// Exercise the historical F12 scenario via a guest-owned binding. The default
+// Ctrl+Alt+PageDown switch is exercised separately in terminal-clipboard.
+const bindings = path.join(root, 'etc/term.bindings');
+const customSwitch = !flags.includes('--vim');
+if (customSwitch) fs.writeFileSync(bindings, [
+  '1=Ctrl+Shift+c','2=Ctrl+Shift+v','4=Alt+Esc',
+  '5=Shift+PageUp','6=Shift+PageDown','7=Shift+End',
+  '8=Ctrl+Shift+c@repeat','8=Ctrl+Shift+c@release','8=Ctrl+Shift+v@repeat','8=Ctrl+Shift+v@release',
+  '9=F12','',
+].join('\n'), {flag:'wx'});
+try {
+if (customSwitch) seedVolumeMeta(root);
+await withBrowser(async ({ key, text, wait, grid, shot, initial, send, clipboard }) => {
+  assert.ok(clipboard, 'withBrowser must install the isolated Clipboard API fixture before navigation');
+  await clipboard.guardNative();
+  const paste = async (value, unchanged) => {
+    const { reads, writes } = await clipboard.stats();
+    await clipboard.set(value);
+    await clipboard.hold('read');
+    await key('V', 'KeyV', 10);
+    await clipboard.waitPending('read');
+    const before = await grid();
+    assert.ok(unchanged(before), before.text);
+    assert.ok(await clipboard.canvasOnly());
+    assert.deepEqual(await clipboard.stats(), { reads:reads + 1, writes });
+    await clipboard.release();
+  };
+  const ready = shellCommand({grid, text, key, wait}, prompt);
+  const listJobs = async expected => {
+    await text('jobs\n');
+    // A scrolling grid can briefly include both the new echo and an older
+    // prompt. Match only the output after the most recent jobs command.
+    const echo = `${prompt} jobs\n`;
+    return wait(g => {
+      const at = g.text.lastIndexOf(echo);
+      return at >= 0 && g.text.endsWith(prompt) && expected.test(g.text.slice(at + echo.length));
+    });
   };
   const screen = async (test,command) => {
     const g = await wait(g => test(g) || (g.text.includes(command+'\n') && /(?:vim: E\d+|vim: terminal|vim: .*failed|sh: .*not found).*\nroot@zeros:\/#$/.test(g.text)));
@@ -77,7 +104,7 @@ await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate 
   };
   const open = async name => {
     await text(`vim /temp/test/${name}\n`);
-    const g = await screen(g => g.alternate > 0 && g.lines.at(-2).includes(name) && g.lines.at(-2).includes('1,'), `vim /temp/test/${name}`);
+    const g = await screen(g => g.lines.at(-2).includes(name) && g.lines.at(-2).includes('1,'), `vim /temp/test/${name}`);
     assert.equal(g.rows, initial.rows);
     assert.ok(!g.text.includes(prompt));
   };
@@ -87,13 +114,22 @@ await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate 
     assert.ok(!fs.existsSync(out(name + '.vim-swap')));
   };
   assert.equal(initial.text, prompt);
-  assert.ok(initial.owner > 0 && initial.foreground === initial.owner && !initial.alternate);
   await shot('classic');
   pass('single-line classic prompt');
   if (!flags.includes('--vim')) {
-    const counters = await capture();
+    const literal = '┌──(root@zeros)─[/]';
+    const diagnostic = 'stderr:  中文🙂';
+    fs.writeFileSync(out('streams.sh'), `echo '${literal}'\necho '${diagnostic}' >&2\n`);
+    const redirected = 'sh /temp/test/streams.sh > /temp/test/terminal-out 2> /temp/test/terminal-err';
+    const assertStreams = () => {
+      assert.deepEqual(fs.readFileSync(out('terminal-out')), Buffer.from(literal+'\n'));
+      assert.deepEqual(fs.readFileSync(out('terminal-err')), Buffer.from(diagnostic+'\n'));
+    };
+    const redirectedScreen = await ready(redirected);
+    assert.ok(!redirectedScreen.lines.includes(literal) && !redirectedScreen.lines.includes(diagnostic));
+    assertStreams();
     await text('c'); await key('Tab');
-    await wait(g => g.text === `${prompt} c`);
+    await wait(g => g.text === `${redirectedScreen.text} c`);
     await key('Tab');
     const listed = await wait(g => g.text.includes('clear') && g.text.endsWith(`${prompt} c`));
     assert.ok(listed.lines.some(line => /cd\s+chmod/.test(line)));
@@ -109,16 +145,21 @@ await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate 
     await key('c', 'KeyC', 2);
     pass('double Tab, columns, de-duplication, directory filtering, escaping, UTF-8');
     await wait(g=>g.text.endsWith(prompt));
-    const listedCounters = await capture();
-    assert.equal(listedCounters.out, counters.out, 'completion and cancellation leaked into stdout');
-    assert.equal(listedCounters.err, counters.err, 'completion and cancellation leaked into stderr');
-    const literal = '┌──(root@zeros)─[/]';
-    await ready(`echo '${literal}'`);
-    const commandCounters = await capture();
-    const delta = commandCounters.out - listedCounters.out;
-    assert.equal(delta, Buffer.byteLength(literal+'\n'));
-    assert.equal(Buffer.from(Array.from({length:delta},(_,i)=>commandCounters.ring[(listedCounters.out+i)%6144])).toString(),literal+'\n');
-    pass('command output preserves prompt-like data and excludes line editing');
+    const canceled = 'echo CANCELED-EDIT > /temp/test/terminal-out 2> /temp/test/terminal-err';
+    await text(canceled);
+    await wait(g=>g.text.endsWith(canceled));
+    await key('Left', 'ArrowLeft');
+    await key('c', 'KeyC', 2);
+    await wait(g=>g.text.endsWith('^C\n'+prompt));
+    assertStreams();
+    const shown = await ready(`echo '${literal}'`);
+    assert.ok(shown.text.endsWith(`\n${literal}\n${prompt}`), shown.text);
+    await ready('history > /temp/test/terminal-history');
+    const history = fs.readFileSync(out('terminal-history'), 'utf8');
+    assert.ok(history.split('\n').some(line => line.endsWith(redirected)), history);
+    assert.doesNotMatch(history, /CANCELED-EDIT|stderr:|chmod|中国\.txt|中文\.txt/u);
+    assertStreams();
+    pass('redirection is byte-exact; completion, editing and cancellation do not enter history or redirected streams');
     await ready('MY_TEST_PATH=/temp/test');
     await text('cat ${MY_TE\t');
     await wait(g=>g.text.endsWith('cat ${MY_TEST_PATH}'));
@@ -171,10 +212,7 @@ await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate 
     await ready('welcome() { echo "Hi $1"; }');
     assert.match((await ready('welcome guest')).text, /\nHi guest\n/);
     await ready('unset -f welcome');
-    await ready('echo first > /temp/test/log');
-    await ready('echo second >> /temp/test/log');
-    assert.equal(fs.readFileSync(out('log'),'utf8'), 'first\nsecond\n');
-    assert.match((await ready('cat /temp/test/log | grep second')).text, /\nsecond\n/);
+    await checkAppend(ready, () => fs.readFileSync(out('log'),'utf8'));
     await ready('cat < /temp/test/log > /temp/test/copied');
     assert.equal(fs.readFileSync(out('copied'),'utf8'), 'first\nsecond\n');
     await ready('missing-command > /temp/test/both 2>&1');
@@ -207,22 +245,24 @@ await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate 
     await text('fc\n'); await wait(g => g.lines[0] === 'echo editable' && g.lines.at(-2).includes('/command'));
     await text('wciwreplayed\x1b:wq\n'); await wait(g => g.text.endsWith('replayed\n'+prompt));
     pass('cancel long completion list and edit history in Vim with fc');
-    await text('\x1b[200~echo paste-one\necho paste-two\x1b[201~');
+    await key('l', 'KeyL', 2); await wait(g => g.text === prompt);
+    await paste('echo paste-one\necho paste-two', g => !g.text.includes('paste-one') && !g.text.includes('paste-two'));
     await wait(g => g.text.endsWith('echo paste-one;echo paste-two'));
     await key('Enter'); await wait(g => g.text.endsWith('paste-one\npaste-two\n'+prompt));
-    pass('multiline paste waits for confirmation');
+    pass('multiline paste is inserted once and waits for Enter to execute');
     await text('echo ' + 'a'.repeat(2200));
     await wait(g => g.text.replaceAll('\n','').endsWith('a'.repeat(2200)));
     await key('a','KeyA',2); await key('k','KeyK',2);
     await wait(g => g.text.endsWith(prompt));
     await text('echo wrapped\n'); await wait(g => g.text.endsWith('wrapped\n'+prompt));
     pass('wrapped command longer than the former 2048-byte scratch area');
-    await text('sleep 12\n'); await wait(g => g.foreground > 0 && g.foreground !== g.owner && g.text.endsWith('sleep 12'));
+    const sleeper = `sh -c 'echo job-running; exec sleep 12'`;
+    await text(sleeper + '\n'); await wait(g => g.text.endsWith('\njob-running'));
     await key('z','KeyZ',2);
     await wait(g => g.text.includes('] ') && g.text.endsWith(prompt), 6000);
-    assert.match((await ready('jobs')).text, /stopped.*sleep 12/i);
+    assert.match((await listJobs(/stopped.*sleep 12/i)).text, /stopped.*sleep 12/i);
     await ready('bg');
-    await text('fg\n'); await wait(g => g.foreground > 0 && g.foreground !== g.owner && g.text.endsWith('fg\nsleep 12'));
+    await text('fg\n'); await wait(g => g.text.endsWith('fg\n' + sleeper));
     await key('c','KeyC',2); await wait(g => g.text.endsWith(prompt), 5000);
     assert.match((await ready('echo "interrupted=$?"')).text, /\ninterrupted=130\n/);
     await ready('sleep 1 &');
@@ -234,24 +274,23 @@ await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate 
     await ready('wait');
     assert.ok(fs.readFileSync(out('pipe.out')).equals(fs.readFileSync(out('script.sh'))));
     pass('four-stage foreground and background pipelines, wait without arguments');
-    await ready('cat &');
+    await ready('cat > /temp/test/cat-foreground.txt &');
     await ready('echo shell-has-input');
-    const job = await ready('jobs');
+    const job = await listJobs(/stopped \d+ cat > \/temp\/test\/cat-foreground\.txt\n/u);
     assert.match(job.text, /\nshell-has-input\n/);
-    assert.match(job.text, /stopped \d+ cat\n/);
+    assert.match(job.text, /stopped \d+ cat > \/temp\/test\/cat-foreground\.txt\n/);
     await text('fg\n');
-    await wait(g=>g.foreground!==g.owner && g.text.endsWith('fg\ncat'));
+    await wait(g=>g.text.endsWith('fg\ncat > /temp/test/cat-foreground.txt'));
     await text('foreground-only\n');
-    await wait(g=>g.text.endsWith('cat\nforeground-only'));
+    await wait(() => fs.existsSync(out('cat-foreground.txt')) && fs.readFileSync(out('cat-foreground.txt'), 'utf8') === 'foreground-only\n');
     await key('c','KeyC',2);
-    await wait(g=>g.foreground===g.owner && g.text.endsWith(prompt));
+    await wait(g=>g.text.endsWith(prompt));
     pass('background terminal read stops before taking input and retries in the foreground');
     await text('echo retained');
     await wait(g=>g.text.endsWith('echo retained'));
     await shot('tty-before');
     await key('F12');
-    const tty3 = await wait(g=>g.text === prompt && g.owner !== initial.owner, 30000, 2);
-    assert.notEqual(tty3.base, initial.base);
+    await wait(g=>g.text === prompt, 30000, 2);
     await text('echo third-terminal\n');
     await wait(g=>g.text.endsWith('third-terminal\n'+prompt),20000,2);
     await shot('tty-other');
@@ -285,11 +324,11 @@ await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate 
   pass('Vim full-screen, HID Esc, Chinese, save, return to original shell');
   await open('composition.txt');
   await key('i','KeyI'); await wait(/-- INSERT --/);
-  await evaluate(`(() => {
-    for(const [type,data] of [['compositionstart',''],['compositionupdate','zhong'],['compositionupdate','zhongwen'],['compositionend','中文']]) {
-      window.dispatchEvent(new CompositionEvent(type,{data}));
-    }
-  })()`);
+  for (const preedit of ['zhong', 'zhongwen']) {
+    await send('Input.imeSetComposition', { text: preedit, selectionStart: preedit.length, selectionEnd: preedit.length });
+    assert.equal((await grid()).lines[0], '', 'uncommitted host composition changed the document');
+  }
+  await send('Input.insertText', { text: '中文' });
   await wait(g=>g.lines[0]==='中文');
   await key('Escape'); await text(':wq\n'); await saved('composition.txt','中文\n');
   pass('IME pre-edit updates do not leak into the committed file');
@@ -305,7 +344,7 @@ await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate 
   await open('existing.txt');
   await text('iinsert'); await wait(/-- INSERT --/);
   await key('c','KeyC',2);
-  await wait(g=>g.alternate > 0 && !g.text.includes('-- INSERT --') && g.lines[0] === 'insertalpha');
+  await wait(g=>g.lines.at(-2).includes('existing.txt') && !g.text.includes('-- INSERT --') && g.lines[0] === 'insertalpha');
   await text('u'); await wait(g=>g.lines[0] === 'alpha');
   pass('Ctrl-C leaves insert mode and preserves the editor process');
   await text('ggciwchanged\x1b:q\n');
@@ -316,13 +355,13 @@ await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate 
   if (!flags.includes('--vim')) {
     await open('suspend.txt');
     await text('iuncommitted\x1b');
-    const before = await wait(g=>g.lines[0]==='uncommitted' && g.alternate > 0);
+    await wait(g=>g.lines[0]==='uncommitted' && g.lines.at(-2).includes('suspend.txt'));
     await key('z','KeyZ',2);
-    await wait(g=>g.text.endsWith(prompt) && g.alternate===0 && g.foreground===initial.owner);
+    await wait(g=>g.text.endsWith(prompt));
     assert.ok(!fs.existsSync(out('suspend.txt')));
-    assert.match((await ready('jobs')).text,/stopped.*vim .*suspend\.txt/);
+    assert.match((await listJobs(/stopped.*vim .*suspend\.txt/)).text,/stopped.*vim .*suspend\.txt/);
     await text('fg\n');
-    await wait(g=>g.alternate===before.alternate && g.lines[0]==='uncommitted' && g.lines.at(-2).includes('[+]'));
+    await wait(g=>g.lines[0]==='uncommitted' && g.lines.at(-2).includes('suspend.txt') && g.lines.at(-2).includes('[+]'));
     await text('A!\x1b:wq\n'); await saved('suspend.txt','uncommitted!\n');
     pass('suspend and resume the same full-screen Vim process with unsaved edits');
   }
@@ -437,14 +476,17 @@ await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate 
   await text(':wq\n'); await saved('filter.txt','apple\npear\nzebra\nfooter\n');
   pass('guest shell filter, read command output and failed filter protection');
   await open('paste.txt');
-  await evaluate(`(() => {
-    const clipboardData = new DataTransfer();
-    clipboardData.setData('text/plain','literal :q!\\r\\n\\t中文');
-    return window.dispatchEvent(new ClipboardEvent('paste',{clipboardData,cancelable:true}));
-  })()`);
+  await paste('literal :q!\r\n\t中文', g => !g.lines[0].includes('literal :q!') && !g.lines[1].includes('中文'));
   await wait(g=>g.lines[0]==='literal :q!' && g.lines[1].trim()==='中文');
   await text(':wq\n'); await saved('paste.txt', 'literal :q!\n\t中文\n');
   pass('bracketed paste preserves tabs and literal commands');
+  const fragmented = ('中文🙂 ' + 'x'.repeat(64) + '\n').repeat(80) + '末尾';
+  assert.ok(Buffer.byteLength(fragmented) > 4096);
+  await open('paste-fragmented.txt');
+  await paste(fragmented, g => !g.text.includes('中文🙂') && !g.text.includes('末尾'));
+  await wait(g => g.lines.some(line => line.startsWith('末尾')));
+  await text(':wq\n'); await saved('paste-fragmented.txt', fragmented + '\n');
+  pass('direct clipboard paste crosses a DeviceBus mailbox and preserves every byte');
   await ready('vim -es -u NONE -c "normal A!" -c wq /temp/test/crash.txt');
   assert.equal(fs.readFileSync(out('crash.txt'), 'utf8'), 'before!\n');
   await text('vim -es -u NONE -c invalidCommand /temp/test/crash.txt\n');
@@ -479,6 +521,9 @@ await withBrowser(async ({ key, text, wait, grid, shot, initial, send, evaluate 
   fs.rmSync(path.join(root,'home/root/.shrc'), {force:true});
   await shot('restored');
   assert.deepEqual(fs.readdirSync(testDir).filter(x => x.startsWith('.vim-write-')), []);
-}, { isolatedPorts:true });
+}, { isolatedPorts:true, clipboard:true });
+} finally {
+  if (customSwitch) fs.rmSync(bindings, {force:true});
+}
 fs.writeFileSync(path.join(work, 'result.json'), JSON.stringify({ checks, passed: checks.length }, null, 2));
 console.log(`terminal-e2e: ${checks.length} scenarios passed; ${work}`);

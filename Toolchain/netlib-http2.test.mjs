@@ -1,67 +1,12 @@
-/**
- * netlib HTTP/HTTPS v2 regression (native CPU + virtual Ethernet, no host network):
- * - apiVersion/setOption/setTextOption validation;
- * - generic methods, response header preservation/order/duplicates/accessors;
- * - 1xx skipping, chunked extensions/trailers, close-delimited bodies, HEAD/204/304;
- * - streaming upload Content-Length + chunked, httpWrite/httpFinish;
- * - dynamic >16KiB header queue and large response/read buffers;
- * - concurrent HTTP handles, timeout pending-byte preservation;
- * - HTTP proxy absolute-form and HTTPS CONNECT + Basic proxy auth;
- * - v2 HTTPS over TLS 1.3 (test server is self-signed; probe disables verify).
- */
+/* netlib-http2: real ZCP3 guest with an in-process Ethernet peer. */
 import assert from "node:assert/strict";
-import { guestRandom } from "./fixtures/netlib-random.mjs";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { Duplex } from "node:stream";
 import tls from "node:tls";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { makeScratch, removeScratch, expect } from "./curl-harness.mjs";
+import { compileProbe, netlibTlsFiles, netlibTlsIdentity, newProbeMemory, probeBase, readBytes, readI64, runProbe, writeBytes, writeI64 } from "./fixtures/netlib-probe.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const obrc = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-const nicDir = path.join(repo, "Driver/Nic");
-const includeDirs = [
-  nicDir,
-  path.join(repo, "ZerOS-PRO/Hardware/Memory"),
-  path.join(repo, "ZerOS-PRO/Hardware/Motherboard"),
-  path.join(repo, "Compiler/ObrCompiler/lib"),
-];
-
-const { outputFiles } = await build({
-  stdin: {
-    contents: `export { ZerOS as Native } from "./Native/NativeRun";
-      export { ZerOS as State } from "./Structure/NativeState";`,
-    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
-    sourcefile: "netlib-e2e-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const nativeModule = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-const stepNative = nativeModule.Native.Hardware.Cpu.stepNative;
-const nativeFaultDetail = nativeModule.Native.Hardware.Cpu.nativeFaultDetail;
-const freshNativeState = nativeModule.State.Hardware.Cpu.freshNativeState;
-
-mkdirSync(path.join(repo, ".tmp-cx"), { recursive: true });
-const scratch = mkdtempSync(path.join(repo, ".tmp-cx", "netlib-e2e-"));
-const bufferBytes = 20_000_000;
-const homeBit = 16777216n;
-const entryBit = 96n;
-const probeAt = 40000000n;
-const text1Off = 8192n;
-const text2Off = 24576n;
-const outOff = 65536n;
-const recvOff = 262144n;
-const wordMask = (1n << 64n) - 1n;
-const signBit = 1n << 63n;
-
+const scratch = makeScratch("netlib-http2-");
 const clientMac = 2199023255553n; // 02:00:00:00:00:01
 const peerMac = 35184372088833n; // 20:00:00:00:00:01
 const clientIp = 167772162; // 10.0.0.2
@@ -70,507 +15,12 @@ const offeredIp = 167772180; // 10.0.0.20
 const dhcpDnsIp = 167772211; // 10.0.0.51
 const publicDnsIp = 134744072; // 8.8.8.8
 
-const tlsKeyPem = `-----BEGIN PRIVATE KEY-----
-MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDP1E8WoZZR6VEe
-cpt+NX41bntSSZy3OheffNNRm66juGsqbaiuqIEuYtJdeQfr2ud/pmlnIDdRHxwM
-yJd9fRn+6Zqpu8RR6zsw0KD+00HQXYVQitU7CUcdxmakMHF6Kmpu5Cu2FWc4VsaT
-1Liwi5IuclOiUId3WZopL8joubCHrJREorSUL75vVIm14sWWbCy71kL6t5OGtJii
-XhC1ypZ866S+oqqKCtZFy0vI3DsoTihcqetixLXytVFrR6z4/xboBMXsGltcV18E
-nskm7ufpzO2z8LyjAb6D6UxW7PpPQtfKfCgv32tEzSQfWS03vbC8SV87oIegYTA7
-QoG+YXnrAgMBAAECggEAXKvX5EiDRd0azc/e5AUoVN0B4mxulAk0VWqMs/wOgHSQ
-XKfvKop6p9tq4EFCtfmzdmkW4OQtpl+P22dqnYs2F0PFMmBGpxyUFS1CTL6Yvzek
-ZYiykhOOAYnhZN8xCn91XCMkFpoun6GaBHs7K4Xg1hMmld8AuMhchHcJSDTcsXIF
-ilXqWyZYgKfWSiD9PqubF8D7LxXuQVDpTQRKoKgpTR60JPgSIDI0QhjKubDyyy7P
-j3vQxQeaz2wvQxYvn6ZFLoRVLLa+7LTVpTeuM9SQUpV7+FZMPNCECff7V6c2U9eL
-j1/cs8kSRGtmyVL8dNJnyJrnWi1Gcb07o4bpp6ea8QKBgQD5WYAmBEYfPM8z66Kv
-N3l6Dxn7WuaY+WOV1cq1DuD2VofwRmY6/h9Apjqaj9MfOk9nvi/E8E1jbNZBMIQe
-Z8WV8PBoNc+DSzfIN86Prrn9V9TlweMiGcycM3Ys72EiUDArRAH6TqcMPXDJwIDx
-RfoV2orJxG4nbrzxCEk1E2j/0wKBgQDVX1FdjpDteotfE4A5+bUbXXIvtVJYwd4Z
-AcVxfd9wFITBRW8ENIi9J9I/IBtaNrVcjGbJsfuzEbF8mZJlplQ01zbQX82p4Qgp
-QMUEOG8wHcZkCNhK7A0i2mfPfPgKmoztlpMpptOX19/eUcJGMg57aj2AmRojuNLL
-nmwBFqPmiQKBgQCh5uwfQx0owTokkzZhoJp+l3meTEp4P03bByMEZvHI4SyI5Z0R
-ZtlyB7z7iLFjkF/ok4O+0uzcxtljIJZYi7augfAHKhFgRaGlnh7ACop3JeV1fWv2
-Q1woe/2adZ/TQM/V9+V02kb62pX2WckfX/le4TTGh4WikvOZaXDnRoAhwwKBgQCE
-uwaibE07bT/FpRve9Lb0juy5QNI45GCErdVlBCg6UIlEsSyeMQ/emybuncpmFCI9
-sBlA3rb0bc069U1cbltzg21VskL9qj6pauEj/vcrt1nyYI4sDSsewz5QlCy4a+u+
-4CwrfNujWWappbJ0eC8KFsyrcpIQJqj6gVIuWycaAQKBgFL3Xje+yKc/7PT/exDL
-ygz2KrLZlHAlxzvWnXfcuMGMx0fmRE3oB/rpLpE1vlDwPg1bqnaF4uX/TVbH2Lbb
-1gUCMDyzsa8Pt1c4GGdVI2wuZ5XyWSNqPcklm0hihpJUBx2Ge3Qh9HAuFgmkAL+d
-HXHXnly5apOjwr4xdhmtaNHm
------END PRIVATE KEY-----`;
+const probeSlot = index => probeBase + BigInt(index * 8);
+const textAddress = which => probeBase + (which === 1 ? 1024n : 3072n);
+const outAddress = () => probeBase + 8192n;
+const recvAddress = () => probeBase + 32768n;
+const probeSource = readFileSync(new URL("./fixtures/netlib-http2-probe.obr", import.meta.url), "utf8");
 
-const tlsCertPem = `-----BEGIN CERTIFICATE-----
-MIIC2zCCAcOgAwIBAgIUTSmmTwnd7QEb6CKhcn/XvfPpimYwDQYJKoZIhvcNAQEL
-BQAwFjEUMBIGA1UEAwwLc2VydmVyLnRlc3QwHhcNMjYxMjE3MTYyMzM4WhcNMjcx
-MjE3MTYyMzM4WjAWMRQwEgYDVQQDDAtzZXJ2ZXIudGVzdDCCASIwDQYJKoZIhvcN
-AQEBBQADggEPADCCAQoCggEBAM/UTxahllHpUR5ym341fjVue1JJnLc6F59801Gb
-rqO4ayptqK6ogS5i0l15B+va53+maWcgN1EfHAzIl319Gf7pmqm7xFHrOzDQoP7T
-QdBdhVCK1TsJRx3GZqQwcXoqam7kK7YVZzhWxpPUuLCLki5yU6JQh3dZmikvyOi5
-sIeslESitJQvvm9UibXixZZsLLvWQvq3k4a0mKJeELXKlnzrpL6iqooK1kXLS8jc
-OyhOKFyp62LEtfK1UWtHrPj/FugExewaW1xXXwSeySbu5+nM7bPwvKMBvoPpTFbs
-+k9C18p8KC/fa0TNJB9ZLTe9sLxJXzugh6BhMDtCgb5heesCAwEAAaMhMB8wHQYD
-VR0OBBYEFNZ8ErhjBXjYCDUE/pm9vX2I2z5HMA0GCSqGSIb3DQEBCwUAA4IBAQBH
-muQbEPu3AHJFL/w/x7QwG5gRlSrjvyXi795JZjPDQbAHU/MmJciRytWq0pNE2iai
-TA9/9Hf8quGpdt0Xf8Yyd+fg+6CvyeUV2Lzjs84OXRyYKlYoGruwiJDHjV4rhlTy
-p7Fj1bAzE0X9C4UOqjd9jOV8Ra1hg5EdDbdHbzM7EYpZGWHtpD9cxn4uULSo8Uqf
-KidtLHvHltqWC3W6jeWAVzrzGKSpEXrECC0Ujb0WS26XnKl8TUzeRrR1r0cNRVef
-5vNYaeBQL7df2DcT8rVRJnRwnY5ateTGrf234lKGlZrwut2DjkoXnjvcrXm96j4g
-uJUe82IOzd7us5bD1HCX
------END CERTIFICATE-----`;
-
-function fail(message) {
-  throw new Error(message);
-}
-function expect(condition, message) {
-  if (!condition) fail(message);
-}
-function signed(value) {
-  const bits = BigInt(value) & wordMask;
-  return bits >= signBit ? bits - (wordMask + 1n) : bits;
-}
-function readI64(memory, bit) {
-  const at = Number(bit / 8n);
-  let value = 0n;
-  for (let index = 0; index < 8; index += 1) {
-    value |= BigInt(memory[at + index] ?? 0) << BigInt(index * 8);
-  }
-  return signed(value);
-}
-function writeI64(memory, bit, value) {
-  const at = Number(bit / 8n);
-  let bits = signed(value) & wordMask;
-  for (let index = 0; index < 8; index += 1) {
-    memory[at + index] = Number(bits & 255n);
-    bits >>= 8n;
-  }
-}
-function readBytes(memory, bit, length) {
-  const at = Number(bit / 8n);
-  return Uint8Array.from(memory.subarray(at, at + Number(length)));
-}
-function writeBytes(memory, bit, bytes) {
-  memory.set(bytes, Number(bit / 8n));
-}
-function probeSlot(index) {
-  return homeBit + probeAt + BigInt(index) * 64n;
-}
-function textBit(which) {
-  return homeBit + probeAt + (which === 1 ? text1Off : text2Off);
-}
-function outBit() {
-  return homeBit + probeAt + outOff;
-}
-function recvBit() {
-  return homeBit + probeAt + recvOff;
-}
-
-function makePort(memory) {
-  return {
-    limitBit: BigInt(memory.length) * 8n,
-    load(bit) {
-      return memory[Number(bit / 8n)] ?? 0;
-    },
-    store(bit, value) {
-      const index = Number(bit / 8n);
-      if (index < 0 || index >= memory.length) fail(`write out of range ${bit.toString()}`);
-      memory[index] = value & 255;
-    },
-    loadNumber(bit) {
-      return memory[bit >> 3] ?? 0;
-    },
-    storeNumber(bit, value) {
-      const index = Number(bit >> 3);
-      if (index < 0 || index >= memory.length) fail(`write out of range ${bit}`);
-      memory[index] = value & 255;
-    },
-  };
-}
-function loadImage(file) {
-  const bytes = readFileSync(file);
-  if (bytes.length < 16 || bytes[0] !== 0x5a || bytes[1] !== 0x4e || bytes[2] !== 0x42 || bytes[3] !== 0x31) {
-    fail(`${file} is not a native ZNB1 image`);
-  }
-  if (bytes.length > bufferBytes) fail(`${file} too large`);
-  const memory = new Uint8Array(bufferBytes);
-  memory.set(bytes, 0);
-  return memory;
-}
-
-const probeSource = `import netlib;
-import memory;
-import obr.proc.proc;
-
-const long ProbeAt = 40000000L;
-const long Text1 = ProbeAt + 8192L;
-const long Text2 = ProbeAt + 24576L;
-const long OutAt = ProbeAt + 65536L;
-const long RecvAt = ProbeAt + 262144L;
-const long Text3 = ProbeAt + 524288L;
-
-deRfun put(long index, long value): void {
-  memory::store64(value, obr::proc::home() + ProbeAt + index * 64L);
-}
-deRfun textAt(long base, long count): string {
-  string out = "";
-  long index = 0L;
-  while (index < count) {
-    long value = memory::loadOctet(base + index * 8L) & 255L;
-    out = out + (char)value;
-    index = index + 1L;
-  }
-  return out;
-}
-deRfun fill(long count): string {
-  string out = "";
-  string ten = "aaaaaaaaaa";
-  long left = count;
-  while (left >= 10L) {
-    out = out + ten;
-    left = left - 10L;
-  }
-  while (left > 0L) {
-    out = out + "a";
-    left = left - 1L;
-  }
-  return out;
-}
-
-deRfun main(): int {
-  long home = obr::proc::home();
-  long op = memory::load64(home + ProbeAt);
-  if (op == 40L) {
-    long init = netlib::startFile("/etc/network.conf", 2000L);
-    put(50L, init);
-    if (init != 0L) return 0;
-    netlib::setOption(netlib::HttpOptVerifyTls, 0L);
-    long urlLen = memory::load64(home + ProbeAt + 1L * 64L);
-    string url = textAt(home + Text1, urlLen);
-    long methodLen = memory::load64(home + ProbeAt + 2L * 64L);
-    string method = textAt(home + Text2, methodLen);
-    long bodyLen = memory::load64(home + ProbeAt + 3L * 64L);
-    long timeout = memory::load64(home + ProbeAt + 4L * 64L);
-    long capacity = memory::load64(home + ProbeAt + 5L * 64L);
-    long extra = memory::load64(home + ProbeAt + 6L * 64L);
-    long keyMode = memory::load64(home + ProbeAt + 7L * 64L);
-    long loopMode = memory::load64(home + ProbeAt + 8L * 64L);
-    long proxy = memory::load64(home + ProbeAt + 9L * 64L);
-    if (proxy == 1L) {
-      put(51L, netlib::setTextOption(netlib::HttpOptProxy, "10.0.0.1:8888"));
-      put(52L, netlib::setTextOption(netlib::HttpOptProxyAuth, "user:pass"));
-    } else {
-      netlib::setTextOption(netlib::HttpOptProxy, "");
-      netlib::setTextOption(netlib::HttpOptProxyAuth, "");
-    }
-    netlib::clearHeaders();
-    if (extra == 1L) {
-      put(53L, netlib::header("X-Test", "netlib"));
-    } else if (extra == 2L) {
-      string big = fill(900L);
-      long hi = 0L;
-      long herr = 0L;
-      while (hi < 20L) {
-        long hs = netlib::header("X-Big", big);
-        if (hs != 0L && herr == 0L) herr = hs;
-        hi = hi + 1L;
-      }
-      put(53L, herr);
-    }
-    string keyName = "";
-    string keyValue = "";
-    if (keyMode == 1L) {
-      keyName = "Authorization";
-      keyValue = "secret-token";
-    } else if (keyMode == 2L) {
-      keyName = "X-Api-Key";
-      keyValue = "k123";
-    }
-    long bodyPtr = 0L;
-    if (bodyLen > 0L) bodyPtr = home + Text3;
-    HttpResult result;
-    long handle = netlib::httpOpenEx(method, url, keyName, keyValue, bodyPtr, bodyLen, timeout, &result);
-    put(10L, handle);
-    put(11L, result.status);
-    put(12L, result.peerIp);
-    put(13L, result.port);
-    put(14L, result.bodyLen);
-    put(15L, result.truncated);
-    if (handle <= 0L) {
-      if (proxy == 1L) {
-        netlib::setTextOption(netlib::HttpOptProxy, "");
-        netlib::setTextOption(netlib::HttpOptProxyAuth, "");
-      }
-      return 0;
-    }
-    put(16L, netlib::httpStatus(handle));
-    long count = netlib::httpHeaderCount(handle);
-    put(17L, count);
-    put(18L, netlib::httpHeaderGet(handle, "Set-Cookie", home + RecvAt, 256L));
-    put(19L, netlib::httpHeaderGet(handle, "X-Dup", home + RecvAt + 256L * 8L, 256L));
-    put(20L, netlib::httpHeaderGet(handle, "X-Missing", home + RecvAt + 512L * 8L, 256L));
-    put(21L, netlib::httpHeaderGet(handle, "X-Dup", home + RecvAt + 768L * 8L, 1L));
-    put(22L, netlib::httpHeaderName(handle, 0L, home + RecvAt + 1024L * 8L, 64L));
-    put(23L, netlib::httpHeaderValue(handle, 0L, home + RecvAt + 1280L * 8L, 256L));
-    put(24L, netlib::httpHeaderName(handle, count, home + RecvAt + 1536L * 8L, 64L));
-    long total = 0L;
-    long last = 0L;
-    if (loopMode == 1L) {
-      while (total < capacity) {
-        long got = netlib::httpRead(handle, home + OutAt + total * 8L, capacity - total, timeout);
-        if (got > 0L) {
-          total = total + got;
-          continue;
-        }
-        if (got == 0L) {
-          last = 0L;
-          break;
-        }
-        last = got;
-        break;
-      }
-    } else {
-      long got = netlib::httpRead(handle, home + OutAt, capacity, timeout);
-      if (got > 0L) total = got;
-      last = got;
-    }
-    put(25L, total);
-    put(26L, last);
-    put(27L, netlib::httpClose(handle));
-    if (proxy == 1L) {
-      netlib::setTextOption(netlib::HttpOptProxy, "");
-      netlib::setTextOption(netlib::HttpOptProxyAuth, "");
-    }
-    return 0;
-  }
-  if (op == 41L) {
-    long init = netlib::startFile("/etc/network.conf", 2000L);
-    put(50L, init);
-    if (init != 0L) return 0;
-    netlib::setOption(netlib::HttpOptVerifyTls, 0L);
-    string url = textAt(home + Text1, memory::load64(home + ProbeAt + 1L * 64L));
-    string method = textAt(home + Text2, memory::load64(home + ProbeAt + 2L * 64L));
-    long contentLength = memory::load64(home + ProbeAt + 3L * 64L);
-    long timeout = memory::load64(home + ProbeAt + 4L * 64L);
-    long splitSize = memory::load64(home + ProbeAt + 5L * 64L);
-    long bodyLen = memory::load64(home + ProbeAt + 6L * 64L);
-    long overwriteFlag = memory::load64(home + ProbeAt + 7L * 64L);
-    long shortFlag = memory::load64(home + ProbeAt + 8L * 64L);
-    long proxy = memory::load64(home + ProbeAt + 9L * 64L);
-    if (proxy == 1L) {
-      netlib::setTextOption(netlib::HttpOptProxy, "10.0.0.1:8888");
-      netlib::setTextOption(netlib::HttpOptProxyAuth, "user:pass");
-    } else {
-      netlib::setTextOption(netlib::HttpOptProxy, "");
-      netlib::setTextOption(netlib::HttpOptProxyAuth, "");
-    }
-    netlib::clearHeaders();
-    netlib::header("X-Upload", "yes");
-    HttpResult result;
-    long handle = netlib::httpOpenUpload(method, url, "", "", contentLength, timeout, &result);
-    put(10L, handle);
-    put(11L, result.status);
-    put(12L, result.peerIp);
-    put(13L, result.port);
-    if (handle <= 0L) {
-      if (proxy == 1L) {
-        netlib::setTextOption(netlib::HttpOptProxy, "");
-        netlib::setTextOption(netlib::HttpOptProxyAuth, "");
-      }
-      return 0;
-    }
-    put(22L, netlib::httpStatus(handle));
-    long limit = bodyLen;
-    if (shortFlag == 1L) limit = bodyLen - 1L;
-    long offset = 0L;
-    long werr = 0L;
-    while (offset < limit) {
-      long take = limit - offset;
-      if (take > splitSize) take = splitSize;
-      long w = netlib::httpWrite(handle, home + Text3 + offset * 8L, take, timeout);
-      if (w != 0L) {
-        werr = w;
-        break;
-      }
-      offset = offset + take;
-    }
-    put(14L, werr);
-    long over = 0L;
-    if (overwriteFlag == 1L) {
-      over = netlib::httpWrite(handle, home + Text3, 1L, timeout);
-    }
-    put(21L, over);
-    long fin = netlib::httpFinish(handle, timeout);
-    put(15L, fin);
-    put(16L, result.status);
-    put(17L, netlib::httpStatus(handle));
-    if (fin > 0L) {
-      long total = 0L;
-      long rr = 0L;
-      while (total < 4096L) {
-        long got = netlib::httpRead(handle, home + OutAt + total * 8L, 4096L - total, timeout);
-        if (got > 0L) {
-          total = total + got;
-          continue;
-        }
-        rr = got;
-        break;
-      }
-      put(18L, total);
-      put(19L, rr);
-    } else {
-      put(18L, 0L);
-      put(19L, 0L);
-    }
-    put(20L, netlib::httpClose(handle));
-    if (proxy == 1L) {
-      netlib::setTextOption(netlib::HttpOptProxy, "");
-      netlib::setTextOption(netlib::HttpOptProxyAuth, "");
-    }
-    return 0;
-  }
-  if (op == 42L) {
-    long init = netlib::startFile("/etc/network.conf", 2000L);
-    put(50L, init);
-    put(10L, netlib::apiVersion());
-    put(11L, netlib::setOption(netlib::HttpOptVerifyTls, 0L));
-    put(12L, netlib::setOption(netlib::HttpOptVerifyTls, 1L));
-    put(13L, netlib::setOption(netlib::HttpOptVerifyTls, 2L));
-    put(14L, netlib::setOption(99L, 0L));
-    put(15L, netlib::setTextOption(netlib::HttpOptProxy, "10.0.0.1:8888"));
-    put(16L, netlib::setTextOption(99L, "x"));
-    put(17L, netlib::setOption(netlib::HttpOptProxy, 1L));
-    put(18L, netlib::setTextOption(netlib::HttpOptCaBundle, "/ca.pem"));
-    put(19L, netlib::setTextOption(netlib::HttpOptProxy, ""));
-    put(20L, netlib::setTextOption(netlib::HttpOptCaBundle, ""));
-    put(21L, netlib::setTextOption(netlib::HttpOptProxyAuth, "user:pass"));
-    put(22L, netlib::setTextOption(netlib::HttpOptProxyAuth, ""));
-    HttpResult result;
-    put(23L, netlib::httpOpenEx("BAD METHOD", "http://10.0.0.1/", "", "", 0L, 0L, 500L, &result));
-    put(24L, netlib::httpOpenEx("GET", "ftp://10.0.0.1/", "", "", 0L, 0L, 500L, &result));
-    put(25L, netlib::header("X-Bad", "a\r\nb"));
-    put(26L, netlib::header("Bad Name", "x"));
-    netlib::clearHeaders();
-    string val = fill(900L);
-    long qi = 0L;
-    long firstErr = 0L;
-    while (qi < 20L) {
-      long hs = netlib::header("X-Big", val);
-      if (hs != 0L) firstErr = hs;
-      qi = qi + 1L;
-    }
-    put(27L, firstErr);
-    netlib::clearHeaders();
-    string huge = fill(4000L);
-    firstErr = 0L;
-    qi = 0L;
-    while (qi < 20L) {
-      long hs = netlib::header("X-Huge", huge);
-      if (hs != 0L && firstErr == 0L) firstErr = hs;
-      qi = qi + 1L;
-    }
-    put(28L, firstErr);
-    netlib::clearHeaders();
-    return 0;
-  }
-  if (op == 46L) {
-    long init = netlib::startFile("/etc/network.conf", 2000L);
-    put(50L, init);
-    if (init != 0L) return 0;
-    string url = textAt(home + Text1, memory::load64(home + ProbeAt + 1L * 64L));
-    long timeout = memory::load64(home + ProbeAt + 2L * 64L);
-    netlib::clearHeaders();
-    HttpResult r1;
-    HttpResult r2;
-    long h1 = netlib::httpOpenEx("GET", url, "", "", 0L, 0L, timeout, &r1);
-    long h2 = netlib::httpOpenEx("GET", url, "", "", 0L, 0L, timeout, &r2);
-    put(10L, h1);
-    put(11L, h2);
-    put(12L, r1.status);
-    put(13L, r2.status);
-    if (h1 <= 0L || h2 <= 0L) {
-      if (h1 > 0L) netlib::httpClose(h1);
-      if (h2 > 0L) netlib::httpClose(h2);
-      return 0;
-    }
-    long a = netlib::httpRead(h1, home + OutAt, 3L, timeout);
-    long b = netlib::httpRead(h2, home + RecvAt, 3L, timeout);
-    put(14L, a);
-    put(15L, b);
-    long total1 = 0L;
-    long total2 = 0L;
-    long got = 0L;
-    while (true) {
-      got = netlib::httpRead(h1, home + OutAt + 16L * 64L + total1 * 8L, 4096L, timeout);
-      if (got > 0L) {
-        total1 = total1 + got;
-        continue;
-      }
-      break;
-    }
-    put(16L, total1);
-    put(17L, got);
-    while (true) {
-      got = netlib::httpRead(h2, home + RecvAt + 16L * 64L + total2 * 8L, 4096L, timeout);
-      if (got > 0L) {
-        total2 = total2 + got;
-        continue;
-      }
-      break;
-    }
-    put(18L, total2);
-    put(19L, got);
-    put(20L, netlib::httpClose(h1));
-    put(21L, netlib::httpClose(h2));
-    return 0;
-  }
-  if (op == 47L) {
-    long init = netlib::startFile("/etc/network.conf", 2000L);
-    put(50L, init);
-    if (init != 0L) return 0;
-    string url = textAt(home + Text1, memory::load64(home + ProbeAt + 1L * 64L));
-    netlib::clearHeaders();
-    HttpResult r;
-    long h = netlib::httpOpenEx("GET", url, "", "", 0L, 0L, 2000L, &r);
-    put(10L, h);
-    put(11L, r.status);
-    if (h <= 0L) return 0;
-    put(12L, netlib::httpRead(h, home + OutAt, 100L, 2000L));
-    put(13L, netlib::httpRead(h, home + OutAt + 100L * 64L, 100L, 50L));
-    put(14L, netlib::httpRead(h, home + OutAt + 200L * 64L, 100L, 2000L));
-    put(15L, netlib::httpRead(h, home + OutAt + 300L * 64L, 100L, 2000L));
-    put(16L, netlib::httpClose(h));
-    return 0;
-  }
-  return 0;
-}
-`;
-
-function compileProbe() {
-  const file = path.join(scratch, "netlib-probe.obr");
-  writeFileSync(file, probeSource, "utf8");
-  const output = path.join(scratch, "netlib-probe");
-  const sources = [
-    file,
-    path.join(nicDir, "netlib.obr"),
-    path.join(nicDir, "net.obr"),
-    path.join(nicDir, "niclocal.obr"),
-    path.join(nicDir, "dhcp.obr"),
-    path.join(nicDir, "dns.obr"),
-    path.join(nicDir, "tcp.obr"),
-    path.join(nicDir, "http.obr"),
-    path.join(nicDir, "httpreq.obr"),
-    path.join(nicDir, "x509.obr"),
-    path.join(nicDir, "tls.obr"),
-    path.join(nicDir, "https.obr"),
-    path.join(repo, "Compiler/ObrCompiler/lib/obr/proc/proc.obr"),
-  ];
-  const args = [...sources, "--legacy", ...includeDirs.flatMap((dir) => ["-I", dir]), "-o", output];
-  const result = spawnSync(obrc, args, { cwd: repo, encoding: "utf8" });
-  if (result.status !== 0) {
-    fail(`netlib probe compile failed\n${result.stdout ?? ""}${result.stderr ?? ""}`);
-  }
-  return output;
-}
-/* ---------------- deterministic virtual Ethernet helpers ---------------- */
 function put8(bytes, offset, value) { bytes[offset] = value & 255; }
 function put16(bytes, offset, value) {
   bytes[offset] = (value >>> 8) & 255;
@@ -981,8 +431,7 @@ class PeerTcp {
     conn.bridge = bridge;
     const socket = new tls.TLSSocket(bridge, {
       isServer: true,
-      key: tlsKeyPem,
-      cert: tlsCertPem,
+      ...netlibTlsIdentity,
       minVersion: "TLSv1.3",
       maxVersion: "TLSv1.3",
       ciphers: "TLS_AES_128_GCM_SHA256",
@@ -1191,31 +640,9 @@ function makeNet(rttMs = 0) {
     },
   };
 }
-function makeGuest(name, file) {
-  const memory = loadImage(file);
-  return {
-    name,
-    memory,
-    port: makePort(memory),
-    state: freshNativeState(entryBit),
-    halted: false,
-    rax: 0n,
-    waiting: false,
-    wakeAt: 0,
-    rxQueue: [],
-    pendingWaitMs: 0,
-    frames: [],
-    wireKind: 2,
-    files: new Map(),
-    openFile: null,
-    heap: homeBit + 16777216n,
-    freeBlocks: [],
-  };
-}
 function scheduleToGuest(net, guest, frame, at) {
   guest.rxQueue.push({ frame: Uint8Array.from(frame), at, order: net.order++ });
   guest.rxQueue.sort((left, right) => left.at - right.at || left.order - right.order);
-  if (guest.waiting && guest.wakeAt > at) guest.wakeAt = at;
 }
 function schedulePeerFrame(net, guest, frame, at) {
   net.frames.push({ direction: "peer->guest", frame: Uint8Array.from(frame), at });
@@ -1304,256 +731,7 @@ function handleGuestFrame(net, guest, frame) {
     net.tcpPeer.onGuestFrame(copy);
   }
 }
-function handleSvc(net, guest, service) {
-  const memory = guest.memory;
-  if (service === 16n) return guestRandom(memory, homeBit, readI64);
-  if (service === 5n) {
-    const len = Number(readI64(memory, homeBit + 16384n));
-    const pathText = Buffer.from(readBytes(memory, homeBit + 16448n, len)).toString("utf8");
-    if (!guest.files.has(pathText)) return 2n;
-    guest.openFile = pathText;
-    writeI64(memory, homeBit + 192n, 3n);
-    return 0n;
-  }
-  if (service === 6n) {
-    guest.openFile = null;
-    return 0n;
-  }
-  if (service === 7n) {
-    const fd = readI64(memory, homeBit + 128n);
-    const offset = Number(readI64(memory, homeBit + 192n));
-    const count = Number(readI64(memory, homeBit + 256n));
-    const address = Number(readI64(memory, homeBit + 384n) / 8n);
-    if (fd !== 3n || guest.openFile === null) return 2n;
-    const text = guest.files.get(guest.openFile) ?? "";
-    const bytes = Buffer.from(text, "utf8");
-    if (offset > bytes.length) {
-      writeI64(memory, homeBit + 320n, 0n);
-      return 0n;
-    }
-    const take = Math.min(count, bytes.length - offset);
-    memory.set(bytes.subarray(offset, offset + take), address);
-    writeI64(memory, homeBit + 320n, BigInt(take));
-    return 0n;
-  }
-  if (service === 30n) {
-    writeI64(memory, homeBit + 128n, BigInt(net.now));
-    return 0n;
-  }
-  if (service === 65n) return homeBit;
-  if (service === 41n) {
-    writeI64(memory, homeBit + 192n, 262144n);
-    writeI64(memory, homeBit + 256n, 8n);
-    writeI64(memory, homeBit + 320n, BigInt(guest.wireKind));
-    return 0n;
-  }
-  if (service === 45n) {
-    const marker = Number(readI64(memory, homeBit + 256n));
-    if (marker === 77) {
-      const count = Number(readI64(memory, homeBit + 192n));
-      const text = Buffer.from(readBytes(memory, homeBit + 131072n, count)).toString("utf8");
-      net.events.push({ at: net.now, peer: "config", text });
-      if (text === "radio" || text === "radio:link" || text === "radio:scan") {
-        guest.wireKind = 3;
-        if (text === "radio:link") {
-          const station = new Uint8Array(8);
-          station[0] = 4;
-          station[1] = 0;
-          putMac(station, 2, net.peer.stationMac);
-          guest.rxQueue.push({ frame: station, at: net.now, order: net.order++ });
-        }
-        return 0n;
-      }
-      if (text.startsWith("virtual:")) {
-        guest.wireKind = 2;
-        return 0n;
-      }
-      return 7n;
-    }
-    const word = BigInt.asUintN(64, readI64(memory, homeBit + 128n));
-    const mode = Number((word / 256n) % 256n);
-    if (mode === 0) guest.wireKind = 0;
-    else if (mode === 1) guest.wireKind = 1;
-    else if (mode === 2) guest.wireKind = 2;
-    else return 7n;
-    net.events.push({ at: net.now, peer: "config-word", mode });
-    return 0n;
-  }
-  if (service === 42n) {
-    const length = Number(readI64(memory, homeBit + 128n));
-    const address = readI64(memory, homeBit + 192n);
-    if (length < 1 || length > 262144 || address < 0n) return -7n;
-    const frame = readBytes(memory, address, length);
-    handleGuestFrame(net, guest, frame);
-    return 0n;
-  }
-  if (service === 43n) {
-    const capacity = Number(readI64(memory, homeBit + 128n));
-    const address = readI64(memory, homeBit + 192n);
-    if (capacity < 0 || capacity > 262144 || address < 0n) return -7n;
-    while (guest.rxQueue.length > 0 && guest.rxQueue[0].at <= net.now) {
-      const item = guest.rxQueue.shift();
-      if (item.frame.length > capacity) return -4n;
-      writeBytes(memory, address, item.frame);
-      return BigInt(item.frame.length);
-    }
-    const waitRaw = Number(readI64(memory, homeBit + 384n));
-    const waitMs = Number.isFinite(waitRaw) && waitRaw > 0 ? waitRaw : 0;
-    guest.pendingWaitMs = waitMs;
-    return -1n;
-  }
-  if (service === 2n) {
-    const size = readI64(memory, homeBit);
-    if (size < 1n || size > 268435456n) return 0n;
-    let aligned = size;
-    if (aligned % 64n !== 0n) aligned += 64n - aligned % 64n;
-    const found = guest.freeBlocks.findIndex((entry) => entry.cap >= aligned);
-    if (found >= 0) {
-      const [entry] = guest.freeBlocks.splice(found, 1);
-      writeI64(memory, entry.head, entry.cap);
-      writeI64(memory, entry.head + 64n, -1n);
-      return entry.head + 128n;
-    }
-    const head = guest.heap;
-    const payload = head + 128n;
-    if (payload + aligned > BigInt(memory.length) * 8n) return 0n;
-    writeI64(memory, head, aligned);
-    writeI64(memory, head + 64n, -1n);
-    guest.heap = payload + aligned;
-    return payload;
-  }
-  if (service === 3n) {
-    const block = readI64(memory, homeBit);
-    const head = block - 128n;
-    if (head < homeBit + 16777216n || head + 128n > BigInt(memory.length) * 8n) return 1n;
-    const cap = readI64(memory, head);
-    if (cap < 64n || cap > 268435456n) return 1n;
-    if (readI64(memory, head + 64n) !== -1n) return 1n;
-    writeI64(memory, head + 64n, 0n);
-    guest.freeBlocks.push({ head, cap });
-    return 0n;
-  }
-  fail(`${guest.name} unimplemented service ${service}`);
-}
-function handleEscape(net, guest, escape) {
-  const regs = escape.regs;
-  if (escape.opcode === 1) {
-    guest.state.reg[regs[0]] = 0n;
-    return "cont";
-  }
-  if (escape.opcode === 5) {
-    const service = signed(guest.state.reg[regs[1]] ?? 0n);
-    const result = handleSvc(net, guest, service);
-    guest.state.reg[regs[0]] = result;
-    if (service === 43n && result === -1n) {
-      const waitMs = guest.pendingWaitMs ?? 0;
-      guest.pendingWaitMs = 0;
-      if (waitMs > 0) {
-        guest.waiting = true;
-        guest.wakeAt = net.now + waitMs;
-        if (guest.rxQueue.length > 0 && guest.rxQueue[0].at < guest.wakeAt) {
-          guest.wakeAt = Math.max(net.now, guest.rxQueue[0].at);
-        }
-      }
-      return "yield";
-    }
-    return "cont";
-  }
-  if (escape.opcode === 11) {
-    const seat = signed(guest.state.reg[regs[1]] ?? 0n);
-    const field = signed(guest.state.reg[regs[2]] ?? 0n);
-    guest.state.reg[regs[0]] = seat === 1n && field === 8n ? homeBit : 0n;
-    return "cont";
-  }
-  if (escape.opcode === 27) {
-    const ms = Number(signed(guest.state.reg[regs[0]] ?? 0n));
-    const wait = Math.max(0, Math.min(1000, Number.isFinite(ms) ? ms : 0));
-    guest.waiting = true;
-    guest.wakeAt = net.now + wait;
-    return "yield";
-  }
-  fail(`${guest.name} unimplemented escape opcode ${escape.opcode}`);
-}
-function slice(net, guest, limit = 20_000_000) {
-  let steps = 0;
-  while (steps < limit) {
-    steps += 1;
-    let outcome;
-    try {
-      outcome = stepNative(guest.state, guest.port);
-    } catch (error) {
-      fail(`${guest.name} fault rip=${guest.state.rip.toString()} ${nativeFaultDetail()} ${error instanceof Error ? error.message : ""}`);
-    }
-    if (outcome === "cont") continue;
-    if (outcome === "halt") {
-      guest.halted = true;
-      guest.rax = signed(guest.state.reg[0] ?? 0n);
-      return;
-    }
-    if (outcome === "fault" || outcome === "syscall" || typeof outcome === "string") {
-      fail(`${guest.name} stopped ${String(outcome)} rip=${guest.state.rip.toString()} ${nativeFaultDetail()}`);
-    }
-    if (outcome.kind !== "escape") fail(`${guest.name} unknown stop`);
-    const action = handleEscape(net, guest, outcome);
-    guest.state.rip = outcome.next;
-    if (action === "yield") return;
-  }
-}
-function fireDueTimer(net) {
-  let best = -1;
-  for (let index = 0; index < net.timers.length; index += 1) {
-    const timer = net.timers[index];
-    if (timer.at > net.now) continue;
-    if (best < 0 || timer.at < net.timers[best].at
-      || (timer.at === net.timers[best].at && timer.order < net.timers[best].order)) {
-      best = index;
-    }
-  }
-  if (best < 0) return false;
-  const [timer] = net.timers.splice(best, 1);
-  net.now = Math.max(net.now, timer.at);
-  timer.run();
-  return true;
-}
-async function flushAsync() {
-  for (let index = 0; index < 4; index += 1) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-}
-async function runNet(net, guest) {
-  let guard = 0;
-  while (!guest.halted) {
-    await flushAsync();
-    while (fireDueTimer(net)) {
-      guard += 1;
-      if (guard > 500000) fail("net timer guard");
-      await flushAsync();
-    }
-    if (guest.halted) break;
-    if (!guest.waiting || guest.wakeAt <= net.now) {
-      guest.waiting = false;
-      slice(net, guest);
-      guard += 1;
-      if (guard > 500000) fail("net slice guard");
-      continue;
-    }
-    await flushAsync();
-    if (guest.rxQueue.length > 0 && guest.rxQueue[0].at <= net.now) continue;
-    let next = Number.POSITIVE_INFINITY;
-    if (guest.waiting && guest.wakeAt < next) next = guest.wakeAt;
-    if (guest.rxQueue.length > 0 && guest.rxQueue[0].at < next) next = guest.rxQueue[0].at;
-    for (const timer of net.timers) {
-      if (timer.at < next) next = timer.at;
-    }
-    if (!Number.isFinite(next)) {
-      fail(`virtual time deadlock now=${net.now} guest=${guest.name}:halt=${guest.halted},wait=${guest.waiting},wake=${guest.wakeAt},rx=${guest.rxQueue.length}`);
-    }
-    net.now = Math.max(net.now, next);
-  }
-}
-
-let probeImage = null;
-
+let probeImage;
 
 function httpReply(status, reason, body, headers = [], options = {}) {
   const payload = Buffer.isBuffer(body) ? body : Buffer.from(body ?? "", "utf8");
@@ -1566,43 +744,51 @@ function httpReply(status, reason, body, headers = [], options = {}) {
 }
 
 function runScenario(name, options = {}) {
-  const guest = makeGuest(name, probeImage);
+  const memory = newProbeMemory();
+  const guest = { memory };
   const net = makeNet(options.rttMs ?? 0);
-  if (options.peer !== undefined) Object.assign(net.peer, options.peer);
+  Object.assign(net.peer, options.peer);
   net.responder = options.responder ?? null;
-  guest.files.set("/etc/network.conf", options.config ?? "wire=virtual\nmac=02:00:00:00:00:01\nip=10.0.0.2\nprefix=24\ngateway=10.0.0.1\n");
-  if (options.text1 !== undefined) writeBytes(guest.memory, textBit(1), Buffer.from(options.text1, "utf8"));
-  if (options.text2 !== undefined) writeBytes(guest.memory, textBit(2), Buffer.from(options.text2, "utf8"));
-  if (options.text3 !== undefined) writeBytes(guest.memory, homeBit + probeAt + 524288n, Buffer.from(options.text3, "utf8"));
-  writeI64(guest.memory, probeSlot(0), BigInt(options.op));
-  for (const [key, value] of Object.entries(options.slots ?? {})) {
-    writeI64(guest.memory, probeSlot(Number(key)), BigInt(value));
+  if (options.text1 !== undefined) writeBytes(memory, textAddress(1), Buffer.from(options.text1));
+  if (options.text2 !== undefined) writeBytes(memory, textAddress(2), Buffer.from(options.text2));
+  if (options.text3 !== undefined) writeBytes(memory, probeBase + 65536n, Buffer.from(options.text3));
+  writeI64(memory, probeSlot(0), options.op);
+  for (const [key, value] of Object.entries(options.slots ?? {})) writeI64(memory, probeSlot(Number(key)), value);
+  if (options.op === 40 || options.op === 41) {
+    if (options.text1 !== undefined) writeI64(memory, probeSlot(1), Buffer.byteLength(options.text1));
+    if (options.text2 !== undefined) writeI64(memory, probeSlot(2), Buffer.byteLength(options.text2));
   }
-  if ((options.op === 40 || options.op === 41) && options.text1 !== undefined) writeI64(guest.memory, probeSlot(1), BigInt(Buffer.byteLength(options.text1, "utf8")));
-  if ((options.op === 40 || options.op === 41) && options.text2 !== undefined) writeI64(guest.memory, probeSlot(2), BigInt(Buffer.byteLength(options.text2, "utf8")));
-  if (options.tcp !== false) net.tcpPeer = new PeerTcp(net, guest);
-  return { guest, net, run: () => runNet(net, guest) };
+  return { guest, net, async run() {
+    const result = await runProbe(probeImage, memory, { name, network: net, config: options.config,
+      omitDefaultCa: true, files: netlibTlsFiles,
+      setupPeer(network, process) {
+        network.onFrame = handleGuestFrame;
+        if (options.tcp !== false) network.tcpPeer = new PeerTcp(network, process);
+      },
+    });
+    guest.frames = result.guest.frames;
+  } };
 }
 function slot(guest, index) { return readI64(guest.memory, probeSlot(index)); }
 function expectSlot(guest, index, expected, label) {
   assert.equal(Number(slot(guest, index)), expected, `${label}: slot ${index} = ${slot(guest, index)}`);
 }
 function outText(guest, offset, length) {
-  return Buffer.from(readBytes(guest.memory, outBit() + BigInt(offset * 8), length)).toString("utf8");
+  return Buffer.from(readBytes(guest.memory, outAddress() + BigInt(offset), length)).toString("utf8");
 }
 function recvText(guest, offset, length) {
-  return Buffer.from(readBytes(guest.memory, recvBit() + BigInt(offset * 8), length)).toString("utf8");
+  return Buffer.from(readBytes(guest.memory, recvAddress() + BigInt(offset), length)).toString("utf8");
 }
 
 async function main() {
-  probeImage = compileProbe();
+  probeImage = compileProbe(probeSource, scratch);
 
   /* 1. options, api version, validation, >16KiB header queue */
   {
     const { guest, net, run } = runScenario("v2-options", { op: 42 });
     await run();
     expectSlot(guest, 50, 0, "options init");
-    expectSlot(guest, 10, 2, "apiVersion");
+    expectSlot(guest, 10, 3, "apiVersion");
     expectSlot(guest, 11, 0, "set verify 0");
     expectSlot(guest, 12, 0, "set verify 1");
     expectSlot(guest, 13, -7, "invalid verify value");
@@ -1999,5 +1185,5 @@ async function main() {
 try {
   await main();
 } finally {
-  rmSync(scratch, { recursive: true, force: true });
+  removeScratch(scratch);
 }

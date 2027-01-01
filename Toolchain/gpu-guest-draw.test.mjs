@@ -1,98 +1,148 @@
-/**
- * C1 x G1 joint regression: compile the guest ZGP2 textured-triangle app with
- * the real obrc from Obr source to a ZPB1 image, decode it back through both
- * the runtime ProgramBinary decoder and the Obr Language Tools image viewer,
- * and verify the text disassembly. Verifies the new chain uses ordinary Obr
- * arithmetic and the existing gpu.accel instruction (no revived legacy
- * gpu.scale opcode), and that the Obr library wrapper emits actual gpu.accel
- * instructions in the disassembly. Final pixels are checked by the headless
- * E2E evidence in dev/Debug.
- */
+/* Run compiled ZCP3/Obr GPU wrappers against the real software accelerator. */
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { bundle, compile, ram, repo, runtimeSource } from "./zcp3-migration-fixture.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const require = createRequire(import.meta.url);
-const { decodeImage, formatImageText } = require(path.join(repo, "Compiler/ObrLanguageTools/codecs/imageView.js"));
-const work = path.join(repo, "dev", "tmp", `gpu-guest-draw-${String(process.pid)}`);
-const image = path.join(work, "gpudraw");
-const compiler = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-const lib = path.join(repo, "Compiler/ObrCompiler/lib");
-const product = path.join(repo, "ZerOS-PRO");
+const { ZbinRuntime, gpu, stageBytes } = await bundle(`${runtimeSource}
+  import { ZerOS as Accel } from './ZerOS-PRO/Hardware/Gpu/Bootstrap/SoftwareAccel';
+  import { ZerOS as Font } from './ZerOS-PRO/Hardware/Gpu/Font/FontBytes';
+  export const gpu = Accel.Hardware.Gpu;
+  export const stageBytes = Font.Hardware.Gpu.stageFontBytes;`);
 
-const { outputFiles } = await build({
-  stdin: {
-    contents: `import { ZerOS as Binary } from "./Structure/ProgramBinary";
-      import { ZerOS as Instr } from "./Structure/CpuInstruction";
-      export const decodeProgramImage = Binary.Hardware.Cpu.decodeProgramImage;
-      export const formatCpuInstruction = Instr.Hardware.Cpu.formatCpuInstruction;`,
-    resolveDir: path.join(product, "Hardware/Cpu"),
-    sourcefile: "gpu-guest-draw-entry.ts",
-  },
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "node",
-  target: "es2022",
-});
-const module = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
-const { decodeProgramImage, formatCpuInstruction } = module;
+const base = 0x80000000;
+const { bytes, debug } = compile(`#VERSION 2
+import memory;
+import obr.gpu;
 
-fs.mkdirSync(work, { recursive: true });
-try {
-  const built = spawnSync(compiler, [
-    path.join(product, "Resource/App/gpudraw/gpudraw.obr"),
-    "--legacy",
-    path.join(lib, "obr/proc/proc.obr"),
-    path.join(lib, "obr/sys/print.obr"),
-    "-pie",
-    "-slot", "0",
-    "-I", path.join(product, "Hardware/Memory"),
-    "-I", path.join(product, "Hardware/Motherboard"),
-    "-I", path.join(repo, "Driver/Nic"),
-    "-I", path.join(repo, "Driver/Time"),
-    "-I", lib,
-    "-zap",
-    "-o", image,
-  ], { encoding: "utf8" });
-  assert.equal(built.status, 0, built.stderr || built.stdout);
-  const binary = fs.readFileSync(image);
-  assert.equal(binary.subarray(0, 4).toString("hex"), "5a504231", "compiler emits a ZPB1 image");
-  assert.ok(binary.length > 1024, "guest draw image is not empty");
-
-  const zap = fs.readFileSync(`${image}.zap`, "utf8");
-  const accelLines = zap.split(/\r?\n/).filter((line) => /^gpu\.accel r6,/.test(line.trim()));
-  assert.ok(accelLines.length >= 4, "text disassembly contains gpu.accel commands");
-  assert.match(zap, /^or r0, r6, r6$/m, "gpu.accel result is copied from r6 like other intrinsics");
-  assert.ok(!zap.includes("gpu.scale"), "new guest chain does not revive the legacy gpu.scale opcode");
-  assert.ok(!zap.includes("gpu.present"), "textured triangle path uses gpu.accel pixel readback, not legacy scene present");
-
-  const u8 = new Uint8Array(binary);
-  const count = new DataView(binary.buffer, binary.byteOffset, binary.byteLength).getUint32(8, true);
-  const parsed = decodeProgramImage(u8);
-  assert.equal(parsed.steps.length, count, "ProgramBinary decode matches header instruction count");
-  const formatted = parsed.steps.map(formatCpuInstruction);
-  const decodedAccel = formatted.filter((line) => /^gpu\.accel r6,/.test(line));
-  assert.ok(decodedAccel.length >= 4, "ProgramBinary decode/formatted disassembly contains gpu.accel");
-  assert.ok(!formatted.some((line) => line.startsWith("gpu.scale")), "decoded steps do not revive gpu.scale");
-
-  const viewed = decodeImage(u8);
-  assert.equal(viewed.ok, true, viewed.error);
-  assert.equal(viewed.version, 3, "Obr Language Tools decodes ZPB1 version 3");
-  assert.equal(viewed.steps.length, parsed.steps.length, "Obr Language Tools decodes every instruction");
-  assert.ok(viewed.steps.filter((step) => /^gpu\.accel /.test(step.text)).length >= 4, "Obr Language Tools listing contains gpu.accel");
-  assert.ok(!viewed.steps.some((step) => /^gpu\.scale /.test(step.text)), "Obr Language Tools listing has no gpu.scale");
-  const listed = formatImageText(u8, "");
-  assert.match(listed, /版本 3/);
-  assert.ok(listed.includes("gpu.accel"));
-} finally {
-  fs.rmSync(work, { recursive: true, force: true });
+deRfun vertex(long at, long x, long y, long u, long v): void {
+  memory::store32(x, at);
+  memory::store32(y, at + 4L);
+  memory::store32(u, at + 12L);
+  memory::store32(v, at + 16L);
+  memory::store32(-1L, at + 20L);
 }
 
-console.log("gpu-guest-draw: gpudraw compiled to ZPB1; ProgramBinary and Obr Language Tools decoded/disassembled gpu.accel");
+deRfun instance(long at, long x, long color): void {
+  memory::store32(x, at);
+  memory::store32(1082130432L, at + 4L);
+  memory::store32(1065353216L, at + 8L);
+  memory::store32(1065353216L, at + 12L);
+  memory::store32(color, at + 16L);
+}
+
+deRfun main(): int {
+  long texture = ${base}L;
+  long vertices = texture + 64L;
+  long indices = texture + 160L;
+  gpu::accel(3L, 0.0, 0.0, 0.0, 1.0);
+  gpu::accel(5L, 1.0, 0.0, 0.0, 0.0);
+  memory::store32(4278190335L, texture);
+  memory::store32(4278255360L, texture + 4L);
+  memory::store32(4294901760L, texture + 8L);
+  memory::store32(-1L, texture + 12L);
+  long id = obr::gpu::texture(2L, 2L, texture * 8L, 0L);
+  if (id < 1L) return 1;
+  memory::store32(0L, indices);
+  memory::store32(1L, indices + 4L);
+  memory::store32(2L, indices + 8L);
+  long lo = 1082130432L;
+  long hi = 1114636288L;
+  long one = 1065353216L;
+  long i = 0L;
+  long far = 50L;
+  while (i < 2L) {
+    vertex(vertices, lo, lo, 0L, 0L);
+    vertex(vertices + 24L, hi, lo, one, 0L);
+    vertex(vertices + 48L, lo, hi, 0L, one);
+    if (obr::gpu::triangles(vertices * 8L, indices * 8L, 3L, 3L, id) != 0L) return 2;
+    if (obr::gpu::pixel(10L, 10L) != 16711680L) return 3;
+    if (obr::gpu::pixel(far, 10L) != 65280L) return 4;
+    if (obr::gpu::pixel(10L, far) != 255L) return 5;
+    if (obr::gpu::pixel(far, far) != 0L) return 6;
+    gpu::accel(5L, 1.0, 0.0, 0.0, 0.0);
+    lo = lo + 8388608L;
+    hi = hi + 8388608L;
+    far = far * 2L;
+    i = i + 1L;
+  }
+  vertex(vertices, 0L, 0L, 0L, 0L);
+  vertex(vertices + 24L, 1090519040L, 0L, one, 0L);
+  vertex(vertices + 48L, 0L, 1090519040L, 0L, one);
+  instance(indices + 12L, 1082130432L, 4278190335L);
+  instance(indices + 36L, 1101004800L, 4294901760L);
+  if (obr::gpu::instances(vertices * 8L, indices * 8L, 3L, 3L, 2L, 0L) != 0L) return 7;
+  if (obr::gpu::pixel(5L, 5L) != 16711680L) return 8;
+  if (obr::gpu::pixel(21L, 5L) != 255L) return 9;
+  if (obr::gpu::pixel(15L, 5L) != 0L) return 10;
+  return 0;
+}`, [path.join(repo, "Compiler/ObrCompiler/lib/obr/gpu.obr")]);
+
+const view = createRequire(import.meta.url)("../Compiler/ObrLanguageTools/codecs/zbinView.js");
+const preview = view.formatZbinText(bytes, debug);
+assert.match(preview, /ZBIN format=1 kind=1\(executable\)/);
+assert.match(preview, /ZCP3 disassembly/);
+assert.match(preview, /:\s*platform\b/, "GPU wrappers use instruction 56");
+
+const pixels = [];
+const requests = [];
+let pending = null;
+const asFloat = (value) => {
+  const word = Buffer.alloc(8);
+  word.writeBigUInt64LE(value);
+  return word.readDoubleLE();
+};
+gpu.resize(128, 128);
+const installed = new ZbinRuntime({ extraMappings: [ram(base, Buffer.alloc(4096))], platform: {
+  svc() { assert.fail("GPU operations must not enter the Wire hook"); },
+  platformCall(group, operation, args, core, address) {
+    assert.deepEqual([group, operation, args.length], [3n, 1n, 5]);
+    assert.equal(pending, null, "the waiting instruction is submitted only once");
+    pending = { address, words: [...args], retired: core.state().retired };
+    return null;
+  },
+} }).loadExecutable(bytes, { supervisor: true });
+
+let result;
+for (let request = 0; request < 32; request += 1) {
+  result = installed.runSlice(20000);
+  if (result.kind !== "service-wait") break;
+  assert.ok(pending);
+  const call = installed.core.pendingPlatformCall;
+  assert.ok(call);
+  assert.equal(call.address, pending.address);
+  assert.deepEqual(call.args, pending.words);
+  assert.equal(result.state.retired, pending.retired, "waiting instruction has not retired yet");
+  const stillWaiting = installed.runSlice(1);
+  assert.equal(stillWaiting.kind, "service-wait");
+  assert.equal(stillWaiting.state.retired, pending.retired);
+  assert.equal(installed.core.pendingPlatformCall, call);
+  const [opcode, ...args] = pending.words;
+  const op = Number(opcode);
+  requests.push(op);
+  const [a, b, c, d] = args.map(asFloat);
+  if (op === 46) {
+    assert.deepEqual([b, c, d], [2, 2, 0]);
+    stageBytes(installed.readMemory(BigInt(a / 8), b * c * 4));
+  } else if (op === 47 || op === 49) {
+    const vertexBytes = (c % 1048576) * 24;
+    const indexBytes = Math.floor(c / 1048576) * 4;
+    const instanceBytes = op === 49 ? Math.floor(d / 1048576) * 24 : 0;
+    stageBytes(Buffer.concat([
+      installed.readMemory(BigInt(a / 8), vertexBytes),
+      installed.readMemory(BigInt(b / 8), indexBytes + instanceBytes),
+    ]));
+  }
+  const reply = BigInt(await gpu.accel(op, ...args));
+  if (op === 48) pixels.push(Number(reply));
+  installed.core.completePlatformCall(call, reply);
+  pending = null;
+}
+assert.equal(result.kind, "halt", result.fault?.message);
+assert.equal(pending, null);
+assert.equal(installed.core.pendingPlatformCall, null);
+assert.equal(installed.core.getRegister(0), 0n);
+assert.deepEqual(requests, [3, 5, 46, 47, 48, 48, 48, 48, 5, 47, 48, 48, 48, 48, 5, 49, 48, 48, 48]);
+assert.deepEqual(pixels, [0xff0000, 0xff00, 0xff, 0, 0xff0000, 0xff00, 0xff, 0, 0xff0000, 0xff, 0]);
+assert.equal(installed.core.state().faulted, false);
+console.log("gpu-guest-draw: compiler ZBIN, supervisor platform calls and software GPU; textured/scaled/instanced readback (11 pixels)");

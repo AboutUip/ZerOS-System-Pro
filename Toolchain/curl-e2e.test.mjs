@@ -1,8 +1,7 @@
 /**
- * curl command end-to-end verification on the deterministic native harness.
+ * curl command end-to-end verification on the deterministic ZCP3 harness.
  *
- * Compiles the merged Driver/Curl + Resource/Bin/curl wrapper statically with
- * netlib (the same code as the zdll targets) and runs the guest binary against
+ * Loads the command with curl and netlib ZDLLs and runs it against
  * the in-process virtual Ethernet/HTTP/HTTPS/proxy peer.  Covers P0 semantics
  * (methods, headers/auth, output modes, uploads/downloads, streaming, redirects,
  * cookies, compression, range/resume, TLS verification, errors/exit codes,
@@ -13,14 +12,9 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import {
-  ca2Pem, compileCurlImage, curlSourcesAvailable, defaultCaBundle, homeBit, makeScratch,
+  ca2Pem, compileCurlImage, defaultCaBundle, makeScratch,
   removeScratch, resultFile, resultFileText, runGuestScenario,
 } from "./curl-harness.mjs";
-
-if (!(await curlSourcesAvailable())) {
-  console.log("curl-e2e: skipped (curl implementation not merged yet)");
-  process.exit(0);
-}
 
 const scratch = makeScratch("curl-e2e-");
 let image = null;
@@ -282,7 +276,7 @@ try {
     assert.equal(r.requests[0].body.length, large.length);
     assert.ok(r.requests[0].body.equals(large), "large upload body matches");
     assert.ok(resultFile(r, "/tmp/large-echo.bin").equals(large), "large upload echo matches");
-    const heapBytes = Number(r.guest.heap - (homeBit + 16777216n)) / 8;
+    const heapBytes = r.peakMapped;
     assert.ok(heapBytes < 16 * 1024 * 1024, `256KiB upload heap usage ${heapBytes} bytes is not bounded`);
   }
   {
@@ -293,7 +287,7 @@ try {
     const file = resultFile(r, "/tmp/big.bin");
     assert.ok(file !== null && file.length === expected.length, "big download length");
     assert.ok(file.equals(expected), "big download bytes match");
-    const heapBytes = Number(r.guest.heap - (homeBit + 16777216n)) / 8;
+    const heapBytes = r.peakMapped;
     assert.ok(heapBytes < 16 * 1024 * 1024, `512KiB download heap usage ${heapBytes} bytes is not bounded`);
   }
 

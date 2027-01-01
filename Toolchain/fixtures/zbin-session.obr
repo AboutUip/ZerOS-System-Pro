@@ -1,0 +1,247 @@
+/* The test owns only process/console state. Routing, selection, lifetime and
+   accounting come from the linked production modules. */
+import obr.zcp3;
+import memory;
+import proc;
+import console;
+import sched;
+import terminals;
+import session;
+import service;
+import fd;
+import streamprobe;
+import kabi;
+import obr.text.text;
+
+const long TestPage = 88750000L;
+deRfun procCapacity(): long { return 512L; }
+deRfun schedClock(): long { return 1234L + memory::load64(TestPage + 8L); }
+deRfun consoleCapacity(): long { return 8L; }
+deRfun consoleRoute(long index): long {
+  static long slot = 0L;
+  if (index >= 0L) { slot = index; }
+  return slot;
+}
+deRfun consoleVisible(long index): long {
+  static long slot = 0L;
+  if (index >= 0L) { slot = index; }
+  return slot;
+}
+deRfun consoleOwnerAt(long slot): long { return memory::load64(TestPage + 64L + slot * 8L); }
+deRfun consoleFgAt(long slot): long { return memory::load64(TestPage + 128L + slot * 8L); }
+deRfun consoleSetOwner(long pid): long {
+  memory::store64(pid, TestPage + 64L + consoleRoute(-1L) * 8L);
+  return 0L;
+}
+deRfun consoleSetFg(long pgid): long {
+  memory::store64(pgid, TestPage + 128L + consoleRoute(-1L) * 8L);
+  return 0L;
+}
+deRfun consoleDetach(): void { consoleSetOwner(0L); consoleSetFg(0L); }
+deRfun consoleReset(): void { consoleDetach(); }
+deRfun consoleEnsure(): void {}
+deRfun consoleRepaint(): void {}
+
+deRfun exercise(): long {
+  if (sessionInit() != 0L || wtmpCount() != 0L) { return 1L; }
+  if (terminalOf(7L) != -1L || terminalAttach(7L, 0L) != 0L || !terminalOwns(7L)) { return 2L; }
+  terminalInherit(73L, 7L);
+  if (terminalOf(73L) != 0L || terminalOwns(73L) || terminalSelect(73L, -1L) != -13L) { return 3L; }
+  if (terminalAttach(99L, 3L) != -22L || terminalAttach(8L, 0L) != -16L) { return 4L; }
+  if (terminalAttach(301L, 5L) != 0L || consoleVisible(-1L) != 0L || sessionCount() != 0L) { return 5L; }
+  if (terminalSelect(301L, 0L) != -13L || terminalSelect(7L, 1L) != -2L || terminalSelect(7L, 8L) != -22L) { return 6L; }
+  consoleSetFg(73L);
+  if (terminalSelect(7L, 5L) != -13L) { return 7L; }
+  consoleSetFg(7L);
+  if (terminalSelect(7L, -1L) != 0L || consoleVisible(-1L) != 5L || terminalOf(73L) != 0L) { return 8L; }
+  terminalExec(73L);
+  if (terminalOf(73L) != 0L || sessionSetUid(73L, 54L) != 0L || sessionSetUid(73L, 54L) != 0L) { return 9L; }
+  if (sessionCount() != 1L || wtmpCount() != 1L || sessionAdd(73L, 54L, 21L, 73L) != -17L) { return 10L; }
+  if (sessionRead(0L, TestPage + 256L) != 0L) { return 11L; }
+  terminalExit(7L);
+  if (consoleVisible(-1L) != 5L || consoleOwnerAt(0L) != 0L || consoleOwnerAt(5L) != 301L) { return 12L; }
+  if (terminalAttach(7L, 0L) != 0L || terminalOf(73L) != -1L || terminalOf(7L) != 0L) { return 13L; }
+  terminalExec(301L);
+  if (consoleVisible(-1L) != 0L || terminalOf(301L) != -1L || !terminalOwns(7L)) { return 14L; }
+  terminalExit(73L);
+  terminalExit(7L);
+  if (sessionRemove(73L) != 0L || sessionCount() != 0L || wtmpCount() != 2L) { return 15L; }
+  long i = 0L;
+  while (i < 128L) {
+    if (sessionAdd(31L, 54L, 21L, 31L) < 0L || sessionRemove(31L) != 0L) { return 16L; }
+    i++;
+  }
+  if (wtmpRead(0L, TestPage + 320L) != -22L || wtmpRead(257L, TestPage + 320L) != 0L) { return 17L; }
+  return 0L;
+}
+
+/* The host clock bridge reads these controls; only the production clock
+   driver samples the MMIO registers. */
+private deRfun sessionClockControl(long ns, long badMagic): void {
+  memory::store64(ns, TestPage + 384L);
+  memory::store64(badMagic, TestPage + 392L);
+  memory::store64(0L, TestPage + 400L);
+  memory::store64(0L, TestPage + 408L);
+}
+
+private deRfun sessionHistoryAt(long index, long state, long atMs): boolean {
+  long record = TestPage + 2048L;
+  return wtmpAccounting(index, record) == 0L
+      && memory::load64(record + 32L) == state && memory::load64(record + 40L) == atMs
+      && memory::load64(record + 48L) == index;
+}
+
+private deRfun exerciseSessionClock(): long {
+  long first = wtmpCount();
+  long record = TestPage + 2048L;
+  sessionClockControl(5001999999L, 0L);
+  if (sessionSetUid(73L, 54L) != 0L || memory::load64(TestPage + 400L) != 1L
+      || sessionAccounting(0L, record) != 0L || memory::load64(record + 48L) != 5001L
+      || memory::load64(record + 56L) != 0L || !sessionHistoryAt(first, 1L, 5001L)) { return 401L; }
+  sessionClockControl(6000999999L, 0L);
+  if (sessionSetUid(73L, 55L) != 0L || memory::load64(TestPage + 400L) != 1L
+      || !sessionHistoryAt(first + 1L, 2L, 6000L) || !sessionHistoryAt(first + 2L, 1L, 6000L)
+      || sessionAccounting(0L, record) != 0L || memory::load64(record + 48L) != 6000L
+      || memory::load64(record + 56L) != 0L) { return 402L; }
+  sessionClockControl(6000000000L, 0L); /* backwards even after rounding to the same ms */
+  if (sessionRemove(73L) != 0L || memory::load64(TestPage + 400L) != 1L
+      || sessionRead(0L, record) != 0L || memory::load64(record + 48L) != -1L
+      || !sessionHistoryAt(first + 3L, 2L, -1L)) { return 403L; }
+  sessionClockControl(7000500123L, 1L);
+  if (sessionSetUid(73L, 54L) != 0L || memory::load64(TestPage + 408L) != 1L
+      || memory::load64(TestPage + 400L) != 0L || sessionAccounting(0L, record) != 0L
+      || memory::load64(record + 48L) != -1L || memory::load64(record + 56L) != 0L
+      || !sessionHistoryAt(first + 4L, 1L, -1L)) { return 404L; }
+  sessionClockControl(7000500123L, 0L);
+  if (sessionRemove(73L) != 0L || memory::load64(TestPage + 400L) != 1L
+      || !sessionHistoryAt(first + 5L, 2L, 7000L) || !sessionHistoryAt(first, 1L, 5001L)
+      || sessionCount() != 0L) { return 405L; }
+  sessionClockControl(8000000000L, 1L); /* run authorization/revocation checks with a bad clock */
+  return 0L;
+}
+
+deRfun main(): int {
+  long status = exercise();
+  memory::store64(status, TestPage);
+  obr::zcp3::yield();
+  if (status == 0L) { status = exerciseSessionClock(); }
+  if (status == 0L) { status = exerciseServices(); }
+  if (status == 0L) { status = exerciseStreams(); }
+  memory::store64(status, TestPage);
+  obr::zcp3::yield();
+  return 0;
+}
+
+/* The loader and process adapter record the identity, fds and parameters at
+   publication. The production manager parses a NAS file and supervises it. */
+deRfun cpuOnline(long id): long { return 1L; }
+deRfun procByCore(long core): long { return 0L; }
+deRfun procIdleCore(long exclude): long { return 6L + memory::load64(TestPage + 16L); }
+deRfun procCoreSchedulable(long core): long { return core >= 6L ? 1L : 0L; }
+deRfun procPrepareInstall(long core): long { return 0L; }
+deRfun procAbortInstall(long core, long previous, long installed): void { memory::store64(1L, TestPage + 24L); }
+deRfun loaderInstall(long core, long pathAt, long* size): long { *size = 48L; return 0L; }
+deRfun loaderInstallTrusted(long core, long pathAt, long* size): long { return loaderInstall(core, pathAt, size); }
+deRfun procSpawnConfigured(long ppid, long core, long table, string path, string lines): long {
+  long n = memory::load64(TestPage + 16L);
+  memory::store64(n + 1L, TestPage + 16L);
+  if (ppid != 0L || core != 6L + n) { return -22L; }
+  if (n == 0L) {
+    if (path != "/srv/collector" || lines != "" || fdNode(table, 0L) != 9L) { return -22L; }
+  } else if (path != "/bin/term" || lines != "/bin/login\ntwo words\n" || fdNode(table, 0L) != 11L) { return -22L; }
+  return 41L + n;
+}
+deRfun procSetProgramToken(long pid, long token, long core): long { return 0L; }
+deRfun spawnProgramToken(long pathAt, long bytes): long { return 1L; }
+deRfun procSetWindowOwned(long pid, long owned): long { return 0L; }
+deRfun procSetUidForced(long pid, long uid, long gid): long {
+  if (pid == 41L) { return uid == 84L && gid == 85L ? 0L : -22L; }
+  return uid == 65534L && gid == 65534L ? 0L : -22L;
+}
+deRfun procCapsEffective(long pid): long { return 0L; }
+deRfun procCapsBounding(long pid): long { return 1099511627777L; }
+deRfun procRootCaps(): long { return 1099511627777L; }
+deRfun procSetCaps(long pid, long permitted, long effective): long {
+  if (effective != permitted || effective != (pid == 41L ? 1L : 0L)) { return -13L; }
+  return 0L;
+}
+deRfun vfsGuardPath(long counted, long pathByte, long pid, long caps, long want, long* nas, long* node): long {
+  if (pathByte != counted + 8L || memory::loadOctet(pathByte + memory::load64(counted)) != 0L) { return -13L; }
+  *nas = 1L;
+  *node = pid == 41L ? 12L : 13L;
+  return 0L;
+}
+deRfun vfsLookup(string path): long { return path == "/srv/collector" ? 12L : 13L; }
+deRfun vfsFileCaps(long node): long { return node == 12L ? 3L : 1099511627776L; }
+deRfun procSetCwd(long pid, long node): long { return 0L; }
+deRfun procUmask(long pid, long mode, long set): long { return 0L; }
+deRfun procExit(long pid, long code): long { return 0L; }
+deRfun procWaitFor(long parent, long target): long { return target; }
+deRfun parkForget(long caller): void {}
+deRfun drvProcessExit(long pid): void {}
+deRfun procSignal(long pid, long sig): long { return 0L; }
+deRfun auditAppend(long pid, long kind, long a, long b, long result): long { return 0L; }
+deRfun procCap(long pid, long bit): long { return pid == 9L && bit == 38L ? 1L : 0L; }
+deRfun kabiLoad(long address): long { return memory::load64(address); }
+deRfun kabiStore(long address, long value): void { memory::store64(value, address); }
+deRfun kabiStatus(long err): long {
+  if (err == -13L) { return 3L; }
+  if (err == -2L) { return 10L; }
+  if (err == -22L) { return 1L; }
+  return err == 0L ? 0L : 14L;
+}
+/* Already a byte offset. Keep the request beyond console and history data. */
+const long Request = TestPage + 512L;
+deRfun request(long pid, long op, long action, string name, long room, long* used): long {
+  kabiStore(Request, action);
+  obr::text::put(Request + 8L, name);
+  return serviceRequest(pid, op, Request, 16L + (long)length(name), room, used);
+}
+
+deRfun exerciseServices(): long {
+  long first = serviceInit();
+  if (first != 41L) { return 100L - first; }
+  if (consoleOwnerAt(2L) != 42L || consoleVisible(-1L) != 2L) { return 201L; }
+  long used = 0L;
+  if (request(73L, 79L, 2L, "tty", 0L, &used) != 3L) { return 202L; }
+  if (request(73L, 78L, 0L, "", 98L, &used) != 11L || used != 99L) { return 206L; }
+  if (request(73L, 78L, 0L, "", 99L, &used) != 0L || used != 99L || kabiLoad(Request + 8L) != 0L) { return 207L; }
+  long cursor = kabiLoad(Request);
+  if (cursor == 0L || kabiLoad(Request + 43L) != 42L || kabiLoad(Request + 51L) != 3L) { return 208L; }
+  if (request(73L, 78L, cursor, "", 200L, &used) != 0L || used != 100L || kabiLoad(Request + 8L) != 1L) { return 209L; }
+  if (request(73L, 78L, 0L, "absent", 0L, &used) != 0L || used != 0L) { return 210L; }
+  if (request(9L, 79L, 1L, "absent", 0L, &used) != 10L || request(9L, 79L, 6L, "tty", 0L, &used) != 1L) { return 211L; }
+  if (request(9L, 79L, 0L, "tty", 0L, &used) != 1L || request(9L, 79L, 1L, "", 0L, &used) != 1L) { return 212L; }
+  if (serviceRequest(9L, 79L, Request, 17L, 0L, &used) != 1L) { return 213L; }
+  serviceProcessExit(41L, 0L);
+  if (request(73L, 78L, cursor, "", 200L, &used) != 9L) { return 214L; }
+  serviceProcessExit(42L, 1L);
+  servicePump();
+  if (consoleOwnerAt(2L) != 0L || memory::load64(TestPage + 16L) != 2L) { return 203L; }
+  memory::store64(20L, TestPage + 8L);
+  servicePump();
+  if (consoleOwnerAt(2L) != 43L || memory::load64(TestPage + 16L) != 3L) { return 204L; }
+  if (memory::load64(TestPage + 24L) != 0L) { return 205L; }
+  if (request(9L, 78L, 0L, "tty", 200L, &used) != 0L || used != 99L || kabiLoad(Request + 67L) != 1L) { return 215L; }
+  if (request(9L, 79L, 5L, "tty", 0L, &used) != 14L) { return 228L; }
+  if (request(9L, 78L, 0L, "tty", 200L, &used) != 0L || kabiLoad(Request + 27L) != 1L) { return 229L; }
+  if (request(9L, 79L, 5L, "tty", 0L, &used) != 0L) { return 218L; }
+  if (request(9L, 78L, 0L, "tty", 200L, &used) != 0L || kabiLoad(Request + 27L) != 0L) { return 219L; }
+  if (request(9L, 79L, 4L, "tty", 0L, &used) != 0L) { return 220L; }
+  if (request(9L, 79L, 6L, "", 0L, &used) != 1L || consoleOwnerAt(2L) != 43L) { return 221L; }
+  if (request(9L, 79L, 3L, "tty", 0L, &used) != 0L) { return 222L; }
+  serviceProcessExit(43L, 1L);
+  servicePump();
+  if (consoleOwnerAt(2L) != 44L) { return 223L; }
+  if (request(9L, 79L, 2L, "tty", 0L, &used) != 0L) { return 216L; }
+  serviceProcessExit(44L, 1L);
+  memory::store64(60L, TestPage + 8L);
+  servicePump();
+  if (consoleOwnerAt(2L) != 0L) { return 217L; }
+  if (request(9L, 79L, 1L, "tty", 0L, &used) != 0L || consoleOwnerAt(2L) != 45L) { return 224L; }
+  if (request(9L, 79L, 6L, "", 0L, &used) != 0L || consoleOwnerAt(2L) != 45L) { return 225L; }
+  if (request(9L, 79L, 2L, "tty", 0L, &used) != 0L) { return 226L; }
+  serviceProcessExit(45L, 0L);
+  if (request(9L, 79L, 1L, "tty", 0L, &used) != 3L || consoleOwnerAt(2L) != 0L) { return 227L; }
+  return 0L;
+}

@@ -1,0 +1,403 @@
+/* Real FD/OFD, anonymous pipe, PTY, console routing and session modules.
+   Process metadata and device notification counters are controlled here. */
+import memory;
+import session;
+import terminals;
+import console;
+import fd;
+import ptty;
+import kabi;
+import kabipty;
+import Share;
+import proc;
+import streamprobe;
+
+class StreamTest {
+  long ownerTable;
+  long userTable;
+  long uid;
+  long peerUid;
+  long peerGid;
+  long peerEuid;
+  long peerEgid;
+  long peerSid;
+  long peerTty;
+  long peerParent;
+  long peerGroup;
+  long limit;
+  long notices;
+  long changes;
+  long current;
+  long ownerEpoch;
+  long loginEpoch;
+  long subjectGroupEpoch;
+  long ownerHolds;
+  long peerHolds;
+  long signal;
+  long mask;
+  long disposition;
+  long used;
+}
+deRfun streamTest(): StreamTest {
+  static StreamTest env = new StreamTest();
+  return env;
+}
+deRfun procState(long pid): long { return pid == 99L ? 2L : 1L; }
+deRfun procSetSid(long pid): long {
+  if (pid == 102L) { streamTest().peerSid = pid; streamTest().peerGroup = pid; }
+  return pid;
+}
+deRfun procSetCtty(long pid, long node): long {
+  if (pid == 102L) { streamTest().peerTty = node; }
+  return 0L;
+}
+deRfun procSetPgid(long pid, long group): long {
+  if (pid != 102L) { return -1L; }
+  streamTest().peerGroup = group == 0L ? pid : group;
+  return 0L;
+}
+deRfun procSid(long pid): long { return pid == 102L ? streamTest().peerSid : (pid == 101L ? 100L : pid); }
+deRfun procPgid(long pid): long { return pid == 102L ? streamTest().peerGroup : pid; }
+deRfun procPpid(long pid): long { return pid == 102L ? streamTest().peerParent : 100L; }
+deRfun procGroupFirst(long group): long {
+  if (group == 101L || (group == 102L && streamTest().peerGroup == group)) { return group; }
+  return 0L;
+}
+deRfun procGroupNext(long pid): long { return pid == 101L && streamTest().peerGroup == 101L ? 102L : 0L; }
+deRfun procGroupGeneration(long sid, long group): long {
+  if (sid != 100L || procGroupFirst(group) == 0L) { return 0L; }
+  return group == 101L ? 501L + streamTest().subjectGroupEpoch : 502L;
+}
+deRfun procGroupHold(long sid, long group, long generation, long delta): long {
+  if (sid != 100L || (group != 101L && group != 102L) || generation <= 0L) { return -3L; }
+  if (delta == 1L && procGroupGeneration(sid, group) != generation) { return -116L; }
+  StreamTest env = streamTest();
+  if (group == 101L) { env.ownerHolds += delta; } else { env.peerHolds += delta; }
+  return env.ownerHolds < 0L || env.peerHolds < 0L ? -22L : 0L;
+}
+deRfun procSignalGroup(long group, long sig): long {
+  if (procGroupFirst(group) == 0L) { return -3L; }
+  streamTest().signal = sig;
+  return 1L;
+}
+deRfun procSignalIgnored(long pid, long sig): long { return streamTest().disposition == 1L ? 1L : 0L; }
+deRfun procSignalHandled(long pid, long sig): long { return streamTest().disposition == 2L ? 1L : 0L; }
+deRfun procSignalMask(long pid): long { return streamTest().mask; }
+deRfun procCtty(long pid): long {
+  if (pid == 102L) { return streamTest().peerTty; }
+  if (pid == 101L) { return PtyFirstNode; }
+  return pid == 73L ? 21L : 11L;
+}
+deRfun procUid(long pid): long {
+  if (pid == 73L) { return 54L; }
+  if (pid == 101L) { return streamTest().uid; }
+  return pid == 102L ? streamTest().peerUid : 65534L;
+}
+deRfun procGid(long pid): long { return pid == 102L ? streamTest().peerGid : (pid == 101L ? 18L : procUid(pid)); }
+deRfun procEuid(long pid): long { return pid == 102L ? streamTest().peerEuid : procUid(pid); }
+deRfun procEgid(long pid): long { return pid == 102L ? streamTest().peerEgid : procGid(pid); }
+deRfun procIsRestrictedDriver(long pid): long { return 0L; }
+deRfun procCurrentPid(): long { return streamTest().current; }
+deRfun procFdTable(long pid): long { return pid == 100L ? streamTest().ownerTable : streamTest().userTable; }
+deRfun procLimitRead(long pid, long resource, long* current, long* maximum): long {
+  *maximum = 128L; *current = streamTest().limit;
+  return 1L;
+}
+deRfun vfsObject(long node): long { return node + 1L; }
+deRfun vfsKind(long node): long { return node == 11L ? 3L : 2L; }
+deRfun vfsSize(long node): long { return 0L; }
+deRfun vfsCountedText(long counted): string { return ""; }
+deRfun vfsReadUser(long node, long offset, long address, long count): long { return -9L; }
+deRfun vfsWriteUser(long node, long offset, long address, long count): long { return -9L; }
+deRfun vfsGetdents(long node, long index, long address, long maxBytes): long { return -9L; }
+deRfun consoleBurst(long address, long count): long { return -9L; }
+deRfun consoleWriteSpan(long address, long count): long { return -9L; }
+deRfun consoleInputCount(): long { return 0L; }
+deRfun consoleCheckReader(): long { return -9L; }
+deRfun consoleReadLine(long address, long count): long { return -9L; }
+deRfun consoleEnded(): long { return 1L; }
+deRfun rngBytes(long address, long count): long { return -9L; }
+deRfun swqEventQueueFor(long which, long id): long { return 0L; }
+deRfun fsEventString(string path, long kind): void {}
+deRfun nasOpenError(long status): long { return -5L; }
+deRfun procSupervised(long pid): boolean { return false; }
+deRfun procGeneration(long pid): long {
+  return 1000L + pid + (pid == 100L ? streamTest().ownerEpoch : (pid == 101L ? streamTest().loginEpoch : 0L));
+}
+deRfun parkDropStop(long pid): void {}
+deRfun kabiRevokeSubject(long pid): void {}
+deRfun kabiForgetMemory(long pid): void {}
+deRfun parkDeviceChanged(): void {}
+deRfun authRevokePid(long pid): void {}
+deRfun swqEventWake(long which, long id, long count): long { return 0L; }
+deRfun deviceChannelNotify(long owner): void {
+  StreamTest env = streamTest();
+  env.notices += owner == 100L ? 1L : 1000L;
+}
+deRfun deviceChannelPtyChanged(long id): void { StreamTest env = streamTest(); env.changes++; }
+deRfun kernelArenaAlloc(long bytes): long {
+  static long next = 90000000L;
+  long base = next;
+  next += bytes;
+  return next < 92500000L ? base : 0L;
+}
+deRfun kernelArenaFree(long base, long bytes): void {}
+
+const long StreamBuf = 89000000L;
+deRfun streamCall(long pid, long op, long handle, long channel, long send, long receive, long room): long {
+  StreamTest env = streamTest();
+  env.current = pid;
+  long input = op == 86L ? 32L : (op == 87L ? 16L : 8L);
+  kabiStore(StreamBuf, handle); kabiStore(StreamBuf + 8L, channel);
+  kabiStore(StreamBuf + 16L, send); kabiStore(StreamBuf + 24L, receive);
+  long used = -1L;
+  long status = sessionStreams(pid, op, StreamBuf, input, room, &used);
+  env.used = used;
+  if (status != 0L && (kabiLoad(StreamBuf) != handle || kabiLoad(StreamBuf + 8L) != channel
+      || kabiLoad(StreamBuf + 16L) != send || kabiLoad(StreamBuf + 24L) != receive
+      || (status != 11L && used != 0L))) { return -100L; }
+  return status;
+}
+
+private deRfun jobControlProbe(long id, long slave): long {
+  StreamTest env = streamTest();
+  env.current = 101L;
+  long table = env.userTable;
+  long handle = fdHandle(table, slave);
+  long selected = -9L;
+  long changes = env.changes;
+  if (kabiJobTerminal(101L, 0L, 0L, 0L, &selected) != 0L || selected != -1L) { return 401L; }
+  if (kabiJobTerminal(101L, 1L, 1L, 0L, &selected) != -22L || kabiJobTerminal(101L, 1L, 0L, 1L, &selected) != -22L
+      || kabiJobTerminal(101L, 1L, 0L, 0L, &selected) != 0L || env.changes != changes) { return 402L; }
+  if (kabiJobTerminal(101L, 2L, handle, 8L, &selected) != -22L || kabiJobTerminal(101L, 2L, 999L, 0L, &selected) != -9L) { return 403L; }
+  if (kabiJobTerminal(101L, 2L, handle, 0L, &selected) != 0L) { return 427L; }
+  env.ownerEpoch++;
+  if (kabiJobHandoff(101L, id, 102L, 0L) != -116L || env.changes != changes || env.peerHolds != 0L) { return 428L; }
+  env.ownerEpoch--;
+  if (kabiJobTerminal(101L, 2L, handle, 0L, &selected) != 0L) { return 429L; }
+  pttyJobIdentity(id, 101L);
+  if (kabiJobHandoff(101L, id, 102L, 0L) != -116L || env.changes != changes || env.peerHolds != 0L) { return 430L; }
+  if (kabiJobTerminal(101L, 2L, handle, 0L, &selected) != 0L || selected != id) { return 404L; }
+  env.subjectGroupEpoch++;
+  if (kabiJobHandoff(101L, id, 102L, 0L) != -116L || env.changes != changes || pttyTermios(id, 0L, 0L) != 7L) { return 405L; }
+  env.subjectGroupEpoch--;
+  if (kabiJobTerminal(101L, 2L, handle, 0L, &selected) != 0L) { return 406L; }
+  env.peerEuid = 0L;
+  if (kabiJobHandoff(101L, id, 102L, 0L) != -1L || env.changes != changes || pttyGetFg(id) != 101L) { return 407L; }
+  env.peerEuid = env.peerUid;
+  env.peerSid = 103L;
+  if (kabiJobTerminal(101L, 2L, handle, 0L, &selected) != 0L || kabiJobHandoff(101L, id, 102L, 0L) >= 0L
+      || env.changes != changes || pttyGetFg(id) != 101L || env.peerHolds != 0L) { return 425L; }
+  env.peerSid = 100L;
+  long dup = fdDup(table, slave);
+  if (dup < 0L || kabiJobTerminal(101L, 2L, fdHandle(table, dup), 0L, &selected) != 0L || fdClose(table, dup) != 0L
+      || kabiJobHandoff(101L, id, 102L, 0L) != -116L || env.changes != changes) { return 408L; }
+  if (kabiJobTerminal(101L, 2L, handle, 0L, &selected) != 0L || pttySetWinsize(id, 41L, 132L) != 0L
+      || kabiJobHandoff(101L, id, 102L, 0L) != 0L || pttyGetFg(id) != 102L || pttyRows(id) != 41L || pttyCols(id) != 132L
+      || env.ownerHolds != 1L || env.peerHolds != 1L || env.changes != changes + 1L) { return 409L; }
+  if (kabiJobHandoff(101L, id, 102L, 0L) == 0L || kabiJobTerminal(101L, 1L, 0L, 0L, &selected) == 0L) { return 410L; }
+  env.loginEpoch++;
+  if (pttyJobControl(id, 101L, 80L, 24L, 7L, 101L, false) != -1L) { return 411L; }
+  env.loginEpoch--;
+  env.subjectGroupEpoch++;
+  if (pttyJobControl(id, 101L, 80L, 24L, 7L, 101L, false) != -1L || pttyGetFg(id) != 102L) { return 412L; }
+  env.subjectGroupEpoch--;
+  env.peerGid = 999L;
+  if (pttyJobControl(id, 101L, 80L, 24L, 0L, 101L, false) != -1L || pttyGetFg(id) != 102L) { return 426L; }
+  env.peerGid = 18L;
+  if (pttyJobControl(id, 101L, 80L, 24L, 0L, 101L, false) != 0L || env.changes != changes + 2L
+      || pttyGetFg(id) != 101L || env.peerHolds != 0L) { return 413L; }
+  env.current = 102L;
+  if (pttyJobControl(id, 102L, 80L, 24L, 7L, 102L, false) != -1L || env.changes != changes + 2L) { return 414L; }
+  memory::storeOctet(81L, StreamBuf);
+  if (pttyMasterWrite(id, StreamBuf, 1L) != 1L || fdWatch(table, slave, 1L) != 0L || env.signal != 0L) { return 415L; }
+  env.mask = 1L << 21L;
+  if (fdReadUser(table, slave, StreamBuf, 1L) != -5L || env.signal != 0L) { return 416L; }
+  env.mask = 0L; env.disposition = 1L;
+  if (fdReadUser(table, slave, StreamBuf, 1L) != -5L || env.signal != 0L) { return 417L; }
+  env.disposition = 0L; env.peerParent = 99L;
+  if (fdReadUser(table, slave, StreamBuf, 1L) != -5L || env.signal != 0L) { return 418L; }
+  env.peerParent = 101L; env.disposition = 2L;
+  if (fdReadUser(table, slave, StreamBuf, 1L) != -4L || env.signal != 21L) { return 419L; }
+  env.signal = 0L; env.disposition = 0L;
+  if (fdReadUser(table, slave, StreamBuf, 0L) != 0L || env.signal != 0L || fdReadUser(table, slave, StreamBuf, 1L) != -11L
+      || env.signal != 21L || pttyBytesIn() != 1L) { return 420L; }
+  env.current = 101L;
+  if (fdWatch(table, slave, 1L) != 1L || fdReadUser(table, slave, StreamBuf, 1L) != 1L || memory::loadOctet(StreamBuf) != 81L) { return 421L; }
+  if (pttyJobControl(id, 101L, 80L, 24L, 7L, 101L, false) != 0L || env.changes != changes + 2L) { return 422L; }
+  return 0L;
+}
+
+deRfun exerciseStreams(): long {
+  StreamTest env = streamTest();
+  env.limit = 128L;
+  env.uid = 65534L; env.peerUid = 17L; env.peerEuid = 17L; env.peerGid = 18L; env.peerEgid = 18L;
+  env.peerSid = 100L; env.peerTty = PtyFirstNode; env.peerParent = 101L; env.peerGroup = 102L;
+  if (terminalAttach(100L, 0L) != 0L || terminalAttach(103L, 2L) != 0L) { return 301L; }
+  terminalInherit(101L, 100L); terminalInherit(102L, 101L);
+  long owner = fdTableAlloc(); long user = fdTableAlloc();
+  env.ownerTable = owner; env.userTable = user;
+  env.current = 100L; fdBeginBinding(owner);
+  env.current = 102L; fdBeginBinding(user);
+  long id = pttyOpenMaster(65534L, 100L);
+  if (id != 0L || pttyUnlock(id) != 0L || pttyOpenSlave(id, 65534L) != 0L) { return 302L; }
+  if (pttyConfigure(id, 100L, 80L, 24L, 7L, 101L) != 0L) { return 303L; }
+  long master = fdOpenPty(owner, 17L, 2L, id, 1L);
+  long slave = fdOpenPty(user, PtyFirstNode, 2L, id, 2L);
+  long r1 = 0L; long w1 = 0L; long r2 = 0L; long w2 = 0L;
+  if (fdPipe(user, &r1, &w1) != 0L || fdPipe(user, &r2, &w2) != 0L) { return 304L; }
+  if (streamCall(100L, 88L, master, 0L, 0L, 0L, 16L) != 3L
+      || streamCall(101L, 86L, slave, 1L, w1, r2, 0L) != 3L) { return 305L; }
+  long changes = env.changes;
+  /* Before login the same security subject may also fork a helper. No
+     authenticated stream grant exists and a failed offer must not cut input. */
+  env.peerUid = env.uid; env.peerEuid = env.uid; env.peerGroup = 101L;
+  if (streamCall(102L, 86L, slave, 1L, w1, r2, 0L) != 3L) { return 364L; }
+  kabiPtyIdentityChanged(102L); sessionRemove(102L);
+  if (env.changes != changes || env.notices != 0L) { return 365L; }
+  if (kabiTerminal(102L, 48L, StreamBuf) != 0L || procCtty(102L) != -1L || procSid(102L) != 102L) { return 366L; }
+  sessionIdentityChanged(102L);
+  if (env.changes != changes) { return 367L; }
+  env.peerUid = 17L; env.peerEuid = 17L; env.peerSid = 100L; env.peerTty = PtyFirstNode; env.peerGroup = 102L;
+  if (sessionSetUid(101L, 17L) != 0L) { return 306L; }
+  if (streamCall(100L, 88L, master, 0L, 0L, 0L, 16L) != 3L) { return 336L; }
+  env.uid = 17L;
+  if (streamCall(100L, 88L, master, 0L, 0L, 0L, 16L) != 3L) { return 354L; }
+  sessionIdentityChanged(101L);
+  if (env.changes <= changes) { return 355L; }
+  long badUsed = 23L;
+  if (sessionStreams(102L, 86L, StreamBuf, 31L, 0L, &badUsed) != 1L || badUsed != 0L
+      || sessionStreams(100L, 87L, StreamBuf, 17L, 24L, &badUsed) != 1L
+      || sessionStreams(100L, 88L, StreamBuf, 9L, 16L, &badUsed) != 1L) { return 337L; }
+  if (streamCall(100L, 88L, master, 0L, 0L, 0L, 15L) != 11L || env.used != 16L) { return 307L; }
+  if (streamCall(100L, 88L, master, 0L, 0L, 0L, 16L) != 0L || env.used != 16L
+      || kabiLoad(StreamBuf) != 17L || kabiLoad(StreamBuf + 8L) != 18L) { return 308L; }
+  if (streamCall(102L, 86L, slave, 1L, w1, r2, 0L) != 3L) { return 309L; }
+  long jobs = jobControlProbe(id, slave);
+  if (jobs != 0L) { return jobs; }
+  pttySetFg(id, 102L);
+  if (streamCall(102L, 86L, slave, 0L, w1, r2, 0L) != 1L
+      || streamCall(102L, 86L, slave, 65536L, w1, r2, 0L) != 1L) { return 310L; }
+  if (streamCall(102L, 86L, slave, 1L, r1, w2, 0L) != 3L || streamCall(102L, 86L, slave, 1L, w1, r1, 0L) != 1L) { return 311L; }
+  long file = fdOpenNode(user, 11L, 2L);
+  if (streamCall(102L, 86L, slave, 1L, fdHandle(user, file), r2, 0L) != 1L || streamCall(102L, 86L, slave, 1L, w1, slave, 0L) != 1L) { return 312L; }
+  long ordinary = fdOpenNode(user, 13L, 2L);
+  if (streamCall(102L, 86L, slave, 1L, ordinary, r2, 0L) != 1L
+      || streamCall(102L, 86L, ordinary, 1L, w1, r2, 0L) != 3L) { return 356L; }
+  if (streamCall(102L, 86L, slave, 1L, 0x40000001L, r2, 0L) != 9L || env.notices != 0L) { return 313L; }
+  env.peerParent = 100L;
+  if (streamCall(102L, 86L, slave, 1L, w1, r2, 0L) != 3L) { return 314L; }
+  env.peerParent = 101L; env.peerSid = 103L;
+  if (streamCall(102L, 86L, slave, 1L, w1, r2, 0L) != 3L) { return 315L; }
+  env.peerSid = 100L; env.peerEuid = 0L;
+  if (streamCall(102L, 86L, slave, 1L, w1, r2, 0L) != 3L) { return 316L; }
+  env.peerEuid = 17L; env.peerEgid = 0L;
+  if (streamCall(102L, 86L, slave, 1L, w1, r2, 0L) != 3L) { return 317L; }
+  env.peerEgid = 18L;
+  changes = env.changes;
+  if (streamCall(102L, 86L, slave, 1L, w1, r2, 0L) != 0L || env.notices != 1L || env.changes != changes || env.used != 0L) { return 318L; }
+  long second = pttyOpenMaster(65534L, 100L);
+  pttyUnlock(second); pttyOpenSlave(second, 65534L);
+  pttyConfigure(second, 100L, 80L, 24L, 7L, 102L);
+  long otherMaster = fdOpenPty(owner, 17L, 2L, second, 1L);
+  long otherSlave = fdOpenPty(user, PtyFirstNode + second, 2L, second, 2L);
+  if (streamCall(100L, 87L, otherMaster, 1L, 0L, 0L, 24L) != 10L
+      || streamCall(102L, 86L, otherSlave, 1L, w1, r2, 0L) != 3L) { return 338L; }
+  fdClose(owner, otherMaster); fdClose(user, otherSlave);
+  env.ownerEpoch++;
+  if (streamCall(100L, 87L, master, 1L, 0L, 0L, 24L) != 3L) { return 339L; }
+  env.ownerEpoch--; env.loginEpoch++;
+  if (streamCall(100L, 87L, master, 1L, 0L, 0L, 24L) != 3L) { return 340L; }
+  env.loginEpoch--;
+  if (streamCall(102L, 86L, slave, 1L, w1, r2, 0L) != 8L || streamCall(102L, 86L, slave, 2L, w1, r2, 0L) != 8L || env.notices != 1L) { return 319L; }
+  if (fdWriteByte(user, w1, 71L) != 0L || fdReadByte(user, r1) != 71L) { return 320L; }
+  fdClose(user, w1); fdClose(user, r2);
+  if (streamCall(102L, 86L, slave, 3L, w1, r2, 0L) != 9L) { return 321L; }
+  if (streamCall(102L, 87L, master, 1L, 0L, 0L, 24L) != 3L || streamCall(103L, 87L, master, 1L, 0L, 0L, 24L) != 3L) { return 322L; }
+  if (terminalSelect(100L, 2L) != 0L || streamCall(100L, 87L, master, 1L, 0L, 0L, 24L) != 3L || terminalSelect(103L, 0L) != 0L) { return 323L; }
+  env.peerGroup = 101L; env.peerUid = 19L; env.peerEuid = 19L;
+  pttySetFg(id, 101L);
+  if (streamCall(100L, 88L, master, 0L, 0L, 0L, 16L) != 3L || streamCall(100L, 87L, master, 1L, 0L, 0L, 24L) != 3L) { return 324L; }
+  env.peerUid = 17L; env.peerEuid = 17L; env.peerGid = 19L; env.peerEgid = 19L;
+  if (streamCall(100L, 88L, master, 0L, 0L, 0L, 16L) != 3L) { return 325L; }
+  changes = env.changes;
+  kabiPtyIdentityChanged(102L);
+  if (env.changes <= changes) { return 368L; }
+  env.peerGid = 18L; env.peerEgid = 18L;
+  changes = env.changes;
+  if (kabiTerminal(102L, 48L, StreamBuf) != 0L) { return 369L; }
+  sessionIdentityChanged(102L);
+  if (env.changes != changes) { return 370L; }
+  env.peerSid = 100L; env.peerTty = PtyFirstNode; env.peerGroup = 101L;
+  /* The short-lived submitter leaves. The authenticated ancestor still
+     owns the login, and the pipe references belong to the pending offer. */
+  kabiPtyIdentityChanged(102L); sessionRemove(102L); terminalExit(102L);
+  if (env.changes != changes || env.notices != 1L) { return 371L; }
+  env.peerGroup = 102L;
+  if (streamCall(100L, 87L, master, 1L, 0L, 0L, 23L) != 11L || env.used != 24L || fdWireUsed(owner) != 1L) { return 326L; }
+  env.limit = 5L;
+  if (streamCall(100L, 87L, master, 1L, 0L, 0L, 24L) != 6L || fdWireUsed(owner) != 1L) { return 327L; }
+  env.limit = 128L;
+  if (streamCall(100L, 87L, master, 1L, 0L, 0L, 24L) != 0L || env.used != 24L || kabiLoad(StreamBuf + 16L) != 17L) { return 328L; }
+  long a = kabiLoad(StreamBuf); long b = kabiLoad(StreamBuf + 8L);
+  long outFd = fdResolveHandle(owner, a); long inFd = fdResolveHandle(owner, b);
+  if (!sessionStreamBound(owner, outFd) || !sessionStreamBound(owner, inFd) || sessionStreamBound(owner, master)) { return 329L; }
+  long child = fdTableAlloc();
+  if (fdDup(owner, outFd) != -1L || fdWireUsed(owner) != 3L) { return 341L; }
+  if (fdDup2(owner, inFd, master) != -13L || fdPty(owner, master, 1L) != id) { return 361L; }
+  if (fdTransfer(owner, inFd, child, 0L) != -1L || fdWireUsed(child) != 0L) { return 362L; }
+  if (fdFork(owner, child) != 0L || fdUsed(child, outFd) != 0L || fdUsed(child, inFd) != 0L
+      || fdPty(child, master, 1L) != id) { return 363L; }
+  fdTableFree(child);
+  if (fdWriteByte(owner, outFd, 91L) != 0L || fdReadByte(user, r1) != 91L
+      || fdWriteByte(user, w2, 92L) != 0L || fdReadByte(owner, inFd) != 92L) { return 330L; }
+  if (streamCall(100L, 87L, master, 1L, 0L, 0L, 24L) != 10L) { return 331L; }
+  /* Wire redirect takes a generation-bearing source and reports EPERM for
+     policy rejection. Internal dup3 takes a slot and reports EACCES. */
+  long before = fdWireUsed(owner);
+  long targetHandle = fdHandle(owner, master);
+  if (fdRedirect(owner, a, master, 0L) != -1L) { return 357L; }
+  if (fdDup3(owner, inFd, master, 0L) != -13L) { return 358L; }
+  if (fdPty(owner, master, 1L) != id || fdHandle(owner, master) != targetHandle
+      || fdWireUsed(owner) != before || fdResolveHandle(owner, a) != outFd || fdResolveHandle(owner, b) != inFd) { return 359L; }
+  if (fdWriteByte(owner, outFd, 93L) != 0L || fdReadByte(user, r1) != 93L
+      || fdWriteByte(user, w2, 94L) != 0L || fdReadByte(owner, inFd) != 94L) { return 360L; }
+  fdClose(owner, outFd);
+  if (fdDup2(owner, master, outFd) != outFd || sessionStreamBound(owner, outFd)) { return 332L; }
+  env.uid = 0L;
+  sessionIdentityChanged(101L);
+  if (fdResolveHandle(owner, b) >= 0L || fdPty(owner, outFd, 1L) != id || fdWriteByte(user, w2, 1L) != -32L) { return 333L; }
+  if (streamCall(100L, 88L, master, 0L, 0L, 0L, 16L) != 3L || sessionSetUid(101L, 0L) != 0L) { return 334L; }
+  sessionIdentityChanged(101L);
+  if (streamCall(100L, 88L, master, 0L, 0L, 0L, 16L) != 0L || kabiLoad(StreamBuf) != 0L) { return 335L; }
+  if (fdPipe(user, &r1, &w1) != 0L || fdPipe(user, &r2, &w2) != 0L) { return 342L; }
+  long send = fdHandle(user, w1); long receive = fdHandle(user, r2);
+  if (streamCall(101L, 86L, slave, 65535L, send, receive, 0L) != 0L) { return 343L; }
+  fdClose(user, w1); fdClose(user, r2);
+  if (sessionRemove(101L) != 0L || fdWriteByte(user, w2, 33L) != -32L
+      || streamCall(100L, 87L, master, 65535L, 0L, 0L, 24L) != 10L) { return 344L; }
+  if (sessionSetUid(101L, 0L) != 0L || fdPipe(user, &r1, &w1) != 0L || fdPipe(user, &r2, &w2) != 0L) { return 345L; }
+  sessionIdentityChanged(101L);
+  if (streamCall(101L, 86L, slave, 12L, fdHandle(user, w1), fdHandle(user, r2), 0L) != 0L) { return 346L; }
+  fdClose(user, w1); fdClose(user, r2);
+  fdClose(user, slave);
+  if (fdWriteByte(user, w2, 33L) != -32L || streamCall(100L, 87L, master, 12L, 0L, 0L, 24L) != 9L) { return 347L; }
+  if (pttyOpenSlave(id, 65534L) != 0L) { return 348L; }
+  slave = fdOpenPty(user, PtyFirstNode, 2L, id, 2L);
+  if (streamCall(100L, 87L, master, 12L, 0L, 0L, 24L) != 10L
+      || streamCall(100L, 88L, master, 0L, 0L, 0L, 16L) != 3L) { return 349L; }
+  if (pttyGetFg(id) != 0L || env.ownerHolds != 0L || env.peerHolds != 0L
+      || pttyConfigure(id, 100L, 80L, 24L, 7L, 101L) != 0L) { return 423L; }
+  if (sessionSetUid(101L, 0L) != 0L || fdPipe(user, &r1, &w1) != 0L || fdPipe(user, &r2, &w2) != 0L) { return 350L; }
+  sessionIdentityChanged(101L);
+  if (streamCall(101L, 86L, fdHandle(user, slave), 12L, fdHandle(user, w1), fdHandle(user, r2), 0L) != 0L) { return 351L; }
+  fdClose(user, w1); fdClose(user, r2);
+  if (streamCall(100L, 87L, master, 12L, 0L, 0L, 24L) != 0L || kabiLoad(StreamBuf + 16L) != 0L) { return 352L; }
+  a = kabiLoad(StreamBuf); b = kabiLoad(StreamBuf + 8L);
+  terminalExec(100L);
+  if (fdResolveHandle(owner, a) >= 0L || fdResolveHandle(owner, b) >= 0L || fdWriteByte(user, w2, 33L) != -32L
+      || terminalOf(101L) >= 0L || terminalOf(100L) >= 0L) { return 353L; }
+  fdTableFree(owner); fdTableFree(user);
+  if (env.ownerHolds != 0L || env.peerHolds != 0L) { return 424L; }
+  return 0L;
+}

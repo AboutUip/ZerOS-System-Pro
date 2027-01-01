@@ -5,8 +5,13 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { terminalPrompt, terminalOutput, terminalObserverExpression, projectCanvasCrop } from "./i1-terminal-observe.mjs";
+import { probePorts, redirectGuestEndpoints } from "./i1-vite.mjs";
+import { configureTerminal, requireTerminalGuest } from "./i1-guest-root.mjs";
 import { Worker } from "node:worker_threads";
 import { build } from "esbuild";
 
@@ -75,7 +80,7 @@ const { perf, entry, config } = await import(moduleUrl);
 /* 2. A real Worker attaches, calibrates through the shared header, and marks on the unified epoch. */
 {
   perf.openPerfProbePage(config.ModeEvent, { capacity: 1024 });
-  perf.perfMark(entry.PerfProbeKind.CommandStart, 1, 0, 0, 0, 0);
+  perf.perfMark(entry.PerfProbeKind.HostKey, 1, 0, 0, 0, 0);
   const buffer = perf.perfProbeBuffer();
   assert.ok(buffer instanceof SharedArrayBuffer);
   const workerSource = `
@@ -91,7 +96,7 @@ const { perf, entry, config } = await import(moduleUrl);
         if (state.Calibrated || Date.now() - started > 4000) {
           clearInterval(timer);
           const before = api.perfNowMicros();
-          api.perfMark(11, 77, 1, 2, 3, 5);
+          api.perfMark(mod.entry.PerfProbeKind.FramePresent, 77, 1, 2, 3, 5);
           const after = api.perfNowMicros();
           parentPort.postMessage({ kind: "done", state: api.perfProbeClockState(), before, after, snapshot: api.perfProbeSnapshot(0).ClockCalibration });
         }
@@ -125,12 +130,12 @@ const { perf, entry, config } = await import(moduleUrl);
   assert.ok(done.state.ErrorMicros < 60000, `calibration error bound ${String(done.state.ErrorMicros)} us`);
   assert.ok(done.snapshot.Samples >= 1);
   assert.ok(done.snapshot.MaxErrorMicros >= done.snapshot.LastErrorMicros);
-  perf.perfMark(entry.PerfProbeKind.Prompt, 0, 0, 0, 0, 0);
+  perf.perfMark(entry.PerfProbeKind.FramePresent, 0, 0, 0, 0, 0);
   const afterOwner = perf.perfNowMicros();
   const snapshot = perf.perfProbeSnapshot(32);
   const workerMark = snapshot.Entries.find((item) => item.Id === 77 && item.Core === 5);
   assert.ok(workerMark !== undefined, "worker mark must be visible from the page thread");
-  assert.equal(workerMark.KindName, "command-start");
+  assert.equal(workerMark.KindName, "frame-present");
   const ownerStart = snapshot.Entries.find((item) => item.Id === 1 && item.Core === 0);
   assert.ok(ownerStart !== undefined);
   const margin = done.state.ErrorMicros + 1000;
@@ -143,32 +148,49 @@ const { perf, entry, config } = await import(moduleUrl);
   perf.closePerfProbePage();
 }
 
-/* 3. Wiring present in the runtime sources (real end-to-end probe exercises the events). */
-{
-  const board = read("ZerOS-PRO/Hardware/Motherboard/Host/BoardDispatch.ts");
-  const cpuSeat = read("ZerOS-PRO/Hardware/Motherboard/Seat/CpuSeat.ts");
-  const cpuDispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CpuDispatch.ts");
-  const coreDispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
-  const cpuRuntime = read("ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
-  const publisher = read("ZerOS-PRO/Hardware/Input/Host/InputWirePublisher.ts");
-  const ring = read("ZerOS-PRO/Hardware/Input/Host/InputRingPage.ts");
-  const accept = read("ZerOS-PRO/Hardware/Display/Host/AcceptGpuFrame.ts");
-  const pageHost = read("ZerOS-PRO/Hardware/Display/Host/PageHost.ts");
-  assert.ok(board.includes("PerfProbeKind.HostKey") && board.includes("attachPerfProbe(page)"));
-  assert.ok(cpuSeat.includes("export function attachPerfProbe") && cpuSeat.includes("kind: \"perf-probe\""));
-  assert.ok(cpuDispatch.includes("attachPerfProbePage") && coreDispatch.includes("attachPerfProbePage"));
-  assert.ok(publisher.includes("PerfProbeKind.RingKey"));
-  assert.ok(ring.includes("PerfProbeKind.GuestInput"));
-  for (const marker of [
-    "PerfProbeKind.CommandStart", "PerfProbeKind.Prompt", "PerfProbeKind.Spawn",
-    "PerfProbeKind.FirstOutput", "PerfProbeKind.OperationComplete", "PerfProbeKind.Flush",
-    "PerfProbeKind.Reap", "PerfProbeKind.FastPath", "PerfProbeKind.Fallback",
-    "PerfProbeKind.ActiveWait", "PerfProbeKind.PassiveBlock", "perfProbeNotePrompt",
-  ]) {
-    assert.ok(cpuRuntime.includes(marker), `CpuRuntime wiring missing ${marker}`);
-  }
-  assert.ok(accept.includes("servicePerfProbeCalibration") && accept.includes("notePerfPromptPresented"));
-  assert.ok(pageHost.includes("openPerfProbePage") && pageHost.includes("page.PerfProbe("));
-}
+/* A boot/terminal-up signal does not attest a ready shell. Completion needs
+ * the current prompt nonce and the status actually printed by that shell. */
+assert.equal(terminalPrompt(["term-up", "login:"]), null);
+assert.equal(terminalPrompt(["root@zeros:/# "]).line, "root@zeros:/#");
+assert.equal(terminalPrompt(["\u250c\u2500\u2500(guest@zeros)\u2500[~]", "\u2514\u2500$ "]).line, "\u2514\u2500$");
+assert.equal(terminalPrompt(["I1_abc123abc123:0> ", "still running"], "abc123abc123"), null);
+assert.equal(terminalPrompt(["I1_abc123abc123:0> "], "def456def456"), null);
+assert.equal(terminalPrompt(["PS1='I1_abc123abc123:0> '; false"], "abc123abc123"), null);
+assert.deepEqual(terminalPrompt(["I1_abc123abc123:7> "], "abc123abc123"), { line: "I1_abc123abc123:7>", status: 7 });
+assert.deepEqual(terminalOutput(["old", "# pwd", ""], ["# pwd", "/", "I1_abc123abc123:0> ", ""]), { text: "/", truncated: false });
+assert.equal(terminalOutput(["old"], ["tail", "I1_abc123abc123:0> "]).truncated, true);
+assert.doesNotThrow(() => new vm.Script(terminalObserverExpression()));
 
-console.log("a0-timing: unified epoch calibration, cross-worker records, timing points/counters and wiring ok");
+const ports = probePorts({ nic: true }, {});
+assert.notEqual(ports.nas, 8765);
+assert.throws(() => probePorts({}, { ZEROS_I1_NAS_PORT: "8765" }), /non-product/);
+assert.throws(() => probePorts({}, { ZEROS_I1_NAS_PORT: String(ports.preview) }), /distinct/);
+const nasSource = read("ZerOS-PRO/Hardware/Nas/Config/NasConfig.ts");
+const isolatedNas = redirectGuestEndpoints(nasSource, "/Nas/Config/NasConfig.ts", ports);
+assert.ok(isolatedNas.includes(`ws://127.0.0.1:${ports.nas}/fs`));
+assert.ok(!isolatedNas.includes("ws://127.0.0.1:8765/"));
+assert.deepEqual(projectCanvasCrop({ x: 10, y: 20, sx: 1, sy: 1, width: 1280, height: 900 },
+  { x: 6, y: 4, w: 12, h: 30 }), { x: 16, y: 24, width: 12, height: 30 });
+assert.throws(() => projectCanvasCrop({ x: 0, y: 0, sx: 1, sy: 1, width: 30, height: 30 },
+  { x: 26, y: 0, w: 12, h: 30 }), /viewport/);
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i1-terminal-init-"));
+try {
+  for (const dir of ["etc", "bin", "os"]) fs.mkdirSync(path.join(root, dir));
+  for (const file of ["bin/term", "os/sh"]) fs.writeFileSync(path.join(root, file), "ZBIN");
+  const configFile = path.join(root, "etc/init.conf");
+  const original = "[console-login]\r\nexec=/bin/term\r\narg=/bin/login\r\nconsole=1\r\n[worker]\r\nexec=/bin/worker\r\nconsole=0\r\n";
+  fs.writeFileSync(configFile, original);
+  assert.throws(() => requireTerminalGuest(root), /configure-terminal/);
+  configureTerminal(root, false);
+  requireTerminalGuest(root);
+  const configured = fs.readFileSync(configFile, "utf8");
+  assert.match(configured, /console=3/);
+  assert.match(configured, /exec=\/bin\/worker/);
+  assert.doesNotMatch(configured, /login/);
+  configureTerminal(root, true);
+  assert.equal(fs.readFileSync(configFile, "utf8"), original);
+} finally {
+  fs.rmSync(root, { recursive: true, force: true });
+}
+console.log("a0-timing: calibrated page/worker clock, current shell completion, output truncation and isolated endpoints");

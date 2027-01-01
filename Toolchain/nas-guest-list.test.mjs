@@ -1,32 +1,36 @@
 /**
- * 客机 NAS 库的 list/release 入口至少要被真实 obrc 编译进 offer。
- * 运行路径放在仓库内 ASCII 目录，避免 Windows 临时目录含非 ASCII 字符时 obrc 的路径限制。
+ * 用系统映像的 ZBIN/ZCP3 编译参数核对客机 NAS list/release 入口。
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const work = path.join(repo, "dev", "tmp", `nas-guest-${String(process.pid)}`);
+const scratch = path.resolve(process.env.NAS_TEST_WORK || os.tmpdir());
+fs.mkdirSync(scratch, { recursive: true });
+const work = fs.mkdtempSync(path.join(scratch, "nas-guest-list-"));
 const source = path.join(work, "list.obr");
-const image = path.join(work, "list.bin");
-fs.mkdirSync(work, { recursive: true });
+const image = path.join(work, "list.zbin");
 try {
   fs.writeFileSync(source, `#VERSION 2
 import obr.sys.nas;
+import memory;
 
 deRfun main(): int {
   long snapshot = 0L;
   long next = 0L;
   long ended = 0L;
-  long got = 0L;
+  long counted = 1052672L;
+  memory::store64(1L, counted);
+  memory::storeOctet(47L, counted + 8L);
   var[span[byte]] buf = span[byte](1048576L, 4096L);
   long total = 0L;
   long body = 0L;
-  long status = obr::nas::listAt(1048576L, 0L, 0L, 4071L, buf, &snapshot, &next, &ended, &total, &body);
+  long status = obr::nas::listAt(counted, 0L, 0L, 4071L, buf, &snapshot, &next, &ended, &total, &body);
   if (status != 0L) return (int)status;
   if (snapshot < 1L || next < 0L || total < 0L) return 90;
   long kind = 0L;
@@ -36,20 +40,18 @@ deRfun main(): int {
   return (int)obr::nas::release(snapshot);
 }
 `, "utf8");
-  const compiler = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
+  const compiler = process.env.OBRC ?? path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
   const built = spawnSync(compiler, [
     source,
     "-I", path.join(repo, "Compiler/ObrCompiler/lib"),
     "-I", path.join(repo, "ZerOS-PRO/Hardware/Motherboard"),
     "-I", path.join(repo, "ZerOS-PRO/Hardware/Memory"),
-    "--legacy",
-    "-zap",
+    "--freestanding",
     "-o", image,
   ], { encoding: "utf8" });
-  assert.equal(built.status, 0, built.stderr || built.stdout);
-  const zap = fs.readFileSync(`${image}.zap`, "utf8");
-  assert.match(zap, /^offer r/m);
-  console.log("nas-guest-list: list/release compiled to offer");
+  assert.equal(built.status, 0, `${built.error ?? ""}\n${built.stdout}\n${built.stderr}`);
+  assert.equal(fs.readFileSync(image).subarray(0, 4).toString("ascii"), "ZBIN");
+  console.log("nas-guest-list: list/release compiled as a ZCP3 system image");
 } finally {
-  fs.rmSync(work, { recursive: true, force: true });
+  fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 });
 }

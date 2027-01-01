@@ -1,0 +1,230 @@
+/* Isolated storage and process dependencies. No NAS or external filesystem. */
+deRfun state(): array[long] {
+  static array[long] slots = new array[long](18);
+  return slots;
+}
+deRfun procCapacity(): long { return 8L; }
+deRfun procCollectionChanged(): void {}
+deRfun procSlotsFor(long need): array[ProcEntry] {
+  static array[ProcEntry] tasks = new array[ProcEntry](8);
+  return tasks;
+}
+deRfun procState(long pid): long { return procSlotsFor(0L)[pid - 1L].state; }
+deRfun procUid(long pid): long { return procSlotsFor(0L)[pid - 1L].uid; }
+deRfun procEuid(long pid): long { return procUid(pid); }
+deRfun procGid(long pid): long { return procSlotsFor(0L)[pid - 1L].gid; }
+deRfun procEgid(long pid): long { return procGid(pid); }
+deRfun procPgid(long pid): long { return pid; }
+deRfun procSid(long pid): long { return 2L; }
+deRfun pttyController(long id): long { return 2L; }
+deRfun procCtty(long pid): long { return procSlotsFor(0L)[pid - 1L].ctty; }
+deRfun procCwd(long pid): long { return 0L; }
+deRfun procCwdPath(long pid, long scratch): string { return vfsPathOf(procCwd(pid)); }
+deRfun fsEventString(string path, long event): void {}
+deRfun securityPathContext(string path): string { return ""; }
+deRfun consoleCapacity(): long { return 2L; }
+deRfun clkRealtime(long* now): long { *now = 1L; return 0L; }
+deRfun vfsPermit(long node, long uid, long gid, long caps, long want): long { return -1L; }
+deRfun vfsPermitPid(long node, long pid, long caps, long want): long { return -1L; }
+deRfun vfsGuardPath(long counted, long path, long pid, long caps, long want, long* nas, long* node): long {
+  *nas = state()[14] == 1L ? 0L : 1L;
+  *node = vfsResolveUser(0L, path);
+  if (state()[14] == 2L) { *node = -1L; }
+  if (state()[14] == 3L) { *node = vfsLookup("/bin/login"); }
+  return 0L;
+}
+deRfun obr::nas::statMeta64At(long path, long* kind, long* size, long* mode, long* owner, long* gid): long {
+  *kind = 1L; *size = 42L; *mode = state()[14] == 4L ? 511L : 365L;
+  if (state()[14] == 6L) { *mode = 420L; }
+  if (state()[14] == 7L) { *kind = 2L; }
+  if (state()[14] == 8L) { *size = 0L; }
+  *owner = state()[14] == 5L ? 1201L : 0L; *gid = 0L; return 0L;
+}
+deRfun fdPty(long table, long fd, long role): long {
+  if (table == 2L && fd == 0L && role == 2L) { return 1L; }
+  if (table == 1L && fd == 3L && role == 1L && state()[15] == 0L) { return 1L; }
+  return -9L;
+}
+deRfun fdCheckIo(long table, long fd, boolean writing, boolean positioned, long offset, long count): long { return 0L; }
+deRfun fdNode(long table, long fd): long { return 20L; }
+deRfun fdSlotCount(long table): long { return 4L; }
+deRfun pttyEvents(long id, long role): long { return state()[15] == 2L ? 4L : 0L; }
+deRfun pttyCreatedBy(long id, long pid): boolean { return state()[15] != 3L; }
+deRfun procExit(long pid, long code): long {
+  procSlotsFor(0L)[pid - 1L].state = 2L; state()[16] = 1L; return 0L;
+}
+deRfun serviceProcessExit(long pid, long code): void {
+  if (state()[16] == 1L && procState(pid) == 2L) { state()[16] = 2L; }
+  state()[17]++;
+}
+deRfun procExitReapSlot(long pid): void { if (state()[16] == 2L) { state()[16] = 5L; } }
+deRfun procSignal(long pid, long sig): long {
+  if (state()[16] == 2L && sig == 17L) { state()[16] = 3L; } return 0L;
+}
+deRfun swqEventWake(long which, long id, long count): long {
+  if (state()[16] == 3L && which == SwqEventProcWait) { state()[16] = 4L; } return 0L;
+}
+deRfun pttyGetFg(long id): long { return state()[2]; }
+deRfun schedClock(): long { return state()[3]; }
+deRfun procCapsEffective(long pid): long { return procSlotsFor(0L)[pid - 1L].capsEffective; }
+deRfun procCap(long pid, long bit): long { return acctHasCap(procCapsEffective(pid), bit); }
+deRfun procFdTable(long pid): long { return 1L; }
+deRfun procUmask(long pid, long mode, long set): long { return 0L; }
+deRfun sessionSetUid(long pid, long uid): long {
+  if (state()[12] != 0L) { return -23L; }
+  state()[5] = uid; return 0L;
+}
+deRfun netChannelRevoke(long pid): long { state()[13] = 0L; return 0L; }
+deRfun netChannelGrant(long pid): long { state()[13] = pid; return 0L; }
+deRfun fdCloseFrom(long table, long first): long { state()[6] = first; return 0L; }
+deRfun auditAppend(long pid, long kind, long a, long b, long result): long {
+  if (kind == 11L) { state()[8] = a; }
+  if (kind == 19L && a == 62L && result == 31L) { state()[9] = 1L; }
+  return 0L;
+}
+deRfun acctEnsureHomeBytes(long address, long n, long uid, long gid): long { return 0L; }
+deRfun acctReadFile(string path, long dest, long cap, long* size): long {
+  *size = 0L;
+  if (path == "/etc/passwd") { acctPutText(dest, size, "probe:1201:1202:/home/probe:/os/sh\nother:1203:1204:/home/other:/os/sh\n"); }
+  else if (path == "/etc/shadow") { acctPutText(dest, size, "probe:TEST_RECORD\nother:!\n"); }
+  else if (path == "/etc/group" && state()[10] == 0L) { acctPutText(dest, size, "staff:x:77:probe\n"); }
+  else if (path == "/etc/sudoers") { acctPutText(dest, size, "other ALL=(root) ALL\nprobe ALL=(root) /bin/id\n"); }
+  else { return -5L; }
+  return 0L;
+}
+deRfun acctWriteFile(string path, long src, long len, long mode): long { state()[11] = 1L; return 0L; }
+
+deRfun issue(long buf): long {
+  kabiStore(buf, 1201L); kabiStore(buf + 8L, 1202L); kabiStore(buf + 16L, 1L);
+  long used = 0L;
+  if (kabiCred(2L, 66L, buf, 24L, 8L, &used) != 0L || used != 8L) { return -1L; }
+  return kabiLoad(buf);
+}
+deRfun policyCheck(string path, long expected): boolean {
+  long at = 80000000L; long n = 0L; long node = -1L;
+  acctPutText(at, &n, path);
+  if (spawnAuthorizePath(2L, at, n, VfsScratchPath2Bytes, &node) != 0L) { return false; }
+  if (expected == 0L) { return node == -1L; }
+  if (node < 0L || node != vfsLookup(path) || vfsFileCaps(node) != expected || vfsSystem(node) != 1L) { return false; }
+  procInstallFileCaps(2L, vfsFileCaps(node));
+  return procCapsEffective(2L) == expected;
+}
+deRfun main(): int {
+  authInit();
+  if (vfsInitFill() != 0L) { return 47; }
+  vfsContextInit(); vfsScanEnd(2L, 294L); vfsIndexRebuild();
+  array[long] st = state(); st[2] = 2L;
+  array[ProcEntry] tasks = procSlotsFor(0L);
+  tasks[1] = new ProcEntry(); tasks[2] = new ProcEntry();
+  ProcEntry task = tasks[1]; task.pid = 2L; task.state = 1L; task.image = 12L;
+  task.uid = 1203L; task.gid = 1204L; task.ctty = 20L; task.generation = 7L;
+  task.progToken = 4L;
+  task.capsBounding = procRootCaps() | (1L << CapDevNic) | (1L << CapDevGpu) | (1L << CapAuth);
+  tasks[2].capsEffective = 1L << 40L;
+  long buf = 80000000L; long used = 0L;
+  kabiStore(buf, 2L); kabiStore(buf + 8L, 5L);
+  long n = 0L; acctPutText(buf + 16L, &n, "probe");
+  /* The queried account record failed its access check (EACCES). This is
+     distinct from rejecting an administrative operation outright (EPERM). */
+  if (kabiCred(2L, 62L, buf, 21L, 264L, &used) != 31L || used != 0L || st[9] != 1L) { return 1; }
+  if (kabiCred(2L, 64L, buf, 21L, 0L, &used) != 3L || st[11] != 0L) { return 2; }
+  if (issue(buf) != -1L) { return 3; }
+  procInstallFileCaps(2L, 1L << 40L);
+  if (kabiCred(2L, 66L, buf, 24L, 7L, &used) != 11L || used != 8L) { return 4; }
+  if (kabiCred(2L, 66L, buf, 25L, 8L, &used) != 1L) { return 5; }
+  long first = issue(buf);
+  if (first < 1L || authActive(first) != 1L) { return 6; }
+  if (kabiCred(3L, 67L, buf, 8L, 0L, &used) != 3L || authActive(first) != 1L) { return 7; }
+  authRevokePid(2L);
+  if (authActive(first) != 0L || issue(buf) <= first) { return 8; }
+  st[3] = 5001L;
+  if (kabiCred(2L, 67L, buf, 8L, 0L, &used) != 3L) { return 9; }
+  if (issue(buf) < 1L) { return 10; }
+  st[2] = 3L;
+  if (kabiCred(2L, 67L, buf, 8L, 0L, &used) != 3L) { return 11; }
+  st[2] = 2L;
+  if (issue(buf) < 1L) { return 12; }
+  st[10] = 1L;
+  if (kabiCred(2L, 67L, buf, 8L, 0L, &used) != 3L || task.uid != 1203L || task.gid != 1204L || st[6] != 0L || task.groupCount != 0L) { return 13; }
+  st[10] = 0L;
+  if (issue(buf) < 1L) { return 23; }
+  task.generation++;
+  if (kabiCred(2L, 67L, buf, 8L, 0L, &used) != 3L) { return 24; }
+  if (issue(buf) < 1L) { return 34; }
+  task.progToken++;
+  if (authActive(kabiLoad(buf)) != 0L || kabiCred(2L, 67L, buf, 8L, 0L, &used) != 3L) { return 35; }
+  if (issue(buf) < 1L) { return 25; }
+  procSetCtty(2L, -1L); procSetCtty(2L, 20L);
+  if (kabiCred(2L, 67L, buf, 8L, 0L, &used) != 3L) { return 26; }
+  st[12] = 1L;
+  if (issue(buf) < 1L || kabiCred(2L, 67L, buf, 8L, 0L, &used) != 6L) { return 27; }
+  if (task.uid != 1203L || task.gid != 1204L || task.groupCount != 0L || procCap(2L, 40L) != 1L || st[5] != 0L || st[6] != 0L || st[8] != 0L) { return 28; }
+  st[12] = 0L;
+  if (issue(buf) < 1L || kabiCred(2L, 67L, buf, 8L, 0L, &used) != 0L) { return 14; }
+  if (task.uid != 1201L || task.gid != 1202L || task.capsEffective != 0L || st[5] != 1201L || st[6] != 3L || task.groupCount != 1L || task.groups[0] != 77L || st[8] != 1201L) { return 15; }
+  procInstallFileCaps(2L, 1L << 40L);
+  if (kabiCred(2L, 67L, buf, 8L, 0L, &used) != 3L) { return 16; }
+  kabiStore(buf, 4L); kabiStore(buf + 8L, 0L);
+  if (kabiCred(2L, 62L, buf, 16L, 264L, &used) != 0L || used != 33L || kabiLoad(buf) != 25L) { return 17; }
+  kabiStore(buf, 1201L);
+  if (kabiCred(2L, 61L, buf, 8L, 0L, &used) != 11L || used != 62L) { return 18; }
+  procInstallFileCaps(2L, 1L << 35L);
+  kabiStore(buf, 3L); kabiStore(buf + 8L, 0L);
+  if (kabiCred(2L, 62L, buf, 16L, 264L, &used) != 31L) { return 19; }
+  task.uid = 0L;
+  if (kabiCred(2L, 62L, buf, 16L, 264L, &used) != 0L || used != 24L || acctBytesEqStr(buf + 8L, 0L, 16L, "staff::77:probe\n") != 1L) { return 20; }
+  kabiStore(buf, 1L); kabiStore(buf + 8L, 5L);
+  n = 0L; acctPutText(buf + 16L, &n, "wheel"); kabiStore(buf + 21L, 88L);
+  if (kabiCred(2L, 65L, buf, 29L, 0L, &used) != 11L || used != 8L || st[11] != 0L) { return 21; }
+  if (kabiCred(2L, 65L, buf, 29L, 8L, &used) != 0L || used != 8L || kabiLoad(buf) != 88L || st[11] != 1L) { return 22; }
+  task.euid = 0L;
+  procInstallFileCaps(2L, 1L << 13L);
+  if (st[13] != 0L || procCap(2L, CapAuth) != 0L) { return 29; }
+  procInstallFileCaps(2L, 1L << CapDevNic);
+  if (st[13] != 2L) { return 30; }
+  netChannelRevoke(2L); procRefreshNetwork(2L);
+  if (st[13] != 2L) { return 31; }
+  procInstallFileCaps(2L, 0L);
+  if (st[13] != 0L) { return 32; }
+  task.restrictedDriver = true;
+  procInstallFileCaps(2L, 1L << CapDevNic);
+  if (st[13] != 0L || task.capsEffective != 0L) { return 33; }
+  task.restrictedDriver = false;
+  task.uid = 1201L; task.euid = 1201L;
+  long nic = 1L << CapDevNic; long gpu = 1L << CapDevGpu;
+  if (!policyCheck("/bin/login", 1L << CapAuth) || !policyCheck("/bin/su", 1L << CapAuth)
+      || !policyCheck("/bin/sudo", 1L << CapAuth) || !policyCheck("/bin/passwd", 1L << CapFsEtc)) { return 48; }
+  if (!policyCheck("/bin/ping", nic) || !policyCheck("/bin/arp", nic) || !policyCheck("/bin/ip", nic)
+      || !policyCheck("/bin/wget", nic) || !policyCheck("/bin/nc", nic) || !policyCheck("/bin/curl", nic)) { return 49; }
+  if (!policyCheck("/app/pi", nic) || !policyCheck("/app/nic", nic) || !policyCheck("/app/netecho", nic)) { return 50; }
+  if (!policyCheck("/app/gpucompute", gpu) || !policyCheck("/app/gpudraw", gpu) || st[13] != 0L) { return 51; }
+  if (!policyCheck("/tmp/ping", 0L) || !policyCheck("/bin/PING", 0L) || !policyCheck("/bin/ping.bak", 0L)
+      || !policyCheck("/app/ping", 0L) || !policyCheck("/tmp/login", 0L) || !policyCheck("/bin/echo", 0L)) { return 52; }
+  long node = -1L;
+  n = 0L; acctPutText(buf, &n, "/bin/ping");
+  if (spawnProgramToken(buf, n) == spawnProgramToken(buf, n)) { return 36; }
+  if (spawnAuthorizePath(2L, buf, n, VfsScratchPath2Bytes, &node) != 0L || node != vfsLookup("/bin/ping")) { return 37; }
+  st[14] = 1L;
+  if (spawnAuthorizePath(2L, buf, n, VfsScratchPath2Bytes, &node) != -2L || node != -1L) { return 38; }
+  st[14] = 2L;
+  if (spawnAuthorizePath(2L, buf, n, VfsScratchPath2Bytes, &node) != 0L || node != -1L) { return 39; }
+  while (st[14] < 8L) {
+    st[14]++;
+    if (spawnAuthorizePath(2L, buf, n, VfsScratchPath2Bytes, &node) != -13L || node != -1L) { return 40; }
+  }
+  long fg = -1L;
+  if (spawnPtyCheck(2L, 2L, &fg) != 0L || fg != -1L) { return 41; }
+  task.ctty = 11L;
+  if (spawnPtyCheck(2L, 2L, &fg) != 0L || fg != 1L) { return 42; }
+  while (st[15] < 3L) {
+    st[15]++;
+    if (spawnPtyCheck(2L, 2L, &fg) != -13L || fg != -1L) { return 43; }
+  }
+  tasks[2].pid = 3L; tasks[2].state = 1L; task.ppid = 3L;
+  long parent = 0L;
+  if (procExitNotify(2L, 7L, &parent) != 0L || st[16] != 4L || parent != 0L) { return 44; }
+  if (procExitNotify(2L, 7L, &parent) != 0L || st[17] != 1L) { return 45; }
+  task.state = 1L; task.ppid = 0L;
+  if (procExitNotify(2L, 7L, &parent) != 0L || st[16] != 5L || st[17] != 2L) { return 46; }
+  return 0;
+}

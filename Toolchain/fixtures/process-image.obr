@@ -1,123 +1,95 @@
-#VERSION 2
-/* 在独立客机对照服务 33 和 ProcRead。所有子程序故意使用错误的 argv[0]。 */
-import obr.abi.core;
-import obr.proc.proc;
-import obr.proc.exit;
-import obr.sys.stdout;
-import obr.sys.os;
-import obr.text.text;
-import obr.text.num;
-import memory;
+/* Test inputs for the real entry, image and process-record functions. */
+const long PtyFirstNode = 100L;
 
-deRfun taskMatches(long target, string name, long expectedState): boolean {
-  long home = obr::proc::home();
-  long data = obr::proc::bytes(home);
-  long index = 0L;
-  while (obr::proc::task(home, index) == 0L) {
-    if (memory::load64(data) == target) {
-      long size = memory::load64(data + 704L);
-      if (size < 1L || size > 32L) { return false; }
-      long state = memory::load64(data + 128L);
-      if (expectedState != 0L && state != expectedState) { return false; }
-      long ok = 0L;
-      string found = obr::text::decode(data + 768L, size, &ok);
-      return ok == 1L && found == name;
-    }
-    long next = obr::proc::slot(home, 320L);
-    if (next <= index) { break; }
-    index = next;
-  }
-  return false;
+deRfun procSlotsFor(long ignored): array[ProcEntry] {
+  static array[ProcEntry] processes = new array[ProcEntry](3);
+  return processes;
 }
-
-deRfun checkZombie(long child, string name, long expectedCode): long {
-  /* 父进程刻意晚些 wait，确保检查时子进程已释放地址窗。 */
-  long tries = 0L;
-  while (tries < 200L && !taskMatches(child, name, 5L)) {
-    obr::abi::sleepNanos(0L, 10000000L);
-    tries = tries + 1L;
-  }
-  long parent = obr::abi::pid();
-  long index = 0L;
-  long pid = 0L;
-  long ppid = 0L;
-  long uid = 0L;
-  long state = 0L;
-  long core = 0L;
-  long code = 0L;
-  while (obr::abi::procRead(index, &pid, &ppid, &uid, &state, &core, &code) == 0L) {
-    if (pid == child) { break; }
-    index = index + 1L;
-  }
-  long waited = -1L;
-  if (obr::abi::wait(child, &waited) != child) { return 31L; }
-  if (waited != expectedCode) { return 100L + waited; }
-  if (tries == 200L) { return 32L; }
-  if (pid != child || ppid != parent || uid != obr::abi::uid()) { return 33L; }
-  if (state != 2L || core != -1L || code != expectedCode) { return 34L; }
-  if (taskMatches(child, name, 0L)) { return 35L; }
-  return 0L;
+deRfun procState(long pid): long {
+  if (pid < 1L || pid > 3L) { return 0L; }
+  ProcEntry task = procSlotsFor(0L)[pid - 1L];
+  return task == null ? 0L : task.state;
 }
-
-deRfun checkImages(): long {
-  long pid = obr::abi::pid();
-  if (!taskMatches(1L, "init", 1L)) { return 1L; }
-  if (!taskMatches(obr::abi::ppid(), "sh", 1L)) { return 2L; }
-  long args = obr::proc::args(obr::proc::home());
-  memory::storeOctet(88L, args + 16640L);
-  if (!taskMatches(pid, "imagecheck", 1L)) { return 3L; }
-  array[string] argv = new array[string](1);
-  argv[0] = "impostor";
-  array[string] env = new array[string](0);
-  long child = obr::abi::forkProcess();
-  if (child < 0L) { return 4L; }
-  if (child == 0L) {
-    long self = obr::abi::pid();
-    if (!taskMatches(self, "imagecheck", 1L)) { obr::exit::once(5L); }
-    if (obr::abi::exec("/bin/absent-image", argv, env) >= 0L) { obr::exit::once(6L); }
-    if (!taskMatches(self, "imagecheck", 1L)) { obr::exit::once(7L); }
-    obr::abi::exec("/bin/./true", argv, env);
-    obr::exit::once(8L);
-    return 8L;
-  }
-  long status = checkZombie(child, "true", 0L);
-  if (status != 0L) { return status; }
-  if (!taskMatches(pid, "imagecheck", 1L)) { return 9L; }
-  long reused = obr::abi::spawn("/bin/false", argv, env, 0L, 1L, 0L);
-  if (reused <= 0L) { return 10L; }
-  status = checkZombie(reused, "false", 1L);
-  if (status != 0L) { return status + 200L; }
-  if (reused != child) { return 11L; }
-  array[string] sleep = new array[string](2);
-  sleep[0] = "impostor";
-  sleep[1] = "60";
-  long sleeper = obr::abi::spawn("/bin/sleep", sleep, env, 0L, 1L, 0L);
-  if (sleeper <= 0L) { return 12L; }
-  if (obr::abi::kill(sleeper, 19L) != 0L || !taskMatches(sleeper, "sleep", 4L)) { return 13L; }
-  if (obr::abi::kill(sleeper, 18L) != 0L || !taskMatches(sleeper, "sleep", 1L)) { return 14L; }
-  if (obr::abi::kill(sleeper, 9L) != 0L) { return 15L; }
-  long code = 0L;
-  if (obr::abi::wait(sleeper, &code) != sleeper) { return 16L; }
-  /* 移到另一个在线用户核，换核之后仍读同一程序名。 */
-  long before = obr::os::core();
-  long allowed = 0L;
-  if (obr::abi::getAffinity(0L, &allowed) != 0L) { return 17L; }
-  long target = -1L;
-  long candidate = 0L;
-  while (allowed > 0L) {
-    if (allowed % 2L == 1L && candidate > 3L && candidate != before) { target = candidate; }
-    allowed = allowed / 2L;
-    candidate = candidate + 1L;
-  }
-  if (target <= 3L || obr::abi::setAffinity(0L, 1L << target) != 0L) { return 18L; }
-  if (obr::os::core() != target || !taskMatches(pid, "imagecheck", 1L)) { return 19L; }
+deRfun procInstalledBytes(long plan): long { return 65536L; }
+deRfun procByCore(long core): long { return core == 7L ? 2L : 0L; }
+deRfun threadCount(long pid): long { return 2L; }
+deRfun parkWaitKind(long pid, long core): long { return pid == 2L ? -1L : 0L; }
+deRfun vfsPathOf(long node): string { return "/dev/console"; }
+deRfun vfsPtyPath(long id): string { return "/dev/pts/2"; }
+deRfun procKabiUsage(long pid, long* runNs, long* blockedNs, long* committed): long {
+  *runNs = 2345678901L; *blockedNs = 456000000L; *committed = 65536L;
   return 0L;
 }
 
 deRfun main(): int {
-  long result = checkImages();
-  obr::stdout::text("IMAGE_RESULT=" + obr::num::text(result) + "\n");
-  obr::stdout::flush();
-  obr::exit::once(result);
-  return (int)result;
+  long scratch = MachineConsoleArenaEndBytes + 16L;
+  long dest = scratch + 128L;
+  /* Wire argv: two strings and an empty argument. Mutate the source after
+     launch and release the entry; the image still owns the exact bytes. */
+  memory::store64(5L, scratch);
+  if (obr::text::encode((scratch + 8L), 5L, "argv0") != 5L) { return 1; }
+  memory::store64(3L, (scratch + 13L));
+  if (obr::text::encode((scratch + 21L), 3L, "文") != 3L) { return 2; }
+  memory::store64(0L, (scratch + 24L));
+  long plan = procEntryFromWire(scratch, 32L, 0L, 0L);
+  long prepared = procImagePrepare(0L, "/opt/image-app");
+  if (plan <= 0L || prepared <= 0L) { return 3; }
+  long image = procLaunchImage(prepared, plan);
+  procImageRelease(prepared);
+  procEntryRelease(plan);
+  memory::repeat(scratch, 255L, 32L);
+  if (image <= 0L || procImageRetain(image) != image || procImageRefs(image) != 2L) { return 4; }
+  procImageRelease(image);
+
+  array[ProcEntry] slots = procSlotsFor(0L);
+  ProcEntry viewer = new ProcEntry();
+  viewer.pid = 1L;
+  viewer.state = 1L; viewer.uid = 100L; viewer.gid = 200L; viewer.euid = 100L; viewer.egid = 200L;
+  slots[0] = viewer;
+  ProcEntry target = new ProcEntry();
+  target.pid = 2L; target.core = 7L;
+  target.state = 1L; target.indexed = 1L; target.ppid = 1L;
+  target.uid = 100L; target.gid = 200L; target.euid = 100L; target.egid = 200L;
+  target.pgid = 92L; target.sid = 31L; target.ctty = PtyFirstNode; target.generation = 77L; target.image = image;
+  slots[1] = target;
+  slots[2] = new ProcEntry();
+
+  if (!procCanDisclose(1L, 2L) || procCanDisclose(0L, 2L) || procCanDisclose(1L, 3L)) { return 11; }
+  viewer.supervised = true;
+  if (procCanDisclose(1L, 2L) || procKabiSample(1L, 0L, dest) != -1L) { return 22; }
+  viewer.supervised = false;
+  if (procKabiSample(1L, 0L, dest) != 0L || memory::load64(dest) != 2L || memory::load64(dest + 32L) != 7L) { return 23; }
+  target.privateImage = true;
+  if (procCanDisclose(1L, 2L)) { return 12; }
+  target.privateImage = false; target.supervised = true;
+  if (procCanDisclose(1L, 2L)) { return 13; }
+  target.supervised = false; target.restrictedDriver = true;
+  if (procCanDisclose(1L, 2L)) { return 14; }
+  target.restrictedDriver = false; viewer.restrictedDriver = true;
+  if (procCanDisclose(1L, 2L)) { return 15; }
+  viewer.restrictedDriver = false; target.indexed = 0L;
+  if (procCanDisclose(1L, 2L)) { return 16; }
+  target.indexed = 1L; viewer.euid = 0L;
+  if (procCanDisclose(1L, 2L)) { return 17; }
+  viewer.uid = 0L;
+  if (procCanDisclose(1L, 2L)) { return 18; }
+  viewer.uid = 100L; viewer.euid = 100L; target.egid = 201L;
+  if (procCanDisclose(1L, 2L)) { return 19; }
+  target.egid = 200L;
+
+  long used = 0L;
+  memory::store64(99L, dest);
+  if (procKabiRecord(1L, 2L, true, dest, 7L, &used) != -105L || used != 201L || memory::load64(dest) != 99L) { return 5; }
+  if (procKabiRecord(1L, 2L, true, dest, 512L, &used) != 0L || used != 201L) { return 6; }
+  if (procKabiRecord(1L, 2L, false, dest + 512L, 512L, &used) != 0L || used != 65L) { return 7; }
+  target.gid = 999L; target.egid = 999L;
+  if (procCanDisclose(1L, 2L)) { return 20; }
+  if (procKabiRecord(1L, 2L, true, dest + 1024L, 512L, &used) != 0L || used != 145L) { return 8; }
+  target.uid = 500L; target.euid = 500L; target.ppid = 3L;
+  if (procCanDisclose(1L, 2L)) { return 21; }
+  if (procKabiRecord(1L, 2L, true, dest + 1536L, 512L, &used) != -2L || used != 0L) { return 9; }
+  if (procKabiRecord(1L, 2L, false, dest + 1536L, 512L, &used) != -2L || used != 0L) { return 10; }
+  target.image = 0L;
+  procImageRelease(image);
+  return 0;
 }

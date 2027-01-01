@@ -4,10 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { root, stage, work, compile, withBrowser, assertIsolated, testFlags } from './terminal-browser.mjs';
+import { withVim, keys as wireKeys } from './fixtures/vim-zbin-build.mjs';
 
 const standard = 'one two three four five six seven\nnext line\nlast line\n';
-const flags = testFlags();
 const cases = [
   ['delete-word', 'dw'], ['counted-motion', '2d3w'], ['change-word', 'cwnew<Esc>'], ['inner-word', 'wciwnew<Esc>'],
   ['around-word', 'wdaw'], ['delete-end', 'wD'], ['delete-lines', '2dd'], ['goto-delete', 'jdG'], ['back-delete', 'Gdgg'],
@@ -58,50 +57,37 @@ assert.equal(version.status, 0, 'Set ZEROS_REFERENCE_VIM to the reference Vim ex
 const ref = version.stdout.split('\n')[0];
 console.log(ref);
 assert.match(ref, /9\.2/);
-if (!flags.includes('--prepared')) {
-  stage();
-  if (!flags.includes('--installed')) compile(['kernel','os/sh','bin/sh','lib/obr.text.line','app/vim']);
-}
-assertIsolated();
-const tmp = path.join(work, 'reference');
-const dir = path.join(root, 'temp/test/parity');
-for (const d of [tmp, dir]) fs.mkdirSync(d, {recursive:true});
 const expand = value => value.replace(/<Esc>|<CR>|<C-[a-z]>/gi, token => {
   if (token === '<Esc>') return '\x1b';
   if (token === '<CR>') return '\r';
   return String.fromCharCode(token.toUpperCase().charCodeAt(3) & 31);
 });
-const jobs = [];
-for (const [name, keys, source = standard] of cases) {
-  const file = `${name}.txt`;
-  const host = path.join(tmp, file);
-  const guest = path.join(dir, file);
-  fs.writeFileSync(host, source); fs.writeFileSync(guest, source);
-  const sequence = expand(keys);
-  const input = Buffer.from(`:set encoding=utf-8 fileformat=unix noautoindent nocompatible\rgg0${sequence}\x1b:wq!\r`);
-  fs.writeFileSync(path.join(tmp, 'input.keys'), input);
-  const run = spawnSync(exe, ['-N', '-u', 'NONE', '-i', 'NONE', '-n', '-X', '-s', 'input.keys', file],
-    { cwd: tmp, timeout: 5000, windowsHide: true, encoding: 'utf8' });
-  assert.equal(run.status, 0, `${name} reference failed: ${run.error ?? run.stderr}`);
-  jobs.push({ name, file, keys: sequence, host, guest });
-}
-const results = [];
-await withBrowser(async ({ text, wait }) => {
-  for (const job of jobs) {
-    await text(`vim -n -u NONE /temp/test/parity/${job.file}\n`);
-    await wait(g => g.lines.at(-2).includes(job.file));
-    await text('gg0' + job.keys.replaceAll('\r', '\n') + '\x1b:wq!\n');
-    const screen = await wait(g => g.text.endsWith('root@zeros:/#') || /E\d+:/.test(g.lines.at(-1)));
-    const expected = fs.readFileSync(job.host);
-    const actual = fs.readFileSync(job.guest);
-    const ok = expected.equals(actual) && screen.text.endsWith('root@zeros:/#');
-    const result = { name: job.name, ok, expected: expected.toString(), actual: actual.toString() };
-    results.push(result);
-    if (!ok) console.error(result);
-    if (!screen.text.endsWith('root@zeros:/#')) { await text('\x1b:qa!\n'); await wait(/#$/); }
+await withVim((run, work) => {
+  const failed = [];
+  const results = [];
+  for (const [name, keys, source = standard] of cases) {
+    const file = `${name}.txt`;
+    const host = path.join(work, file);
+    const guest = `/${file}`;
+    fs.writeFileSync(host, source);
+    const sequence = expand(keys);
+    fs.writeFileSync(path.join(work, 'input.keys'), `:set encoding=utf-8 fileformat=unix noautoindent nocompatible\rgg0${sequence}\x1b:wq!\r`);
+    const reference = spawnSync(exe, ['-N', '-u', 'NONE', '-i', 'NONE', '-n', '-X', '-s', 'input.keys', file],
+      { cwd: work, timeout: 5000, windowsHide: true, encoding: 'utf8' });
+    assert.equal(reference.status, 0, `${name} reference failed: ${reference.error ?? reference.stderr}`);
+    const result = run(['-n', '-u', 'NONE', guest], { files: { [guest]: source }, input: ['\x1b[?0u', wireKeys(`gg0${sequence}\x1b:wq!\r`)] });
+    const expected = fs.readFileSync(host);
+    const actual = result.files.get(guest).data;
+    const ok = result.statusCode === 0 && expected.equals(actual);
+    results.push({name, ok});
+    if (!ok) {
+      failed.push(name);
+      console.error({ name, expected: expected.toString(), actual: actual.toString(), error: result.errors });
+    }
   }
+  console.log(`Vim ZCP3: ${cases.length - failed.length}/${cases.length} byte-identical to ${ref}`);
+  if (process.env.ZEROS_VIM_PARITY_REPORT) {
+    fs.writeFileSync(process.env.ZEROS_VIM_PARITY_REPORT, JSON.stringify({ref, results}, null, 2) + '\n');
+  }
+  assert.deepEqual(failed, []);
 });
-fs.writeFileSync(path.join(work,'parity.json'), JSON.stringify({ref,results},null,2));
-const failed = results.filter(r=>!r.ok).map(r=>r.name);
-console.log(`Vim: ${results.length-failed.length}/${results.length} byte-identical`);
-assert.deepEqual(failed, []);

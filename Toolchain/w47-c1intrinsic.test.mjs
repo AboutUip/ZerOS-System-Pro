@@ -1,16 +1,18 @@
 /**
- * W47 C1 product runtime OBR intrinsic envelope dispatcher.
+ * W47 C1 product runtime platform dispatcher.
  *
  * Compiles a real Obr program containing all six intrinsic groups
  * (OS/Query/Gpu/Port/Font/Ui) to ZBIN and runs it through the product
  * CpuDispatch Worker / CpuRuntime ZCP3 seat path. The core port is driven by a
  * test peer that records every resolved host/GPU command and supplies
  * deterministic replies, proving the product dispatcher (not a test-only
- * platform hook) lowers each envelope into the existing board/GPU/port/query
+ * platform hook) dispatches each instruction into the existing board/GPU/port/query
  * command protocol and writes results back into the ZCP3 core.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import { resolveObrc } from "./Build/Plan.mjs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { Worker } from "node:worker_threads";
@@ -19,15 +21,13 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const suffix = process.platform === "win32" ? ".exe" : "";
-const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
+const obrc = resolveObrc(repo);
 assert.ok(fs.existsSync(obrc), `obrc is missing at ${obrc}; build ObrCompiler first`);
 const libInclude = path.join(repo, "Compiler/ObrCompiler/lib");
 const memoryInclude = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 const boardInclude = path.join(repo, "ZerOS-PRO/Hardware/Motherboard");
 
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "w47-c1intrinsic-"));
+const work = fs.mkdtempSync(path.join(process.env.ZEROS_TEST_TMP || os.tmpdir(), "w47-c1intrinsic-"));
 
 function openWorker(bootPath, bundle, acceptPath) {
   const worker = new Worker(bootPath, { workerData: { bundle, acceptPath } });
@@ -129,13 +129,6 @@ import obr.draw.ui;
 import obr.draw.font;
 import obr.sys.os;
 
-struct PortScratch {
-  long a;
-  long b;
-  long c;
-  long d;
-}
-
 deRfun main(): int {
   if (query(1L, 11L, 3L) != 0L) return 1;
   if (query(4L, 0L, 0L) != 4000L) return 2;
@@ -145,21 +138,22 @@ deRfun main(): int {
   obr::ui::clip(1L, 2L, 3L, 4L);
   obr::ui::unclip();
   obr::ui::present();
-  long face = obr::font::face(16L, 8L, 12L);
+  long face = obr::font::face(4096L, 8L, 12L);
   if (face != 55L) return 5;
   obr::font::select(face, 2L, 3L);
-  obr::font::draw(64L, 2L);
+  long glyphs = 0x4200000041L;
+  obr::font::draw((long)&glyphs, 2L);
+  if (gpu::accel(44L, 4145.0D, 4097.0D, 4101.0D, 4.0D) != 4L) return 24;
   if (port::state(2L) != 77L) return 6;
   if (port::char(2L, 3L) != 88L) return 7;
   if (xchg(1L, 0L, 99L) != 123L) return 8;
-  PortScratch scratch;
-  long scratchBits = (long)&scratch * 8L;
-  if (bulk(2L, 1000L, 20L) != 21L) return 9;
-  if (carry(2L, 1L, 2L, scratchBits, 4L) != 22L) return 10;
-  if (offer(2L, 1000L, 20L, scratchBits, 8L) != 23L) return 11;
+  long scratchBytes = 4129L;
+  if (bulk(2L, 125L, 20L) != 21L) return 9;
+  if (carry(2L, 1L, 2L, scratchBytes, 4L) != 22L) return 10;
+  if (offer(2L, 125L, 20L, scratchBytes, 8L) != 23L) return 11;
   if (obr::os::core() != 3L) return 12;
   obr::os::gate();
-  obr::os::bound(4L, 0L, 67108864L);
+  obr::os::bound(4L, 0L, 8388608L);
   obr::os::slice(100L);
   if (obr::os::irqMask(3L) != 0L) return 15;
   if (obr::os::irqUnmask(3L) != 0L) return 16;
@@ -169,7 +163,6 @@ deRfun main(): int {
   if (obr::os::irqWaitCancel(123L) != 0L) return 20;
   if (obr::os::irqWaitTake(3L, 3L) != 0L) return 21;
   if (obr::os::onlineMask() != 8L) return 22;
-  if (obr::os::zapTrapStats(3L) != 0L) return 23;
   obr::os::dwell(16L);
   long slot = 1234L;
   if (obr::os::take(&slot) != 0L) return 13;
@@ -180,7 +173,7 @@ deRfun main(): int {
   fs.writeFileSync(path.join(work, "main.obr"), Buffer.from(source, "utf8"));
   const compiled = spawnSync(
     obrc,
-    ["main.obr", "-zbin", "-I", libInclude, "-I", memoryInclude, "-I", boardInclude, "-o", "main.zbin"],
+    ["main.obr", "-zbin", "--freestanding", "-I", libInclude, "-I", memoryInclude, "-I", boardInclude, "-o", "main.zbin"],
     { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(
@@ -199,10 +192,10 @@ struct Env {
 deRfun main(): int {
   Env env;
   env.w0 = 0x4f4252L;
-  env.w1 = 2L;
+  env.w1 = 1L;
   env.w2 = 0L;
-  env.w3 = 2L;
-  env.w4 = 1L;
+  env.w3 = 1L;
+  env.w4 = 36L;
   env.w5 = 0L;
   env.w6 = 0L;
   env.w7 = 0L;
@@ -236,11 +229,20 @@ deRfun main(): int {
   );
   assert.equal(guestCompiled.status, 0, `obrc guest-port.obr failed:\n${guestCompiled.stdout}\n${guestCompiled.stderr}`);
   const guestBinary = fs.readFileSync(path.join(work, "guest-port.zbin"));
+  fs.writeFileSync(path.join(work, 'guest-gpu.obr'), `import obr.sys.os;
+deRfun main(): int { return (int)obr::os::gpuQueue(1L, 1L, 0L, 0L); }`);
+  const gpuCompiled = spawnSync(obrc, ['guest-gpu.obr', '-I', libInclude, '-o', 'guest-gpu.zbin'], {cwd:work, encoding:'utf8'});
+  assert.equal(gpuCompiled.status, 0, gpuCompiled.stderr);
+  const gpuBinary = fs.readFileSync(path.join(work, 'guest-gpu.zbin'));
 
   const cpu = openWorker(bootPath, path.join(work, "CpuDispatch.mjs"), "ZerOS.Hardware.Cpu.acceptCpuMessage");
   try {
     await cpu.wait((message) => message.kind === "ready", "cpu ready");
-    cpu.post({ kind: "bind", supported: ["ZCP3"], clockOrigin: performance.now() });
+    const ramPool = new SharedArrayBuffer(4096);
+    const ramDirectory = new SharedArrayBuffer(8 * 1024 * 1024);
+    new Int32Array(ramDirectory)[1] = 1;
+    new Uint8Array(ramPool).set([1,2,3,4,5,6,7,8]);
+    cpu.post({ kind: "bind", supported: ["ZCP3"], clockOrigin: performance.now(), ramPool, ramDirectory });
     await cpu.wait((message) => message.kind === "seated", "seated");
 
     const channel = new MessageChannel();
@@ -279,8 +281,8 @@ deRfun main(): int {
           else if (message.op === "port-char") value = 88n;
           else if (message.op === "xchg") value = 123n;
           else if (message.op === "fill") value = 21n;
-          else if (message.op === "carry") value = 22n;
-          else if (message.op === "offer") value = 23n;
+          else if (message.op === "carry") { new Uint8Array(ramPool)[32] = 22; value = 22n; }
+          else if (message.op === "offer") { new Uint8Array(ramPool)[32] = 23; value = 23n; }
         } else if (message.gpuOp === "accel") {
           if (message.operation === 40n) value = 55n;
           else if (message.operation === 41n || message.operation === 42n) value = 0n;
@@ -318,7 +320,16 @@ deRfun main(): int {
     const guestSeated = await cpu.wait((message) => message.kind === "ok" || message.kind === "fault", "guest seat");
     assert.equal(guestSeated.kind, "ok", guestSeated.message ?? "guest seat failed");
 
-    cpu.post({ kind: "seat", ordinal: 3, binary });
+    cpu.post({kind:'seat',ordinal:3,binary:badBinary,firmware:true});
+    assert.equal((await cpu.wait(m=>m.kind==='ok'||m.kind==='fault','malformed supervisor seat')).kind,'ok');
+    cpu.post({kind:'zbin-schedule',ticket:3,ordinal:3});
+    const malformed = await cpu.wait(m=>m.kind==='zbin-scheduled'&&m.ticket===3,'malformed supervisor');
+    assert.equal(malformed.ok,false);
+    assert.match(malformed.message,/svc requires a nonzero aligned CQ/);
+    const recorded = await cpu.wait(m => m.kind === 'fault' && m.core === 3, 'malformed supervisor fault record');
+    assert.match(recorded.message, /svc requires a nonzero aligned CQ/);
+    assert.equal(hostMessages.length,0);
+    cpu.post({ kind: "seat", ordinal: 3, binary, firmware: true });
     const seated = await cpu.wait((message) => message.kind === "ok" || message.kind === "fault", "seat result");
     assert.equal(seated.kind, "ok", seated.message ?? "seat failed");
     cpu.post({ kind: "zbin-schedule", ticket: 1, ordinal: 3 });
@@ -329,7 +340,7 @@ deRfun main(): int {
     assert.equal(report.ok, true, report.message ?? "zbin query failed");
     assert.equal(report.report.halted, true, "ZBIN program halted");
     assert.equal(report.report.faulted, false, "ZBIN program did not fault");
-    assert.equal(report.report.registers[0], "0", "main returned 0 via intrinsic dispatcher");
+    assert.equal(report.report.registers[0], "0", "main returned 0 via platform dispatcher");
 
     const hostOps = hostMessages
       .filter((message) => message.kind === "host")
@@ -353,7 +364,7 @@ deRfun main(): int {
 
     const gpu = hostMessages.filter((message) => message.kind === "gpu");
     const accelOps = gpu.filter((message) => message.gpuOp === "accel").map((message) => Number(message.operation));
-    assert.deepEqual(accelOps, [6, 3, 5, 23, 2, 24, 40, 41, 42], "GPU/UI/font intrinsic lowering");
+    assert.deepEqual(accelOps, [6, 3, 5, 23, 2, 24, 40, 41, 42, 44], "GPU/UI/font intrinsic lowering");
     assert.equal(gpu.some((message) => message.gpuOp === "present"), true, "UI present forwarded");
     const clear = gpu.find((message) => message.gpuOp === "accel" && message.operation === 3n && message.a === doubleBits(17 / 255));
     assert.ok(clear, "UI clear color components forwarded");
@@ -371,14 +382,18 @@ deRfun main(): int {
     assert.equal(clipFinal.d, doubleBits(4));
     const faceMessage = gpu.find((message) => message.gpuOp === "accel" && message.operation === 40n);
     assert.ok(faceMessage, "font face forwarded as GPU accel 40");
-    assert.equal(faceMessage.a, doubleBits(16));
+    assert.equal(faceMessage.a, doubleBits(4096));
     assert.equal(faceMessage.b, doubleBits(8));
     assert.equal(faceMessage.c, doubleBits(12));
     assert.equal(faceMessage.bytes instanceof Uint8Array, true, "font face carries staged bytes");
     assert.equal(faceMessage.bytes.length, 8);
-    const firstSpan = spanMessages[0];
-    assert.ok(firstSpan, "font face span read present");
-    assert.deepEqual(firstSpan, { address: 16n, length: 8 }, "font face span read from legacy bit address");
+    assert.deepEqual([...faceMessage.bytes], [1,2,3,4,5,6,7,8]);
+    const draw = gpu.find(message => message.operation === 42n);
+    assert.deepEqual([...draw.bytes], [65,0,0,0,66,0,0,0], 'font data read from the high stack');
+    const compute = gpu.find(message => message.operation === 44n);
+    assert.deepEqual([...compute.bytes], [2,3,4,5,6,7,8,0]);
+    assert.equal(compute.computeDst, 4145 * 8);
+    assert.deepEqual([compute.a,compute.b,compute.c], [4145,4097,4101].map(address => doubleBits(address * 8)));
     const fill = hostMessages.find((message) => message.kind === "host" && message.op === "fill");
     assert.equal(fill.port, 2n);
     assert.equal(fill.address, 1000n);
@@ -394,30 +409,28 @@ deRfun main(): int {
     assert.equal(offer.length, 20n);
     assert.equal(offer.limit, 8n);
     assert.equal(typeof carry.address, "bigint");
-    assert.equal(carry.address > 0n && carry.address % 8n === 0n, true);
+    assert.equal(carry.address, 4129n * 8n);
     assert.equal(offer.reply, carry.address, "carry/offer share the guest scratch buffer");
-    assert.equal(spanMessages.length >= 2, true, "writeback span reads occurred for carry/offer");
-    assert.equal(spanMessages.some((item) => item.address === carry.address && item.length === 4), true);
-    assert.equal(spanMessages.some((item) => item.address === offer.reply && item.length === 8), true);
-
-    // Malformed intrinsic envelope must fault before any board/GPU command.
-    cpu.post({ kind: "seat", ordinal: 3, binary: badBinary });
-    const badSeated = await cpu.wait((message) => message.kind === "ok" || message.kind === "fault", "bad seat");
-    assert.equal(badSeated.kind, "ok", badSeated.message ?? "bad envelope seat failed");
-    cpu.post({ kind: "zbin-schedule", ticket: 3, ordinal: 3 });
-    const badScheduled = await cpu.wait((message) => message.kind === "zbin-scheduled" && message.ticket === 3, "bad schedule");
-    assert.equal(badScheduled.ok, false, "bad intrinsic envelope must fail");
-    assert.match(String(badScheduled.message), /intrinsic envelope version must be 1/);
+    assert.equal(new Uint8Array(ramPool)[32],23);
+    assert.equal(spanMessages.length,0,'physical RAM must not be mirrored through the guest worker');
 
     // Core 4 was marked guest by core 3's bound() call; privileged port command must be denied.
     cpu.post({ kind: "zbin-schedule", ticket: 4, ordinal: 4 });
     const guestScheduled = await cpu.wait((message) => message.kind === "zbin-scheduled" && message.ticket === 4, "guest schedule");
     assert.equal(guestScheduled.ok, false, "guest privileged port command must fail");
-    assert.match(String(guestScheduled.message), /privileged intrinsic port operation/);
+    assert.match(String(guestScheduled.message), /platform requires supervisor mode/);
     assert.equal(guestMessages.some((message) => message.kind === "host" && message.op === "port-char"), false);
+    const gpuChannel = new MessageChannel();
+    cpu.post({kind:'mount',ordinal:5,port:gpuChannel.port1},[gpuChannel.port1]);
+    cpu.post({kind:'seat', ordinal:5, binary:gpuBinary});
+    assert.equal((await cpu.wait(m=>m.kind==='ok'||m.kind==='fault', 'user GPU seat')).kind,'ok');
+    cpu.post({kind:'zbin-schedule', ordinal:5, ticket:5});
+    const denied = await cpu.wait(m=>m.kind==='zbin-scheduled'&&m.ticket===5,'user GPU');
+    assert.equal(denied.ok,false);
+    assert.match(denied.message,/platform requires supervisor mode/);
 
     console.log(
-      "w47-c1intrinsic: product CpuRuntime dispatches OBR intrinsic envelope groups " +
+      "w47-c1intrinsic: product CpuRuntime dispatches platform groups " +
         "OS/Query/Gpu/Port/Font/Ui through resolved board/GPU commands, query/font/port results, take writeback, " +
         "malformed envelope and guest privilege rejection ok",
     );

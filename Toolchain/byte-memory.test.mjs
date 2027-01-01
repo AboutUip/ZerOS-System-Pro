@@ -33,6 +33,7 @@ const {
   toByteU64,
   bitAddressOfByte,
   byteAddressOfBit,
+  splitBitAddress,
   localOffsetToNumber,
   findInterval,
 } = ByteAddress;
@@ -66,6 +67,10 @@ assert.equal(byteAddressOfBit(7n, false), 0n);
 assert.ok(bitAddressOfByte(ByteAddressMax / 8n) !== null);
 assert.equal(bitAddressOfByte(ByteAddressMax / 8n + 1n), null, "bit shift past u64 rejected");
 assert.equal(byteAddressOfBit(ByteAddressMax + 1n), null);
+assert.deepEqual(splitBitAddress(highByte * 8n + 7n), { byteAddress: highByte, bit: 7 });
+assert.deepEqual(splitBitAddress(ByteAddressMax), { byteAddress: ByteAddressMax / 8n, bit: 7 });
+assert.equal(splitBitAddress(-1n), null);
+assert.equal(splitBitAddress(ByteAddressMax + 1n), null);
 
 /* Interval selection uses bigint comparisons only. */
 const intervals = [

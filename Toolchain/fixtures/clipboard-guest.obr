@@ -1,0 +1,27 @@
+#VERSION 2
+#DYN
+import obr.clipboard;
+import memory;
+
+deRfun main(): long {
+  array[long, 2] request;
+  long* state = &request[0];
+  long buf = 0x72000000L;
+  obr::clipboard::init(state);
+  if (obr::clipboard::stateBytes() != 16L || obr::clipboard::pending(state)) { return 11L; }
+  if (obr::clipboard::beginRead(state, 1048577L) != -90L) { return 12L; }
+  if (obr::clipboard::beginRead(state, 140000L) != 0L || !obr::clipboard::pending(state)) { return 13L; }
+  if (obr::clipboard::beginWrite(state, buf, 0L) != -16L) { return 14L; }
+  long size = obr::clipboard::finish(state, buf, 140000L);
+  if (size != 120000L || obr::clipboard::pending(state)) { return 15L; }
+  if ((long)(memory::loadOctet(buf) & 255L) != 239L || memory::loadOctet(buf + size - 1L) != 10L) { return 16L; }
+  if (obr::clipboard::beginWrite(state, buf, size) != 0L) { return 17L; }
+  if (obr::clipboard::finish(state, 0L, 0L) != 0L) { return 18L; }
+  if (obr::clipboard::beginRead(state, 1L) != 0L) { return 19L; }
+  if (obr::clipboard::finish(state, buf, 1L) != -90L) { return 20L; }
+  if (obr::clipboard::beginRead(state, 0L) != 0L) { return 21L; }
+  if (obr::clipboard::cancel(state) != 0L || obr::clipboard::pending(state)) { return 22L; }
+  if (obr::clipboard::beginRead(state, 0L) != 0L) { return 23L; }
+  if (obr::clipboard::finish(state, 0L, 0L) != -13L) { return 24L; }
+  return 0L;
+}

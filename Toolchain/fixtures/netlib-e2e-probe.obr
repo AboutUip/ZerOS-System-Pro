@@ -1,0 +1,407 @@
+#VERSION 2
+#DYN
+import netlib;
+import memory;
+
+const long ProbeAt = 805306368L;
+const long Text1 = ProbeAt + 1024L;
+const long Text2 = ProbeAt + 3072L;
+const long OutAt = ProbeAt + 8192L;
+const long RecvAt = ProbeAt + 32768L;
+
+deRfun put(long index, long value): void {
+  memory::store64(value, ProbeAt + index * 8L);
+}
+
+deRfun textAt(long base, long count): string {
+  string out = "";
+  long index = 0L;
+  while (index < count) {
+    long value = memory::loadOctet(base + index) & 255L;
+    out = out + (char)value;
+    index = index + 1L;
+  }
+  return out;
+}
+
+deRfun dumpState(long slot): void {
+  NetState st;
+  long status = netlib::snapshot(&st);
+  put(slot, status);
+  put(slot + 1L, st.ok);
+  put(slot + 2L, st.status);
+  put(slot + 3L, st.wire);
+  put(slot + 4L, st.mac);
+  put(slot + 5L, st.ip);
+  put(slot + 6L, st.prefix);
+  put(slot + 7L, st.gateway);
+  put(slot + 8L, st.dns);
+  put(slot + 9L, st.dhcp);
+  put(slot + 10L, st.stage);
+}
+
+deRfun clearReply(long slot): void {
+  long index = 0L;
+  while (index < 8L) {
+    put(slot + index, 0L);
+    index = index + 1L;
+  }
+}
+
+deRfun storeReply(long slot, PingReply r): void {
+  put(slot, r.status);
+  put(slot + 1L, r.seq);
+  put(slot + 2L, r.bytes);
+  put(slot + 3L, r.ttl);
+  put(slot + 4L, r.rttMs);
+  put(slot + 5L, r.peerIp);
+  put(slot + 6L, r.sendMs);
+  put(slot + 7L, r.recvMs);
+}
+
+deRfun clearPingStats(long slot): void {
+  long index = 0L;
+  while (index < 11L) {
+    put(slot + index, 0L);
+    index = index + 1L;
+  }
+}
+
+deRfun storePingStats(long slot, PingStats s): void {
+  put(slot, s.sent);
+  put(slot + 1L, s.received);
+  put(slot + 2L, s.duplicates);
+  put(slot + 3L, s.timeouts);
+  put(slot + 4L, s.unreachable);
+  put(slot + 5L, s.errors);
+  put(slot + 6L, s.pending);
+  put(slot + 7L, s.minRttMs);
+  put(slot + 8L, s.avgRttMs);
+  put(slot + 9L, s.maxRttMs);
+  put(slot + 10L, s.lastRttMs);
+}
+
+deRfun copyText(long dest, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    long value = (long)text[index];
+    if (value < 0L) value = value + 256L;
+    memory::storeOctet(value, dest + index);
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun main(): int {
+  long op = memory::load64(ProbeAt);
+  if (op == 1L) {
+    long status = netlib::startFile("/etc/network.conf", memory::load64(ProbeAt + 8L));
+    put(20L, status);
+    dumpState(21L);
+    return 0;
+  }
+  if (op == 2L) {
+    long status = netlib::useStatic(
+      memory::load64(ProbeAt + 1L * 8L),
+      memory::load64(ProbeAt + 2L * 8L),
+      memory::load64(ProbeAt + 3L * 8L),
+      memory::load64(ProbeAt + 4L * 8L),
+      memory::load64(ProbeAt + 5L * 8L),
+      memory::load64(ProbeAt + 6L * 8L));
+    put(20L, status);
+    dumpState(21L);
+    return 0;
+  }
+  if (op == 3L) {
+    long status = netlib::useDhcp(
+      memory::load64(ProbeAt + 1L * 8L),
+      memory::load64(ProbeAt + 2L * 8L),
+      memory::load64(ProbeAt + 3L * 8L));
+    put(20L, status);
+    dumpState(21L);
+    return 0;
+  }
+  if (op == 4L) {
+    long status = netlib::useUdp(
+      memory::load64(ProbeAt + 1L * 8L),
+      memory::load64(ProbeAt + 2L * 8L),
+      memory::load64(ProbeAt + 3L * 8L),
+      memory::load64(ProbeAt + 4L * 8L),
+      memory::load64(ProbeAt + 5L * 8L),
+      memory::load64(ProbeAt + 6L * 8L),
+      memory::load64(ProbeAt + 7L * 8L));
+    put(20L, status);
+    dumpState(21L);
+    return 0;
+  }
+  if (op == 5L) {
+    long nameLen = memory::load64(ProbeAt + 1L * 8L);
+    string name = textAt(Text1, nameLen);
+    long status = netlib::useVirtualNamed(
+      name,
+      memory::load64(ProbeAt + 2L * 8L),
+      memory::load64(ProbeAt + 3L * 8L),
+      memory::load64(ProbeAt + 4L * 8L),
+      memory::load64(ProbeAt + 5L * 8L),
+      memory::load64(ProbeAt + 6L * 8L));
+    put(20L, status);
+    dumpState(21L);
+    return 0;
+  }
+  if (op == 6L) {
+    string name = textAt(Text1, memory::load64(ProbeAt + 1L * 8L));
+    long status = netlib::useDhcpNamed(
+      name,
+      memory::load64(ProbeAt + 2L * 8L),
+      memory::load64(ProbeAt + 3L * 8L));
+    put(20L, status);
+    dumpState(21L);
+    return 0;
+  }
+  if (op == 7L) {
+    long status = netlib::useRadio(memory::load64(ProbeAt + 1L * 8L));
+    put(20L, status);
+    dumpState(21L);
+    return 0;
+  }
+  if (op == 30L) {
+    dumpState(21L);
+    return 0;
+  }
+  if (op == 10L) {
+    long init = netlib::startFile("/etc/network.conf", memory::load64(ProbeAt + 1L * 8L));
+    put(20L, init);
+    dumpState(21L);
+    if (init != 0L) return 0;
+    long nameLen = memory::load64(ProbeAt + 2L * 8L);
+    string name = textAt(Text1, nameLen);
+    long ip = 0L;
+    long status = netlib::resolve(name, memory::load64(ProbeAt + 3L * 8L), &ip);
+    put(60L, status);
+    put(61L, ip);
+    return 0;
+  }
+  if (op == 11L) {
+    long init = netlib::startFile("/etc/network.conf", memory::load64(ProbeAt + 1L * 8L));
+    put(20L, init);
+    if (init != 0L) return 0;
+    long targetLen = memory::load64(ProbeAt + 2L * 8L);
+    long patternLen = memory::load64(ProbeAt + 3L * 8L);
+    string target = textAt(Text1, targetLen);
+    string pattern = textAt(Text2, patternLen);
+    PingOptions options;
+    netlib::pingDefaults(&options);
+    options.payloadSize = memory::load64(ProbeAt + 4L * 8L);
+    options.ttl = memory::load64(ProbeAt + 5L * 8L);
+    options.timeoutMs = memory::load64(ProbeAt + 6L * 8L);
+    options.flags = memory::load64(ProbeAt + 7L * 8L);
+    long peer = 0L;
+    long handle = netlib::pingOpen(target, &options, pattern, &peer);
+    put(21L, handle);
+    put(22L, peer);
+    if (handle <= 0L) return 0;
+    long seq = netlib::pingSend(handle);
+    put(23L, seq);
+    PingReply first;
+    clearReply(25L);
+    long poll1 = netlib::pingPoll(handle, memory::load64(ProbeAt + 8L * 8L), &first);
+    put(24L, poll1);
+    storeReply(25L, first);
+    put(33L, netlib::pingOutstanding(handle));
+    put(34L, netlib::pingOldestSeq(handle));
+    PingReply second;
+    clearReply(36L);
+    long poll2 = netlib::pingPoll(handle, 100L, &second);
+    put(35L, poll2);
+    storeReply(36L, second);
+    PingStats stats;
+    clearPingStats(44L);
+    put(44L, netlib::pingStats(handle, &stats));
+    storePingStats(45L, stats);
+    put(56L, netlib::pingClose(handle));
+    return 0;
+  }
+  if (op == 12L) {
+    long init = netlib::startFile("/etc/network.conf", memory::load64(ProbeAt + 1L * 8L));
+    put(20L, init);
+    if (init != 0L) return 0;
+    long targetLen = memory::load64(ProbeAt + 2L * 8L);
+    long patternLen = memory::load64(ProbeAt + 3L * 8L);
+    string target = textAt(Text1, targetLen);
+    string pattern = textAt(Text2, patternLen);
+    PingOptions options;
+    netlib::pingDefaults(&options);
+    options.payloadSize = memory::load64(ProbeAt + 4L * 8L);
+    options.ttl = memory::load64(ProbeAt + 5L * 8L);
+    options.timeoutMs = memory::load64(ProbeAt + 6L * 8L);
+    options.flags = memory::load64(ProbeAt + 7L * 8L);
+    long peer = 0L;
+    long handle = netlib::pingOpen(target, &options, pattern, &peer);
+    put(21L, handle);
+    if (handle <= 0L) return 0;
+    long seq1 = netlib::pingSend(handle);
+    long seq2 = netlib::pingSend(handle);
+    put(23L, seq1);
+    put(24L, seq2);
+    put(25L, netlib::pingOutstanding(handle));
+    put(26L, netlib::pingOldestSeq(handle));
+    PingReply first;
+    clearReply(28L);
+    put(27L, netlib::pingPoll(handle, 500L, &first));
+    storeReply(28L, first);
+    PingReply second;
+    clearReply(37L);
+    put(36L, netlib::pingPoll(handle, 500L, &second));
+    storeReply(37L, second);
+    put(45L, netlib::pingOutstanding(handle));
+    PingStats stats;
+    clearPingStats(46L);
+    netlib::pingStats(handle, &stats);
+    storePingStats(46L, stats);
+    put(57L, netlib::pingClose(handle));
+    return 0;
+  }
+  if (op == 13L) {
+    long init = netlib::startFile("/etc/network.conf", memory::load64(ProbeAt + 1L * 8L));
+    put(20L, init);
+    if (init != 0L) return 0;
+    long hostLen = memory::load64(ProbeAt + 2L * 8L);
+    string host = textAt(Text1, hostLen);
+    long port = memory::load64(ProbeAt + 3L * 8L);
+    long timeout = memory::load64(ProbeAt + 4L * 8L);
+    long handle = netlib::tcpConnect(host, port, timeout);
+    put(21L, handle);
+    if (handle <= 0L) return 0;
+    string payload = "hello-tcp!";
+    long length = copyText(OutAt, payload);
+    put(22L, netlib::tcpSend(handle, OutAt, length, timeout));
+    long got = netlib::tcpRecv(handle, RecvAt, 1024L, timeout);
+    put(23L, got);
+    put(24L, netlib::tcpClose(handle));
+    return 0;
+  }
+  if (op == 14L) {
+    long init = netlib::startFile("/etc/network.conf", memory::load64(ProbeAt + 1L * 8L));
+    put(20L, init);
+    if (init != 0L) return 0;
+    long hostLen = memory::load64(ProbeAt + 2L * 8L);
+    string host = textAt(Text1, hostLen);
+    long timeout = memory::load64(ProbeAt + 3L * 8L);
+    string payload = "udp-hello";
+    long length = copyText(OutAt, payload);
+    put(21L, netlib::udpSend(host, 40000L, 7L, OutAt, length, timeout));
+    long srcIp = 0L;
+    long srcPort = 0L;
+    long got = netlib::udpRecv(40000L, RecvAt, 2048L, timeout, &srcIp, &srcPort);
+    put(22L, got);
+    put(23L, srcIp);
+    put(24L, srcPort);
+    return 0;
+  }
+  if (op == 16L || op == 17L) {
+    long init = netlib::startFile("/etc/network.conf", memory::load64(ProbeAt + 1L * 8L));
+    put(20L, init);
+    if (init != 0L) return 0;
+    long urlLen = memory::load64(ProbeAt + 2L * 8L);
+    string url = textAt(Text1, urlLen);
+    long bodyLen = memory::load64(ProbeAt + 3L * 8L);
+    long timeout = memory::load64(ProbeAt + 4L * 8L);
+    long post = memory::load64(ProbeAt + 5L * 8L);
+    long capacity = memory::load64(ProbeAt + 6L * 8L);
+    if (capacity <= 0L) capacity = 4096L;
+    if (op == 17L && memory::load64(ProbeAt + 56L) == 1L) {
+      if (netlib::setTextOption(netlib::HttpOptCaBundle, "/netlib-ca.pem") != 0L) return 1;
+    }
+    netlib::clearHeaders();
+    netlib::header("X-Test", "netlib");
+    HttpResult result;
+    long status = 0L;
+    if (op == 16L) {
+      if (post == 1L) {
+        status = netlib::httpRequest("POST", url, "Authorization", "secret-token", Text2, bodyLen, OutAt, capacity, timeout, &result);
+      } else {
+        status = netlib::httpRequest("GET", url, "Authorization", "secret-token", 0L, 0L, OutAt, capacity, timeout, &result);
+      }
+    } else {
+      if (post == 1L) {
+        status = netlib::httpsRequest("POST", url, "Authorization", "secret-token", Text2, bodyLen, OutAt, capacity, timeout, &result);
+      } else {
+        status = netlib::httpsRequest("GET", url, "Authorization", "secret-token", 0L, 0L, OutAt, capacity, timeout, &result);
+      }
+    }
+    put(21L, status);
+    put(22L, result.status);
+    put(23L, result.bodyLen);
+    put(24L, result.truncated);
+    put(25L, result.peerIp);
+    put(26L, result.port);
+    return 0;
+  }
+  if (op == 18L || op == 19L) {
+    long init = netlib::startFile("/etc/network.conf", memory::load64(ProbeAt + 1L * 8L));
+    put(20L, init);
+    if (init != 0L) return 0;
+    long urlLen = memory::load64(ProbeAt + 2L * 8L);
+    string url = textAt(Text1, urlLen);
+    long timeout = memory::load64(ProbeAt + 3L * 8L);
+    HttpResult result;
+    long handle = 0L;
+    if (op == 19L && memory::load64(ProbeAt + 56L) == 1L) {
+      if (netlib::setTextOption(netlib::HttpOptCaBundle, "/netlib-ca.pem") != 0L) return 1;
+    }
+    if (op == 18L) {
+      handle = netlib::httpOpen("GET", url, "", "", 0L, 0L, timeout, &result);
+    } else {
+      handle = netlib::httpsOpen("GET", url, "", "", 0L, 0L, timeout, &result);
+    }
+    put(21L, handle);
+    put(22L, result.status);
+    if (handle <= 0L) return 0;
+    long a = netlib::httpRead(handle, OutAt, 3L, timeout);
+    long b = netlib::httpRead(handle, OutAt + 3L, 5L, timeout);
+    long c = netlib::httpRead(handle, OutAt + 8L, 100L, timeout);
+    put(23L, a);
+    put(24L, b);
+    put(25L, c);
+    put(26L, netlib::httpClose(handle));
+    return 0;
+  }
+  if (op == 20L) {
+    long init = netlib::startFile("/etc/network.conf", memory::load64(ProbeAt + 1L * 8L));
+    put(20L, init);
+    if (init != 0L) return 0;
+    PingOptions options;
+    netlib::pingDefaults(&options);
+    options.payloadSize = 32L;
+    options.timeoutMs = 500L;
+    long peer = 0L;
+    long handle = netlib::pingOpen("10.0.0.1", &options, "", &peer);
+    put(21L, handle);
+    if (handle <= 0L) return 0;
+    long count = memory::load64(ProbeAt + 2L * 8L);
+    long ok = 0L;
+    long errors = 0L;
+    long index = 0L;
+    while (index < count) {
+      long seq = netlib::pingSend(handle);
+      if (seq < 0L) {
+        errors = errors + 1L;
+      } else {
+        PingReply reply;
+        long polled = netlib::pingPoll(handle, 100L, &reply);
+        if (polled == 1L && reply.status == netlib::PingStatusOk && reply.seq == seq) {
+          ok = ok + 1L;
+        } else {
+          errors = errors + 1L;
+        }
+      }
+      index = index + 1L;
+    }
+    put(23L, ok);
+    put(24L, errors);
+    put(25L, netlib::pingClose(handle));
+    return 0;
+  }
+  return 0;
+}

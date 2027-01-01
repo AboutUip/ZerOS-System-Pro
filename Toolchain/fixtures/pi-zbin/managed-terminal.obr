@@ -1,0 +1,30 @@
+import terminal;
+import obr.proc.exit;
+
+private deRfun probe(): int {
+  PiTerminal t;
+  piTermInit(&t);
+  if (!piTermProtect(&t, "/synthetic/config.json", "")) { return 1; }
+  piTermInteract(&t, "start", "echo SYNTHETIC", 10L);
+  if (t.object != 801L || t.session != 42L || t.master != 8L || !t.interactive) { return 2; }
+  piTermRun(&t, "echo SYNTHETIC", "", 10L);
+  if (t.reason != "session_busy" || t.object != 801L || !t.interactive || t.master != 8L) { return 6; }
+  piTermInteract(&t, "write", "ok\n", 10L);
+  if (t.object != 801L || t.code != 0L) { return 3; }
+  piTermInteract(&t, "read", "", 10L);
+  if (t.object != 801L || t.output != "synthetic reply") { return 4; }
+  piTermClose(&t);
+  if (piTermActive(&t) || t.code != 19L) { return 5; }
+  // A PID without a managed identity must never reach terminate/reap, nor
+  // may its descriptors be repurposed for a fresh command.
+  t.session = 1234L;
+  piTermRun(&t, "echo SYNTHETIC", "", 10L);
+  if (t.reason != "cleanup_pending" || t.session != 1234L || t.object != 0L) { return 7; }
+  return 0;
+}
+
+deRfun main(): int {
+  int status = probe();
+  obr::exit::once((long)status);
+  return status;
+}

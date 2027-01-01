@@ -2,7 +2,7 @@
  * W22 ZCP3 executor + ZBIN runtime loader regression.
  *
  * Covers:
- * - the 56 registered ZCP3 opcodes/names against InstructionRegistry.md,
+ * - the 57 registered ZCP3 opcodes/names against InstructionRegistry.md,
  *   strict 16 B encode/decode and located negative decode cases;
  * - 64-bit register/PC/arithmetic/float/branch/link semantics and faults;
  * - RAM/RO/RX/MMIO memory rules, atomics, block instructions with prevalidation;
@@ -13,11 +13,12 @@
  *   and atomic library replacement preserving the old image on failure.
  */
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import console from "node:console";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { buildZapImage } from "./zap-image.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -56,13 +57,10 @@ const {
   encodeZcp3,
   decodeZcp3,
   findZcp3Opcode,
-  Zcp3U64Max,
-  Zcp3U64Limit,
 } = Core;
 const { ZbinRuntime, ZbinRuntimeError } = Runtime;
 
 const U64_MAX = (1n << 64n) - 1n;
-const U64_LIMIT = 1n << 64n;
 const SEED = 0x12345678n;
 
 function instr(opcode, D = 0, A = 0, B = 0, C = 0, W = 0, I = 0n) {
@@ -290,9 +288,9 @@ function expectStatus(outcome, kind) {
     assert.ok(match, `cannot parse registry row: ${line}`);
     rows.push({ anchor: Number(match[1]), code: Number(match[2]), name: match[3] });
   }
-  assert.equal(rows.length, 56);
-  assert.equal(Zcp3Opcodes.length, 56);
-  for (let index = 0; index < 56; index += 1) {
+  assert.equal(rows.length, 57);
+  assert.equal(Zcp3Opcodes.length, 57);
+  for (let index = 0; index < 57; index += 1) {
     assert.equal(Zcp3Opcodes[index].opcode, index);
     assert.equal(Zcp3Opcodes[index].opcode, rows[index].code);
     assert.equal(Zcp3Opcodes[index].name, rows[index].name);
@@ -301,7 +299,8 @@ function expectStatus(outcome, kind) {
   assert.equal(findZcp3Opcode(53)?.name, "sum16");
   assert.equal(findZcp3Opcode(54)?.name, "f32op");
   assert.equal(findZcp3Opcode(55)?.name, "f128op");
-  assert.equal(findZcp3Opcode(56), null);
+  assert.equal(findZcp3Opcode(56)?.name, "platform");
+  assert.equal(findZcp3Opcode(57), null);
 
   const exampleBytes = Uint8Array.from([
     0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -311,7 +310,7 @@ function expectStatus(outcome, kind) {
   assert.deepEqual([...encodedExample], [...exampleBytes]);
   assert.deepEqual(decodeZcp3(encodedExample), instr(1, 1, 0, 0, 0, 0, 42n));
 
-  /* All 56 sample instructions encode/decode byte-roundtrip. */
+  /* All 57 sample instructions encode/decode byte-roundtrip. */
   for (const info of Zcp3Opcodes) {
     const reg = (mask, value) => ((info.uses & mask) !== 0 ? value : 0);
     const D = reg(Core.Zcp3UsesD, 1);
@@ -343,7 +342,7 @@ function expectStatus(outcome, kind) {
     });
   }
   const unknown = new Uint8Array(16);
-  unknown[0] = 56;
+  unknown[0] = 57;
   expectFault(() => decodeZcp3(unknown), {
     status: Zcp3Status.Unsupported,
     statusName: "UNSUPPORTED",
@@ -635,7 +634,7 @@ function expectStatus(outcome, kind) {
   expectOutcomeFault(unmappedCore.step(), { status: Zcp3Status.Fault, statusName: "FAULT", pc: 0x90000n });
 
   const badCode = new Uint8Array(16);
-  badCode[0] = 56;
+  badCode[0] = 57;
   const decodeEnv = makeEnv();
   decodeEnv.code.set(badCode, 0);
   const decodeCore = new Zcp3Core(decodeEnv.memory(), { pc: 0n, codeBase: 0n });
@@ -2256,6 +2255,7 @@ function bitsDouble(bits) {
   program[19] = instr(19, 0, 1, 20, 0, 8, 5n * 8n); // frame r5 = 42
   program[20] = instr(39, 0, 1, 0, 0, 0, 0n);
   const serviced = runProgram(program, {
+    setup(env) { writeWord(env.data, 88, DATA_BASE + 128n); },
     coreOptions: { mode: 1, sourceSites: new Array(24).fill(null) },
     maxSteps: 100,
   });
@@ -2283,6 +2283,7 @@ function bitsDouble(bits) {
     instr(40),
   ], {
     setup(env) {
+      writeWord(env.data, 88, DATA_BASE + 128n);
       env.data[0] = 0xab;
     },
     coreOptions: {
@@ -2305,6 +2306,7 @@ function bitsDouble(bits) {
     instr(27, 5, 1, 0, 0, 0, 0n),
     instr(40),
   ], {
+    setup(env) { writeWord(env.data, 88, DATA_BASE + 128n); },
     prepare(core) {
       core.setRegister(5, SEED);
     },
@@ -3247,6 +3249,8 @@ function buildMainImage(inputValue = 21n) {
   );
   assert.equal(runtime.current(), null);
   const driver = runtime.loadExecutable(driverImage, { role: "driver" });
+  assert.throws(() => runtime.loadExecutable(driverImage, { role: "driver", supervisor: true }), /supervisor/);
+  assert.equal(runtime.current(), driver);
   assert.equal(driver.main.image.kind, 3);
   assert.equal(driver.core.runSlice(10).kind, "halt");
 
@@ -3362,18 +3366,138 @@ function buildMainImage(inputValue = 21n) {
 }
 
 {
-  /* Legacy ZZAP remains recognized by inspection and is rejected by ZCP3 execution. */
-  const zap = Uint8Array.from(buildZapImage("halt\n"));
   const runtime = new ZbinRuntime();
-  const inspected = runtime.inspect(zap, { role: "exec" });
-  assert.equal(inspected.format, "ZZAP");
-  assert.equal(inspected.zap?.digestVerified, true);
-  assert.equal(inspected.plan, null);
-  assert.throws(
-    () => runtime.loadExecutable(zap),
-    (error) => error instanceof ZbinRuntimeError && error.code === "ZBIN_RUNTIME_FORMAT",
-  );
+  for (const magic of ["ZZAP", "ZPB1", "ZNB1"]) {
+    const bytes = new Uint8Array(64);
+    bytes.set(Buffer.from(magic));
+    assert.throws(() => runtime.inspect(bytes, { role: "exec" }), error => error.code === "IMAGE_MAGIC");
+    assert.throws(() => runtime.loadExecutable(bytes), error => error.code === "IMAGE_MAGIC");
+  }
   assert.equal(runtime.current(), null);
+}
+
+{
+  const bytes = buildZbinImage({ kind: 1, stackBytes: 4096n,
+    code: encodeProgram([instr(56, 5, 0, 0, 0, 0, 0x10024n), instr(40)]) });
+  let calls = 0;
+  const runtime = new ZbinRuntime({ platform: { platformCall() { calls++; return 7; } } });
+  for (const supervisor of [false, true, false]) {
+    const image = runtime.loadExecutable(bytes, supervisor ? { supervisor: true } : {});
+    image.core.setRegister(0, 0n);
+    const result = image.runSlice(2);
+    if (supervisor) assert.equal(image.core.getRegister(5), 7n);
+    else assert.equal(result.fault.status, Zcp3Status.Denied);
+  }
+  assert.equal(calls, 1);
+}
+
+/* §3.2: exercise both compact dispatch and the observed single-step path. */
+for (const hooks of [{}, { onStep() {} }]) {
+  const op = (selector) => instr(56, 5, 1, 2, 0, 0, selector);
+  const query = op(0x20001n);
+  assert.throws(() => encodeZcp3(op(1n << 32n)), { field: "I" });
+  assert.equal(decodeZcp3(encodeZcp3(op(0xffffffffn))).I, 0xffffffffn);
+  let calls = 0;
+  const reject = (mode, selector, address, count, expected, change) => {
+    const env = makeEnv();
+    env.installDevice({ read() { assert.fail("platform read MMIO"); }, write() { assert.fail(); } });
+    installProgram(env, [op(selector)]);
+    if (change) env.code[change[0]] = change[1];
+    const core = env.core({ mode, platform: { platformCall() { calls++; return 0; } } });
+    core.setRegister(1, address);
+    core.setRegister(2, count);
+    core.setRegister(5, SEED);
+    const result = core.runSlice(1, hooks);
+    assert.equal(result.fault?.status, expected, result.fault?.detail);
+    assert.equal(result.state.retired, 0);
+    assert.equal(result.state.pc, 0n);
+    assert.equal(core.getRegister(5), SEED);
+    assert.equal(calls, 0);
+  };
+  for (const change of [[2,64], [3,64], [4,64], [5,1], [6,8], [7,1], [12,1]]) {
+    reject(1, query.I, DATA_BASE, 3n, Zcp3Status.Invalid, change);
+    reject(0, query.I, 0x80000n, 3n, Zcp3Status.Denied, change);
+  }
+  reject(0, query.I, DATA_BASE, 3n, Zcp3Status.Denied);
+  reject(0, 0xffffffffn, 1n, 129n, Zcp3Status.Denied);
+  for (const [a, b] of [[0n,3n], [DATA_BASE,0n], [DATA_BASE,2n], [DATA_BASE,129n], [DATA_BASE+1n,3n], [(1n<<64n)-8n,3n]]) {
+    reject(1, query.I, a, b, Zcp3Status.Invalid);
+  }
+  for (const a of [0x80000n, 0x90000n, STACK_TOP - 8n]) reject(1, query.I, a, 3n, Zcp3Status.Fault);
+  reject(1, 0x10004n, 0n, 0n, Zcp3Status.Unsupported);
+  reject(1, 0xffffffffn, 0n, 0n, Zcp3Status.Unsupported);
+  const empty = op(0x10024n);
+  assert.equal(runProgram([empty], { hooks, coreOptions: { mode: 1 } }).result.fault.status, Zcp3Status.Unsupported);
+  const sync = runProgram([empty, instr(40)], { hooks, coreOptions: { mode: 1, platform: {
+    platformCall(g, o, args, core, a) {
+      assert.deepEqual([g, o, [...args], a], [1n, 36n, [], 0n]);
+      assert.throws(() => core.runSlice(1), /recursive/);
+      return -13;
+    },
+  } } });
+  assert.equal(sync.core.getRegister(5), BigInt.asUintN(64, -13n));
+  for (const fail of [false, true]) {
+    const env = makeEnv();
+    installProgram(env, [query, instr(40), instr(39, 0, 1)]);
+    const values = [1n, SEED, 0x8000000000000001n];
+    values.forEach((v, i) => writeWord(env.data, 4088 + 8*i, v));
+    calls = 0;
+    const core = env.core({ mode: 1, platform: { platformCall(g, o, args, source, a) {
+      calls++;
+      assert.equal(source, core);
+      assert.deepEqual([g, o, [...args], a], [2n, 1n, values, DATA_BASE + 4088n]);
+      assert.ok(Object.isFrozen(args));
+      return null;
+    } } });
+    core.armInterruptTrapStack(STACK_TOP);
+    core.setRegister(1, DATA_BASE + 4088n);
+    core.setRegister(2, 3n);
+    core.setRegister(5, SEED);
+    assert.equal(core.runSlice(4, hooks).kind, "service-wait");
+    const call = core.pendingPlatformCall;
+    env.data.fill(0);
+    assert.equal(core.enterExternalTrap(32n, 0n), false);
+    assert.equal(core.runSlice(4, hooks).kind, "service-wait");
+    assert.equal(core.state().retired, 0);
+    assert.equal(core.state().pc, 0n);
+    assert.deepEqual([...call.args], values);
+    assert.throws(() => core.completePlatformCall({ ...call }, 0n), /stale/);
+    core.completePlatformCall(call, fail ? new Core.Zcp3ExecError(Zcp3Status.Denied, "async denied") : -1n);
+    assert.throws(() => core.completePlatformCall(call, 0n), /stale/);
+    assert.equal(core.runSlice(1, { ...hooks, shouldPreempt: () => true }).kind, "preempted");
+    const result = core.runSlice(1, hooks);
+    assert.equal(result.kind, fail ? "fault" : "limit");
+    if (fail) assert.equal(result.fault.status, Zcp3Status.Denied);
+    assert.equal(result.state.pc, fail ? 0n : 16n);
+    assert.equal(result.state.retired, fail ? 0 : 1);
+    assert.equal(core.getRegister(5), fail ? SEED : (1n<<64n)-1n);
+    assert.equal(core.pendingPlatformCall, null);
+    assert.equal(calls, 1);
+    if (!fail) {
+      assert.equal(core.enterExternalTrap(32n, 0n), true);
+      assert.equal(core.runSlice(2, hooks).kind, "halt");
+      assert.equal(core.getRegister(5), (1n << 64n) - 1n);
+      assert.equal(calls, 1);
+    }
+  }
+  const trapped = runProgram([empty, instr(40)], { maxSteps: 1, hooks,
+    coreOptions: { mode: 1, trapEntry: 16n, trapStackTop: STACK_TOP, platform: { platformCall: () => null } } });
+  trapped.core.completePlatformCall(trapped.core.pendingPlatformCall, new Core.Zcp3ExecError(Zcp3Status.Fault, "device failed"));
+  const trap = trapped.core.runSlice(1, hooks);
+  assert.equal(trap.state.trapDepth, 1);
+  assert.equal(trap.state.pc, 16n);
+  assert.equal(trap.state.retired, 0);
+  assert.equal(trapped.core.getRegister(2), 2n);
+  for (const cq of [0n, RO_BASE, DATA_BASE + 128n]) {
+    let wire = 0;
+    const { result } = runProgram([instr(27, 5, 1), instr(40)], {
+      hooks, setup(env) { writeWord(env.data, 0, 0x4f4252n); writeWord(env.data, 88, cq); },
+      prepare(core) { core.setRegister(1, DATA_BASE); },
+      coreOptions: { mode: 1, platform: { svc() { wire++; return 0; }, platformCall() { assert.fail(); } } },
+    });
+    assert.equal(wire, cq === DATA_BASE + 128n ? 1 : 0);
+    assert.equal(result.kind, wire ? "halt" : "fault");
+  }
 }
 
 /* Every registered opcode was exercised by an executed/attempted program above. */
@@ -3384,6 +3508,6 @@ for (const info of Zcp3Opcodes) {
 assert.deepEqual(missingOpcodes, [], `unexercised opcodes: ${missingOpcodes.join(",")}`);
 
 console.log(
-  `zcp3-exec: 56/56 opcodes exercised; encoder/decoder, memory/MMIO/atomics, blocks, traps, ` +
+  `zcp3-exec: 57/57 opcodes exercised; encoder/decoder, memory/MMIO/atomics, blocks, traps, ` +
     `queue hooks, and ZBIN runtime loader ok`,
 );

@@ -1,279 +1,253 @@
-# E2 命令与构建制品清点归档
+# 当前命令与构建制品清单
 
-> 机器源：[CommandInventory.json](./CommandInventory.json)（schema `zeros.migration.command-inventory/1`）。
+> 机器可读：[CommandInventory.json](./CommandInventory.json)
 
-本归档取实际构建清单（`Toolchain/Build/Plan.mjs` 的 `guestTargets`）与 `ZerOS-PRO/Resource/Bin` 源树的并集，并纳入旧 176 项帮助样本快照 `HistoricalHelpSamples.json`。219 份 Bin 源（210 `.obr` + 9 `.mr`，另有 2 份非源文件）对应 201 条命令与 230 个构建 target。
+默认计划含 231 个客机目标、3 个 ROM 目标、198 条命令和 232 个客根安装路径（含别名）。
+目标与源码入口、安装模块声明及制备契约交叉核对。此清单描述构建计划；文件头、装载与依赖闭包由验收实际验证。
 
-## 摘要
+| 目标 | 角色 | ZBIN kind | 链接参数 | 输出 |
+| --- | --- | --- | --- | --- |
+| `app/gpucompute` | app | 1 (executable) | 默认 | `app/gpucompute` |
+| `app/gpudraw` | app | 1 (executable) | 默认 | `app/gpudraw` |
+| `app/ime` | app | 1 (executable) | 默认 | `app/ime` |
+| `app/matrixrain` | app | 1 (executable) | 默认 | `app/matrixrain` |
+| `app/netecho` | app | 1 (executable) | 默认 | `app/netecho` |
+| `app/nic` | app | 1 (executable) | 默认 | `app/nic` |
+| `app/pi` | app | 1 (executable) | 默认 | `app/pi` |
+| `app/term` | app | 1 (executable) | 默认 | `app/term` |
+| `app/vim` | app | 1 (executable) | 默认 | `app/vim` |
+| `bin/admin` | command | 1 (executable) | 默认 | `bin/admin` |
+| `bin/apply` | command | 1 (executable) | 默认 | `bin/apply` |
+| `bin/ar` | command | 1 (executable) | 默认 | `bin/ar` |
+| `bin/arg` | command | 1 (executable) | 默认 | `bin/arg` |
+| `bin/arp` | command | 1 (executable) | 默认 | `bin/arp` |
+| `bin/asa` | command | 1 (executable) | 默认 | `bin/asa` |
+| `bin/at` | command | 1 (executable) | 默认 | `bin/at` |
+| `bin/atq` | command | 1 (executable) | 默认 | `bin/atq` |
+| `bin/awk` | command | 1 (executable) | 默认 | `bin/awk` |
+| `bin/basename` | command | 1 (executable) | 默认 | `bin/basename` |
+| `bin/batch` | command | 1 (executable) | 默认 | `bin/batch` |
+| `bin/bc` | command | 1 (executable) | 默认 | `bin/bc` |
+| `bin/c99` | command | 1 (executable) | 默认 | `bin/c99` |
+| `bin/cal` | command | 1 (executable) | 默认 | `bin/cal` |
+| `bin/cat` | command | 1 (executable) | 默认 | `bin/cat` |
+| `bin/cflow` | command | 1 (executable) | 默认 | `bin/cflow` |
+| `bin/chgrp` | command | 1 (executable) | 默认 | `bin/chgrp` |
+| `bin/chmod` | command | 1 (executable) | 默认 | `bin/chmod` |
+| `bin/chown` | command | 1 (executable) | 默认 | `bin/chown` |
+| `bin/cksum` | command | 1 (executable) | 默认 | `bin/cksum` |
+| `bin/cmp` | command | 1 (executable) | 默认 | `bin/cmp` |
+| `bin/comm` | command | 1 (executable) | 默认 | `bin/comm` |
+| `bin/compress` | command | 1 (executable) | 默认 | `bin/compress` |
+| `bin/cp` | command | 1 (executable) | 默认 | `bin/cp` |
+| `bin/crash` | command | 1 (executable) | 默认 | `bin/crash` |
+| `bin/crontab` | command | 1 (executable) | 默认 | `bin/crontab` |
+| `bin/csplit` | command | 1 (executable) | 默认 | `bin/csplit` |
+| `bin/ctags` | command | 1 (executable) | 默认 | `bin/ctags` |
+| `bin/curl` | command | 1 (executable) | 默认 | `bin/curl` |
+| `bin/cut` | command | 1 (executable) | 默认 | `bin/cut` |
+| `bin/cxref` | command | 1 (executable) | 默认 | `bin/cxref` |
+| `bin/date` | command | 1 (executable) | 默认 | `bin/date` |
+| `bin/dd` | command | 1 (executable) | 默认 | `bin/dd` |
+| `bin/delta` | command | 1 (executable) | 默认 | `bin/delta` |
+| `bin/df` | command | 1 (executable) | 默认 | `bin/df` |
+| `bin/diff` | command | 1 (executable) | 默认 | `bin/diff` |
+| `bin/dirname` | command | 1 (executable) | 默认 | `bin/dirname` |
+| `bin/display` | command | 1 (executable) | 默认 | `bin/display` |
+| `bin/drv` | command | 1 (executable) | 默认 | `bin/drv` |
+| `bin/dtorreap` | command | 1 (executable) | 默认 | `bin/dtorreap` |
+| `bin/dtorvictim` | command | 1 (executable) | 默认 | `bin/dtorvictim` |
+| `bin/du` | command | 1 (executable) | 默认 | `bin/du` |
+| `bin/echo` | command | 1 (executable) | 默认 | `bin/echo` |
+| `bin/ed` | command | 1 (executable) | 默认 | `bin/ed` |
+| `bin/env` | command | 1 (executable) | 默认 | `bin/env` |
+| `bin/ex` | command | 1 (executable) | 默认 | `bin/ex` |
+| `bin/expand` | command | 1 (executable) | 默认 | `bin/expand` |
+| `bin/expr` | command | 1 (executable) | 默认 | `bin/expr` |
+| `bin/false` | command | 1 (executable) | 默认 | `bin/false` |
+| `bin/fdisk` | command | 1 (executable) | 默认 | `bin/fdisk` |
+| `bin/file` | command | 1 (executable) | 默认 | `bin/file` |
+| `bin/find` | command | 1 (executable) | 默认 | `bin/find` |
+| `bin/fold` | command | 1 (executable) | 默认 | `bin/fold` |
+| `bin/fort77` | command | 1 (executable) | 默认 | `bin/fort77` |
+| `bin/free` | command | 1 (executable) | 默认 | `bin/free` |
+| `bin/fuser` | command | 1 (executable) | 默认 | `bin/fuser` |
+| `bin/gencat` | command | 1 (executable) | 默认 | `bin/gencat` |
+| `bin/get` | command | 1 (executable) | 默认 | `bin/get` |
+| `bin/getconf` | command | 1 (executable) | 默认 | `bin/getconf` |
+| `bin/grep` | command | 1 (executable) | 默认 | `bin/grep` |
+| `bin/groupadd` | command | 1 (executable) | 默认 | `bin/groupadd` |
+| `bin/groupdel` | command | 1 (executable) | 默认 | `bin/groupdel` |
+| `bin/groupmod` | command | 1 (executable) | 默认 | `bin/groupmod` |
+| `bin/groups` | command | 1 (executable) | 默认 | `bin/groups` |
+| `bin/head` | command | 1 (executable) | 默认 | `bin/head` |
+| `bin/hostid` | command | 1 (executable) | 默认 | `bin/hostid` |
+| `bin/iconv` | command | 1 (executable) | 默认 | `bin/iconv` |
+| `bin/id` | command | 1 (executable) | 默认 | `bin/id` |
+| `bin/infocmp` | command | 1 (executable) | 默认 | `bin/infocmp` |
+| `bin/install` | command | 1 (executable) | 默认 | `bin/install` |
+| `bin/ip` | command | 1 (executable) | 默认 | `bin/ip` |
+| `bin/ipcrm` | command | 1 (executable) | 默认 | `bin/ipcrm` |
+| `bin/ipcs` | command | 1 (executable) | 默认 | `bin/ipcs` |
+| `bin/join` | command | 1 (executable) | 默认 | `bin/join` |
+| `bin/kill` | command | 1 (executable) | 默认 | `bin/kill` |
+| `bin/lex` | command | 1 (executable) | 默认 | `bin/lex` |
+| `bin/link` | command | 1 (executable) | 默认 | `bin/link` |
+| `bin/ln` | command | 1 (executable) | 默认 | `bin/ln` |
+| `bin/locale` | command | 1 (executable) | 默认 | `bin/locale` |
+| `bin/localedef` | command | 1 (executable) | 默认 | `bin/localedef` |
+| `bin/logger` | command | 1 (executable) | 默认 | `bin/logger` |
+| `bin/login` | command | 1 (executable) | 默认 | `bin/login` |
+| `bin/logname` | command | 1 (executable) | 默认 | `bin/logname` |
+| `bin/lp` | command | 1 (executable) | 默认 | `bin/lp` |
+| `bin/ls` | command | 1 (executable) | 默认 | `bin/ls` |
+| `bin/lsblk` | command | 1 (executable) | 默认 | `bin/lsblk` |
+| `bin/lscpu` | command | 1 (executable) | 默认 | `bin/lscpu` |
+| `bin/lsof` | command | 1 (executable) | 默认 | `bin/lsof` |
+| `bin/m4` | command | 1 (executable) | 默认 | `bin/m4` |
+| `bin/mailx` | command | 1 (executable) | 默认 | `bin/mailx` |
+| `bin/make` | command | 1 (executable) | 默认 | `bin/make` |
+| `bin/man` | command | 1 (executable) | 默认 | `bin/man` |
+| `bin/mesg` | command | 1 (executable) | 默认 | `bin/mesg` |
+| `bin/mkdir` | command | 1 (executable) | 默认 | `bin/mkdir` |
+| `bin/mkfifo` | command | 1 (executable) | 默认 | `bin/mkfifo` |
+| `bin/mktemp` | command | 1 (executable) | 默认 | `bin/mktemp` |
+| `bin/more` | command | 1 (executable) | 默认 | `bin/more` |
+| `bin/mount` | command | 1 (executable) | 默认 | `bin/mount` |
+| `bin/mv` | command | 1 (executable) | 默认 | `bin/mv` |
+| `bin/nc` | command | 1 (executable) | 默认 | `bin/nc` |
+| `bin/ncat` | command | 1 (executable) | 默认 | `bin/ncat` |
+| `bin/newgrp` | command | 1 (executable) | 默认 | `bin/newgrp` |
+| `bin/nice` | command | 1 (executable) | 默认 | `bin/nice` |
+| `bin/nl` | command | 1 (executable) | 默认 | `bin/nl` |
+| `bin/nm` | command | 1 (executable) | 默认 | `bin/nm` |
+| `bin/nohup` | command | 1 (executable) | 默认 | `bin/nohup` |
+| `bin/od` | command | 1 (executable) | 默认 | `bin/od` |
+| `bin/passwd` | command | 1 (executable) | 默认 | `bin/passwd` |
+| `bin/paste` | command | 1 (executable) | 默认 | `bin/paste` |
+| `bin/patch` | command | 1 (executable) | 默认 | `bin/patch` |
+| `bin/pathchk` | command | 1 (executable) | 默认 | `bin/pathchk` |
+| `bin/pax` | command | 1 (executable) | 默认 | `bin/pax` |
+| `bin/ping` | command | 1 (executable) | 默认 | `bin/ping` |
+| `bin/pr` | command | 1 (executable) | 默认 | `bin/pr` |
+| `bin/printf` | command | 1 (executable) | 默认 | `bin/printf` |
+| `bin/prs` | command | 1 (executable) | 默认 | `bin/prs` |
+| `bin/ps` | command | 1 (executable) | 默认 | `bin/ps` |
+| `bin/pwd` | command | 1 (executable) | 默认 | `bin/pwd` |
+| `bin/qalter` | command | 1 (executable) | 默认 | `bin/qalter` |
+| `bin/qdel` | command | 1 (executable) | 默认 | `bin/qdel` |
+| `bin/qhold` | command | 1 (executable) | 默认 | `bin/qhold` |
+| `bin/qmove` | command | 1 (executable) | 默认 | `bin/qmove` |
+| `bin/qmsg` | command | 1 (executable) | 默认 | `bin/qmsg` |
+| `bin/qrerun` | command | 1 (executable) | 默认 | `bin/qrerun` |
+| `bin/qrls` | command | 1 (executable) | 默认 | `bin/qrls` |
+| `bin/qselect` | command | 1 (executable) | 默认 | `bin/qselect` |
+| `bin/qsig` | command | 1 (executable) | 默认 | `bin/qsig` |
+| `bin/qstat` | command | 1 (executable) | 默认 | `bin/qstat` |
+| `bin/qsub` | command | 1 (executable) | 默认 | `bin/qsub` |
+| `bin/realpath` | command | 1 (executable) | 默认 | `bin/realpath` |
+| `bin/renice` | command | 1 (executable) | 默认 | `bin/renice` |
+| `bin/rm` | command | 1 (executable) | 默认 | `bin/rm` |
+| `bin/rmdel` | command | 1 (executable) | 默认 | `bin/rmdel` |
+| `bin/rmdir` | command | 1 (executable) | 默认 | `bin/rmdir` |
+| `bin/sact` | command | 1 (executable) | 默认 | `bin/sact` |
+| `bin/sccs` | command | 1 (executable) | 默认 | `bin/sccs` |
+| `bin/sed` | command | 1 (executable) | 默认 | `bin/sed` |
+| `bin/seq` | command | 1 (executable) | 默认 | `bin/seq` |
+| `bin/service` | command | 1 (executable) | 默认 | `bin/service` |
+| `bin/sh` | command | 1 (executable) | 默认 | `bin/sh` |
+| `bin/sleep` | command | 1 (executable) | 默认 | `bin/sleep` |
+| `bin/sort` | command | 1 (executable) | 默认 | `bin/sort` |
+| `bin/split` | command | 1 (executable) | 默认 | `bin/split` |
+| `bin/stat` | command | 1 (executable) | 默认 | `bin/stat` |
+| `bin/strings` | command | 1 (executable) | 默认 | `bin/strings` |
+| `bin/strip` | command | 1 (executable) | 默认 | `bin/strip` |
+| `bin/stty` | command | 1 (executable) | 默认 | `bin/stty` |
+| `bin/su` | command | 1 (executable) | 默认 | `bin/su` |
+| `bin/sudo` | command | 1 (executable) | 默认 | `bin/sudo` |
+| `bin/sync` | command | 1 (executable) | 默认 | `bin/sync` |
+| `bin/syslog` | command | 1 (executable) | 默认 | `bin/syslog` |
+| `bin/tabs` | command | 1 (executable) | 默认 | `bin/tabs` |
+| `bin/tail` | command | 1 (executable) | 默认 | `bin/tail` |
+| `bin/talk` | command | 1 (executable) | 默认 | `bin/talk` |
+| `bin/tee` | command | 1 (executable) | 默认 | `bin/tee` |
+| `bin/test` | command | 1 (executable) | 默认 | `bin/test` |
+| `bin/tic` | command | 1 (executable) | 默认 | `bin/tic` |
+| `bin/time` | command | 1 (executable) | 默认 | `bin/time` |
+| `bin/toe` | command | 1 (executable) | 默认 | `bin/toe` |
+| `bin/top` | command | 1 (executable) | 默认 | `bin/top` |
+| `bin/touch` | command | 1 (executable) | 默认 | `bin/touch` |
+| `bin/tput` | command | 1 (executable) | 默认 | `bin/tput` |
+| `bin/tr` | command | 1 (executable) | 默认 | `bin/tr` |
+| `bin/trapuser` | command | 1 (executable) | 默认 | `bin/trapuser` |
+| `bin/tree` | command | 1 (executable) | 默认 | `bin/tree` |
+| `bin/true` | command | 1 (executable) | 默认 | `bin/true` |
+| `bin/tset` | command | 1 (executable) | 默认 | `bin/tset` |
+| `bin/tsort` | command | 1 (executable) | 默认 | `bin/tsort` |
+| `bin/tty` | command | 1 (executable) | 默认 | `bin/tty` |
+| `bin/umask` | command | 1 (executable) | 默认 | `bin/umask` |
+| `bin/umount` | command | 1 (executable) | 默认 | `bin/umount` |
+| `bin/uname` | command | 1 (executable) | 默认 | `bin/uname` |
+| `bin/uncompress` | command | 1 (executable) | 默认 | `bin/uncompress` |
+| `bin/unexpand` | command | 1 (executable) | 默认 | `bin/unexpand` |
+| `bin/unget` | command | 1 (executable) | 默认 | `bin/unget` |
+| `bin/uniq` | command | 1 (executable) | 默认 | `bin/uniq` |
+| `bin/unlink` | command | 1 (executable) | 默认 | `bin/unlink` |
+| `bin/useradd` | command | 1 (executable) | 默认 | `bin/useradd` |
+| `bin/userdel` | command | 1 (executable) | 默认 | `bin/userdel` |
+| `bin/usermod` | command | 1 (executable) | 默认 | `bin/usermod` |
+| `bin/uucp` | command | 1 (executable) | 默认 | `bin/uucp` |
+| `bin/uudecode` | command | 1 (executable) | 默认 | `bin/uudecode` |
+| `bin/uuencode` | command | 1 (executable) | 默认 | `bin/uuencode` |
+| `bin/uustat` | command | 1 (executable) | 默认 | `bin/uustat` |
+| `bin/uux` | command | 1 (executable) | 默认 | `bin/uux` |
+| `bin/val` | command | 1 (executable) | 默认 | `bin/val` |
+| `bin/vi` | command | 1 (executable) | 默认 | `bin/vi` |
+| `bin/wc` | command | 1 (executable) | 默认 | `bin/wc` |
+| `bin/wget` | command | 1 (executable) | 默认 | `bin/wget` |
+| `bin/what` | command | 1 (executable) | 默认 | `bin/what` |
+| `bin/which` | command | 1 (executable) | 默认 | `bin/which` |
+| `bin/who` | command | 1 (executable) | 默认 | `bin/who` |
+| `bin/whoami` | command | 1 (executable) | 默认 | `bin/whoami` |
+| `bin/write` | command | 1 (executable) | 默认 | `bin/write` |
+| `bin/xargs` | command | 1 (executable) | 默认 | `bin/xargs` |
+| `bin/yacc` | command | 1 (executable) | 默认 | `bin/yacc` |
+| `bin/yes` | command | 1 (executable) | 默认 | `bin/yes` |
+| `bin/zcat` | command | 1 (executable) | 默认 | `bin/zcat` |
+| `Bios` | firmware | 1 (executable) | 默认 | `Toolchain/Zap/Bios` |
+| `drivers/inputdev` | driver | 3 (driver) | `-driver` | `drivers/inputdev.zo` |
+| `drivers/kbd` | driver | 3 (driver) | `-driver` | `drivers/kbd.zo` |
+| `drivers/mouse` | driver | 3 (driver) | `-driver` | `drivers/mouse.zo` |
+| `drivers/nic-v1` | driver | 3 (driver) | `-driver` | `drivers/nic-v1.zo` |
+| `kernel` | kernel | 1 (executable) | 默认 | `kernel/start` |
+| `lib/curl` | shared-library | 2 (shared) | `-shared -module-name curl -module-version 0.0.0 -module-abi 1` | `lib/curl.zdll` |
+| `lib/netlib` | shared-library | 2 (shared) | `-shared -module-name netlib -module-version 0.0.0 -module-abi 1` | `lib/netlib.zdll` |
+| `lib/nic` | shared-library | 2 (shared) | `-shared -module-name nic -module-version 0.0.0 -module-abi 1` | `lib/nic.zdll` |
+| `lib/obr.clipboard` | shared-library | 2 (shared) | `-shared -module-name obr.clipboard -module-version 0.0.0 -module-abi 1` | `lib/obr.clipboard.zdll` |
+| `lib/obr.fs.path` | shared-library | 2 (shared) | `-shared -module-name obr.fs.path -module-version 0.0.0 -module-abi 1` | `lib/obr.fs.path.zdll` |
+| `lib/obr.ime` | shared-library | 2 (shared) | `-shared -module-name obr.ime -module-version 0.0.0 -module-abi 1` | `lib/obr.ime.zdll` |
+| `lib/obr.input` | shared-library | 2 (shared) | `-shared -module-name obr.input -module-version 0.0.0 -module-abi 1` | `lib/obr.input.zdll` |
+| `lib/obr.input.layout` | shared-library | 2 (shared) | `-shared -module-name obr.input.layout -module-version 0.0.0 -module-abi 1` | `lib/obr.input.layout.zdll` |
+| `lib/obr.keymap` | shared-library | 2 (shared) | `-shared -module-name obr.keymap -module-version 0.0.0 -module-abi 1` | `lib/obr.keymap.zdll` |
+| `lib/obr.proc.exit` | shared-library | 2 (shared) | `-shared` | `lib/obr.proc.exit.zdll` |
+| `lib/obr.sys.io` | shared-library | 2 (shared) | `-shared -module-name obr.sys.io -module-version 0.0.0 -module-abi 1` | `lib/obr.sys.io.zdll` |
+| `lib/obr.sys.oct` | shared-library | 2 (shared) | `-shared -module-name obr.sys.oct -module-version 0.0.0 -module-abi 1` | `lib/obr.sys.oct.zdll` |
+| `lib/obr.sys.print` | shared-library | 2 (shared) | `-shared -module-name obr.sys.print -module-version 0.0.0 -module-abi 1` | `lib/obr.sys.print.zdll` |
+| `lib/obr.term.key` | shared-library | 2 (shared) | `-shared -module-name obr.term.key -module-version 0.0.0 -module-abi 1` | `lib/obr.term.key.zdll` |
+| `lib/obr.text.line` | shared-library | 2 (shared) | `-shared -module-name obr.text.line -module-version 0.0.0 -module-abi 1` | `lib/obr.text.line.zdll` |
+| `lib/time` | shared-library | 2 (shared) | `-shared -module-name time -module-version 0.0.0 -module-abi 1` | `lib/time.zdll` |
+| `Load` | firmware | 1 (executable) | 默认 | `Toolchain/Zap/Load` |
+| `Logo` | firmware | 1 (executable) | 默认 | `Toolchain/Zap/Logo` |
+| `os/sh` | shell | 1 (executable) | 默认 | `os/sh` |
+| `sh/check/0` | check-fixture | 1 (executable) | 默认 | `builtin-check`（仅暂存） |
+| `sh/check/1` | check-fixture | 1 (executable) | 默认 | `edit-check`（仅暂存） |
 
-| 项 | 数量 |
-| --- | ---: |
-| Bin source files | 219 |
-|   .obr | 210 |
-|   .mr | 9 |
-| non-source files | 2 |
-| build targets | 230 |
-| commands | 201 |
-| commands with corpus | 201 |
-| commands with options | 198 |
-| command option literals | 1695 |
-| historical help samples | 176 |
-|   matched current commands | 176 |
-|   removed | 0 |
-|   new since historical | 25 |
-| source-only Bin files (headers etc) | 12 |
-| build-only source files outside Bin | 198 |
-| L02 scanned Bin sources | 219 |
-| L02 direct 4096L I/O hits | 0 |
+命令选项是源码字面量，退出状态是 ZTrace 用例的预期值；未知选项及错误状态语义见 [命令接口](../Protocol/Software/CommandInterface.md)。
+可单独运行的未知选项回归案例：`Toolchain/head-gnu.test.mjs#long-unknown`、`Toolchain/dirname-gnu.test.mjs#unknown-long`。
+流式 I/O 检查覆盖 219 份 Bin 源，固定 4 KiB I/O 请求会拒绝生成；语义常数另记。
 
-target 类型：app=7，command=201，driver=5，kernel=1，shared-library=10，shell=1，system-image=3，temporary-check-fixture=2。
-
-## 构建制品（每个 target 的调用者/链接方式/选项/输出/状态/边界/正负例均在 JSON）
-
-| ID | 类型 | 链接方式 | 选项数 | 输出 | 状态 | 正例 | 负例 |
-| --- | --- | --- | ---: | --- | --- | --- | --- |
-| `kernel` | kernel | kernel image: -slot 2 | 0 | `ZerOS-PRO/Hardware/Nas/Root/kernel/start` | build/load | build-gate + probe | load/build reject gate |
-| `kernel/init` | system-image | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/kernel/init` | build/load | build-gate + probe | load/build reject gate |
-| `os/session` | system-image | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/os/session` | build/load | build-gate + probe | load/build reject gate |
-| `os/display` | system-image | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/os/display` | build/load | build-gate + probe | load/build reject gate |
-| `app/gpucompute` | app | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/app/gpucompute` | build/load | build-gate + probe | load/build reject gate |
-| `app/gpudraw` | app | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/app/gpudraw` | build/load | build-gate + probe | load/build reject gate |
-| `app/matrixrain` | app | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/app/matrixrain` | build/load | build-gate + probe | load/build reject gate |
-| `app/netecho` | app | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/app/netecho` | build/load | build-gate + probe | load/build reject gate |
-| `app/nic` | app | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/app/nic` | build/load | build-gate + probe | load/build reject gate |
-| `app/pi` | app | relocatable program/driver: -pie -slot 0 | 19 | `ZerOS-PRO/Hardware/Nas/Root/app/pi` | build/load | build-gate + probe | load/build reject gate |
-| `os/sh` | shell | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/os/sh` | build/load | build-gate + probe | load/build reject gate |
-| `sh/check/0` | temporary-check-fixture | compile-only check fixture (no link/install) | 0 | `temporary:builtin-check` | build/load | build-gate + probe | load/build reject gate |
-| `sh/check/1` | temporary-check-fixture | compile-only check fixture (no link/install) | 0 | `temporary:edit-check` | build/load | build-gate + probe | load/build reject gate |
-| `app/vim` | app | relocatable program/driver: -pie -slot 0 | 15 | `ZerOS-PRO/Hardware/Nas/Root/app/vim` | build/load | build-gate + probe | load/build reject gate |
-| `lib/obr.sys.print` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/obr.sys.print` | build/load | build-gate + probe | load/build reject gate |
-| `lib/obr.sys.oct` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/obr.sys.oct` | build/load | build-gate + probe | load/build reject gate |
-| `lib/obr.fs.path` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/obr.fs.path` | build/load | build-gate + probe | load/build reject gate |
-| `lib/obr.text.line` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/obr.text.line` | build/load | build-gate + probe | load/build reject gate |
-| `lib/obr.proc.exit` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/obr.proc.exit` | build/load | build-gate + probe | load/build reject gate |
-| `lib/obr.sys.io` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/obr.sys.io` | build/load | build-gate + probe | load/build reject gate |
-| `lib/nic` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/nic` | build/load | build-gate + probe | load/build reject gate |
-| `lib/netlib` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/netlib` | build/load | build-gate + probe | load/build reject gate |
-| `lib/curl` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/curl` | build/load | build-gate + probe | load/build reject gate |
-| `lib/time` | shared-library | shared library: -shared -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/lib/time` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/nic-v1` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/nic-v1.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/inputdev` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback); emits <output>.drvmeta + /drivers/drivers.index | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/inputdev.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/kbd` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback); emits <output>.drvmeta + /drivers/drivers.index | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/kbd.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/mouse` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback); emits <output>.drvmeta + /drivers/drivers.index | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/mouse.zo` | build/load | build-gate + probe | load/build reject gate |
-| `drivers/gpu` | driver | -zbin -driver -pie -slot 0 -flat (ZBIN kind=3 driver; legacy --legacy path keeps flat fallback) | 0 | `ZerOS-PRO/Hardware/Nas/Root/drivers/gpu.zo` | build/load | build-gate + probe | load/build reject gate |
-| `bin/admin` | command | relocatable program/driver: -pie -slot 0 | 15 | `ZerOS-PRO/Hardware/Nas/Root/bin/admin` | exit 0 | corpus: `admin -n -i/temp/test/c.c /temp/test/perf/s.cc` | `admin --definitely-invalid-option` -> nonzero |
-| `bin/apply` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/apply` | exit 0 | corpus: `apply echo "q dd" > /temp/test/perf/excmds` | `apply --definitely-invalid-option` -> nonzero |
-| `bin/ar` | command | relocatable program/driver: -pie -slot 0 | 12 | `ZerOS-PRO/Hardware/Nas/Root/bin/ar` | exit 0 | corpus: `ar -t /temp/test/lib.a` | `ar --definitely-invalid-option` -> nonzero |
-| `bin/arg` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/arg` | exit 0 | corpus: `arg -n` | `arg --definitely-invalid-option` -> nonzero |
-| `bin/arp` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/arp` | exit 2 | corpus: `arp not-an-ip` | `arp --definitely-invalid-option` -> nonzero |
-| `bin/asa` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/asa` | exit 0 | corpus: `asa /temp/test/test.txt` | `asa --definitely-invalid-option` -> nonzero |
-| `bin/at` | command | relocatable program/driver: -pie -slot 0 | 11 | `ZerOS-PRO/Hardware/Nas/Root/bin/at` | exit 0 | corpus: `at now < /temp/test/cz.txt` | `at --definitely-invalid-option` -> nonzero |
-| `bin/atq` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/atq` | exit 0 | corpus: `atq` | `atq --definitely-invalid-option` -> nonzero |
-| `bin/awk` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/awk` | exit 0 | corpus: `awk print /temp/test/test.txt` | `awk --definitely-invalid-option` -> nonzero |
-| `bin/basename` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/basename` | exit 0 | corpus: `basename /temp/test/test.txt` | `basename --definitely-invalid-option` -> nonzero |
-| `bin/batch` | command | relocatable program/driver: -pie -slot 0 | 9 | `ZerOS-PRO/Hardware/Nas/Root/bin/batch` | exit 0 | corpus: `batch < /temp/test/cz.txt` | `batch --definitely-invalid-option` -> nonzero |
-| `bin/bc` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/bc` | exit 0 | corpus: `echo 1+1 | bc` | `bc --definitely-invalid-option` -> nonzero |
-| `bin/c99` | command | relocatable program/driver: -pie -slot 0 | 13 | `ZerOS-PRO/Hardware/Nas/Root/bin/c99` | exit 127 | corpus: `c99 -o /temp/test/perf/x /temp/test/c.c` | `c99 --definitely-invalid-option` -> nonzero |
-| `bin/cal` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/cal` | exit 0 | corpus: `cal 2020` | `cal --definitely-invalid-option` -> nonzero |
-| `bin/cat` | command | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/bin/cat` | exit 0 | corpus: `cat /temp/test/test.txt` | `cat --definitely-invalid-option` -> nonzero |
-| `bin/cflow` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/cflow` | exit 0 | corpus: `cflow /temp/test/c.c` | `cflow --definitely-invalid-option` -> nonzero |
-| `bin/chgrp` | command | relocatable program/driver: -pie -slot 0 | 19 | `ZerOS-PRO/Hardware/Nas/Root/bin/chgrp` | exit 0 | corpus: `chgrp 0 /temp/test/test.txt` | `chgrp --definitely-invalid-option` -> nonzero |
-| `bin/chmod` | command | relocatable program/driver: -pie -slot 0 | 12 | `ZerOS-PRO/Hardware/Nas/Root/bin/chmod` | exit 0 | corpus: `chmod 644 /temp/test/test.txt` | `chmod --definitely-invalid-option` -> nonzero |
-| `bin/chown` | command | relocatable program/driver: -pie -slot 0 | 19 | `ZerOS-PRO/Hardware/Nas/Root/bin/chown` | exit 0 | corpus: `chown 0 /temp/test/test.txt` | `chown --definitely-invalid-option` -> nonzero |
-| `bin/cksum` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/cksum` | exit 0 | corpus: `cksum /temp/test/test.txt` | `cksum --definitely-invalid-option` -> nonzero |
-| `bin/cmp` | command | relocatable program/driver: -pie -slot 0 | 15 | `ZerOS-PRO/Hardware/Nas/Root/bin/cmp` | exit 0 | corpus: `cmp /temp/test/test.txt /temp/test/test.txt` | `cmp --definitely-invalid-option` -> nonzero |
-| `bin/comm` | command | relocatable program/driver: -pie -slot 0 | 11 | `ZerOS-PRO/Hardware/Nas/Root/bin/comm` | exit 0 | corpus: `comm /temp/test/perf/a.txt /temp/test/perf/b.txt` | `comm --definitely-invalid-option` -> nonzero |
-| `bin/compress` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/compress` | exit 0 | corpus: `compress /temp/test/cz.txt` | `compress --definitely-invalid-option` -> nonzero |
-| `bin/cp` | command | relocatable program/driver: -pie -slot 0 | 29 | `ZerOS-PRO/Hardware/Nas/Root/bin/cp` | exit 0 | corpus: `cp /temp/test/test.txt /temp/test/perf/corpus-copy.txt` | `cp --definitely-invalid-option` -> nonzero |
-| `bin/crash` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/crash` | exit 0 | corpus: `crash -h` | `crash --definitely-invalid-option` -> nonzero |
-| `bin/crontab` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/crontab` | exit 1 | corpus: `crontab -l` | `crontab --definitely-invalid-option` -> nonzero |
-| `bin/csplit` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/csplit` | exit 0 | corpus: `csplit /temp/test/test.txt 1` | `csplit --definitely-invalid-option` -> nonzero |
-| `bin/ctags` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/ctags` | exit 0 | corpus: `ctags /temp/test/c.c` | `ctags --definitely-invalid-option` -> nonzero |
-| `bin/curl` | command | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/bin/curl` | exit 0 | corpus: `curl --version` | `curl --definitely-invalid-option` -> nonzero |
-| `bin/cut` | command | relocatable program/driver: -pie -slot 0 | 17 | `ZerOS-PRO/Hardware/Nas/Root/bin/cut` | exit 0 | corpus: `cut -f 1 /temp/test/test.txt` | `cut --definitely-invalid-option` -> nonzero |
-| `bin/cxref` | command | relocatable program/driver: -pie -slot 0 | 9 | `ZerOS-PRO/Hardware/Nas/Root/bin/cxref` | exit 0 | corpus: `cxref /temp/test/c.c` | `cxref --definitely-invalid-option` -> nonzero |
-| `bin/date` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/date` | exit 0 | corpus: `date` | `date --definitely-invalid-option` -> nonzero |
-| `bin/dd` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/dd` | exit 0 | corpus: `dd if=/temp/test/test.txt of=/temp/test/perf/corpus-dd.txt` | `dd --definitely-invalid-option` -> nonzero |
-| `bin/delta` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/delta` | exit 0 | corpus: `delta /temp/test/perf/s.cc < /temp/test/cz.txt` | `delta --definitely-invalid-option` -> nonzero |
-| `bin/df` | command | relocatable program/driver: -pie -slot 0 | 7 | `ZerOS-PRO/Hardware/Nas/Root/bin/df` | exit 0 | corpus: `df` | `df --definitely-invalid-option` -> nonzero |
-| `bin/diff` | command | relocatable program/driver: -pie -slot 0 | 12 | `ZerOS-PRO/Hardware/Nas/Root/bin/diff` | exit 0 | corpus: `diff /temp/test/test.txt /temp/test/test.txt` | `diff --definitely-invalid-option` -> nonzero |
-| `bin/dirname` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/dirname` | exit 0 | corpus: `dirname /temp/test/test.txt` | `dirname --definitely-invalid-option` -> nonzero |
-| `bin/display` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/display` | exit 0 | corpus: `display --help` | `display --definitely-invalid-option` -> nonzero |
-| `bin/drv` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/drv` | exit 0 | corpus: `drv list` | `drv --definitely-invalid-option` -> nonzero |
-| `bin/dtorreap` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/dtorreap` | exit 0 | corpus: `dtorreap hold` | `dtorreap --definitely-invalid-option` -> nonzero |
-| `bin/dtorvictim` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/dtorvictim` | exit 0 | corpus: `dtorvictim` | `dtorvictim --definitely-invalid-option` -> nonzero |
-| `bin/du` | command | relocatable program/driver: -pie -slot 0 | 9 | `ZerOS-PRO/Hardware/Nas/Root/bin/du` | exit 0 | corpus: `du /temp/test/perf` | `du --definitely-invalid-option` -> nonzero |
-| `bin/echo` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/echo` | exit 0 | corpus: `echo ok` | `echo --definitely-invalid-option` -> nonzero |
-| `bin/ed` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/ed` | exit 0 | corpus: `echo q | ed /temp/test/test.txt` | `ed --definitely-invalid-option` -> nonzero |
-| `bin/env` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/env` | exit 0 | corpus: `env` | `env --definitely-invalid-option` -> nonzero |
-| `bin/ex` | command | relocatable program/driver: -pie -slot 0 | 12 | `ZerOS-PRO/Hardware/Nas/Root/bin/ex` | exit 0 | corpus: `ex /temp/test/test.txt < /temp/test/perf/excmds` | `ex --definitely-invalid-option` -> nonzero |
-| `bin/expand` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/expand` | exit 0 | corpus: `expand /temp/test/test.txt` | `expand --definitely-invalid-option` -> nonzero |
-| `bin/expr` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/expr` | exit 0 | corpus: `expr 1 + 2` | `expr --definitely-invalid-option` -> nonzero |
-| `bin/false` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/false` | exit 1 | corpus: `false` | `false --definitely-invalid-option` -> nonzero |
-| `bin/fdisk` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/fdisk` | exit 0 | corpus: `fdisk -l` | `fdisk --definitely-invalid-option` -> nonzero |
-| `bin/file` | command | relocatable program/driver: -pie -slot 0 | 17 | `ZerOS-PRO/Hardware/Nas/Root/bin/file` | exit 0 | corpus: `file /temp/test/test.txt` | `file --definitely-invalid-option` -> nonzero |
-| `bin/find` | command | relocatable program/driver: -pie -slot 0 | 31 | `ZerOS-PRO/Hardware/Nas/Root/bin/find` | exit 0 | corpus: `find /temp/test/perf -name a.txt` | `find --definitely-invalid-option` -> nonzero |
-| `bin/flatwrite` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/flatwrite` | exit 0 | corpus: `/bin/flatwrite` | `flatwrite --definitely-invalid-option` -> nonzero |
-| `bin/fold` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/fold` | exit 0 | corpus: `fold -w 8 /temp/test/test.txt` | `fold --definitely-invalid-option` -> nonzero |
-| `bin/fort77` | command | relocatable program/driver: -pie -slot 0 | 10 | `ZerOS-PRO/Hardware/Nas/Root/bin/fort77` | exit 127 | corpus: `fort77 /temp/test/c.c` | `fort77 --definitely-invalid-option` -> nonzero |
-| `bin/free` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/free` | exit 0 | corpus: `free -h` | `free --definitely-invalid-option` -> nonzero |
-| `bin/fuser` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/fuser` | exit 0 | corpus: `fuser /temp/test/test.txt` | `fuser --definitely-invalid-option` -> nonzero |
-| `bin/gencat` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/gencat` | exit 0 | corpus: `gencat /temp/test/msg.cat /temp/test/msg.src` | `gencat --definitely-invalid-option` -> nonzero |
-| `bin/get` | command | relocatable program/driver: -pie -slot 0 | 10 | `ZerOS-PRO/Hardware/Nas/Root/bin/get` | exit 0 | corpus: `get -p /temp/test/perf/s.cc` | `get --definitely-invalid-option` -> nonzero |
-| `bin/getconf` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/getconf` | exit 0 | corpus: `getconf PATH_MAX` | `getconf --definitely-invalid-option` -> nonzero |
-| `bin/gpuflat` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/gpuflat` | exit 0 | corpus: `/bin/gpuflat` | `gpuflat --definitely-invalid-option` -> nonzero |
-| `bin/grep` | command | relocatable program/driver: -pie -slot 0 | 18 | `ZerOS-PRO/Hardware/Nas/Root/bin/grep` | exit 0 | corpus: `grep Hello /temp/test/test.txt` | `grep --definitely-invalid-option` -> nonzero |
-| `bin/groupadd` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/groupadd` | exit 0 | corpus: `groupadd --help` | `groupadd --definitely-invalid-option` -> nonzero |
-| `bin/groupdel` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/groupdel` | exit 0 | corpus: `groupdel --help` | `groupdel --definitely-invalid-option` -> nonzero |
-| `bin/groupmod` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/groupmod` | exit 0 | corpus: `groupmod --help` | `groupmod --definitely-invalid-option` -> nonzero |
-| `bin/groups` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/groups` | exit 0 | corpus: `groups` | `groups --definitely-invalid-option` -> nonzero |
-| `bin/head` | command | relocatable program/driver: -pie -slot 0 | 14 | `ZerOS-PRO/Hardware/Nas/Root/bin/head` | exit 0 | corpus: `head /temp/test/test.txt` | `head --definitely-invalid-option` -> nonzero |
-| `bin/hostid` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/hostid` | exit 0 | corpus: `hostid` | `hostid --definitely-invalid-option` -> nonzero |
-| `bin/hostsh` | command | relocatable program/driver: -pie -slot 0 | 0 | `ZerOS-PRO/Hardware/Nas/Root/bin/hostsh` | exit 1 | corpus: `hostsh` | `hostsh --definitely-invalid-option` -> nonzero |
-| `bin/iconv` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/iconv` | exit 0 | corpus: `iconv -f UTF-8 -t UTF-8 /temp/test/test.txt` | `iconv --definitely-invalid-option` -> nonzero |
-| `bin/id` | command | relocatable program/driver: -pie -slot 0 | 9 | `ZerOS-PRO/Hardware/Nas/Root/bin/id` | exit 0 | corpus: `id` | `id --definitely-invalid-option` -> nonzero |
-| `bin/infocmp` | command | relocatable program/driver: -pie -slot 0 | 17 | `ZerOS-PRO/Hardware/Nas/Root/bin/infocmp` | exit 0 | corpus: `infocmp zeros` | `infocmp --definitely-invalid-option` -> nonzero |
-| `bin/install` | command | relocatable program/driver: -pie -slot 0 | 11 | `ZerOS-PRO/Hardware/Nas/Root/bin/install` | exit 0 | corpus: `install /temp/test/test.txt /temp/test/perf/corpus-install.txt` | `install --definitely-invalid-option` -> nonzero |
-| `bin/ip` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/ip` | exit 0 | corpus: `ip` | `ip --definitely-invalid-option` -> nonzero |
-| `bin/ipcrm` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/ipcrm` | exit 1 | corpus: `ipcrm 1` | `ipcrm --definitely-invalid-option` -> nonzero |
-| `bin/ipcs` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/ipcs` | exit 0 | corpus: `ipcs` | `ipcs --definitely-invalid-option` -> nonzero |
-| `bin/join` | command | relocatable program/driver: -pie -slot 0 | 11 | `ZerOS-PRO/Hardware/Nas/Root/bin/join` | exit 0 | corpus: `join /temp/test/perf/a.txt /temp/test/perf/b.txt` | `join --definitely-invalid-option` -> nonzero |
-| `bin/kill` | command | relocatable program/driver: -pie -slot 0 | 7 | `ZerOS-PRO/Hardware/Nas/Root/bin/kill` | exit 1 | corpus: `kill` | `kill --definitely-invalid-option` -> nonzero |
-| `bin/lex` | command | relocatable program/driver: -pie -slot 0 | 7 | `ZerOS-PRO/Hardware/Nas/Root/bin/lex` | exit 1 | corpus: `lex -t < /temp/test/cz.txt` | `lex --definitely-invalid-option` -> nonzero |
-| `bin/link` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/link` | exit 1 | corpus: `link /temp/test/test.txt /temp/test/perf/corpus-link.txt` | `link --definitely-invalid-option` -> nonzero |
-| `bin/ln` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/ln` | exit 1 | corpus: `ln /temp/test/test.txt /temp/test/perf/corpus-ln.txt` | `ln --definitely-invalid-option` -> nonzero |
-| `bin/locale` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/locale` | exit 0 | corpus: `locale` | `locale --definitely-invalid-option` -> nonzero |
-| `bin/localedef` | command | relocatable program/driver: -pie -slot 0 | 7 | `ZerOS-PRO/Hardware/Nas/Root/bin/localedef` | exit 0 | corpus: `localedef -c C` | `localedef --definitely-invalid-option` -> nonzero |
-| `bin/logger` | command | relocatable program/driver: -pie -slot 0 | 7 | `ZerOS-PRO/Hardware/Nas/Root/bin/logger` | exit 0 | corpus: `logger hi` | `logger --definitely-invalid-option` -> nonzero |
-| `bin/login` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/login` | exit 1 | corpus: `login nosuchuser` | `login --definitely-invalid-option` -> nonzero |
-| `bin/logname` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/logname` | exit 1 | corpus: `logname` | `logname --definitely-invalid-option` -> nonzero |
-| `bin/lp` | command | relocatable program/driver: -pie -slot 0 | 13 | `ZerOS-PRO/Hardware/Nas/Root/bin/lp` | exit 0 | corpus: `lp /temp/test/test.txt` | `lp --definitely-invalid-option` -> nonzero |
-| `bin/ls` | command | relocatable program/driver: -pie -slot 0 | 47 | `ZerOS-PRO/Hardware/Nas/Root/bin/ls` | exit 0 | corpus: `ls /temp/test/perf` | `ls --definitely-invalid-option` -> nonzero |
-| `bin/lsblk` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/lsblk` | exit 0 | corpus: `lsblk -h` | `lsblk --definitely-invalid-option` -> nonzero |
-| `bin/lscpu` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/lscpu` | exit 0 | corpus: `lscpu -h` | `lscpu --definitely-invalid-option` -> nonzero |
-| `bin/lsof` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/lsof` | exit 0 | corpus: `lsof -h` | `lsof --definitely-invalid-option` -> nonzero |
-| `bin/m4` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/m4` | exit 0 | corpus: `echo hello | m4` | `m4 --definitely-invalid-option` -> nonzero |
-| `bin/mailx` | command | relocatable program/driver: -pie -slot 0 | 13 | `ZerOS-PRO/Hardware/Nas/Root/bin/mailx` | exit 0 | corpus: `mailx -s hi root < /temp/test/cz.txt` | `mailx --definitely-invalid-option` -> nonzero |
-| `bin/make` | command | relocatable program/driver: -pie -slot 0 | 16 | `ZerOS-PRO/Hardware/Nas/Root/bin/make` | exit 2 | corpus: `make -f /temp/test/test.txt` | `make --definitely-invalid-option` -> nonzero |
-| `bin/man` | command | relocatable program/driver: -pie -slot 0 | 7 | `ZerOS-PRO/Hardware/Nas/Root/bin/man` | exit 0 | corpus: `man ls` | `man --definitely-invalid-option` -> nonzero |
-| `bin/mesg` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/mesg` | exit 0 | corpus: `mesg` | `mesg --definitely-invalid-option` -> nonzero |
-| `bin/mkdir` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/mkdir` | exit 0 | corpus: `mkdir -p /temp/test/perf/corpus-dir` | `mkdir --definitely-invalid-option` -> nonzero |
-| `bin/mkfifo` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/mkfifo` | exit 1 | corpus: `mkfifo /temp/test/perf/corpus-fifo` | `mkfifo --definitely-invalid-option` -> nonzero |
-| `bin/mktemp` | command | relocatable program/driver: -pie -slot 0 | 9 | `ZerOS-PRO/Hardware/Nas/Root/bin/mktemp` | exit 0 | corpus: `mktemp /temp/test/perf/tmp.XXXXXX` | `mktemp --definitely-invalid-option` -> nonzero |
-| `bin/more` | command | relocatable program/driver: -pie -slot 0 | 10 | `ZerOS-PRO/Hardware/Nas/Root/bin/more` | exit 0 | corpus: `more -e /temp/test/test.txt` | `more --definitely-invalid-option` -> nonzero |
-| `bin/mount` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/mount` | exit 0 | corpus: `mount -h` | `mount --definitely-invalid-option` -> nonzero |
-| `bin/mv` | command | relocatable program/driver: -pie -slot 0 | 16 | `ZerOS-PRO/Hardware/Nas/Root/bin/mv` | exit 0 | corpus: `mv /temp/test/perf/corpus-copy.txt /temp/test/perf/corpus-copy2.txt` | `mv --definitely-invalid-option` -> nonzero |
-| `bin/nc` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/nc` | exit 0 | corpus: `nc --help` | `nc --definitely-invalid-option` -> nonzero |
-| `bin/ncat` | command | relocatable program/driver: -pie -slot 0 | 11 | `ZerOS-PRO/Hardware/Nas/Root/bin/ncat` | exit 0 | corpus: `ncat /temp/test/test.txt` | `ncat --definitely-invalid-option` -> nonzero |
-| `bin/newgrp` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/newgrp` | exit 1 | corpus: `newgrp bin` | `newgrp --definitely-invalid-option` -> nonzero |
-| `bin/nice` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/nice` | exit 0 | corpus: `nice true` | `nice --definitely-invalid-option` -> nonzero |
-| `bin/nl` | command | relocatable program/driver: -pie -slot 0 | 23 | `ZerOS-PRO/Hardware/Nas/Root/bin/nl` | exit 0 | corpus: `nl /temp/test/test.txt` | `nl --definitely-invalid-option` -> nonzero |
-| `bin/nm` | command | relocatable program/driver: -pie -slot 0 | 15 | `ZerOS-PRO/Hardware/Nas/Root/bin/nm` | exit 0 | corpus: `nm /bin/echo` | `nm --definitely-invalid-option` -> nonzero |
-| `bin/nohup` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/nohup` | exit 0 | corpus: `nohup true` | `nohup --definitely-invalid-option` -> nonzero |
-| `bin/od` | command | relocatable program/driver: -pie -slot 0 | 14 | `ZerOS-PRO/Hardware/Nas/Root/bin/od` | exit 0 | corpus: `od /temp/test/test.txt` | `od --definitely-invalid-option` -> nonzero |
-| `bin/passwd` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/passwd` | exit 0 | corpus: `passwd --help` | `passwd --definitely-invalid-option` -> nonzero |
-| `bin/paste` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/paste` | exit 0 | corpus: `paste /temp/test/perf/a.txt /temp/test/perf/b.txt` | `paste --definitely-invalid-option` -> nonzero |
-| `bin/patch` | command | relocatable program/driver: -pie -slot 0 | 16 | `ZerOS-PRO/Hardware/Nas/Root/bin/patch` | exit 0 | corpus: `patch -i /temp/test/fix.diff -o /temp/test/patched.txt` | `patch --definitely-invalid-option` -> nonzero |
-| `bin/pathchk` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/pathchk` | exit 0 | corpus: `pathchk /temp/test/test.txt` | `pathchk --definitely-invalid-option` -> nonzero |
-| `bin/pax` | command | relocatable program/driver: -pie -slot 0 | 15 | `ZerOS-PRO/Hardware/Nas/Root/bin/pax` | exit 0 | corpus: `pax -w -f /temp/test/pack.tar /temp/test/test.txt` | `pax --definitely-invalid-option` -> nonzero |
-| `bin/ping` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/ping` | exit 2 | corpus: `ping not-an-ip` | `ping --definitely-invalid-option` -> nonzero |
-| `bin/pr` | command | relocatable program/driver: -pie -slot 0 | 20 | `ZerOS-PRO/Hardware/Nas/Root/bin/pr` | exit 0 | corpus: `pr -t /temp/test/test.txt` | `pr --definitely-invalid-option` -> nonzero |
-| `bin/printf` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/printf` | exit 0 | corpus: `printf hi` | `printf --definitely-invalid-option` -> nonzero |
-| `bin/prs` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/prs` | exit 0 | corpus: `prs /temp/test/perf/s.cc` | `prs --definitely-invalid-option` -> nonzero |
-| `bin/ps` | command | relocatable program/driver: -pie -slot 0 | 68 | `ZerOS-PRO/Hardware/Nas/Root/bin/ps` | exit 0 | corpus: `ps` | `ps --definitely-invalid-option` -> nonzero |
-| `bin/pwd` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/pwd` | exit 0 | corpus: `pwd` | `pwd --definitely-invalid-option` -> nonzero |
-| `bin/qalter` | command | relocatable program/driver: -pie -slot 0 | 21 | `ZerOS-PRO/Hardware/Nas/Root/bin/qalter` | exit 1 | corpus: `qalter` | `qalter --definitely-invalid-option` -> nonzero |
-| `bin/qdel` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/qdel` | exit 1 | corpus: `qdel 0` | `qdel --definitely-invalid-option` -> nonzero |
-| `bin/qhold` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/qhold` | exit 1 | corpus: `qhold 0` | `qhold --definitely-invalid-option` -> nonzero |
-| `bin/qmove` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/qmove` | exit 1 | corpus: `qmove dest 0` | `qmove --definitely-invalid-option` -> nonzero |
-| `bin/qmsg` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/qmsg` | exit 1 | corpus: `qmsg hi 0` | `qmsg --definitely-invalid-option` -> nonzero |
-| `bin/qrerun` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/qrerun` | exit 1 | corpus: `qrerun 0` | `qrerun --definitely-invalid-option` -> nonzero |
-| `bin/qrls` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/qrls` | exit 1 | corpus: `qrls 0` | `qrls --definitely-invalid-option` -> nonzero |
-| `bin/qselect` | command | relocatable program/driver: -pie -slot 0 | 14 | `ZerOS-PRO/Hardware/Nas/Root/bin/qselect` | exit 0 | corpus: `qselect` | `qselect --definitely-invalid-option` -> nonzero |
-| `bin/qsig` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/qsig` | exit 1 | corpus: `qsig 0` | `qsig --definitely-invalid-option` -> nonzero |
-| `bin/qstat` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/qstat` | exit 0 | corpus: `qstat` | `qstat --definitely-invalid-option` -> nonzero |
-| `bin/qsub` | command | relocatable program/driver: -pie -slot 0 | 25 | `ZerOS-PRO/Hardware/Nas/Root/bin/qsub` | exit 0 | corpus: `qsub /temp/test/cz.txt` | `qsub --definitely-invalid-option` -> nonzero |
-| `bin/realpath` | command | relocatable program/driver: -pie -slot 0 | 19 | `ZerOS-PRO/Hardware/Nas/Root/bin/realpath` | exit 0 | corpus: `realpath /temp/test/test.txt` | `realpath --definitely-invalid-option` -> nonzero |
-| `bin/renice` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/renice` | exit 1 | corpus: `renice 5 1` | `renice --definitely-invalid-option` -> nonzero |
-| `bin/rm` | command | relocatable program/driver: -pie -slot 0 | 15 | `ZerOS-PRO/Hardware/Nas/Root/bin/rm` | exit 0 | corpus: `rm /temp/test/perf/corpus-copy2.txt` | `rm --definitely-invalid-option` -> nonzero |
-| `bin/rmdel` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/rmdel` | exit 0 | corpus: `rmdel -r 1.2 /temp/test/perf/s.cc` | `rmdel --definitely-invalid-option` -> nonzero |
-| `bin/rmdir` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/rmdir` | exit 0 | corpus: `rmdir /temp/test/perf/corpus-dir` | `rmdir --definitely-invalid-option` -> nonzero |
-| `bin/sact` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/sact` | exit 0 | corpus: `sact /temp/test/perf/s.cc` | `sact --definitely-invalid-option` -> nonzero |
-| `bin/sccs` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/sccs` | exit 0 | corpus: `sccs -p /temp/test/perf get -p cc` | `sccs --definitely-invalid-option` -> nonzero |
-| `bin/sed` | command | relocatable program/driver: -pie -slot 0 | 7 | `ZerOS-PRO/Hardware/Nas/Root/bin/sed` | exit 0 | corpus: `sed -n p /temp/test/test.txt` | `sed --definitely-invalid-option` -> nonzero |
-| `bin/seq` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/seq` | exit 0 | corpus: `seq 1 3` | `seq --definitely-invalid-option` -> nonzero |
-| `bin/service` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/service` | exit 0 | corpus: `service --help` | `service --definitely-invalid-option` -> nonzero |
-| `bin/sh` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/sh` | exit 0 | corpus: `sh -c true` | `sh --definitely-invalid-option` -> nonzero |
-| `bin/sleep` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/sleep` | exit 0 | corpus: `sleep 0.1` | `sleep --definitely-invalid-option` -> nonzero |
-| `bin/sort` | command | relocatable program/driver: -pie -slot 0 | 27 | `ZerOS-PRO/Hardware/Nas/Root/bin/sort` | exit 0 | corpus: `sort /temp/test/perf/a.txt` | `sort --definitely-invalid-option` -> nonzero |
-| `bin/split` | command | relocatable program/driver: -pie -slot 0 | 13 | `ZerOS-PRO/Hardware/Nas/Root/bin/split` | exit 0 | corpus: `split -l 1 /temp/test/test.txt /temp/test/sp` | `split --definitely-invalid-option` -> nonzero |
-| `bin/stat` | command | relocatable program/driver: -pie -slot 0 | 7 | `ZerOS-PRO/Hardware/Nas/Root/bin/stat` | exit 0 | corpus: `stat -c %s /temp/test/test.txt` | `stat --definitely-invalid-option` -> nonzero |
-| `bin/strings` | command | relocatable program/driver: -pie -slot 0 | 12 | `ZerOS-PRO/Hardware/Nas/Root/bin/strings` | exit 0 | corpus: `strings /temp/test/test.txt` | `strings --definitely-invalid-option` -> nonzero |
-| `bin/strip` | command | relocatable program/driver: -pie -slot 0 | 10 | `ZerOS-PRO/Hardware/Nas/Root/bin/strip` | exit 0 | corpus: `strip /bin/echo` | `strip --definitely-invalid-option` -> nonzero |
-| `bin/stty` | command | relocatable program/driver: -pie -slot 0 | 11 | `ZerOS-PRO/Hardware/Nas/Root/bin/stty` | exit 0 | corpus: `stty -a` | `stty --definitely-invalid-option` -> nonzero |
-| `bin/su` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/su` | exit 0 | corpus: `su --help` | `su --definitely-invalid-option` -> nonzero |
-| `bin/sudo` | command | relocatable program/driver: -pie -slot 0 | 20 | `ZerOS-PRO/Hardware/Nas/Root/bin/sudo` | exit 0 | corpus: `sudo --help` | `sudo --definitely-invalid-option` -> nonzero |
-| `bin/sync` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/sync` | exit 0 | corpus: `sync` | `sync --definitely-invalid-option` -> nonzero |
-| `bin/syslog` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/syslog` | exit 0 | corpus: `syslog` | `syslog --definitely-invalid-option` -> nonzero |
-| `bin/tabs` | command | relocatable program/driver: -pie -slot 0 | 12 | `ZerOS-PRO/Hardware/Nas/Root/bin/tabs` | exit 0 | corpus: `tabs` | `tabs --definitely-invalid-option` -> nonzero |
-| `bin/tail` | command | relocatable program/driver: -pie -slot 0 | 21 | `ZerOS-PRO/Hardware/Nas/Root/bin/tail` | exit 0 | corpus: `tail /temp/test/test.txt` | `tail --definitely-invalid-option` -> nonzero |
-| `bin/talk` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/talk` | exit 1 | corpus: `talk root` | `talk --definitely-invalid-option` -> nonzero |
-| `bin/tee` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/tee` | exit 0 | corpus: `echo hi | tee /temp/test/perf/corpus-tee.txt` | `tee --definitely-invalid-option` -> nonzero |
-| `bin/test` | command | relocatable program/driver: -pie -slot 0 | 31 | `ZerOS-PRO/Hardware/Nas/Root/bin/test` | exit 0 | corpus: `test -f /temp/test/test.txt` | `test --definitely-invalid-option` -> nonzero |
-| `bin/tic` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/tic` | exit 1 | corpus: `tic < /temp/test/cz.txt` | `tic --definitely-invalid-option` -> nonzero |
-| `bin/time` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/time` | exit 0 | corpus: `time true` | `time --definitely-invalid-option` -> nonzero |
-| `bin/toe` | command | relocatable program/driver: -pie -slot 0 | 7 | `ZerOS-PRO/Hardware/Nas/Root/bin/toe` | exit 0 | corpus: `toe` | `toe --definitely-invalid-option` -> nonzero |
-| `bin/top` | command | relocatable program/driver: -pie -slot 0 | 20 | `ZerOS-PRO/Hardware/Nas/Root/bin/top` | exit 0 | corpus: `top --once` | `top --definitely-invalid-option` -> nonzero |
-| `bin/touch` | command | relocatable program/driver: -pie -slot 0 | 15 | `ZerOS-PRO/Hardware/Nas/Root/bin/touch` | exit 0 | corpus: `touch /temp/test/perf/corpus-touch.txt` | `touch --definitely-invalid-option` -> nonzero |
-| `bin/tput` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/tput` | exit 0 | corpus: `tput cols` | `tput --definitely-invalid-option` -> nonzero |
-| `bin/tr` | command | relocatable program/driver: -pie -slot 0 | 11 | `ZerOS-PRO/Hardware/Nas/Root/bin/tr` | exit 0 | corpus: `echo abc | tr a b` | `tr --definitely-invalid-option` -> nonzero |
-| `bin/trapuser` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/trapuser` | exit 0 | corpus: `trapuser -h` | `trapuser --definitely-invalid-option` -> nonzero |
-| `bin/tree` | command | relocatable program/driver: -pie -slot 0 | 16 | `ZerOS-PRO/Hardware/Nas/Root/bin/tree` | exit 0 | corpus: `tree -L 1 /temp/test/perf` | `tree --definitely-invalid-option` -> nonzero |
-| `bin/true` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/true` | exit 0 | corpus: `true` | `true --definitely-invalid-option` -> nonzero |
-| `bin/tset` | command | relocatable program/driver: -pie -slot 0 | 11 | `ZerOS-PRO/Hardware/Nas/Root/bin/tset` | exit 0 | corpus: `tset zeros` | `tset --definitely-invalid-option` -> nonzero |
-| `bin/tsort` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/tsort` | exit 0 | corpus: `tsort /temp/test/ts.txt` | `tsort --definitely-invalid-option` -> nonzero |
-| `bin/tty` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/tty` | exit 0 | corpus: `tty` | `tty --definitely-invalid-option` -> nonzero |
-| `bin/umask` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/umask` | exit 0 | corpus: `umask` | `umask --definitely-invalid-option` -> nonzero |
-| `bin/umount` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/umount` | exit 1 | corpus: `umount __no_such__` | `umount --definitely-invalid-option` -> nonzero |
-| `bin/uname` | command | relocatable program/driver: -pie -slot 0 | 14 | `ZerOS-PRO/Hardware/Nas/Root/bin/uname` | exit 0 | corpus: `uname` | `uname --definitely-invalid-option` -> nonzero |
-| `bin/uncompress` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/uncompress` | exit 0 | corpus: `uncompress /temp/test/uz.Z` | `uncompress --definitely-invalid-option` -> nonzero |
-| `bin/unexpand` | command | relocatable program/driver: -pie -slot 0 | 7 | `ZerOS-PRO/Hardware/Nas/Root/bin/unexpand` | exit 0 | corpus: `unexpand /temp/test/test.txt` | `unexpand --definitely-invalid-option` -> nonzero |
-| `bin/unget` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/unget` | exit 1 | corpus: `unget /temp/test/perf/s.cc` | `unget --definitely-invalid-option` -> nonzero |
-| `bin/uniq` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/uniq` | exit 0 | corpus: `uniq /temp/test/perf/a.txt` | `uniq --definitely-invalid-option` -> nonzero |
-| `bin/unlink` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/unlink` | exit 0 | corpus: `unlink /temp/test/gone.txt` | `unlink --definitely-invalid-option` -> nonzero |
-| `bin/useradd` | command | relocatable program/driver: -pie -slot 0 | 9 | `ZerOS-PRO/Hardware/Nas/Root/bin/useradd` | exit 0 | corpus: `useradd --help` | `useradd --definitely-invalid-option` -> nonzero |
-| `bin/userdel` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/userdel` | exit 0 | corpus: `userdel --help` | `userdel --definitely-invalid-option` -> nonzero |
-| `bin/usermod` | command | relocatable program/driver: -pie -slot 0 | 11 | `ZerOS-PRO/Hardware/Nas/Root/bin/usermod` | exit 0 | corpus: `usermod --help` | `usermod --definitely-invalid-option` -> nonzero |
-| `bin/uucp` | command | relocatable program/driver: -pie -slot 0 | 15 | `ZerOS-PRO/Hardware/Nas/Root/bin/uucp` | exit 0 | corpus: `uucp /temp/test/cz.txt /temp/test/perf/ud2.txt` | `uucp --definitely-invalid-option` -> nonzero |
-| `bin/uudecode` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/uudecode` | exit 0 | corpus: `uudecode /temp/test/sample.uu` | `uudecode --definitely-invalid-option` -> nonzero |
-| `bin/uuencode` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/uuencode` | exit 0 | corpus: `uuencode /temp/test/test.txt /temp/test/test.out` | `uuencode --definitely-invalid-option` -> nonzero |
-| `bin/uustat` | command | relocatable program/driver: -pie -slot 0 | 15 | `ZerOS-PRO/Hardware/Nas/Root/bin/uustat` | exit 0 | corpus: `uustat` | `uustat --definitely-invalid-option` -> nonzero |
-| `bin/uux` | command | relocatable program/driver: -pie -slot 0 | 14 | `ZerOS-PRO/Hardware/Nas/Root/bin/uux` | exit 0 | corpus: `uux true` | `uux --definitely-invalid-option` -> nonzero |
-| `bin/val` | command | relocatable program/driver: -pie -slot 0 | 6 | `ZerOS-PRO/Hardware/Nas/Root/bin/val` | exit 0 | corpus: `val /temp/test/perf/s.cc` | `val --definitely-invalid-option` -> nonzero |
-| `bin/vi` | command | relocatable program/driver: -pie -slot 0 | 7 | `ZerOS-PRO/Hardware/Nas/Root/bin/vi` | exit 0 | corpus: `vi --help` | `vi --definitely-invalid-option` -> nonzero |
-| `bin/wc` | command | relocatable program/driver: -pie -slot 0 | 13 | `ZerOS-PRO/Hardware/Nas/Root/bin/wc` | exit 0 | corpus: `wc /temp/test/test.txt` | `wc --definitely-invalid-option` -> nonzero |
-| `bin/wget` | command | relocatable program/driver: -pie -slot 0 | 37 | `ZerOS-PRO/Hardware/Nas/Root/bin/wget` | exit 0 | corpus: `wget --help` | `wget --definitely-invalid-option` -> nonzero |
-| `bin/what` | command | relocatable program/driver: -pie -slot 0 | 3 | `ZerOS-PRO/Hardware/Nas/Root/bin/what` | exit 0 | corpus: `what /temp/test/what.txt` | `what --definitely-invalid-option` -> nonzero |
-| `bin/which` | command | relocatable program/driver: -pie -slot 0 | 4 | `ZerOS-PRO/Hardware/Nas/Root/bin/which` | exit 0 | corpus: `which ls` | `which --definitely-invalid-option` -> nonzero |
-| `bin/who` | command | relocatable program/driver: -pie -slot 0 | 8 | `ZerOS-PRO/Hardware/Nas/Root/bin/who` | exit 0 | corpus: `who` | `who --definitely-invalid-option` -> nonzero |
-| `bin/whoami` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/whoami` | exit 0 | corpus: `whoami` | `whoami --definitely-invalid-option` -> nonzero |
-| `bin/write` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/write` | exit 0 | corpus: `echo hi | write root` | `write --definitely-invalid-option` -> nonzero |
-| `bin/xargs` | command | relocatable program/driver: -pie -slot 0 | 10 | `ZerOS-PRO/Hardware/Nas/Root/bin/xargs` | exit 0 | corpus: `xargs echo < /temp/test/test.txt` | `xargs --definitely-invalid-option` -> nonzero |
-| `bin/yacc` | command | relocatable program/driver: -pie -slot 0 | 9 | `ZerOS-PRO/Hardware/Nas/Root/bin/yacc` | exit 1 | corpus: `yacc /temp/test/test.txt` | `yacc --definitely-invalid-option` -> nonzero |
-| `bin/yes` | command | relocatable program/driver: -pie -slot 0 | 2 | `ZerOS-PRO/Hardware/Nas/Root/bin/yes` | exit 1 | corpus: `yes --help` | `yes --definitely-invalid-option` -> nonzero |
-| `bin/zcat` | command | relocatable program/driver: -pie -slot 0 | 5 | `ZerOS-PRO/Hardware/Nas/Root/bin/zcat` | exit 0 | corpus: `zcat /temp/test/zz.Z` | `zcat --definitely-invalid-option` -> nonzero |
-
-## 历史帮助样本与 L02 块长
-
-- 旧 176 项帮助样本全部仍为当前命令；新增 25 条：`crash`, `curl`, `display`, `fdisk`, `free`, `groupadd`, `groupdel`, `groupmod`, `hostsh`, `lsblk`, `lscpu`, `lsof`, `mount`, `nc`, `passwd`, `service`, `stat`, `su`, `syslog`, `trapuser`, `umount`, `useradd`, `userdel`, `usermod`, `wget`。
-- L02 扫描全部 219 份 Bin 源：使用 `obr::proc::ioOctets()` 的源 55 个，直接 I/O 固定 `4096L` 命中 0；语义 4096 出现 90 个文件（uudecode/uuencode/lex/tee 事实），dd 记录块长保留为命令选项边界。
-- 源树并集：仅存在于源树未直接进入 target sources 的 Bin 文件 12 个（.mr 头等）；仅存在于构建目标、不在 Bin 源树的源文件 198 个（kernel/app/system/lib/driver）。
-
-## 复现
+完整验收：
 
 ```sh
-node Toolchain/command-inventory.mjs --write
-node Toolchain/command-inventory.mjs --check
-node Toolchain/command-inventory.test.mjs
+node Toolchain/gate.mjs
 ```
-

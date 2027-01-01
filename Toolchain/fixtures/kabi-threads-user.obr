@@ -1,0 +1,15 @@
+import obr.abi.core;
+import memory;
+
+/* A real Wire fork caller. The child resumes immediately after svc with an
+   independent output word and CQ. Neither side can change the other's cell. */
+deRfun main(): int {
+  long child = obr::abi::forkProcess();
+  if (child == 0L) {
+    memory::store64(222L, 0x74000000L);
+    return 22;
+  }
+  if (child != 3L || memory::load64(0x74000000L) != 111L) { return 99; }
+  memory::store64(333L, 0x74000000L);
+  return 33;
+}

@@ -1,0 +1,51 @@
+/* No boot or host scheduler in the isolated supervisor. The active thread
+   stays on core 4; dispatch and all event registrations run unmodified. */
+import kabi;
+import obr.sys.os;
+deRfun procLoaded(long p): long { return 1L; }
+deRfun threadCore(long t): long { return 4L; }
+deRfun threadAffinity(long t): long { return 16L; }
+deRfun procThreadCtxSlot(long t): long { return 0L; }
+deRfun procThreadResident(long t): long { return 1L; }
+deRfun procLeaseRunnable(long p,long t,long c): long { return 1L; }
+deRfun procQueueThread(long t): long { return 0L; }
+deRfun procSetThreadQueued(long t,long value): long { return 0L; }
+deRfun procThreadCtxCapture(long t,long c,long allow): long {
+  if (t != 7L || allow != 1L) { return -16L; }
+  kabiStore(67000848L, 1L); return 107L;
+}
+deRfun procThreadCtxRestore(long t,long c): long {
+  if (t != 7L || kabiLoad(67000848L) != 1L) { return -16L; }
+  kabiStore(67000848L, 0L); return 0L;
+}
+deRfun procAccountCore(long core,long next): void {}
+deRfun procAccountMapping(long pid,long delta): void {}
+deRfun procBlockMigrate(long p,long t,long c): long { return 0L; }
+deRfun procQueuedState(long mode,long delta): long { return 0L; }
+deRfun procCoreHasRunnable(long c): long { return 0L; }
+deRfun procSetCurrent(long p): long { return 0L; }
+deRfun procLeaseWakeReady(long p,long t,long c): long { return 1L; }
+deRfun procLeaseRelease(long p,long t,long c,long save): long { return 0L; }
+deRfun schedSchedule(long c): long { return kabiLoad(67000848L) == 1L && kabiLoad(67000600L) == 1L ? 7L : 0L; }
+deRfun schedSetRunning(long c,long t): long { return 0L; }
+deRfun schedClearRunning(long c): long { return 0L; }
+deRfun schedTimerTick(): long {
+  if (kabiLoad(67004096L) == 4L) { kabiStore(67004120L, kabiLoad(67004120L) + 1L); }
+  return 0L;
+}
+deRfun cpuRefundVtime(long t): void {}
+deRfun cpuEnqueue(long c,long t): long { return 0L; }
+deRfun cpuRqContains(long c,long t): long { return 0L; }
+deRfun cpuRemove(long c,long t): long { return 0L; }
+deRfun cpuSetCurrent(long c,long t): long { return 0L; }
+deRfun cpuCurrent(): long { return obr::os::core(); }
+deRfun cpuReschedPending(long c): long { return 0L; }
+deRfun cpuClearResched(long c): long { return 0L; }
+deRfun cpuIpiTake(long c): long { return 0L; }
+deRfun cpuRqCount(long c): long { return 0L; }
+deRfun consoleSyncFocus(): void {}
+deRfun consolePoll(): long { return 0L; }
+deRfun consoleCount(): long { return 0L; }
+deRfun consoleFeed(): void {}
+deRfun drvManagerPump(): void {}
+deRfun servicePump(): void {}

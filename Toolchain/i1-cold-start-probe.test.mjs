@@ -3,7 +3,7 @@
  * - fixed ports and minimum starts match the I1 cold-start contract;
  * - argument parsing validates required/optional flags and fixed-port rules;
  * - plan metadata describes fresh profiles/processes, single NAS+Vite and
- *   status-only trace settings;
+ *   closed trace settings;
  * - nearest-rank cold-start summary handles valid/failed samples;
  * - SHA256SUMS covers UTF-8 evidence and rejects NUL bytes;
  * - CLI --help and usage errors work without launching Chrome.
@@ -32,10 +32,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, "i1-cold-start-probe.mjs");
 const repoRoot = path.resolve(here, "..");
 
-assert.equal(I1_COLD_START_SCHEMA, "zeros.zap-rewrite.i1-cold-start-probe/1");
-assert.equal(I1_COLD_START_PLAN_SCHEMA, "zeros.zap-rewrite.i1-cold-start-plan/1");
+assert.equal(I1_COLD_START_SCHEMA, "zeros.performance.i1-cold-start-probe/1");
+assert.equal(I1_COLD_START_PLAN_SCHEMA, "zeros.performance.i1-cold-start-plan/1");
 assert.equal(I1_COLD_START_MIN_STARTS, 10);
-assert.deepEqual({ ...I1_COLD_START_FIXED_PORTS }, { preview: 5181, nas: 8765, forbiddenPreview: 5173 });
+assert.deepEqual({ ...I1_COLD_START_FIXED_PORTS }, { preview: 15181, nas: 18765, forbiddenPreview: 5173 });
 
 const manifest = getWorkloadById("contract-cold-start");
 assert.ok(manifest, "contract-cold-start workload must exist");
@@ -48,30 +48,26 @@ assert.equal(manifest.samplePlan.independent, true);
 const helpText = usage();
 assert.match(helpText, /--out=<dir>/);
 assert.match(helpText, /--starts=<n>/);
-assert.match(helpText, /--old-root=<dir>/);
 assert.match(helpText, /--chrome=<path>/);
 assert.match(helpText, /--debug-port=<n>/);
-assert.match(helpText, /5181/);
-assert.match(helpText, /8765/);
+assert.match(helpText, /15181/);
+assert.match(helpText, /18765/);
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i1-cold-test-"));
 try {
   const outDir = path.join(tmp, "evidence");
-  const oldDir = path.join(tmp, "old-root");
-  fs.mkdirSync(oldDir, { recursive: true });
   const chrome = process.execPath;
 
   const defaults = parseArgs([`--out=${outDir}`, `--chrome=${chrome}`], {});
   assert.equal(defaults.out, path.resolve(outDir));
   assert.equal(defaults.root, repoRoot);
-  assert.equal(defaults.oldRoot, null);
   assert.equal(defaults.chrome, path.resolve(chrome));
   assert.equal(defaults.starts, 10);
   assert.equal(defaults.width, 2560);
   assert.equal(defaults.height, 1440);
   assert.equal(defaults.timeoutMs, 180000);
   assert.equal(defaults.pollMs, 50);
-  assert.equal(defaults.debugPort, 9421);
+  assert.equal(defaults.debugPort, 19421);
   assert.equal(defaults.help, false);
 
   const explicit = parseArgs([
@@ -79,8 +75,6 @@ try {
     outDir,
     "--root",
     repoRoot,
-    "--old-root",
-    oldDir,
     "--chrome",
     chrome,
     "--starts=12",
@@ -94,7 +88,6 @@ try {
   ], {});
   assert.equal(explicit.out, path.resolve(outDir));
   assert.equal(explicit.root, path.resolve(repoRoot));
-  assert.equal(explicit.oldRoot, path.resolve(oldDir));
   assert.equal(explicit.starts, 12);
   assert.equal(explicit.width, 1920);
   assert.equal(explicit.height, 1080);
@@ -102,8 +95,6 @@ try {
   assert.equal(explicit.pollMs, 25);
   assert.equal(explicit.debugPort, 9430);
 
-  const envOld = parseArgs([`--out=${outDir}`, `--chrome=${chrome}`], { ZEROS_I1_OLD_ROOT: oldDir });
-  assert.equal(envOld.oldRoot, path.resolve(oldDir));
   const envChrome = parseArgs([`--out=${outDir}`], { ZEROS_I1_CHROME: chrome });
   assert.equal(envChrome.chrome, path.resolve(chrome));
 
@@ -124,8 +115,8 @@ try {
   assert.throws(() => parseArgs([...baseArgs, "--timeout=0"], {}), /--timeout must be a positive integer/);
   assert.throws(() => parseArgs([...baseArgs, "--poll=4"], {}), /--poll must be an integer/);
   assert.throws(() => parseArgs([...baseArgs, "--poll=5001"], {}), /--poll must be an integer/);
-  assert.throws(() => parseArgs([...baseArgs, "--debug-port=5181"], {}), /collides with fixed NAS\/preview port/);
-  assert.throws(() => parseArgs([...baseArgs, "--debug-port=8765"], {}), /collides with fixed NAS\/preview port/);
+  assert.throws(() => parseArgs([...baseArgs, "--debug-port=15181"], {}), /collides with fixed NAS\/preview port/);
+  assert.throws(() => parseArgs([...baseArgs, "--debug-port=18765"], {}), /collides with fixed NAS\/preview port/);
   assert.throws(() => parseArgs([...baseArgs, "--debug-port=5173"], {}), /forbidden preview port 5173/);
   assert.throws(() => parseArgs([...baseArgs, "--debug-port=80"], {}), /valid TCP port/);
   assert.throws(() => parseArgs([`--out=${outDir}`], {}), /chrome executable not found/);
@@ -134,13 +125,11 @@ try {
   assert.equal(plan.schema, I1_COLD_START_PLAN_SCHEMA);
   assert.equal(plan.mode, "new");
   assert.equal(plan.root, repoRoot);
-  assert.equal(plan.oldRoot, null);
-  assert.equal(plan.oldRootRole, null);
   assert.equal(plan.starts, 10);
   assert.equal(plan.minimumStarts, 10);
-  assert.equal(plan.debugPort, 9421);
-  assert.deepEqual(plan.fixedPorts, { preview: 5181, nas: 8765, forbiddenPreview: 5173 });
-  assert.deepEqual(plan.trace, { debugFlag: 0, mode: "status-only" });
+  assert.equal(plan.debugPort, 19421);
+  assert.deepEqual(plan.fixedPorts, { preview: 15181, nas: 18765, forbiddenPreview: 5173 });
+  assert.deepEqual(plan.trace, { debugFlag: 0, mode: "closed" });
   assert.deepEqual(plan.display, { width: 2560, height: 1440, flagBytes: 5, flagHex: "000aa00501", mode: "auto" });
   assert.deepEqual(plan.order, Array(10).fill("new"));
   assert.equal(plan.slots.length, 10);
@@ -168,8 +157,6 @@ try {
 
   const fixedPlan = planColdStarts(explicit);
   assert.equal(fixedPlan.starts, 12);
-  assert.equal(fixedPlan.oldRoot, path.resolve(oldDir));
-  assert.equal(fixedPlan.oldRootRole, "provenance-metadata-only");
   assert.deepEqual(fixedPlan.display, { width: 1920, height: 1080, flagBytes: 4, flagHex: "80073804", mode: "fixed" });
   assert.equal(fixedPlan.slots.length, 12);
   assert.equal(fixedPlan.slots[11].start, 12);

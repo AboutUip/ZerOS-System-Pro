@@ -1,0 +1,141 @@
+import kabi;
+import kabiguard;
+import proc;
+import probe;
+import fd;
+import vfs;
+import ptty;
+import Share;
+import memory;
+import obr.text.text;
+import obr.zcp3;
+
+/* Run the independent shell's Wire calls on the managed subject. The
+   fixture only relocates vectors into its private physical address space. */
+private deRfun shellCalls(long sq, long child): boolean {
+  long bridge = 88751000L;
+  while (true) {
+    obr::zcp3::yield();
+    long op = kabiLoad(bridge);
+    if (op == 0L) { return true; }
+    long n = kabiLoad(bridge + 8L); long room = kabiLoad(bridge + 16L);
+    if (n < 0L || n > 65536L || room < 0L || room > 65536L) { return false; }
+    probePrepare(sq, op, 0L, 0L, 0L, 0L, 0L);
+    if (n > 0L) {
+      kabiStore(sq + 48L, sq + 160L); kabiStore(sq + 56L, 1L);
+      kabiStore(sq + 160L, bridge + 64L); kabiStore(sq + 168L, n);
+    }
+    if (room > 0L) {
+      kabiStore(sq + 64L, sq + 192L); kabiStore(sq + 72L, 1L);
+      kabiStore(sq + 192L, bridge + 65600L); kabiStore(sq + 200L, room);
+    }
+    long status = kabiDispatch(procCore(child), child, sq);
+    kabiStore(bridge + 24L, status); kabiStore(bridge + 32L, kabiLoad(sq + 136L));
+  }
+  return false;
+}
+
+private deRfun openFile(long pid, long work, string name, long mode): long {
+  long n = obr::text::encode(work, 512L, name);
+  return kabiOpenAt(pid, -1L, mode, work, n);
+}
+
+private deRfun wireRead(long sq, long op, string name, long expected): boolean {
+  long n = obr::text::span(name); long header = op == 5L ? 16L : 24L;
+  probePrepare(sq, op, header + n, 8L, op == 5L ? 1L : -1L, op == 5L ? n : 1L, n);
+  if (obr::text::encode(sq + 256L + header, n, name) != n) { return false; }
+  if (expected < 0L) { return kabiDispatch(procCore(procCurrentPid()), procCurrentPid(), sq) != 0L && kabiLoad(sq + 136L) == 0L; }
+  if (!probeResult(sq, 0L, 8L, 0L)) { return false; }
+  long handle = kabiLoad(sq + 384L);
+  return probeCall(sq, 7L, 16L, 9L, handle, 1L, 0L, 0L, 9L) && kabiLoad(sq + 384L) == 1L
+      && memory::loadOctet(sq + 392L) == expected && probeCall(sq, 6L, 8L, 0L, handle, 0L, 0L, 0L, 0L);
+}
+
+deRfun main(): int {
+  long sq = probeStart(); long owner = procCurrentPid(); long work = kabiAlloc(1024L);
+  if (sq <= 0L || work <= 0L || !probeCall(sq, 45L, 16L, 16L, 80L, 24L, 0L, 0L, 16L)) { return 1; }
+  long table = procFdTable(owner); long files = fdTableAlloc();
+  long slave = fdResolveHandle(table, kabiLoad(sq + 392L)); long id = fdPty(table, slave, 2L);
+  if (!pttyManagedFresh(id, owner)) { return 2; }
+  for (long i = 0L; i < 3L; i++) { if (fdTransfer(table, slave, files, i) != i) { return 3; } }
+  long child = procManagedPrepare(owner, files, PtyFirstNode + id);
+  if (child <= 0L) { return 4; }
+  long dir = vfsLookup("/tmp");
+  if (dir < 0L) { return 5; }
+  long cwd = openFile(owner, work, "/tmp", 1L);
+  long unrelated = openFile(owner, work, "/tmp/other", 1L);
+  if (cwd < 0L || unrelated < 0L) { return 6; }
+  long paths = work + 512L;
+  obr::text::put(paths, "/tmp/deny");
+  long second = paths + 8L + kabiLoad(paths);
+  obr::text::put(second, "/tmp/../bad");
+  if (managedFiles(owner, owner, cwd, paths, 1L) >= 0L || managedFiles(owner, child, cwd, paths, 2L) != -22L
+      || procFileRuleSize(child) != 0L || procFileRuleSize(owner) != 0L || procCwd(child) != procCwd(owner)) { return 7; }
+  if (managedFiles(owner, child, kabiLoad(sq + 392L), paths, 1L) >= 0L || procFileRuleSize(child) != 0L) { return 8; }
+  long stale = openFile(owner, work, "/tmp", 1L);
+  if (stale < 0L || fdClose(table, fdResolveHandle(table, stale)) != 0L
+      || managedFiles(owner, child, stale, paths, 1L) >= 0L || procFileRuleSize(child) != 0L
+      || procCwd(child) != procCwd(owner)) { return 25; }
+  long other = fdTableAlloc();
+  if (fdTransfer(table, slave, other, 0L) != 0L || managedFiles(owner, child, cwd, paths, 1L) >= 0L || fdTableFree(other) != 0L) { return 9; }
+  obr::text::put(second, "/tmp/missing");
+  long third = second + 8L + kabiLoad(second);
+  obr::text::put(third, "/资料/禁止");
+  long fourth = third + 8L + kabiLoad(third);
+  obr::text::put(fourth, "/资料/受限");
+  long fifth = fourth + 8L + kabiLoad(fourth);
+  obr::text::put(fifth, "/tmp/禁止");
+  obr::text::put(fifth + 8L + kabiLoad(fifth), "/tmp/受限");
+  long result = managedFiles(owner, child, cwd, paths, 6L);
+  if (result != 0L) { return (int)(100L - result); }
+  if (procCwd(child) != dir || procCwd(owner) == dir || managedFiles(owner, child, cwd, paths, 1L) >= 0L) { return 10; }
+  procJobLink(child); pttyManage(id, child); procJobCommit(child);
+  long outside = fdTableAlloc(); long master = fdResolveHandle(table, kabiLoad(sq + 384L));
+  if (outside <= 0L || fdTransfer(table, slave, outside, 0L) != -13L || fdTransfer(table, master, outside, 1L) != -13L
+      || fdFork(table, outside) != 0L || fdUsed(outside, master) != 0L || fdUsed(outside, slave) != 0L
+      || fdTableFree(outside) != 0L || fdCheckIo(table, slave, true, false, 0L, 1L) >= 0L) { return 28; }
+  if (pttyManagedFresh(id, owner) || pttyGetFg(id) != child || !procManagedActive(child)
+      || managedFiles(owner, child, cwd, paths, 1L) >= 0L || procSetCurrent(child) != 0L
+      || procBindCore(child, threadCore(threadPrimary(child))) != 0L) { return 11; }
+  long inside = fdTableAlloc();
+  if (inside <= 0L || fdTransfer(files, 0L, inside, 0L) != 0L || fdCheckIo(inside, 0L, false, false, 0L, 0L) != 0L
+      || fdReadUser(inside, 0L, work, 1L) >= 0L || fdTableFree(inside) != 0L) { return 29; }
+  if (!wireRead(sq, 5L, "说明.txt", 65L) || !wireRead(sq, 93L, "/资料/说明.txt", 66L)) { return 19; }
+  if (!wireRead(sq, 5L, "/tmp/禁止", -1L) || !wireRead(sq, 93L, "/tmp/别名", -1L)
+      || !wireRead(sq, 5L, "/tmp/多链接", -1L) || !wireRead(sq, 93L, "/tmp/受限/正文", -1L)
+      || !wireRead(sq, 5L, "/tmp/说明.TXT", -1L) || !wireRead(sq, 93L, "/资料/说明.TXT", -1L)) { return 26; }
+  if (procSetCurrent(owner) != 0L || fdClose(table, fdResolveHandle(table, unrelated)) != 0L
+      || procSetCurrent(child) != 0L || !wireRead(sq, 93L, "/tmp/说明.txt", 65L) || !wireRead(sq, 5L, "/资料/说明.txt", 66L)) { return 20; }
+  if (!wireRead(sq, 5L, "/资料/禁止", -1L) || !wireRead(sq, 93L, "/资料/别名", -1L)
+      || !wireRead(sq, 5L, "/资料/多链接", -1L) || !wireRead(sq, 93L, "/资料/受限/正文", -1L)
+      || !wireRead(sq, 5L, "/资料/.pi/config.json", -1L) || !wireRead(sq, 93L, "/tmp/.config/应用", -1L)) { return 21; }
+  if (openFile(child, work, "deny", 1L) >= 0L || openFile(child, work, "DENY", 1L) >= 0L
+      || openFile(child, work, "alias", 1L) >= 0L || openFile(child, work, "linked", 1L) >= 0L
+      || openFile(child, work, "missing", 1L) >= 0L || openFile(child, work, "plain", 2L) >= 0L
+      || openFile(child, work, "/dev/tty", 1L) >= 0L || openFile(child, work, "../other", 1L) >= 0L) { return 12; }
+  long handle = openFile(child, work, "plain", 1L);
+  if (handle < 0L) { return (int)(200L - handle); }
+  long file = fdResolveHandle(files, handle);
+  if (fdReadUser(files, file, work, 1L) != 1L || memory::loadOctet(work) != 81L) { return 13; }
+  long forked = procFork(child);
+  if (forked <= 0L || procSetCurrent(forked) != 0L || !procManagedPeer(child, forked)
+      || openFile(forked, work, "deny", 1L) >= 0L || openFile(forked, work, "alias", 1L) >= 0L) { return 14; }
+  long copy = procFdTable(forked);
+  if (fdReadUser(copy, file, work, 1L) != 1L || memory::loadOctet(work) != 82L) { return 15; }
+  memory::store64(1L, 88750000L);
+  if (fdReadUser(copy, file, work, 1L) >= 0L || openFile(forked, work, "plain", 1L) >= 0L
+      || openFile(forked, work, "moved", 1L) >= 0L || openFile(forked, work, "missing", 1L) >= 0L) { return 16; }
+  memory::store64(2L, 88750000L);
+  if (openFile(forked, work, "plain", 1L) >= 0L || fdReadUser(copy, file, work, 1L) >= 0L
+      || openFile(forked, work, "/资料/更名/正文", 1L) >= 0L) { return 17; }
+  fdNasRenamePaths("/资料/受限", "/资料/移出");
+  if (openFile(forked, work, "/资料/移出/正文", 1L) >= 0L) { return 27; }
+  if (procSetCurrent(child) != 0L || fdWriteUser(files, 1L, work, 1L) != 1L || procSetCurrent(owner) != 0L
+      || pttyMasterRead(id, work, 1L) != 1L || pttySlaveWrite(id, work, 1L) >= 0L) { return 18; }
+  if (procSetCurrent(child) != 0L || !shellCalls(sq, child) || procSetCurrent(owner) != 0L) { return 22; }
+  long got = pttyMasterRead(id, work, 128L);
+  if (got != 10L) { return (int)(400L + got); }
+  if (obr::text::encode(work + 128L, 128L, "guard-ok\r\n") != 10L || memory::compare(work, work + 128L, 10L) != 0L) { return 23; }
+  if (pttyMasterRead(id, work, 1L) != -11L) { return 24; }
+  return 0;
+}

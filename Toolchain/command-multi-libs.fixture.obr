@@ -1,0 +1,20 @@
+#DYN
+import argblock;
+import nqslib;
+import terminfo;
+import obr.text.text;
+
+deRfun main(array[string] args): int {
+  array[long, 1024] storage;
+  long buffer = (long)&storage[0];
+  long term = buffer + 4096L;
+  if (obr::text::encode(term, 8L, "zeros") != 5L) { return 1; }
+  long bytes = entry(buffer, 4096L, term, 5L);
+  long valid = 0L;
+  if (bytes <= 0L || obr::text::decode(buffer, bytes, &valid) != "zeros|console|ZerOS console grid\ncols#80\nlines#24\n" || valid != 1L) { return 2; }
+  if (entry(buffer, 1L, term, 5L) >= 0L) { return 3; }
+  if (obr::text::encode(term, 32L, "/var/spool/nqs") != 14L) { return 4; }
+  bytes = nqsPath(term, 14L, 17L, buffer);
+  if (obr::text::decode(buffer, bytes, &valid) != "/var/spool/nqs/job.17" || valid != 1L) { return 5; }
+  return 0;
+}

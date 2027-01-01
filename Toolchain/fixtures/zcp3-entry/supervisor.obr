@@ -1,0 +1,7 @@
+#VERSION 2
+import obr.sys.os;
+deRfun main(): long {
+  long rc = obr::os::entry(3L, 23456L, 512L);
+  if (rc != 0L) return rc;
+  return obr::os::request(3L);
+}

@@ -2,33 +2,39 @@
 import memory;
 import fixture;
 
-const long FakeCount = 200000000L;
-const long FakeValid = 200000064L;
-const long FakeStatus = 200000128L;
-const long FakeReads = 200000192L;
+const long FakeCount = 0L;
+const long FakeValid = 1L;
+const long FakeStatus = 2L;
+const long FakeReads = 3L;
+
+deRfun fixtureSlot(long index): long {
+  static long address = 0L;
+  if (address == 0L) { address = (long)memory::alloc(32L); }
+  return address + index * 8L;
+}
 
 deRfun fakeReset(long count, long valid, long status): void {
-  memory::store64(count, FakeCount);
-  memory::store64(valid, FakeValid);
-  memory::store64(status, FakeStatus);
-  memory::store64(0L, FakeReads);
+  memory::store64(count, fixtureSlot(FakeCount));
+  memory::store64(valid, fixtureSlot(FakeValid));
+  memory::store64(status, fixtureSlot(FakeStatus));
+  memory::store64(0L, fixtureSlot(FakeReads));
 }
 
 deRfun fakeReads(): long {
-  return memory::load64(FakeReads);
+  return memory::load64(fixtureSlot(FakeReads));
 }
 
 deRfun obr::abi::procCount(): long {
-  long status = memory::load64(FakeStatus);
+  long status = memory::load64(fixtureSlot(FakeStatus));
   if (status != 0L) { return status; }
-  return memory::load64(FakeCount);
+  return memory::load64(fixtureSlot(FakeCount));
 }
 
 deRfun obr::abi::procRead(long index, long* pid, long* ppid, long* user, long* state, long* core, long* code): long {
-  memory::store64(memory::load64(FakeReads) + 1L, FakeReads);
-  long status = memory::load64(FakeStatus);
+  memory::store64(memory::load64(fixtureSlot(FakeReads)) + 1L, fixtureSlot(FakeReads));
+  long status = memory::load64(fixtureSlot(FakeStatus));
   if (status != 0L) { return status; }
-  if (index < 0L || index >= memory::load64(FakeValid)) { return -22L; }
+  if (index < 0L || index >= memory::load64(fixtureSlot(FakeValid))) { return -22L; }
   *pid = (index + 1L) * 10L;
   *ppid = index + 1L;
   *user = 100L + index;

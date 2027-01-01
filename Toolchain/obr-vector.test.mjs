@@ -10,7 +10,7 @@
  * heap arrays/lists/maps/tuples/Option/generics/aliases/namespace/fn/closure/
  * interface, ZCP3 32-bit-lane vector block instruction path for int/uint
  * add/sub/mul/xor (N=2..16), object/archive/link/determinism/debug sidecar,
- * unhandled bounds halt, located negatives and legacy rejections.
+ * unhandled bounds halt, located negative diagnostics.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -18,6 +18,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -33,8 +34,7 @@ for (const [label, tool] of [["obrc", compiler], ["obrld", linker], ["obrar", ar
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-vector-"));
+const work = languageTestWork("obr-vector");
 
 const { outputFiles } = await build({
   stdin: {
@@ -95,7 +95,7 @@ function runZcp3(file, label) {
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function compileNegative(name, source, pattern, flags = ["-zbin"]) {
+function compileNegative(name, source, pattern, flags = []) {
   const compiled = compileSource(source, flags, name, 1, `${name}.bad`);
   const text = `${compiled.result.stdout}\n${compiled.result.stderr}`;
   assert.match(text, pattern, `${name}: expected diagnostic ${pattern}\n${text}`);
@@ -387,27 +387,23 @@ const negatives = [
   ["const-local", "#VERSION 2\ndeRfun main(): int { const vector[int, 2] v = vector[int, 2](1, 2); return 0; }\n", /向量不支持 const 变量/],
   ["condition", "#VERSION 2\ndeRfun main(): int { vector[int, 2] v = vector[int, 2](1, 2); if (v) return 1; return 0; }\n", /条件不能是向量值/],
   ["ternary", "#VERSION 2\ndeRfun main(): int { vector[int, 2] a = vector[int, 2](1, 2); vector[int, 2] b = true ? a : a; return 0; }\n", /三元表达式不能选向量值/],
-  ["legacy-decl", "#VERSION 2\ndeRfun main(): int { vector[int, 2] v = vector[int, 2](1, 2); return 0; }\n", /向量 vector\[T, N\] 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-param", "#VERSION 2\ndeRfun f(vector[int, 2] v): int { return v[0]; }\ndeRfun main(): int { return 0; }\n", /向量 vector\[T, N\] 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-struct", "#VERSION 2\nstruct S { vector[int, 2] v; }\ndeRfun main(): int { return 0; }\n", /向量 vector\[T, N\] 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
-  ["legacy-sizeof", "#VERSION 2\ndeRfun main(): int { long n = sizeof(vector[int, 2]); return 0; }\n", /向量 vector\[T, N\] 只在 ZCP3\/ZBIN 后端支持/, ["--legacy"]],
 ];
 
 try {
-  const first = compileSource(source, ["-zbin", "-debug"], "vector-a");
-  const second = compileSource(source, ["-zbin", "-debug"], "vector-b");
+  const first = compileSource(source, ["-debug"], "vector-a");
+  const second = compileSource(source, ["-debug"], "vector-b");
   assert.deepEqual(fs.readFileSync(first.output), fs.readFileSync(second.output), "vector binary deterministic");
   const debugText = fs.readFileSync(`${first.output}.debug`, "utf8");
   assert.ok(debugText.startsWith("obr-zbin-debug 1\n"), "vector debug sidecar header");
   assert.ok(debugText.includes("main"), "vector debug sidecar records main");
   assert.equal(runZcp3(first.output, "vector fixture"), 0n, "vector fixture returns zero");
 
-  const unhandled = compileSource(unhandledSource, ["-zbin"], "vector-unhandled");
+  const unhandled = compileSource(unhandledSource, [], "vector-unhandled");
   const unhandledRun = runZcp3Raw(unhandled.output, "vector unhandled bounds");
   assert.equal(unhandledRun.result.kind, "halt", "unhandled vector bounds halts");
   assert.equal(BigInt.asIntN(64, unhandledRun.core.getRegister(0)), -1n, "unhandled vector bounds r0=-1");
 
-  const pieSource = `#VERSION 2
+  const executableSource = `#VERSION 2
 deRfun main(): int {
   vector[int, 4] a = vector[int, 4](1, 2, 3, 4);
   vector[int, 4] b = a + a;
@@ -415,23 +411,23 @@ deRfun main(): int {
   return 0;
 }
 `;
-  const pie = compileSource(pieSource, ["-zbin", "-pie"], "vector-pie");
-  assert.equal(runZcp3(pie.output, "vector -pie"), 0n, "vector fixture works with -pie");
+  const executable = compileSource(executableSource, [], "vector-executable");
+  assert.equal(runZcp3(executable.output, "vector default executable"), 0n, "vector fixture works with default executable");
 
   fs.writeFileSync(path.join(work, "vec_link.mr"), linkHeader, "utf8");
-  compileSource(linkLib, ["-zbin", "-c"], "vec_link", 0, "vec_link.zlo");
-  compileSource(linkMain, ["-zbin", "-c"], "vec_main", 0, "vec_main.zlo");
-  const archiveResult = spawnSync(archiver, ["r", "vec_link.zla", "vec_link.zlo", "--zbin", "--sort", "name"], {
+  compileSource(linkLib, ["-c"], "vec_link", 0, "vec_link.zlo");
+  compileSource(linkMain, ["-c"], "vec_main", 0, "vec_main.zlo");
+  const archiveResult = spawnSync(archiver, ["r", "vec_link.zla", "vec_link.zlo", "--sort", "name"], {
     cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000,
   });
   assert.equal(archiveResult.status, 0, `obrar vector archive: ${archiveResult.stderr}`);
   const linkResult = spawnSync(linker, [
-    "vec_main.zlo", "vec_link.zla", "-zbin", "--entry", "main", "--stack", "65536", "-o", "vector-linked.zbin",
+    "vec_main.zlo", "vec_link.zla", "--entry", "main", "--stack", "65536", "-o", "vector-linked.zbin",
   ], { cwd: work, encoding: "utf8", windowsHide: true, timeout: 120000 });
   assert.equal(linkResult.status, 0, `obrld vector archive failed: ${linkResult.stdout}\n${linkResult.stderr}`);
   assert.equal(runZcp3(path.join(work, "vector-linked.zbin"), "linked vector"), 0n);
 
-  for (const [name, text, pattern, extra = ["-zbin"]] of negatives) {
+  for (const [name, text, pattern, extra = []] of negatives) {
     compileNegative(`vector-neg-${name}`, text, pattern, extra);
   }
   console.log(

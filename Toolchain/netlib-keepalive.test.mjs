@@ -1,28 +1,26 @@
-// Local native guest CPU + virtual Ethernet. No host network or model endpoint.
+// Real ZCP3 with a synthetic Ethernet peer.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import console from 'node:console';
 import { performance } from 'node:perf_hooks';
-import { writeFileSync } from 'node:fs';
-import path from 'node:path';
-import { compileSources, homeBit, makeScratch, readBytes, readI64, removeScratch,
-  repo, runGuestScenario, ca2Pem } from './curl-harness.mjs';
+import { makeScratch, removeScratch, ca2Pem } from './curl-harness.mjs';
+import { compileProbe, netlibTlsFiles, newProbeMemory, probeBase, readBytes, readI64, runProbe } from './fixtures/netlib-probe.mjs';
 
-const probe = `import netlib;
+const probe = `#VERSION 2
+#DYN
+import netlib;
 import memory;
-import obr.proc.proc;
-import obr.sys.os;
+import obr.abi.core;
 
 deRfun now(): long {
-  obr::os::svc(30L);
-  return memory::load64(obr::proc::home() + 128L);
+  return obr::abi::monotonicMs();
 }
 
 deRfun turn(long i, string url, string token, long mode): void {
-  long slot = obr::proc::home() + 40000000L + i * 4096L;
-  long body = slot + 256L;
+  long slot = 805306368L + i * 512L;
+  long body = slot + 32L;
   memory::storeOctet(123L, body);
-  memory::storeOctet(125L, body + 8L);
+  memory::storeOctet(125L, body + 1L);
   netlib::clearHeaders();
   netlib::header("Content-Type", "application/json");
   netlib::header("Accept", "text/event-stream, application/json");
@@ -31,7 +29,7 @@ deRfun turn(long i, string url, string token, long mode): void {
   HttpResult result;
   long h = netlib::httpOpenEx("POST", url, "Authorization", token, body, 2L, 2000L, &result);
   memory::store64(result.status, slot);
-  if (h <= 0L) { memory::store64(now() - start, slot + 64L); return; }
+  if (h <= 0L) { memory::store64(now() - start, slot + 8L); return; }
   if (i == 1L && netlib::httpReused(h) != 1L) return;
   if (i == 13L && netlib::httpReused(h) != 0L) return;
   if (i > 25L && i < 37L && netlib::httpReused(h) != 1L) return;
@@ -39,16 +37,16 @@ deRfun turn(long i, string url, string token, long mode): void {
   long n = 1L;
   long total = 0L;
   while (n > 0L && total < 400L && mode != 2L) {
-    n = netlib::httpRead(h, body + total * 8L, 3L, 100L);
-    if (total == 0L) memory::store64(now() - start, slot + 64L);
+    n = netlib::httpRead(h, body + total, 3L, 100L);
+    if (total == 0L) memory::store64(now() - start, slot + 8L);
     if (n > 0L) total = total + n;
   }
   if (n < 0L) total = n;
-  memory::store64(total, slot + 128L);
+  memory::store64(total, slot + 16L);
   long rc = 0L;
   if (mode == 1L || n < 0L) rc = netlib::httpAbort(h);
   else rc = netlib::httpClose(h);
-  memory::store64(rc, slot + 192L);
+  memory::store64(rc, slot + 24L);
 }
 
 deRfun main(): int {
@@ -69,7 +67,7 @@ deRfun main(): int {
   turn(14L, url, "b", 2L);
   turn(15L, "http://peer.test/close", "b", 0L);
   turn(16L, "http://peer.test/fin", "b", 0L);
-  obr::os::dwell(10L); /* one virtual hop: queued FIN after our last ACK */
+  obr::abi::sleepNanos(0L, 10000000L); /* one virtual hop: queued FIN after our last ACK */
   turn(17L, url, "b", 0L);
   netlib::setOption(netlib::HttpOptKeepAlive, 0L);
   netlib::setOption(netlib::HttpOptKeepAlive, 1L);
@@ -81,9 +79,10 @@ deRfun main(): int {
   netlib::reset();
   if (netlib::start(2000L) != 0L) return 4;
   turn(23L, "http://peer.test/expire", "b", 0L);
-  obr::os::dwell(1000L);
+  obr::abi::sleepNanos(1L, 0L);
   turn(24L, url, "b", 0L);
   url = "https://server.test/events";
+  if (netlib::setTextOption(netlib::HttpOptCaBundle, "/netlib-ca.pem") != 0L) return 7;
   i = 25L;
   while (i < 37L) {
     turn(i, url, "test", 0L);
@@ -97,15 +96,13 @@ deRfun main(): int {
 
 const scratch = makeScratch('keepalive-');
 try {
-  const file = path.join(scratch, 'probe.obr');
-  writeFileSync(file, probe);
-  const image = compileSources([file, ...['netlib','net','niclocal','dhcp','dns','tcp','http','httpreq','x509','tls','https']
-    .map(name => path.join(repo, `Driver/Nic/${name}.obr`)), path.join(repo, 'Compiler/ObrCompiler/lib/obr/proc/proc.obr')], path.join(scratch, 'probe'));
+  const image = compileProbe(probe, scratch);
+  const memory = newProbeMemory();
   const data = 'data: hello\n\ndata: [DONE]\n\n';
   const receivedAt = [];
   let httpNoise = 0, tlsNoise = 0;
-  const {guest, requests, status, events} = await runGuestScenario(image, {
-    name: 'netlib-keepalive', rttMs: 20, files: {'/tmp/other.pem': ca2Pem()},
+  const {requests, status, events} = await runProbe(image, memory, {
+    name: 'netlib-keepalive', rttMs: 20, omitDefaultCa: true, files: { ...netlibTlsFiles, '/tmp/other.pem': ca2Pem() },
     config: 'wire=radio\nmac=02:00:00:00:00:01\nip=dhcp\n',
     peer: {
       dropFirstOffer: true, dropFirstDns: true,
@@ -136,8 +133,8 @@ try {
       },
     },
   });
-  const addr = i => homeBit + 40000000n + BigInt(i) * 4096n;
-  const slot = (i, j) => Number(readI64(guest.memory, addr(i) + BigInt(j) * 64n));
+  const addr = i => probeBase + BigInt(i * 512);
+  const slot = (i, j) => Number(readI64(memory, addr(i) + BigInt(j * 8)));
   const ids = requests.map(r => r.connId);
   const times = ids.map((_,i) => slot(i, 1));
   console.log('connection IDs:', ids, 'virtual ms to first body bytes:', times);
@@ -153,13 +150,14 @@ try {
   const first = type => events.find(e=>e.peer===type).at;
   assert.equal(first('dhcp-offer') - first('drop-dhcp-offer'),4000);
   assert.ok(first('dns') - first('drop-dns') <= 350, 'retry a lost DNS response within the resolver stage');
-  assert.equal(events.filter(e=>e.peer==='config' && e.text==='radio:link').length, 2, 'one link selection per start');
+  assert.equal(events.filter(e => e.peer === 'dhcp-ack').length, 2, 'both initial start and restart acquire a lease');
+  assert.ok(events.filter(e => e.peer === 'link').every(e => e.name === 'radio'), 'reopened channels retain the configured link');
   for (let i = 0; i < 38; i++) {
     assert.equal(slot(i, 0), i === 37 ? -13 : i === 21 ? -4 : 200, `turn ${i} status`);
     if (i === 37 || i === 21) continue;
     assert.equal(slot(i, 3), 0, `turn ${i} release`);
     assert.equal(slot(i, 2), i === 19 ? -4 : i === 14 ? 0 : data.length, `turn ${i} read`);
-    if (i !== 19 && i !== 14) assert.equal(Buffer.from(readBytes(guest.memory, addr(i)+256n, data.length)).toString(), data);
+    if (i !== 19 && i !== 14) assert.equal(Buffer.from(readBytes(memory, addr(i) + 32n, data.length)).toString(), data);
   }
   assert.equal(ids.length, 37, 'no replay on timeout, no request with wrong CA');
   for (const [i,r] of requests.entries()) {

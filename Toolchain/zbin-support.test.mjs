@@ -9,11 +9,8 @@
  * - manifest/blob truncation/corruption self-healing, semantic validation,
  *   force/disabled reads, whole-entry pruning, listing/verification/clear;
  * - real obrc/obrar/obrld object/archive/link cache helpers;
- * - build-guest --zbin --incremental fixture cold/warm/corrupt/invalidation
- *   and --debug sidecar caching with byte-identical full vs warm output;
- * - build-kernel ZBIN incremental cache via fixture plan (source/header/flags/
- *   compiler invalidation, corruption self-heal, --debug, --verify-full) and
- *   unified cache key sharing with build-guest's kernel target.
+ * - production guest/interactive cold, warm and forced cache paths;
+ * - product kernel key agreement and freestanding entry-object invalidation.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -21,8 +18,9 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { hashFile, sha256 } from "./Build/Cache.mjs";
+import { compilerTool, loadHardware, repo } from "./Build/CheckRuntime.mjs";
+import { guestTargets, kernelTarget } from "./Build/Plan.mjs";
 import {
   ZBIN_CACHE_SCHEMA,
   ZbinBuildCache,
@@ -46,30 +44,23 @@ import {
   zbinToolIdentity,
 } from "./Build/ZbinSupport.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const exe = process.platform === "win32" ? ".exe" : "";
-const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${exe}`);
-const obrld = path.join(repo, "Compiler/ObrCompiler", `obrld${exe}`);
-const obrar = path.join(repo, "Compiler/ObrCompiler", `obrar${exe}`);
+const obrc = compilerTool("obrc");
+const obrld = compilerTool("obrld");
+const obrar = compilerTool("obrar");
 for (const [label, tool] of [["obrc", obrc], ["obrld", obrld], ["obrar", obrar]]) {
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
 const require = createRequire(import.meta.url);
 const zbinView = require(path.join(repo, "Compiler/ObrLanguageTools/codecs/zbinView.js"));
 const buildGuest = path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs");
-const buildKernel = path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs");
+const interactive = path.join(repo, "Toolchain/Build/Interactive.mjs");
 const cacheCli = path.join(repo, "Toolchain/zbin-cache.mjs");
-const tempRoot = path.join(repo, "dev", "tmp");
-fs.mkdirSync(tempRoot, { recursive: true });
-const work = fs.mkdtempSync(path.join(tempRoot, "zbin-support-test-"));
+const work = fs.mkdtempSync(path.join(process.env.ZEROS_BUILD_TEST_TMP || os.tmpdir(), "zbin-support-test-"));
 
 const cleanEnv = { ...process.env };
 for (const key of [
   "ZEROS_ZBIN_CACHE_DIR",
   "ZEROS_ZBIN_CACHE_MAX_BYTES",
-  "ZEROS_ZBIN_GUEST_PLAN",
-  "ZEROS_ZBIN_KERNEL_PLAN",
   "ZEROS_ZBIN_OBRC",
   "ZEROS_ZBIN_OBRLD",
 ]) {
@@ -117,49 +108,6 @@ function runNode(script, args, { env = {}, cwd = repo } = {}) {
   return result;
 }
 
-function lastLine(text) {
-  const lines = String(text ?? "").trim().split(/\r?\n/).filter(Boolean);
-  return lines.length > 0 ? lines[lines.length - 1] : "";
-}
-
-function parseKernelSummary(stdout) {
-  const line = String(stdout).split(/\r?\n/).find((item) => item.startsWith("kernel-full ok "));
-  assert.ok(line, `missing kernel-full summary in:\n${stdout}`);
-  const hash = /sha256=([0-9a-f]{64})/.exec(line)?.[1] ?? null;
-  const key = /key=([0-9a-f]{64})/.exec(line)?.[1] ?? null;
-  return {
-    line,
-    hash,
-    key,
-    cache: /cache=(hit|miss)/.exec(line)?.[1] ?? null,
-    hits: Number(/hits=(\d+)/.exec(line)?.[1] ?? NaN),
-    misses: Number(/misses=(\d+)/.exec(line)?.[1] ?? NaN),
-    corrupt: /corrupt=(\d+)/.exec(line) ? Number(/corrupt=(\d+)/.exec(line)[1]) : 0,
-    verifyFull: /full=([0-9a-f]{64})/.exec(line)?.[1] ?? null,
-  };
-}
-
-function parseGuestSummary(stdout) {
-  const line = String(stdout).split(/\r?\n/).find((item) => item.startsWith("guest ok "));
-  assert.ok(line, `missing guest ok summary in:\n${stdout}`);
-  return {
-    line,
-    hits: Number(/hits=(\d+)/.exec(line)?.[1] ?? NaN),
-    misses: Number(/misses=(\d+)/.exec(line)?.[1] ?? NaN),
-    corrupt: /corrupt=(\d+)/.exec(line) ? Number(/corrupt=(\d+)/.exec(line)[1]) : 0,
-  };
-}
-
-function snapshotFiles(dir, names) {
-  const out = {};
-  for (const name of names) {
-    const full = path.join(dir, name);
-    assert.ok(fs.existsSync(full), `missing output ${name} in ${dir}`);
-    out[name] = sha256(fs.readFileSync(full));
-  }
-  return out;
-}
-
 function corruptBlob(cacheDir, key, blobIndex = 0) {
   const paths = zbinCachePaths(cacheDir, key);
   const blob = paths.blob(blobIndex);
@@ -174,16 +122,6 @@ function writeFile(root, relative, text) {
   fs.mkdirSync(path.dirname(full), { recursive: true });
   fs.writeFileSync(full, text, "utf8");
   return full;
-}
-
-function copyRuntimeDlls(toolDir, destDir) {
-  if (process.platform !== "win32") return;
-  const names = ["libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"];
-  const searchDirs = [toolDir, ...(process.env.PATH ?? "").split(path.delimiter).filter(Boolean)];
-  for (const name of names) {
-    const found = searchDirs.map((dir) => path.join(dir, name)).find((candidate) => fs.existsSync(candidate));
-    if (found) fs.copyFileSync(found, path.join(destDir, name));
-  }
 }
 
 try {
@@ -217,7 +155,7 @@ try {
     targetId: "app",
     kind: "executable",
     compiler: compilerV1,
-    flags: ["-zbin", "--heap-bytes", "33554432", "--bit-address-memory", "-pie", "-slot", "0"],
+    flags: ["--freestanding", "--heap-bytes", "33554432"],
     includes: ["include"],
     sources: ["src/main.obr"],
     options: { outputName: "app" },
@@ -226,8 +164,8 @@ try {
   assert.equal(baseInput.schema, ZBIN_CACHE_SCHEMA);
   assert.equal(baseInput.format.container, "ZBIN");
   assert.equal(baseInput.format.formatVersion, 1);
-  assert.equal(baseInput.format.abi, "ZCP3-1");
-  assert.equal(baseInput.format.isa, "ZCP3-1");
+  assert.equal(baseInput.format.abi, "ZKABI2");
+  assert.equal(baseInput.format.isa, "ZCP3");
   assert.equal(baseInput.format.endian, "little");
   assert.equal(baseInput.format.instructionBytes, 16);
   assert.equal(baseInput.format.registerCount, 64);
@@ -235,7 +173,7 @@ try {
   assert.equal(baseInput.options.kind, "executable");
   assert.equal(baseInput.options.includes[0], "include");
   assert.equal(baseInput.options.heapBytes, "33554432");
-  assert.equal(baseInput.options.bitAddressMemory, true);
+  assert.equal(Object.hasOwn(baseInput.options, "bitAddressMemory"), false);
   const baseKey = zbinCacheKey(baseInput);
   assert.match(baseKey, /^[0-9a-f]{64}$/);
   assert.equal(zbinCacheKey(normalizeZbinCacheInput(baseInput)), baseKey, "normalization is idempotent");
@@ -270,12 +208,11 @@ try {
   recordVariant("targetKind", buildZbinSourceTargetInput({ ...baseInputArgs, kind: "shared" }));
   recordVariant("driverKind", buildZbinSourceTargetInput({ ...baseInputArgs, kind: "driver" }));
   for (const [name, flags] of [
-    ["heapBytesFlag", ["-zbin", "--heap-bytes", "1048576", "--bit-address-memory", "-pie", "-slot", "0"]],
-    ["bitAddressMemoryFlag", ["-zbin", "--heap-bytes", "33554432", "-pie", "-slot", "0"]],
-    ["debugFlag", ["-zbin", "--heap-bytes", "33554432", "--bit-address-memory", "-pie", "-slot", "0", "-debug"]],
-    ["pieFlag", ["-zbin", "--heap-bytes", "33554432", "--bit-address-memory", "-slot", "0"]],
-    ["slotFlag", ["-zbin", "--heap-bytes", "33554432", "--bit-address-memory", "-pie", "-slot", "1"]],
-    ["flagOrder", ["-slot", "0", "-pie", "--bit-address-memory", "--heap-bytes", "33554432", "-zbin"]],
+    ["heapBytesFlag", ["--freestanding", "--heap-bytes", "1048576"]],
+    ["optimizationFlag", [...baseInputArgs.flags, "--no-zcp3-opt"]],
+    ["debugFlag", [...baseInputArgs.flags, "-debug"]],
+    ["freestandingFlag", baseInputArgs.flags.filter((flag) => flag !== "--freestanding")],
+    ["flagOrder", ["--heap-bytes", "33554432", "--freestanding"]],
   ]) {
     recordVariant(name, buildZbinSourceTargetInput({ ...baseInputArgs, flags }));
   }
@@ -610,15 +547,15 @@ try {
         targetId: name,
         source: name,
         compiler: obrcIdentity,
-        flags: ["-c", "-zbin"],
+        flags: ["-c", "--freestanding"],
         includes: [objWork],
       });
       const lookup = await objCache.lookup(input);
       if (lookup.hit) return { bytes: lookup.artifacts[0].data, lookup, input };
-      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "zbin-obj-"));
+      const tempDir = fs.mkdtempSync(path.join(work, "zbin-obj-"));
       try {
         const tempOut = path.join(tempDir, artifactName);
-        runTool(obrc, ["-c", "-zbin", source, "-I", objWork, "-o", tempOut], { cwd: objWork });
+        runTool(obrc, ["-c", "--freestanding", source, "-I", objWork, "-o", tempOut], { cwd: objWork });
         const artifacts = collectZbinOutputArtifacts(tempOut, artifactName);
         await objCache.store(input, artifacts);
         const bytes = fs.readFileSync(tempOut);
@@ -661,16 +598,16 @@ try {
       targetId: "lib",
       members: [{ name: "lib.zlo", path: libZlo }],
       compiler: obrarIdentity,
-      flags: ["--zbin", "--sort", "name"],
+      flags: ["--sort", "name"],
       options: { order: "name" },
     });
     const archiveLookup = await archiveCache.lookup(archiveInput);
     assert.equal(archiveLookup.hit, false);
-    const archiveTemp = fs.mkdtempSync(path.join(os.tmpdir(), "zbin-ar-"));
+    const archiveTemp = fs.mkdtempSync(path.join(work, "zbin-ar-"));
     let archiveBytes;
     try {
       const archivePath = path.join(archiveTemp, "lib.zla");
-      runTool(obrar, ["r", archivePath, libZlo, "--zbin", "--sort", "name"], { cwd: archiveTemp });
+      runTool(obrar, ["r", archivePath, libZlo, "--sort", "name"], { cwd: archiveTemp });
       const artifacts = collectZbinOutputArtifacts(archivePath, "lib.zla");
       archiveBytes = artifacts[0].data;
       assert.equal(zbinView.parseZbin(archiveBytes).kindName, "archive");
@@ -684,32 +621,33 @@ try {
       targetId: "lib",
       members: [{ name: "lib.zlo", sha256: sha256("changed-object") }],
       compiler: obrarIdentity,
-      flags: ["--zbin", "--sort", "name"],
+      flags: ["--sort", "name"],
       options: { order: "name" },
     });
     assert.notEqual(zbinCacheKey(changedArchiveInput), zbinCacheKey(archiveInput));
 
     const linkCacheDir = path.join(work, "link-cache");
     const linkCache = new ZbinBuildCache({ cacheDir: linkCacheDir });
+    const archivePath = path.join(objOutDir, "lib.zla");
+    fs.writeFileSync(archivePath, archiveBytes);
+    const linkInputs = { objects: [{ name: "main.zlo", path: mainZlo }], archives: [archivePath] };
     const linkInput = buildZbinLinkCacheInput({
       repoRoot: objWork,
       targetId: "linked",
       compiler: obrcIdentity,
       linker: obrldIdentity,
-      objects: [
-        { name: "main.zlo", path: mainZlo },
-        { name: "lib.zlo", path: libZlo },
-      ],
-      flags: ["-zbin", "--entry", "main", "--stack", "65536"],
+      ...linkInputs,
+      flags: ["--stack", "65536"],
       options: { kind: "executable", entrySymbol: "main", stack: "65536" },
     });
     const linkLookup = await linkCache.lookup(linkInput);
     assert.equal(linkLookup.hit, false);
-    const linkTemp = fs.mkdtempSync(path.join(os.tmpdir(), "zbin-ld-"));
+    const linkTemp = fs.mkdtempSync(path.join(work, "zbin-ld-"));
     let linkedBytes;
     try {
       const linkedPath = path.join(linkTemp, "linked.zbin");
-      runTool(obrld, [mainZlo, libZlo, "-zbin", "--entry", "main", "--stack", "65536", "-o", linkedPath], { cwd: linkTemp });
+      const linkArgs = [mainZlo, archivePath, "--stack", "65536", "-o", linkedPath];
+      runTool(obrld, linkArgs, { cwd: linkTemp });
       const artifacts = collectZbinOutputArtifacts(linkedPath, "linked.zbin");
       linkedBytes = artifacts[0].data;
       assert.equal(zbinView.parseZbin(linkedBytes).kindName, "executable");
@@ -717,6 +655,12 @@ try {
       const hitLink = await linkCache.lookup(linkInput);
       assert.equal(hitLink.hit, true);
       assert.deepEqual(hitLink.artifacts[0].data, linkedBytes);
+      runTool(obrld, linkArgs, { cwd: linkTemp });
+      assert.deepEqual(fs.readFileSync(linkedPath), linkedBytes);
+      const { Runtime } = await loadHardware();
+      const image = new Runtime.Hardware.Cpu.ZbinRuntime().loadExecutable(linkedBytes);
+      assert.equal(image.core.runSlice(10000).kind, "halt");
+      assert.equal(image.core.getRegister(0), 0n);
     } finally {
       fs.rmSync(linkTemp, { recursive: true, force: true });
     }
@@ -727,11 +671,8 @@ try {
         targetId: "linked",
         compiler: obrcIdentity,
         linker: { ...obrldIdentity, identity: sha256("patched-linker") },
-        objects: [
-          { name: "main.zlo", path: mainZlo },
-          { name: "lib.zlo", path: libZlo },
-        ],
-        flags: ["-zbin", "--entry", "main", "--stack", "65536"],
+        ...linkInputs,
+        flags: ["--stack", "65536"],
         options: { kind: "executable", entrySymbol: "main", stack: "65536" },
       })),
       linkKey,
@@ -743,367 +684,34 @@ try {
     assert.equal(zbinCacheKey(linkInput), linkKey);
   }
 
-  /* ---------------------------------------------------------------------- */
-  /* 4. build-guest --zbin --incremental with a minimal fixture plan.        */
-  /* ---------------------------------------------------------------------- */
-  {
-    const guestWork = path.join(work, "guest-fixture");
-    writeFile(guestWork, "src/hello.obr", "deRfun main(): int { return 0; }\n");
-    writeFile(guestWork, "src/libx.obr", "export deRfun twice(long x): long { return x + x; }\n");
-    writeFile(guestWork, "src/driver.obr", "deRfun main(): int { return 0; }\n");
-    const makePlan = (outDir, { helloExtra = [] } = {}) => ({
-      targets: [
-        {
-          id: "hello",
-          sources: ["src/hello.obr"],
-          includes: ["src"],
-          linkFlags: ["-pie", "-slot", "0", ...helloExtra],
-          output: `${outDir}/hello`,
-        },
-        {
-          id: "libx",
-          sources: ["src/libx.obr"],
-          includes: ["src"],
-          linkFlags: ["-shared", "-slot", "0"],
-          output: `${outDir}/libx.zdll`,
-        },
-        {
-          id: "driver",
-          sources: ["src/driver.obr"],
-          includes: ["src"],
-          linkFlags: ["-slot", "0"],
-          output: `${outDir}/driver.zo`,
-          driver: true,
-        },
-      ],
-    });
-    const writePlan = (name, plan) => {
-      const planPath = path.join(guestWork, name);
-      fs.writeFileSync(planPath, `${JSON.stringify(plan, null, 2)}\n`, "utf8");
-      return planPath;
-    };
-    const guestCache = path.join(guestWork, "cache");
-    const planA = writePlan("plan-a.json", makePlan("out-a"));
-    const cold = runNode(buildGuest, ["--zbin", "--incremental", "--jobs", "4", "--cache-dir", guestCache, "--verbose"], {
-      env: { ZEROS_ZBIN_GUEST_PLAN: planA },
-    });
-    const coldSummary = parseGuestSummary(cold.stdout);
-    assert.equal(coldSummary.hits, 0);
-    assert.equal(coldSummary.misses, 3);
-    const outANames = ["hello", "libx.zdll", "driver.zo"];
-    const fullFiles = snapshotFiles(path.join(guestWork, "out-a"), outANames);
-    assert.equal(zbinView.parseZbin(fs.readFileSync(path.join(guestWork, "out-a/hello"))).kindName, "executable");
-    assert.equal(zbinView.parseZbin(fs.readFileSync(path.join(guestWork, "out-a/libx.zdll"))).kindName, "shared");
-    assert.equal(zbinView.parseZbin(fs.readFileSync(path.join(guestWork, "out-a/driver.zo"))).kindName, "driver");
-
-    const planB = writePlan("plan-b.json", makePlan("out-b"));
-    const warm = runNode(buildGuest, ["--zbin", "--incremental", "--jobs", "4", "--cache-dir", guestCache, "--verbose"], {
-      env: { ZEROS_ZBIN_GUEST_PLAN: planB },
-    });
-    const warmSummary = parseGuestSummary(warm.stdout);
-    assert.equal(warmSummary.hits, 3);
-    assert.equal(warmSummary.misses, 0);
-    const warmFiles = snapshotFiles(path.join(guestWork, "out-b"), outANames);
-    assert.deepEqual(warmFiles, fullFiles, "warm incremental bytes equal cold full bytes");
-
-    /* Independent --full direct compile matches incremental artifacts byte-for-byte. */
-    const planFull = writePlan("plan-full.json", makePlan("out-full"));
-    const guestFullCache = path.join(guestWork, "cache-unused");
-    const directFull = runNode(buildGuest, ["--zbin", "--full", "--jobs", "4", "--cache-dir", guestFullCache], {
-      env: { ZEROS_ZBIN_GUEST_PLAN: planFull },
-    });
-    assert.match(directFull.stdout, /^guest ok mode=zbin-full /m);
-    assert.deepEqual(snapshotFiles(path.join(guestWork, "out-full"), outANames), fullFiles);
-    assert.equal((await listZbinCache(guestFullCache)).count, 0, "--full does not touch the ZBIN cache");
-
-    /* Corrupt one entry: auto-detect, remove, rebuild, stay byte-identical. */
-    const guestListing = await listZbinCache(guestCache);
-    const helloEntry = guestListing.entries.find((entry) => entry.target === "hello");
-    assert.ok(helloEntry, "hello cache entry exists");
-    corruptBlob(guestCache, helloEntry.key, 0);
-    const planC = writePlan("plan-c.json", makePlan("out-c"));
-    const corruptRun = runNode(buildGuest, ["--zbin", "--incremental", "--jobs", "4", "--cache-dir", guestCache, "--verbose"], {
-      env: { ZEROS_ZBIN_GUEST_PLAN: planC },
-    });
-    const corruptSummary = parseGuestSummary(corruptRun.stdout);
-    assert.equal(corruptSummary.corrupt, 1);
-    assert.equal(corruptSummary.hits, 2);
-    assert.equal(corruptSummary.misses, 1);
-    assert.deepEqual(snapshotFiles(path.join(guestWork, "out-c"), outANames), fullFiles);
-    const healedRun = runNode(buildGuest, ["--zbin", "--incremental", "--jobs", "4", "--cache-dir", guestCache], {
-      env: { ZEROS_ZBIN_GUEST_PLAN: planC },
-    });
-    assert.equal(parseGuestSummary(healedRun.stdout).hits, 3);
-
-    /* Source change invalidates only that target; restore hits the original entry. */
-    const helloSource = path.join(guestWork, "src/hello.obr");
-    const helloText = fs.readFileSync(helloSource, "utf8");
-    fs.writeFileSync(helloSource, "deRfun main(): int { return 1; }\n", "utf8");
-    const planD = writePlan("plan-d.json", makePlan("out-d"));
-    const sourceRun = runNode(buildGuest, ["--zbin", "--incremental", "--jobs", "4", "--cache-dir", guestCache], {
-      env: { ZEROS_ZBIN_GUEST_PLAN: planD },
-    });
-    const sourceSummary = parseGuestSummary(sourceRun.stdout);
-    assert.equal(sourceSummary.misses, 1);
-    assert.equal(sourceSummary.hits, 2);
-    assert.notEqual(
-      sha256(fs.readFileSync(path.join(guestWork, "out-d/hello"))),
-      fullFiles.hello,
-      "changed source changes output",
-    );
-    fs.writeFileSync(helloSource, helloText, "utf8");
-    const planE = writePlan("plan-e.json", makePlan("out-e"));
-    const restoredRun = runNode(buildGuest, ["--zbin", "--incremental", "--jobs", "4", "--cache-dir", guestCache], {
-      env: { ZEROS_ZBIN_GUEST_PLAN: planE },
-    });
-    assert.equal(parseGuestSummary(restoredRun.stdout).hits, 3);
-    assert.deepEqual(snapshotFiles(path.join(guestWork, "out-e"), outANames), fullFiles);
-
-    /* Flag change invalidates and -debug sidecars are cached/materialized. */
-    const planDebug = writePlan("plan-debug.json", makePlan("out-debug", { helloExtra: ["-debug"] }));
-    const debugRun = runNode(buildGuest, ["--zbin", "--incremental", "--jobs", "4", "--cache-dir", guestCache], {
-      env: { ZEROS_ZBIN_GUEST_PLAN: planDebug },
-    });
-    const debugSummary = parseGuestSummary(debugRun.stdout);
-    assert.equal(debugSummary.misses, 1);
-    assert.equal(debugSummary.hits, 2);
-    const debugOut = path.join(guestWork, "out-debug");
-    const helloDebugHash = hashFile(path.join(debugOut, "hello.debug"));
-    const planDebugB = writePlan("plan-debug-b.json", makePlan("out-debug-b", { helloExtra: ["-debug"] }));
-    const debugWarm = runNode(buildGuest, ["--zbin", "--incremental", "--jobs", "4", "--cache-dir", guestCache], {
-      env: { ZEROS_ZBIN_GUEST_PLAN: planDebugB },
-    });
-    assert.equal(parseGuestSummary(debugWarm.stdout).hits, 3);
-    assert.equal(hashFile(path.join(guestWork, "out-debug-b/hello.debug")), helloDebugHash);
-
-    /* Cache directory env policy works without --cache-dir. */
-    const envCache = path.join(guestWork, "env-cache");
-    const planEnv = writePlan("plan-env.json", makePlan("out-env"));
-    const envRun = runNode(buildGuest, ["--zbin", "--incremental", "--jobs", "4"], {
-      env: { ZEROS_ZBIN_GUEST_PLAN: planEnv, ZEROS_ZBIN_CACHE_DIR: envCache },
-    });
-    assert.equal(parseGuestSummary(envRun.stdout).misses, 3);
-    assert.ok(fs.existsSync(path.join(envCache, "entries")));
-    const envWarm = runNode(buildGuest, ["--zbin", "--incremental", "--jobs", "4"], {
-      env: { ZEROS_ZBIN_GUEST_PLAN: planEnv, ZEROS_ZBIN_CACHE_DIR: envCache },
-    });
-    assert.equal(parseGuestSummary(envWarm.stdout).hits, 3);
-  }
-
-  /* ---------------------------------------------------------------------- */
-  /* 5. build-kernel ZBIN incremental cache with a fixture plan.            */
-  /* ---------------------------------------------------------------------- */
-  {
-    const kernelWork = path.join(work, "kernel-fixture");
-    const fixtures = path.join(repo, "Compiler/ObrCompiler/tests");
-    writeFile(
-      kernelWork,
-      "src/main.obr",
-      "#VERSION 2\nimport zcp3lib;\ndeRfun main(): int {\n  if (triple(7L) != 21L) return 1;\n  return 0;\n}\n",
-    );
-    fs.copyFileSync(path.join(fixtures, "zcp3lib.mr"), path.join(kernelWork, "src/zcp3lib.mr"));
-    fs.copyFileSync(path.join(fixtures, "zcp3lib.obr"), path.join(kernelWork, "src/zcp3lib.obr"));
-    const writeKernelPlan = (name, plan) => {
-      const planPath = path.join(kernelWork, name);
-      fs.writeFileSync(planPath, `${JSON.stringify(plan, null, 2)}\n`, "utf8");
-      return planPath;
-    };
-    const basePlanObject = {
-      id: "kernel",
-      sources: ["src/main.obr", "src/zcp3lib.obr"],
-      includes: ["src"],
-      linkFlags: ["-slot", "2"],
-      output: "out/start",
-    };
-    const planPath = writeKernelPlan("plan.json", basePlanObject);
-    const cacheDir = path.join(kernelWork, "cache");
-    const runKernel = (args, env = {}) =>
-      runNode(buildKernel, ["--cache-dir", cacheDir, "--jobs", "4", ...args], {
-        env: { ZEROS_ZBIN_KERNEL_PLAN: planPath, ...env },
-      });
-
-    const cold = runKernel(["--verbose"]);
-    const coldSummary = parseKernelSummary(cold.stdout);
-    assert.equal(coldSummary.cache, "miss");
-    assert.equal(coldSummary.hits, 0);
-    assert.equal(coldSummary.misses, 1);
-    assert.ok(coldSummary.hash);
-    assert.ok(coldSummary.key);
-    assert.match(cold.stdout, /^kernel image ok format=ZBIN /m);
-    const kernelFile = path.join(kernelWork, "out/start");
-    const baselineHash = hashFile(kernelFile);
-    assert.equal(baselineHash, coldSummary.hash);
-
-    fs.rmSync(kernelFile, { force: true });
-    const warm = runKernel(["--verbose"]);
-    const warmSummary = parseKernelSummary(warm.stdout);
-    assert.equal(warmSummary.cache, "hit");
-    assert.equal(warmSummary.hits, 1);
-    assert.equal(warmSummary.misses, 0);
-    assert.equal(hashFile(kernelFile), baselineHash, "cache hit materializes identical bytes");
-
-    const verified = runKernel(["--verify-full"]);
-    const verifiedSummary = parseKernelSummary(verified.stdout);
-    assert.equal(verifiedSummary.cache, "hit");
-    assert.equal(verifiedSummary.verifyFull, baselineHash);
-
-    /* Independent --full direct compile matches incremental output byte-for-byte. */
-    const directFull = runKernel(["--full"]);
-    const directFullSummary = parseKernelSummary(directFull.stdout);
-    assert.equal(directFullSummary.hash, baselineHash);
-    assert.equal(hashFile(kernelFile), baselineHash);
-
-    const forced = runKernel(["--force"]);
-    const forcedSummary = parseKernelSummary(forced.stdout);
-    assert.equal(forcedSummary.cache, "miss");
-    assert.equal(forcedSummary.hits, 0);
-    assert.equal(forcedSummary.misses, 1);
-    assert.equal(forcedSummary.hash, baselineHash);
-
-    /* Debug build caches and restores the sidecar. */
-    const debugCold = runKernel(["--debug"]);
-    assert.equal(parseKernelSummary(debugCold.stdout).cache, "miss");
-    const debugHash = hashFile(`${kernelFile}.debug`);
-    fs.rmSync(kernelFile, { force: true });
-    fs.rmSync(`${kernelFile}.debug`, { force: true });
-    const debugWarm = runKernel(["--debug", "--verify-full"]);
-    const debugWarmSummary = parseKernelSummary(debugWarm.stdout);
-    assert.equal(debugWarmSummary.cache, "hit");
-    assert.equal(debugWarmSummary.verifyFull, baselineHash);
-    assert.equal(hashFile(`${kernelFile}.debug`), debugHash, "debug sidecar restored byte-for-byte");
-
-    /* Source, header, flag and compiler identity invalidation. */
-    const mainSource = path.join(kernelWork, "src/main.obr");
-    const mainText = fs.readFileSync(mainSource, "utf8");
-    fs.writeFileSync(mainSource, mainText.replace("return 0;", "return 2;"), "utf8");
-    const sourceChanged = parseKernelSummary(runKernel([]).stdout);
-    assert.equal(sourceChanged.cache, "miss");
-    assert.notEqual(sourceChanged.hash, baselineHash);
-    fs.writeFileSync(mainSource, mainText, "utf8");
-    assert.equal(parseKernelSummary(runKernel([]).stdout).cache, "hit", "restored source hits original entry");
-
-    const headerPath = path.join(kernelWork, "src/zcp3lib.mr");
-    const headerText = fs.readFileSync(headerPath, "utf8");
-    fs.writeFileSync(headerPath, `${headerText}\n// header change\n`, "utf8");
-    const headerChanged = parseKernelSummary(runKernel([]).stdout);
-    assert.equal(headerChanged.cache, "miss");
-    assert.equal(headerChanged.hash, baselineHash, "comment-only header change keeps output bytes");
-    fs.writeFileSync(headerPath, headerText, "utf8");
-    assert.equal(parseKernelSummary(runKernel([]).stdout).cache, "hit");
-
-    const flagPlanPath = writeKernelPlan("plan-heap.json", { ...basePlanObject, heapBytes: 8388608 });
-    const flagChanged = parseKernelSummary(runNode(buildKernel, ["--cache-dir", cacheDir, "--jobs", "4"], {
-      env: { ZEROS_ZBIN_KERNEL_PLAN: flagPlanPath },
-    }).stdout);
-    assert.equal(flagChanged.cache, "miss");
-    assert.notEqual(flagChanged.key, coldSummary.key);
-
-    const bitFlagPlanPath = writeKernelPlan("plan-bit.json", { ...basePlanObject, bitAddressMemory: false });
-    const bitChanged = parseKernelSummary(runNode(buildKernel, ["--cache-dir", cacheDir, "--jobs", "4"], {
-      env: { ZEROS_ZBIN_KERNEL_PLAN: bitFlagPlanPath },
-    }).stdout);
-    assert.equal(bitChanged.cache, "miss");
-    assert.notEqual(bitChanged.key, coldSummary.key);
-
-    const patchedDir = path.join(kernelWork, "patched-tool");
-    fs.mkdirSync(patchedDir, { recursive: true });
-    const patchedObrc = path.join(patchedDir, `obrc${exe}`);
-    fs.copyFileSync(obrc, patchedObrc);
-    fs.appendFileSync(patchedObrc, Buffer.from([0x00]));
-    copyRuntimeDlls(path.dirname(obrc), patchedDir);
-    const compilerChanged = parseKernelSummary(runKernel([], { ZEROS_ZBIN_OBRC: patchedObrc }).stdout);
-    assert.equal(compilerChanged.cache, "miss");
-    assert.equal(compilerChanged.hash, baselineHash, "patched compiler overlay keeps deterministic output");
-    assert.notEqual(compilerChanged.key, coldSummary.key);
-    assert.equal(parseKernelSummary(runKernel([]).stdout).cache, "hit", "default compiler hits original entry");
-
-    /* Corruption self-heal through build-kernel. */
-    corruptBlob(cacheDir, coldSummary.key, 0);
-    const corruptRun = runKernel([]);
-    const corruptSummary = parseKernelSummary(corruptRun.stdout);
-    assert.equal(corruptSummary.corrupt, 1);
-    assert.equal(corruptSummary.cache, "miss");
-    assert.equal(corruptSummary.hits, 0);
-    assert.equal(corruptSummary.misses, 1);
-    assert.equal(corruptSummary.hash, baselineHash);
-    assert.match(corruptRun.stderr, /recovered corrupt ZBIN cache entry/);
-    assert.equal(parseKernelSummary(runKernel([]).stdout).cache, "hit");
-
-    /* Truncated manifest self-heal. */
-    fs.truncateSync(zbinCachePaths(cacheDir, coldSummary.key).manifest, 24);
-    const manifestRun = runKernel([]);
-    const manifestSummary = parseKernelSummary(manifestRun.stdout);
-    assert.equal(manifestSummary.corrupt, 1);
-    assert.equal(manifestSummary.cache, "miss");
-    assert.equal(manifestSummary.hash, baselineHash);
-    assert.equal(parseKernelSummary(runKernel([]).stdout).cache, "hit");
-
-    /* Whole-target pruned cache still builds successfully. */
-    const pruneCacheDir = path.join(kernelWork, "cache-prune");
-    const pruneRun = runNode(buildKernel, [
-      "--cache-dir", pruneCacheDir,
-      "--cache-max-bytes", "1",
-      "--jobs", "4",
-    ], { env: { ZEROS_ZBIN_KERNEL_PLAN: planPath } });
-    assert.equal(parseKernelSummary(pruneRun.stdout).hash, baselineHash);
-    assert.equal((await listZbinCache(pruneCacheDir)).count, 0);
-
-    /* Unified key: build-guest's ZBIN kernel target hits build-kernel's entry. */
-    const crossDir = path.join(kernelWork, "cross");
-    const crossCache = path.join(kernelWork, "cache-cross");
-    const crossKernelPlanPath = writeKernelPlan("plan-cross-kernel.json", {
-      ...basePlanObject,
-      output: "cross/kernel/start",
-    });
-    const crossKernel = runNode(buildKernel, ["--cache-dir", crossCache, "--jobs", "4"], {
-      env: { ZEROS_ZBIN_KERNEL_PLAN: crossKernelPlanPath },
-    });
-    const crossKernelSummary = parseKernelSummary(crossKernel.stdout);
-    assert.equal(crossKernelSummary.cache, "miss");
-    const guestCrossPlanPath = path.join(kernelWork, "plan-cross-guest.json");
-    fs.writeFileSync(guestCrossPlanPath, `${JSON.stringify({
-      targets: [{
-        id: "kernel",
-        sources: ["src/main.obr", "src/zcp3lib.obr"],
-        includes: ["src"],
-        linkFlags: ["-slot", "2"],
-        output: "cross/guest/start",
-      }],
-    }, null, 2)}\n`, "utf8");
-    const crossGuest = runNode(buildGuest, [
-      "--zbin", "--incremental", "--jobs", "4", "--cache-dir", crossCache, "--verbose",
-    ], { env: { ZEROS_ZBIN_GUEST_PLAN: guestCrossPlanPath } });
-    const crossGuestSummary = parseGuestSummary(crossGuest.stdout);
-    assert.equal(crossGuestSummary.hits, 1, "build-guest kernel target shares build-kernel cache key");
-    assert.equal(crossGuestSummary.misses, 0);
-    assert.equal(
-      hashFile(path.join(crossDir, "guest/start")),
-      hashFile(path.join(crossDir, "kernel/start")),
-      "cross-tool cached kernel bytes equal",
-    );
-  }
-
-  /* Legacy paths remain full/dry-run compatible. */
-  const legacyGuest = runNode(buildGuest, ["--legacy", "--dry-run"]);
-  assert.match(legacyGuest.stdout, /^mode=full jobs=\d+ targets=\d+/m);
-  const legacyKernel = runNode(buildKernel, ["--legacy", "--dry-run"]);
-  assert.match(legacyKernel.stdout, /^zlo: /m);
-  assert.match(legacyKernel.stdout, /^link: /m);
-
-  console.log(
-    "zbin-support: key dimensions, cache self-heal/prune/verify, object/archive/link cache, " +
-      "guest/kernel incremental fixtures, unified kernel key, legacy dry-run ok",
-  );
+  const coldRoot = path.join(work, "cold-root");
+  const warmRoot = path.join(work, "warm-root");
+  const guestCache = path.join(work, "product-cache");
+  const target = "lib/obr.keymap";
+  const commonArgs = ["--serial", "--incremental", "--debug", target];
+  const env = { OBRC: obrc, ZEROS_ZBIN_CACHE_DIR: guestCache, ZEROS_GUEST_ROOT: coldRoot };
+  const cold = runNode(buildGuest, commonArgs, { env });
+  assert.match(cold.stdout, /hits=0 misses=1 corrupt=0/);
+  const warm = runNode(interactive, ["--root", warmRoot, "--verify", ...commonArgs], { env });
+  assert.match(warm.stdout, /hits=1 misses=0 corrupt=0/);
+  const module = path.join("lib", "obr.keymap.zdll");
+  const sidecars = ["", ".debug", ".obrmeta"];
+  const snapshot = (root) => sidecars.map((suffix) => hashFile(path.join(root, module + suffix)));
+  assert.deepEqual(snapshot(warmRoot), snapshot(coldRoot));
+  const forced = runNode(buildGuest, ["--force", ...commonArgs], { env });
+  assert.match(forced.stdout, /hits=0 misses=1 corrupt=0/);
+  assert.deepEqual(snapshot(warmRoot), snapshot(coldRoot));
+  const coldKernel = kernelTarget(repo, { root: coldRoot });
+  const warmKernel = guestTargets(repo, { root: warmRoot }).find(({ id }) => id === coldKernel.id);
+  const compiler = zbinToolIdentity(obrc, { tool: "obrc" });
+  const kernelKeyParts = (kernel) => ({ id: kernel.id, kind: kernel.kind, flags: [...kernel.modeFlags, ...kernel.flags],
+    sources: kernel.sources, includes: kernel.includes, outputName: path.basename(kernel.output) });
+  assert.deepEqual(kernelKeyParts(warmKernel), kernelKeyParts(coldKernel), "whole guest and kernel use the same key inputs");
+  const flags = coldKernel.modeFlags.filter((flag) => flag !== "--freestanding");
+  const entry = { repoRoot: repo, compiler, source: coldKernel.sources[0], includes: coldKernel.includes };
+  const entryKey = (modeFlags) => zbinCacheKey(buildZbinObjectCacheInput({ ...entry, flags: ["-c", ...modeFlags] }));
+  assert.notEqual(entryKey(coldKernel.modeFlags), entryKey(flags));
+  console.log("zbin-support: key dimensions, cache self-heal/prune/verify, real object/archive/link and production guest cache");
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
-  try {
-    fs.rmdirSync(tempRoot);
-  } catch {
-    /* another concurrent test/tool still uses dev/tmp */
-  }
-  try {
-    fs.rmdirSync(path.dirname(tempRoot));
-  } catch {
-    /* keep non-empty dev directory */
-  }
 }

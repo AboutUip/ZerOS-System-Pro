@@ -1,0 +1,91 @@
+import obr.abi.core;
+import obr.audit.audit;
+import obr.audit.wtmp;
+import obr.proc.bind;
+import obr.proc.limit;
+import obr.proc.live;
+import obr.proc.nodes;
+import obr.proc.session;
+import obr.stat.blocks;
+import obr.sys.status;
+
+private @Fails deRfun storage(): int {
+  long used = 1L; long available = 2L; long capacity = 3L; long nodes = 4L;
+  if (obr::abi::volumeUsage(&used, &available, &capacity, &nodes) != 0L
+      || used != 4096L || available != 65536L || capacity != 512L || nodes != 17L) { return 1; }
+  long total = 0L;
+  if (obr::abi::vfsInfo(&total, &used) != 0L || total != 69632L || used != 4096L) { return 2; }
+  if ((obr::nodes::limit()?) != 512L || (obr::nodes::used()?) != 17L) { return 3; }
+  long pairedCapacity = 0L; long pairedUsed = 0L;
+  obr::nodes::sample(&pairedCapacity, &pairedUsed)?;
+  if (pairedCapacity != 768L || pairedUsed != 55L) { return 13; }
+  if (obr::abi::vfsInfo(&total, &used) != (long)obr::status::Status::Overflow
+      || total != 69632L || used != 4096L) { return 4; }
+  if (obr::abi::volumeUsage(&used, &available, &capacity, &nodes) != (long)obr::status::Status::Io
+      || used != 4096L || available != 65536L || capacity != 512L || nodes != 17L) { return 5; }
+  if (obr::abi::volumeUsage(&used, &available, &capacity, &nodes) != (long)obr::status::Status::Lost || nodes != 17L) { return 6; }
+  if ((obr::blocks::of("/合成/sparse")?) != 8L || (obr::blocks::of("/合成/empty")?) != 0L) { return 7; }
+  try { obr::blocks::of("/合成/missing"); return 8; }
+  catch (fail e) { if (e.code != (long)obr::blocks::Status::Missing) { return 9; } }
+  try { obr::blocks::of("/合成/device"); return 10; }
+  catch (fail e) { if (e.code != (long)obr::status::Status::NotImplemented) { return 11; } }
+  if (obr::abi::allocatedBlocks("") != (long)obr::status::Status::Invalid) { return 12; }
+  return 0;
+}
+
+private @Fails deRfun records(): int {
+  long pid = 90L; long parent = 91L; long uid = 92L; long state = 93L; long core = 94L; long code = 95L;
+  if (obr::abi::procRead(0L, &pid, &parent, &uid, &state, &core, &code) != (long)obr::status::Status::Lost
+      || pid != 90L || state != 93L || core != 94L || code != 95L) { return 20; }
+  if ((obr::live::state(1L)?) != 3L || (obr::live::core(1L)?) != -1L || (obr::live::code(1L)?) != 0L) { return 21; }
+  if (obr::audit::count() != 260L || (obr::audit::seq(258L)?) != 258L
+      || (obr::audit::kind(258L)?) != 12L || (obr::audit::arg0(258L)?) != 0L
+      || (obr::audit::result(258L)?) != -8L) { return 22; }
+  try { obr::audit::seq(0L); return 23; }
+  catch (fail e) { if (e.code != (long)obr::status::Status::Stale) { return 24; } }
+  try { obr::audit::seq(-1L); return 25; }
+  catch (fail e) { if (e.code != (long)obr::audit::Status::Missing) { return 26; } }
+  if (obr::session::count() != 1L || (obr::session::sid(0L)?) != 61L
+      || (obr::session::start(0L)?) != 111L || (obr::session::end(0L)?) != 0L) { return 27; }
+  try { obr::session::pid(1L); return 28; }
+  catch (fail e) { if (e.code != (long)obr::session::Status::Missing) { return 29; } }
+  if (obr::wtmp::count() != (long)obr::status::Status::Denied || (obr::wtmp::at(4L)?) != 12345L
+      || (obr::wtmp::seq(4L)?) != 4L) { return 30; }
+  array[long, 7] fields;
+  fields[6] = 55L;
+  long count = 99L;
+  if (obr::abi::accountingRecord(3L, -1L, &count, &fields[0]) != (long)obr::status::Status::Lost
+      || count != 99L || fields[6] != 55L) { return 31; }
+  return 0;
+}
+
+private @Fails deRfun policy(): int {
+  if ((obr::limit::current(7L)?) != 80L || (obr::limit::maximum(7L)?) != 128L) { return 40; }
+  obr::limit::place(7L, 70L, 100L)?;
+  try { obr::limit::place(7L, 101L, 100L); return 41; }
+  catch (fail e) { if (e.code != (long)obr::limit::Status::Argument) { return 42; } }
+  long current = 90L; long maximum = 101L;
+  if (obr::abi::resourceLimit(7L, 1L, &current, &maximum) != (long)obr::status::Status::Denied
+      || current != 90L || maximum != 101L) { return 43; }
+  try { obr::limit::current(6L); return 44; }
+  catch (fail e) { if (e.code != (long)obr::status::Status::NotImplemented) { return 45; } }
+  if ((obr::bind::own()?) != 12L || (obr::bind::of(7L)?) != 8L) { return 46; }
+  obr::bind::give(7L, 8L)?;
+  try { obr::bind::of(91L); return 47; }
+  catch (fail e) { if (e.code != (long)obr::bind::Status::Missing) { return 48; } }
+  long mask = 8L;
+  if (obr::abi::threadAffinity(0L, 1L, &mask) != (long)obr::status::Status::Busy || mask != 8L) { return 49; }
+  try { obr::bind::seat(0L); return 50; }
+  catch (fail e) { if (e.code != (long)obr::bind::Status::Argument) { return 51; } }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    int rc = storage()?;
+    if (rc != 0) { return rc; }
+    rc = records()?;
+    if (rc != 0) { return rc; }
+    return policy()?;
+  } catch (fail e) { return 90; }
+}

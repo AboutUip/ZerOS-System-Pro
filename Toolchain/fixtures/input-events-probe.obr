@@ -1,0 +1,186 @@
+#VERSION 2
+#DYN
+import obr.input;
+import obr.input.layout;
+import obr.keymap;
+import obr.term.key;
+
+deRfun layoutChecks(): int {
+  array[long, 3] state;
+  array[long, 2] custom;
+  array[long, 6] out;
+  long* s = &state[0];
+  long* o = &out[0];
+  long* us = (long*)0L;
+  if (obr::input::layout::stateBytes() != 24L || obr::input::layout::reset(s, 1L) != -22L || obr::input::layout::reset(s, 0L) != 0L) return 1;
+  if (obr::input::layout::convert(s, 225L, 1L, 1L, us, o) != 1L || out[0] != obr::keymap::event(57441L, 1L, 1L) || out[4] != 2L) return 2;
+  if (obr::input::layout::convert(s, 229L, 1L, 1L, us, o) != 1L || out[0] != obr::keymap::event(57447L, 1L, 1L) || out[4] != 34L) return 3;
+  if (obr::input::layout::convert(s, 225L, 2L, 1L, us, o) != 1L || out[0] != obr::keymap::event(57441L, 1L, 3L) || out[4] != 32L) return 4;
+  if (obr::input::layout::convert(s, 231L, 1L, 9L, us, o) != 1L || out[0] != obr::keymap::event(57452L, 33L, 1L) || out[4] != 160L) return 5;
+  if (obr::input::layout::convert(s, 6L, 3L, 15L, us, o) != 1L || out[0] != obr::keymap::event(99L, 39L, 2L) || out[2] != 67L || out[3] != 99L) return 6;
+  if (out[1] != obr::keymap::event(1114118L, 39L, 2L)) return 7;
+  if (obr::input::layout::convert(s, 57L, 1L, 0L, us, o) != 1L || out[5] != 64L || out[0] != obr::keymap::event(57358L, 64L, 1L)) return 8;
+  if (obr::input::layout::convert(s, 57L, 3L, 0L, us, o) != 1L || out[5] != 64L) return 9;
+  if (obr::input::layout::convert(s, 57L, 1L, 0L, us, o) != 1L || out[5] != 64L) return 10;
+  if (obr::input::layout::convert(s, 57L, 2L, 0L, us, o) != 1L || out[5] != 64L) return 11;
+  if (obr::input::layout::convert(s, 57L, 1L, 0L, us, o) != 1L || out[5] != 0L) return 12;
+  if (obr::input::layout::convert(s, 83L, 1L, 0L, us, o) != 1L || out[5] != 128L) return 13;
+  if (obr::input::layout::convert(s, 71L, 1L, 0L, us, o) != 1L || out[5] != 384L || out[0] != obr::keymap::event(57359L, 128L, 1L)) return 14;
+  if (obr::input::layout::convert(s, 89L, 1L, 0L, us, o) != 1L || out[0] != obr::keymap::event(57400L, 128L, 1L)) return 15;
+  if (obr::input::layout::convert(s, 30L, 1L, 0L, us, o) != 1L || out[0] != obr::keymap::event(49L, 128L, 1L)) return 16;
+  if (obr::input::layout::reset(s, 0L) != 0L) return 17;
+  custom[0] = 233L;
+  custom[1] = 201L;
+  if (obr::input::layout::convert(s, 4L, 1L, 1L, &custom[0], o) != 1L || out[0] != obr::keymap::event(233L, 1L, 1L) || out[2] != 201L || out[3] != 97L || out[4] != 0L) return 18;
+  if (obr::input::layout::convert(s, 65535L, 1L, 0L, us, o) != 1L || out[0] != 0L || out[1] != obr::keymap::event(1179647L, 0L, 1L)) return 19;
+  if (obr::input::layout::convert(s, 6L, 5L, 0L, us, o) != 0L || out[0] != 0L || out[1] != 0L) return 20;
+  custom[0] = 55296L;
+  if (obr::input::layout::convert(s, 4L, 1L, 0L, &custom[0], o) != -22L) return 21;
+  if (obr::input::layout::us(56L, &custom[0]) != 1L || custom[0] != 47L || custom[1] != 63L) return 22;
+  if (obr::input::layout::us(49L, &custom[0]) != 1L || custom[0] != 92L || custom[1] != 124L) return 23;
+  if (obr::input::layout::convert(s, 92L, 1L, 0L, us, o) != 1L || out[0] != obr::keymap::event(57417L, 0L, 1L)
+      || out[1] != obr::keymap::event(1114204L, 0L, 1L)) return 24;
+  if (obr::input::layout::convert(s, 94L, 3L, 2L, us, o) != 1L || out[0] != obr::keymap::event(57418L, 4L, 2L)
+      || out[1] != obr::keymap::event(1114206L, 4L, 2L)) return 25;
+  if (obr::input::layout::convert(s, 83L, 1L, 0L, us, o) != 1L || out[5] != 128L) return 26;
+  if (obr::input::layout::convert(s, 83L, 2L, 0L, us, o) != 1L || out[5] != 128L) return 27;
+  if (obr::input::layout::convert(s, 92L, 1L, 0L, us, o) != 1L || out[0] != obr::keymap::event(57403L, 128L, 1L)
+      || out[1] != obr::keymap::event(1114204L, 128L, 1L)) return 28;
+  if (obr::input::layout::convert(s, 83L, 1L, 0L, us, o) != 1L || out[5] != 0L) return 29;
+  if (obr::input::layout::convert(s, 99L, 1L, 0L, us, o) != 1L || out[0] != obr::keymap::event(57426L, 0L, 1L)) return 30;
+  return 0;
+}
+
+deRfun terminalKey(long token, long phase): int {
+  array[long, 35] codec;
+  array[long, 3] out;
+  array[byte, 32] buf;
+  long* s = &codec[0];
+  byte* bytes = &buf[0];
+  if (obr::term::key::init(s, 20L) != 0L) return 1;
+  // The VT parser gave the terminal the complete CSI >31u request.
+  buf[0] = (byte)27L; buf[1] = (byte)91L; buf[2] = (byte)62L;
+  buf[3] = (byte)51L; buf[4] = (byte)49L; buf[5] = (byte)117L;
+  if (obr::term::key::control(s, bytes, 6L, bytes, 32L) != 0L) return 2;
+  long n = obr::term::key::encodeKey(s, token, -1L, bytes, 32L);
+  if (n != 9L || (long)buf[7] != 48L + phase) return 3;
+  long used = 0L;
+  if (obr::term::key::read(s, bytes, 3L, 1L, &used, &out[0]) != 0L || used != 3L) return 4;
+  if (obr::term::key::read(s, bytes + 3L, n - 3L, 2L, &used, &out[0]) != 1L || used != n - 3L || out[1] != token || out[2] != 0L) return 5;
+  return 0;
+}
+
+deRfun terminalCommit(byte* text, long count): int {
+  array[long, 35] codec;
+  array[long, 3] out;
+  long* s = &codec[0];
+  if (obr::term::key::init(s, 20L) != 0L) return 1;
+  long delivered = 0L;
+  for (long i = 0L; i < count; i += 1L) {
+    long used = 0L;
+    long kind = obr::term::key::read(s, text + i, 1L, i, &used, &out[0]);
+    if (used != 1L) return 2;
+    if (kind == 0L) continue;
+    if (kind != 2L || out[2] != 0L) return 3;
+    long expected = delivered == 0L ? 233L : (delivered == 1L ? 20013L : 128578L);
+    if (delivered >= 3L || out[1] != expected) return 4;
+    delivered += 1L;
+  }
+  return delivered == 3L ? 0 : 5;
+}
+
+deRfun first(long* state, byte* bytes, long cap): int {
+  array[long, 5] event;
+  array[long, 12] body;
+  array[long, 3] layout;
+  array[long, 6] translated;
+  array[long, 22] bindings;
+  array[long, 11] table;
+  array[long, 10] actions;
+  long* e = &event[0];
+  long* data = &body[0];
+  long epoch = -9223372036854775807L;
+  long n = obr::input::readBatch(state, bytes, cap);
+  if (n < 296L + 97L || obr::input::readBatch(state, bytes, cap) != -16L) return 1;
+  // The endpoint returns complete records. The independent replay parser also
+  // handles every incomplete prefix without advancing or writing a view.
+  event[0] = 99L;
+  for (long length = 0L; length < 97L; length += 1L) {
+    if (obr::input::decode(bytes + 296L, length, e) != 0L || event[0] != 99L) return 2;
+  }
+  if (obr::input::decode(bytes + 296L, 97L, e) != 97L || event[0] != 6L || event[3] != (long)(bytes + 328L)) return 3;
+  if (obr::input::next(state, e) != 3L || event[1] != epoch || event[2] != 0L || event[3] != 0L) return 4;
+  long seen = 0L;
+  if (obr::input::focus(state, &seen) != 1L || seen != epoch) return 5;
+  if (obr::input::layout::reset(&layout[0], 0L) != 0L || obr::keymap::init(&table[0], 2L) != 0L || obr::keymap::reset(&bindings[0], 0L) != 0L) return 6;
+  long copy = obr::keymap::event(99L, 5L, 1L);
+  if (obr::keymap::bind(&table[0], 0L, &copy, 1L, 1L) != 0L) return 7;
+  for (long i = 1L; i <= 3L; i += 1L) {
+    if (obr::input::next(state, e) != 1L || event[1] != epoch || event[2] != 41L || event[4] != 56L) return 8;
+    if (obr::input::keyboard(e, data) != 0L || body[0] != i || body[1] != 90L || body[2] != 3L || body[3] != 6L || body[5] != 3L || body[6] != 0L || body[7] != 0L) return 9;
+    if (obr::input::layout::convert(&layout[0], body[3], body[4], body[5], (long*)0L, &translated[0]) != 1L || translated[0] != obr::keymap::event(99L, 5L, i)) return 10;
+    long result = obr::keymap::dispatch(&table[0], &bindings[0], translated[0], i, 10L, &actions[0]);
+    if (i == 1L) {
+      if (result != 2L || actions[0] != 1L) return 11;
+    } else {
+      if (result != 0L) return 12;
+      int term = terminalKey(translated[0], i);
+      if (term != 0) return 20 + term;
+    }
+  }
+  if (obr::input::next(state, e) != 6L || obr::input::keyboard(e, data) != 0L || body[4] != 5L || body[7] != 9L) return 13;
+  byte* text = (byte*)body[6];
+  if ((long)text[0] != 195L || (long)text[8] != 130L || (long)text != (long)(bytes + 384L)) return 14;
+  if (obr::input::layout::convert(&layout[0], body[3], body[4], body[5], (long*)0L, &translated[0]) != 0L) return 15;
+  int commit = terminalCommit(text, body[7]);
+  if (commit != 0) return 40 + commit;
+  if (obr::input::next(state, e) != 2L || event[2] != 92L || obr::input::pointer(e, data) != 0L || obr::input::keyboard(e, data) != -22L) return 16;
+  if (body[0] != 1L || body[2] != 2L || body[3] != 3L || body[4] != 4L || body[5] != -5L || body[6] != 7L) return 17;
+  if (body[7] != -9223372036854775807L - 1L || body[9] != -256L || body[10] != 256L || body[11] != epoch) return 18;
+  if (obr::input::next(state, e) != 5L || event[2] != 41L || obr::input::focus(state, &seen) != 1L) return 19;
+  if (obr::input::next(state, e) != 1L || obr::input::keyboard(e, data) != 0L || body[3] != 89L) return 26;
+  if (obr::input::next(state, e) != 4L || obr::input::focus(state, &seen) != 0L || seen != epoch + 1L) return 27;
+  // Three records from background or stale sources are silently skipped.
+  if (obr::input::next(state, e) != 3L || event[1] != epoch + 1L) return 28;
+  if (obr::input::next(state, e) != 6L || obr::input::keyboard(e, data) != 0L || body[4] != 4L || body[7] != 3L) return 29;
+  if (obr::input::next(state, e) != 6L || obr::input::keyboard(e, data) != 0L || body[4] != 6L || body[7] != 0L || body[6] != 0L) return 30;
+  if (obr::input::next(state, e) != 5L || event[1] != epoch + 2L || event[2] != 0L || event[3] != 0L) return 31;
+  if (obr::input::focus(state, &seen) != 0L || obr::input::next(state, e) != 0L || event[0] != 0L) return 32;
+  return 0;
+}
+
+export deRfun main(): int {
+  array[long, 5] state;
+  array[long, 5] other;
+  array[long, 5] event;
+  array[long, 8] body;
+  long* s = &state[0];
+  long* e = &event[0];
+  byte* bytes = (byte*)0x72000001L;
+  long cap = obr::input::maxRecordBytes();
+  if (obr::input::stateBytes() != 40L || cap != 65624L) return 1;
+  int result = layoutChecks();
+  if (result != 0) return 100 + result;
+  obr::input::init(s);
+  obr::input::init(&other[0]);
+  if (obr::input::readBatch(s, bytes, cap) != -9L || obr::input::next(s, e) != 0L) return 2;
+  if (obr::input::listen(s) != -1L || obr::input::listen(s) != -67L || obr::input::listen(s) != -67L || obr::input::listen(s) != 0L) return 3;
+  if (obr::input::handle(s) != 8589934619L) return 15;
+  if (obr::input::listen(s) != -16L || obr::input::readBatch(s, bytes, 31L) != -22L) return 4;
+  result = first(s, bytes, cap);
+  if (result != 0) return 200 + result;
+  long epoch = 0L;
+  if (obr::input::focus(&other[0], &epoch) != 0L || epoch != 0L) return 5;
+  if (obr::input::readBatch(s, bytes, cap) != 32L || obr::input::next(s, e) != 3L || obr::input::next(s, e) != 0L) return 6;
+  if (obr::input::readBatch(s, bytes, 32L) != -22L || obr::input::focus(s, &epoch) != 1L) return 14;
+  if (obr::input::readBatch(s, bytes, cap + 4096L) != cap || obr::input::next(s, e) != 6L || obr::input::keyboard(e, &body[0]) != 0L || body[7] != 65536L) return 7;
+  byte* text = (byte*)body[6];
+  if ((long)text[0] != 97L || (long)text[65532L] != 240L || (long)text[65535L] != 130L || obr::input::next(s, e) != 0L) return 8;
+  if (obr::input::readBatch(s, bytes, cap) != -11L || obr::input::focus(s, &epoch) != 1L) return 9;
+  if (obr::input::readBatch(s, bytes, cap) != 91L || obr::input::next(s, e) != -67L || event[0] != 0L || obr::input::focus(s, &epoch) != 0L) return 10;
+  if (obr::input::readBatch(s, bytes, cap) != 45L || obr::input::next(s, e) != -67L || obr::input::next(s, e) != 0L) return 11;
+  if (obr::input::readBatch(s, bytes, cap) != -116L || obr::input::focus(s, &epoch) != 0L) return 12;
+  if (obr::input::close(s) != 0L || obr::input::close(s) != 0L || obr::input::readBatch(s, bytes, cap) != -9L) return 13;
+  if (obr::input::handle(s) != -1L) return 16;
+  return 0;
+}

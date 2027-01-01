@@ -1,0 +1,48 @@
+#VERSION 2
+import obr.abi.core;
+
+deRfun main(array[string] args): long {
+  if (length(args) != 3 || args[1] != "汉字 有空格" || args[2] != "") return 9L;
+  if (obr::abi::writeText(1L, "app: 汉字\r\n" + (char)27 + "[?") <= 0L) return 10L;
+  if (obr::abi::writeText(1L, "u" + (char)27 + "[?2004h") <= 0L) return 11L;
+  array[long, 64] received;
+  long n = 0L;
+  while (n < 14L) {
+    long got = obr::abi::read(0L, (long)&received[0] + n, 14L - n);
+    if (got <= 0L) return 12L;
+    n += got;
+  }
+  if (obr::abi::writeText(1L, "live during auth\r\n") <= 0L) return 20L;
+  while (n < 32L) {
+    long got = obr::abi::read(0L, (long)&received[0] + n, 32L - n);
+    if (got <= 0L) return 12L;
+    n += got;
+  }
+  if (obr::abi::write(1L, (long)&received[0], n) != n) return 13L;
+  if (obr::abi::writeText(1L, "arm secret\r\n") <= 0L) return 21L;
+  if (obr::abi::read(0L, (long)&received[0], 1L) != 1L || ((byte*)&received[0])[0] != (byte)115L) return 22L;
+  if (obr::abi::writeText(1L, (char)27 + "]1337;TextInput=sec") <= 0L) return 14L;
+  if (obr::abi::writeText(1L, "ret" + (char)27 + "\\") <= 0L) return 15L;
+  if (obr::abi::read(0L, (long)&received[0], 1L) != 1L || ((byte*)&received[0])[0] != (byte)120L) return 16L;
+  string esc = (char)27 + "";
+  string osc = esc + "]1337;TextInput=";
+  if (obr::abi::writeText(1L, osc + "secret" + (char)7 + esc + "[?2004l"
+      + osc + "secret-paste" + esc + "\\hidden ready\r\n") <= 0L) return 23L;
+  string hidden = "T3!S4~" + (char)13;
+  for (long i = 0L; i < (long)length(hidden); i++) {
+    if (obr::abi::read(0L, (long)&received[0], 1L) != 1L || ((byte*)&received[0])[0] != (byte)hidden[i]) return 24L;
+  }
+  if (obr::abi::writeText(1L, osc + "off" + (char)7 + osc + "text" + (char)7 + esc + "[?2004h"
+      + osc + "text-paste" + (char)7 + "text paste ready\r\n") <= 0L) return 25L;
+  string pasted = esc + "[200~z\nw" + esc + "[201~";
+  for (long i = 0L; i < (long)length(pasted); i++) {
+    if (obr::abi::read(0L, (long)&received[0], 1L) != 1L || ((byte*)&received[0])[0] != (byte)pasted[i]) return 26L;
+  }
+  if (obr::abi::writeText(1L, osc + "text" + (char)7 + "plain text ready\r\n") <= 0L) return 27L;
+  if (obr::abi::read(0L, (long)&received[0], 1L) != 1L || ((byte*)&received[0])[0] != (byte)22L) return 28L;
+  if (obr::abi::writeText(1L, (char)27 + "]1337;TextInput=off" + (char)7) <= 0L) return 17L;
+  if (obr::abi::writeText(1L, "before" + (char)27 + "[?1049hALT-SUFFIX") <= 0L) return 18L;
+  if (obr::abi::writeText(1L, (char)27 + "[?1049l") <= 0L) return 19L;
+  if (obr::abi::writeText(1L, "\r\nchild done\r\n") <= 0L) return 14L;
+  return 37L;
+}

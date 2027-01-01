@@ -1,53 +1,36 @@
-// Run the legacy #DYN PIE probe in an isolated guest, through the normal shell loader.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import console from 'node:console';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { performance } from 'node:perf_hooks';
-import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { paths } from './Build/Plan.mjs';
+import { build } from 'esbuild';
+import { resolveObrc } from './Build/Plan.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const p = paths(path.dirname(here));
-const base = process.env.ZEROS_DEV_ROOT || path.join(os.tmpdir(), 'opencode');
-fs.mkdirSync(base, { recursive: true });
-const isolated = fs.mkdtempSync(path.join(base, 'json-sse-'));
-process.env.ZEROS_DEV_ROOT = isolated;
+const repo = fileURLToPath(new URL('../', import.meta.url));
+const temp = path.join(os.tmpdir(), 'opencode');
+const work = fs.mkdtempSync(path.join(fs.existsSync(temp) ? temp : os.tmpdir(), 'zeros-json-sse-'));
+const compiler = resolveObrc(repo);
+const output = path.join(work, 'json-sse.zbin');
+const args = [path.join(repo, 'Toolchain/fixtures/json-sse.obr'), ...[
+  'Compiler/ObrCompiler/lib', 'ZerOS-PRO/Hardware/Memory', 'ZerOS-PRO/Hardware/Motherboard',
+].flatMap(dir => ['-I', path.join(repo, dir)]), '-o', output];
+const built = spawnSync(compiler, args, { cwd: work, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+fs.writeFileSync(path.join(work, 'build.log'), JSON.stringify({ compiler, args, status: built.status }) + '\n'
+  + `${built.stdout ?? ''}${built.stderr ?? ''}${built.error?.message ?? ''}`);
+assert.equal(built.status, 0, built.stderr || built.error?.message);
+const bytes = fs.readFileSync(output);
+assert.equal(bytes.toString('ascii', 0, 4), 'ZBIN');
 
-try {
-  const { assertIsolated, root, stage, withBrowser } = await import('./terminal-browser.mjs');
-  stage();
-  assertIsolated();
-  const name = 'json-sse-probe';
-  const output = path.join(root, 'bin', name);
-  const result = spawnSync(path.join(p.compiler, process.platform === 'win32' ? 'obrc.exe' : 'obrc'), [
-    path.join(here, 'fixtures/json-sse.obr'),
-    path.join(p.lib, 'obr/proc/exit.obr'), '--legacy', '-pie', '-slot', '0',
-    '-I', p.lib, '-I', p.memory, '-I', p.board, '-o', output,
-  ], { cwd: isolated, encoding: 'utf8', timeout: 120000, windowsHide: true });
-  if (result.error) throw result.error;
-  assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.equal(fs.readFileSync(output).subarray(0, 4).toString('ascii'), 'ZPB1');
-
-  // Reserve a local inert port for the guest NIC so it cannot use a running desktop NIC.
-  const inertNic = net.createServer(socket => socket.destroy());
-  await new Promise(resolve => inertNic.listen(0, '127.0.0.1', resolve));
-  try {
-    await withBrowser(async ({ text, wait }) => {
-      const command = `/bin/${name}`;
-      const start = performance.now();
-      await text(`${command}\n`);
-      const done = await wait(grid => grid.text.includes(`${command}\n`) && /root@zeros:[^\n]*#$/u.test(grid.text));
-      assert.equal(done.status, 0, `guest fixture assertion ${done.status}`);
-      console.log(`json-sse: legacy PIE guest passed in ${Math.round(performance.now() - start)} ms`);
-    }, { isolatedPorts: true, nicPort: inertNic.address().port });
-  } finally {
-    await new Promise(resolve => inertNic.close(resolve));
-  }
-} finally {
-  fs.rmSync(isolated, { recursive: true, force: true, maxRetries: 10, retryDelay: 125 });
+const { outputFiles } = await build({ entryPoints: [path.join(repo, 'ZerOS-PRO/Hardware/Cpu/Native/ZbinRuntime.ts')],
+  bundle: true, write: false, format: 'esm', platform: 'node', target: 'es2022' });
+const { ZerOS } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
+const { core } = new ZerOS.Hardware.Cpu.ZbinRuntime().loadExecutable(bytes);
+let result;
+for (let slice = 0; slice < 128; slice++) {
+  result = core.runSlice(1_000_000);
+  if (result.kind !== 'yield' && result.kind !== 'limit') break;
 }
+assert.equal(result.kind, 'halt', result.fault?.message);
+assert.equal(core.getRegister(0), 0n, `JSON/SSE fixture assertion ${core.getRegister(0)}`);
+console.log(`PASS JSON/SSE on ZCP3: byte addresses, interleaving, strict and replacement UTF-8, FIFO and EOF: ${work}`);

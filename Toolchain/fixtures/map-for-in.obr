@@ -1,4 +1,4 @@
-/* Native map[K,V] key-only for-in in legacy ZNB1 and ZCP3/ZBIN. Result 0. */
+/* ZCP3/ZBIN map[K,V] key-only for-in. Result 0. */
 #VERSION 2
 
 enum Stage: long {

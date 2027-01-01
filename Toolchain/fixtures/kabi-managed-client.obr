@@ -1,0 +1,160 @@
+import obr.abi.core;
+import obr.proc.job;
+
+private deRfun control(long action, long object, long deadline, long status, long state, long code): boolean {
+  long actualState = 99L;
+  long actualCode = 99L;
+  return obr::abi::managedControl(action, object, deadline, &actualState, &actualCode) == status
+    && actualState == state && actualCode == code;
+}
+
+private deRfun launchTests(): int {
+  obr::abi::JobStage stage;
+  stage.path = "/子";
+  stage.argv = new array[string](2);
+  stage.argv[0] = "文"; stage.argv[1] = "";
+  stage.env = new array[string](1);
+  stage.env[0] = "A=🙂";
+  stage.pairs = new array[long](6);
+  stage.pairs[0] = 9L; stage.pairs[1] = 2L;
+  stage.pairs[2] = 9L; stage.pairs[3] = 0L;
+  stage.pairs[4] = 9L; stage.pairs[5] = 1L;
+  array[string] paths = new array[string](2);
+  paths[0] = "/合成/甲"; paths[1] = "/synthetic";
+
+  long pid = 99L;
+  long generation = 99L;
+  if (obr::abi::managedLaunch(77L, paths, stage, &pid, &generation) != 600L
+      || pid != 42L || generation != 13L) { return 1; }
+  if (obr::abi::managedLaunch(-1L, paths, stage, &pid, &generation) != -67L
+      || pid != 0L || generation != 0L) { return 2; }
+  if (obr::abi::managedLaunch(-1L, paths, stage, &pid, &generation) != -1L) { return 3; }
+
+  array[string] invalid = new array[string](8);
+  invalid[0] = ""; invalid[1] = "/"; invalid[2] = "relative"; invalid[3] = "/a//b";
+  invalid[4] = "/a/."; invalid[5] = "/a/../b"; invalid[6] = "/a/"; invalid[7] = "/a\\b";
+  for (int i = 0; i < length(invalid); i++) {
+    paths[0] = invalid[i];
+    pid = 99L; generation = 99L;
+    if (obr::abi::managedLaunch(-1L, paths, stage, &pid, &generation) != -22L
+        || pid != 0L || generation != 0L) { return 4; }
+  }
+  paths[0] = "/合成/甲";
+  stage.pairs[5] = 2L;
+  if (obr::abi::managedLaunch(-1L, paths, stage, &pid, &generation) != -22L) { return 5; }
+  stage.pairs[5] = 1L; stage.pairs[4] = 8L;
+  if (obr::abi::managedLaunch(-1L, paths, stage, &pid, &generation) != -22L) { return 6; }
+  stage.pairs[4] = 9L;
+
+  string piece = "x";
+  string path = "/";
+  for (int i = 0; i < 13; i++) { path = path + piece; piece = piece + piece; }
+  paths[1] = path;
+  if (obr::abi::managedLaunch(-1L, paths, stage, &pid, &generation) != 601L
+      || pid != 43L || generation != 14L) { return 7; }
+  paths[1] = path + "x";
+  if (obr::abi::managedLaunch(-1L, paths, stage, &pid, &generation) != -36L
+      || pid != 0L || generation != 0L) { return 8; }
+  return 0;
+}
+
+private deRfun recordTests(): int {
+  array[long, 1] key;
+  array[long, 1] value;
+  array[long, 1] result;
+  key[0] = 0x00ff00L;
+  value[0] = 0xa501L;
+  long scope = (long)&key[0];
+  long input = (long)&value[0];
+  long output = (long)&result[0];
+  if (obr::abi::privateRecord(0L, 0L, 0L, 0L, 0L, 0L, 0L) != 0L
+      || obr::abi::privateRecord(2L, scope, 3L, input, 2L, 0L, 0L) != 0L) { return 20; }
+  result[0] = -1L;
+  if (obr::abi::privateRecord(1L, scope, 3L, 0L, 0L, output, 4L) != 2L
+      || result[0] != -4294967296L + 0xa501L) { return 21; }
+  result[0] = -1L;
+  if (obr::abi::privateRecord(1L, scope, 3L, 0L, 0L, output, 1L) != -34L
+      || result[0] != -256L) { return 22; }
+  if (obr::abi::privateRecord(1L, scope, 3L, 0L, 0L, 0L, 0L) != -34L) { return 23; }
+  result[0] = -1L;
+  if (obr::abi::privateRecord(1L, scope, 3L, 0L, 0L, output, 8L) != -67L || result[0] != 0L) { return 24; }
+  if (obr::abi::privateRecord(2L, scope, 3L, input, 2L, 0L, 0L) != -67L) { return 25; }
+  if (obr::abi::privateRecord(3L, scope, 3L, 0L, 0L, 0L, 0L) != 0L) { return 26; }
+  result[0] = -1L;
+  if (obr::abi::privateRecord(1L, scope, 3L, 0L, 0L, output, 8L) != -2L || result[0] != 0L) { return 27; }
+  if (obr::abi::privateRecord(0L, scope, 3L, 0L, 0L, 0L, 0L) != -22L
+      || obr::abi::privateRecord(2L, scope, 3L, input, 4097L, 0L, 0L) != -22L
+      || obr::abi::privateRecord(3L, scope, 3L, input, 2L, 0L, 0L) != -22L) { return 28; }
+  if (obr::abi::privateRecord(1L, scope, 3L, 0L, 0L, scope, 8L) != 2L || key[0] != 0xa501L) { return 29; }
+  return 0;
+}
+
+private deRfun jobTests(): int {
+  obr::job::Job job;
+  obr::job::init(&job);
+  array[string] argv = new array[string](1);
+  argv[0] = "/synthetic-child";
+  array[string] paths = new array[string](1);
+  paths[0] = "/synthetic-policy";
+  if (obr::job::protect(&job, paths) || obr::job::protect(&job, null) || obr::job::protect(&job, paths)) { return 30; }
+  obr::job::start(&job, argv[0], argv, "", 10L);
+  obr::job::run(&job, argv[0], argv, "", 10L);
+  if (job.pid != 0L || job.object != 0L || job.master != -1L || job.code != 125L) { return 31; }
+
+  obr::job::init(&job);
+  if (!obr::job::protect(&job, paths) || !obr::job::protect(&job, null)) { return 32; }
+  paths[0] = "/synthetic-mutated";
+  obr::job::start(&job, argv[0], argv, "", 10L);
+  if (job.pid != 0L || job.object != 0L || job.master != -1L || job.error == "" || job.code != 125L) { return 33; }
+  obr::job::start(&job, argv[0], argv, "", 10L);
+  if (job.pid != 51L || job.object != 701L || job.master != 8L || job.slave != -1L
+      || job.error != "" || job.output != "") { return 34; }
+  obr::job::exchange(&job, "ok\n", 10L);
+  if (job.output != "" || job.utf8Tail == 0L || job.object != 701L) { return 35; }
+  obr::job::exchange(&job, "", 10L);
+  if (job.output != "中" || job.utf8Tail != 0L || job.object != 701L) { return 36; }
+  obr::job::exchange(&job, "", 10L);
+  if (job.master != -1L || job.object != 701L || job.error != "") { return 37; }
+  obr::job::exchange(&job, "", 10L);
+  if (job.pid != 0L || job.object != 0L || job.code != 19L || job.error != "") { return 38; }
+
+  obr::job::start(&job, argv[0], argv, "", 10L);
+  if (job.object != 702L) { return 39; }
+  job.pid = 0L;  /* The object is sufficient after the caller drops its display PID. */
+  obr::job::stop(&job);
+  if (job.object != 702L || job.master != -1L || job.code != 125L) { return 40; }
+  obr::job::stop(&job);
+  if (job.object != 0L || job.pid != 0L || job.master != -1L || job.code != 130L) { return 41; }
+
+  obr::job::run(&job, argv[0], argv, "", 10L);
+  if (!job.truncated || job.code != 7L || job.error != "" || job.object != 0L || job.master != -1L
+      || length(job.output) != 8192 || job.output[0] != 'A' || job.output[8191] != 'A') { return 45; }
+  obr::job::run(&job, argv[0], argv, "", 10L);
+  if (job.truncated || job.code != 0L || job.error != "" || length(job.output) != 8192 || job.output[8191] != 'C') { return 46; }
+  obr::job::run(&job, argv[0], argv, "", 10L);
+  if (job.code != 124L || job.error != "Job timed out" || job.object != 0L || job.pid != 0L || job.master != -1L) { return 47; }
+  obr::job::run(&job, argv[0], argv, "", 10L);
+  if (job.code != 0L || job.error != "" || job.output != "recovered" || job.object != 0L || job.master != -1L) { return 48; }
+
+  obr::job::init(&job);
+  obr::job::run(&job, argv[0], argv, "", 10L);
+  if (job.pid != 0L || job.object != 0L || job.master != -1L || job.output != "ordinary" || job.code != 12L) { return 42; }
+  obr::job::start(&job, argv[0], argv, "", 10L);
+  if (job.pid != 56L || job.object != 0L || job.master != 8L) { return 43; }
+  obr::job::stop(&job);
+  if (job.pid != 0L || job.object != 0L || job.master != -1L || job.code != 130L) { return 44; }
+  return 0;
+}
+
+deRfun main(): int {
+  int status = launchTests();
+  if (status != 0) { return status; }
+  if (!control(0L, 0L, 0L, 0L, 0L, 0L) || !control(0L, 7L, 0L, -22L, 0L, 0L)
+      || !control(1L, 600L, 0L, 0L, 1L, 0L) || !control(1L, 42L, 0L, -116L, 0L, 0L)
+      || !control(2L, 600L, 120L, 0L, 2L, 17L) || !control(3L, 600L, 121L, -110L, 0L, 0L)
+      || !control(3L, 600L, 122L, -67L, 0L, 0L) || !control(3L, 600L, 123L, 0L, 2L, 17L)
+      || !control(3L, 600L, 124L, -2L, 0L, 0L)) { return 10; }
+  status = jobTests();
+  if (status != 0) { return status; }
+  return recordTests();
+}

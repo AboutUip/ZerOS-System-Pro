@@ -1,9 +1,7 @@
-#DYN
 import obr.text.json;
 import obr.text.sse;
 import obr.text.text;
 import memory;
-import obr.proc.exit;
 
 deRfun jsonFixture(): int {
   if (obr::json::parse(" { \"unknown\": [null, true, false], \"n\": -0.012E+5, \"s\\u006c\\u0061sh\": \"\\/\\\"\\\\\\b\\f\\t\\r\\n\\u0000\\u4e2d\\uD83D\\uDE80\" } ") != 1L) { return 1; }
@@ -75,12 +73,12 @@ deRfun sseFixture(long buffer): int {
   string stream = "﻿: comment\r\nevent: ignore\rdata: 中🚀\r\ndata:  second\n\rdata\r\rdata: tail";
   long size = obr::text::encode(buffer, 256L, stream);
   if (size <= 0L) { return 20; }
-  long other = buffer + 2048L;
+  long other = buffer + 257L;
   long bSize = obr::text::encode(other, 32L, "data:B\n\n");
   long index = 0L;
   long events = 0L;
   while (index < size) {
-    long added = obr::sse::feed(&a, buffer + index * 8L, 1L);
+    long added = obr::sse::feed(&a, buffer + index, 1L);
     if (added < 0L) { return 21; }
     if (index == 5L && obr::sse::feed(&b, other, bSize) != 1L) { return 22; }
     events = events + added;
@@ -92,7 +90,7 @@ deRfun sseFixture(long buffer): int {
       || obr::sse::feed(&a, buffer, 0L) >= 0L) { return 24; }
   obr::sse::init(&a, 256L);
   size = obr::text::encode(buffer, 256L, "data: X\n\ndata:abc\n\n");
-  memory::storeOctet(226L, buffer + 48L);
+  memory::storeOctet(226L, buffer + 6L);
   if (obr::sse::feed(&a, buffer, size) != 2L || !matchData(&a, "�") || !matchData(&a, "abc")) { return 25; }
   obr::sse::init(&a, 8L);
   size = obr::text::encode(buffer, 256L, "data:x\n\ndata:1234\n\n");
@@ -116,10 +114,10 @@ deRfun sseFixture(long buffer): int {
   obr::sse::init(&a, 16384L);
   long prefix = obr::text::encode(buffer, 32L, "data: \"");
   long body = 8192L;
-  if (memory::repeat(buffer + prefix * 8L, 120L, body) != body) { return 30; }
-  long suffix = obr::text::encode(buffer + (prefix + body) * 8L, 8L, "\"\n\n");
+  if (memory::repeat(buffer + prefix, 120L, body) != body) { return 30; }
+  long suffix = obr::text::encode(buffer + prefix + body, 8L, "\"\n\n");
   if (obr::sse::feed(&a, buffer, 1024L) != 0L
-      || obr::sse::feed(&a, buffer + 8192L, prefix + body + suffix - 1024L) != 1L
+      || obr::sse::feed(&a, buffer + 1024L, prefix + body + suffix - 1024L) != 1L
       || !obr::sse::next(&a, &value) || obr::json::parse(value) != 1L
       || (long)length(obr::json::text(obr::json::root())) != body) { return 31; }
   obr::sse::init(&a, 128L);
@@ -130,6 +128,18 @@ deRfun sseFixture(long buffer): int {
         || obr::json::parse(value) != 1L || obr::json::count(obr::json::find(obr::json::root(), "choices")) != 1L) { return 32; }
     i = i + 1;
   }
+  obr::sse::initStrict(&a, 64L);
+  size = obr::text::encode(buffer + 1L, 32L, "data: 中🚀\r\n\r\n");
+  if (obr::sse::feed(&a, buffer + 1L, 8L) != 0L
+      || obr::sse::feed(&a, buffer + 9L, size - 8L) != 1L
+      || !matchData(&a, "中🚀") || obr::sse::finish(&a) != 0L) { return 33; }
+  obr::sse::initStrict(&a, 64L);
+  size = obr::text::encode(buffer, 32L, "data: x\n\n");
+  memory::storeOctet(226L, buffer + 6L);
+  if (obr::sse::feed(&a, buffer, size) >= 0L || obr::sse::next(&a, &value)) { return 34; }
+  obr::sse::initStrict(&a, 64L);
+  size = obr::text::encode(buffer, 32L, "data: partial\n");
+  if (obr::sse::feed(&a, buffer, size) != 0L || obr::sse::finish(&a) >= 0L || obr::sse::next(&a, &value)) { return 35; }
   return 0;
 }
 
@@ -140,6 +150,6 @@ deRfun main(): int {
     long* first = &storage[0];
     result = sseFixture((long)first);
   }
-  obr::exit::once((long)result);
+
   return result;
 }

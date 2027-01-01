@@ -1,0 +1,76 @@
+#VERSION 2
+#DYN
+import obr.keymap;
+
+deRfun parsed(string binding, long* steps): long {
+  array[byte, 96] buffer;
+  long n = (long)length(binding);
+  for (long i = 0L; i < n; i += 1L) buffer[i] = (byte)binding[i];
+  return obr::keymap::parse(&buffer[0], n, steps);
+}
+
+deRfun install(long* table, long mode, string binding, long action): long {
+  array[long, 8] steps;
+  long n = parsed(binding, &steps[0]);
+  if (n < 0L) return n;
+  return obr::keymap::bind(table, mode, &steps[0], n, action);
+}
+
+export deRfun main(): int {
+  array[long, 99] tableMem;
+  array[long, 22] stateMem;
+  array[long, 22] otherMem;
+  array[long, 10] outMem;
+  array[long, 8] scratch;
+  long* table = &tableMem[0];
+  long* state = &stateMem[0];
+  long* other = &otherMem[0];
+  long* out = &outMem[0];
+  if (obr::keymap::storageBytes(24L) != 792L || obr::keymap::stateBytes() != 176L) return 1;
+  if (obr::keymap::init(table, 24L) != 0L || obr::keymap::reset(state, 0L) != 0L || obr::keymap::reset(other, 0L) != 0L) return 2;
+  if (parsed("\t Ctrl+SHIFT+C@Release  u:1F642 k:110004 kp1", &scratch[0]) != 4L) return 3;
+  if (scratch[0] != obr::keymap::event(99L, 5L, 3L) || scratch[1] != obr::keymap::event(128578L, 0L, 1L)) return 4;
+  if (scratch[2] != obr::keymap::event(1114116L, 0L, 1L) || scratch[3] != obr::keymap::event(57400L, 0L, 1L)) return 5;
+  if (parsed("Ctrl+Ctrl+c", &scratch[0]) != -1L || parsed("ctrl+", &scratch[0]) != -1L) return 6;
+  if (parsed("u:d800", &scratch[0]) != -1L || parsed("x@tap", &scratch[0]) != -1L) return 7;
+  if (parsed("a b c d e f g h i", &scratch[0]) != -2L || parsed(" ", &scratch[0]) != -1L) return 8;
+  if (obr::keymap::event(0L, 0L, 1L) != -1L || obr::keymap::event(65L, 256L, 1L) != -1L) return 9;
+
+  // Bind a shorter action after an existing long sequence; the shared prefix is legal.
+  if (install(table, 0L, "g g", 10L) != 0L || install(table, 0L, "g", 11L) != 0L) return 10;
+  if (install(table, 0L, "g a b", 12L) != 0L || install(table, 1L, "g x", 20L) != 0L) return 11;
+  if (install(table, 0L, "Ctrl+Shift+C", 30L) != 0L || install(table, 0L, "Ctrl+c@release", 31L) != 0L) return 12;
+  if (install(table, 0L, "Ctrl+c@repeat", 32L) != 0L || install(table, 0L, "g g", 99L) != -2L) return 13;
+  long g = obr::keymap::event(103L, 0L, 1L);
+  long a = obr::keymap::event(97L, 0L, 1L);
+  long x = obr::keymap::event(120L, 0L, 1L);
+  long c = obr::keymap::event(99L, 4L, 1L);
+  if (obr::keymap::dispatch(table, state, c, 0L, 10L, out) != 0L) return 14;
+  if (obr::keymap::dispatch(table, state, obr::keymap::event(99L, 69L, 1L), 1L, 10L, out) != 0L) return 15;
+  if (obr::keymap::dispatch(table, state, obr::keymap::event(99L, 5L, 1L), 2L, 10L, out) != 2L || out[0] != 30L) return 16;
+  if (obr::keymap::dispatch(table, state, obr::keymap::event(99L, 4L, 3L), 3L, 10L, out) != 2L || out[0] != 31L) return 17;
+  if (obr::keymap::dispatch(table, state, obr::keymap::event(99L, 4L, 2L), 4L, 10L, out) != 2L || out[0] != 32L) return 18;
+  if (obr::keymap::dispatch(table, state, g, 10L, 10L, out) != 1L) return 19;
+  if (obr::keymap::dispatch(table, other, x, 11L, 10L, out) != 0L) return 20;
+  if (obr::keymap::dispatch(table, state, obr::keymap::event(103L, 0L, 3L), 12L, 10L, out) != 0L) return 21;
+  if (obr::keymap::dispatch(table, state, g, 13L, 10L, out) != 2L || out[0] != 10L) return 22;
+  if (obr::keymap::dispatch(table, state, g, 20L, 10L, out) != 1L || obr::keymap::dispatch(table, state, a, 29L, 10L, out) != 1L) return 23;
+  if (obr::keymap::deadline(state) != 39L || obr::keymap::deadline(other) != -1L) return 38;
+  if (obr::keymap::poll(state, 38L, out) != 0L || obr::keymap::poll(state, 39L, out) != 3L || out[0] != 11L || out[1] != 1L || out[2] != a) return 24;
+  if (obr::keymap::push(state, 1L) != 0L || obr::keymap::dispatch(table, state, g, 40L, 10L, out) != 1L) return 25;
+  if (obr::keymap::pop(state) != -2L || obr::keymap::dispatch(table, state, g, 41L, 10L, out) != 3L) return 26;
+  if (out[0] != 0L || out[1] != 1L || out[2] != g) return 27;
+  if (obr::keymap::dispatch(table, state, g, 41L, 10L, out) != 1L || obr::keymap::dispatch(table, state, x, 42L, 10L, out) != 2L || out[0] != 20L) return 28;
+  if (obr::keymap::dispatch(table, state, obr::keymap::event(99L, 5L, 1L), 43L, 10L, out) != 2L || out[0] != 30L) return 29;
+  if (obr::keymap::dispatch(table, state, g, 44L, 10L, out) != 1L) return 30;
+  if (obr::keymap::dispatch(table, state, x, 54L, 10L, out) != 3L || out[1] != 1L || out[2] != g) return 31;
+  if (obr::keymap::dispatch(table, state, x, 54L, 10L, out) != 0L || obr::keymap::pop(state) != 0L || obr::keymap::pop(state) != -1L) return 32;
+  if (obr::keymap::dispatch(table, state, g, 55L, 10L, out) != 1L) return 33;
+  obr::keymap::cancel(state);
+  if (obr::keymap::poll(state, 100L, out) != 0L || obr::keymap::dispatch(table, state, x, 100L, 10L, out) != 0L) return 34;
+
+  if (obr::keymap::init(table, 2L) != 0L || install(table, 0L, "g x", 20L) != -3L) return 35;
+  if (install(table, 0L, "g", 50L) != 0L || obr::keymap::dispatch(table, state, g, 101L, 10L, out) != 2L || out[0] != 50L) return 36;
+  if (install(table, 0L, "g x", 60L) != -3L || obr::keymap::dispatch(table, state, g, 102L, 10L, out) != 2L || out[0] != 50L) return 37;
+  return 0;
+}

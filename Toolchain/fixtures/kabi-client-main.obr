@@ -1,0 +1,335 @@
+#VERSION 2
+#DYN
+import obr.abi.core;
+import obr.sys.stdout;
+import obr.sys.io;
+import obr.fs.stream;
+import obr.proc.exit;
+import obr.mem.heap;
+import obr.sys.status;
+import obr.proc.id;
+import obr.proc.pages;
+import obr.proc.map;
+import obr.proc.prot;
+import obr.proc.unmap;
+import obr.fs.handle;
+import obr.term.in;
+import obr.zcp3;
+import kabipeer;
+import memory;
+
+deRfun arrayIo(long fd): int {
+  try {
+    array[long] data = obr::stream::readBytes(fd, 44L, 3L)?;
+    if (length(data) != 3 || data[0] != 0L || data[1] != 1L || data[2] != 2L) { return 27; }
+    obr::stream::writeBytes(fd, 48L, data)?;
+  } catch (fail e) {
+    return 28;
+  }
+  try {
+    array[long] denied = obr::stream::readBytes(fd, 44L, 9999L)?;
+    return 29;
+  } catch (fail e) {
+    if (e.code != (long)obr::status::Status::NoMemory) { return 30; }
+  }
+  return 0;
+}
+
+deRfun processIo(): int {
+  string text = "";
+  if (obr::abi::entryText(false, 0L, &text) != 0L || text != "文") { return 40; }
+  if (obr::abi::envGet("K", &text) != 0L || text != "V") { return 41; }
+  if (obr::abi::envSet("K", "改🙂") != 0L || obr::abi::envSet("新增", "") != 0L
+      || obr::abi::envSet("A=B", "bad") != -22L) { return 42; }
+  if (obr::abi::envNameAt(1L, &text) != 0L || text != "新增") { return 43; }
+  long status = 0L;
+  array[string] snapshot = obr::abi::envSnapshot(&status);
+  if (status != 0L || length(snapshot) != 2 || snapshot[0] != "K=改🙂") { return 44; }
+  snapshot[0] = "OTHER=0";
+  if (obr::abi::envGet("K", &text) != 0L || text != "改🙂") { return 45; }
+  if (obr::abi::envClear("新增") != 0L || obr::abi::envGet("新增", &text) != -2L) { return 46; }
+
+  array[string] args = new array[string](3);
+  args[0] = "child"; args[1] = ""; args[2] = "文🙂";
+  long child = obr::abi::spawn("/子", args, null, -1L, 12L, 0L);
+  long code = 0L;
+  if (child != 72L || obr::abi::wait(child, &code) != child || code != 130L) { return 47; }
+  if (obr::abi::wait(0L, &code) != 73L || code != 19L || obr::abi::kill(child, 19L) != 0L) { return 48; }
+  long event = 0L;
+  if (obr::abi::waitChild(72L, 2L, &event, &code) != 72L || event != 2L || code != 20L) { return 145; }
+  if (obr::abi::waitChild(0L, 1L, &event, &code) != 0L || event != 0L || code != 0L) { return 146; }
+  if (obr::abi::waitChild(0L, 0L, &event, &code) != 73L || event != 1L || code != 19L) { return 147; }
+  if (obr::abi::waitChild(73L, 2L, &event, &code) >= 0L || event != 0L || code != 0L
+      || obr::abi::waitChild(72L, 4L, &event, &code) != -22L) { return 148; }
+  if (obr::abi::waitChild(72L, 0L, &event, &code) >= 0L || event != 0L || code != 0L) { return 150; }
+  if (obr::abi::signalAction(2L, 2L) != 0L || obr::abi::signalPending() != 4L
+      || obr::abi::signalClear(2L) != 1L || obr::abi::signalMask(4L) != 0L
+      || obr::abi::signalMask(0L) != 4L || obr::abi::signalAction(19L, 2L) != -22L
+      || obr::abi::signalClear(9L) != -22L || obr::abi::signalMask(512L) != -22L) { return 149; }
+  if (obr::abi::getpgid(child) != 50L || obr::abi::getsid(child) != 40L) { return 64; }
+  array[string] explicit = new array[string](0);
+  array[long] pairs = new array[long](2);
+  pairs[0] = 9L; pairs[1] = 6L;
+  if (obr::abi::spawnWithHandles("/子", args, explicit, pairs) != -1L) { return 49; }
+  array[string] duplicate = new array[string](2);
+  duplicate[0] = "K=1"; duplicate[1] = "K=2";
+  if (obr::abi::spawnWithHandles("/子", args, duplicate, pairs) != -22L) { return 67; }
+  if (obr::abi::exec("/子", args, explicit) != -2L) { return 50; }
+  string large = "x";
+  for (int i = 0; i < 12; i = i + 1) { large = large + large; }
+  args[2] = large;
+  if (obr::abi::spawnWithHandles("/子", args, explicit, pairs) != -12L
+      || obr::abi::spawnWithHandles("/子", args, explicit, pairs) != -1L) { return 70; }
+  return 0;
+}
+
+deRfun extendedFiles(): int {
+  array[long, 14] errors;
+  errors[0] = -20L; errors[1] = -21L; errors[2] = -39L; errors[3] = -25L;
+  errors[4] = -36L; errors[5] = -28L; errors[6] = -9L; errors[7] = -7L;
+  errors[8] = -61L; errors[9] = -29L; errors[10] = -24L; errors[11] = -4L;
+  errors[12] = -6L; errors[13] = -13L;
+  for (int i = 0; i < 14; i = i + 1) {
+    if (obr::abi::requestStatus(18L + (long)i) != errors[i]) { return 160 + i; }
+  }
+  obr::abi::ExtendedMeta extended;
+  if (obr::abi::statExtended(-1L, "/文", &extended) != 0L || extended.basic.object != 42L
+      || extended.basic.modified != -5000000L || extended.accessed != -1000000L
+      || extended.changed != 12L || extended.dev != 2L || extended.nlink != 3L
+      || extended.generation != 8L || extended.context != "标") { return 174; }
+  if (obr::abi::statExtended(9L, "", &extended) != 0L || length(extended.context) != 1100) { return 175; }
+  if (obr::abi::statExtended(9L, "", &extended) != -12L || length(extended.context) != 1100) { return 176; }
+  if (obr::abi::updateMetadata(9L, 0L, 0L, 0L, 0L, 0L, 0L, "") != -22L
+      || obr::abi::updateMetadata(9L, 1L, 0L, 7L, 0L, 0L, 0L, "") != -22L
+      || obr::abi::setTimes("/文", 9223372036855L, 0L) != -34L
+      || obr::abi::setTimes("/文", -3L, 5L) != 0L
+      || obr::abi::descriptorFlags(9L, 1L) != 0L || obr::abi::descriptorFlags(9L, 2L) != -22L) { return 177; }
+  if (obr::abi::openAt(9L, "文", 1L) != 24L || obr::abi::openAt(9L, "/文", 1L) != -20L) { return 178; }
+  long storage = 65280L;
+  long got = 0L;
+  if (obr::abi::setXattr("/文", "user.名", (long)&storage, 2L, 1L) != 0L
+      || obr::abi::getXattr("/文", "user.名", (long)&storage, 2L, &got) != 0L || got != 2L
+      || (long)(storage & 65535L) != 255L || obr::abi::removeXattr("/文", "user.名") != -61L) { return 179; }
+  string context = "";
+  if (obr::abi::getContext("/文", &context) != 0L || context != "标"
+      || obr::abi::setContext("/文", "标") != -13L) { return 180; }
+  if (obr::abi::getContext("/文", &context) != 0L || length(context) != 1100
+      || obr::abi::setContext("/文", context) != -22L) { return 183; }
+  if (obr::abi::watchSeq() != 17L || obr::abi::watchPoll(17L, "/文") != 18L
+      || obr::abi::watchPollAny(18L) != 0L || obr::abi::watchPollAny(1L) != -116L) { return 181; }
+  if (obr::abi::makeDirectoryContext("/文", 448L, 1L, "标", 2L) != 0L
+      || obr::abi::renameChecked("/文", "/新", 3L, 0L, 0L) != -22L
+      || obr::abi::renameChecked("/文", "/新", 5L, 0L, 0L) != -17L
+      || obr::abi::renameChecked("/文", "/新", 6L, 42L, -5L) != 0L) { return 182; }
+  return 0;
+}
+
+deRfun fileAndTerminal(): int {
+  string text = "";
+  if (obr::abi::cwd(&text) != 0L || text != "/文" || obr::abi::chdir("/另") != 0L) { return 51; }
+  obr::abi::Meta meta;
+  if (obr::abi::statPath("/文", &meta) != 0L || meta.object != 42L || meta.kind != 1L || meta.size != 30L
+      || meta.modified != -1L || meta.mode != 420L || meta.uid != 8L || meta.gid != 7L) { return 52; }
+  if (obr::abi::statHandle(9L, &meta) != 0L || meta.kind != 2L || meta.size != 0L) { return 53; }
+  list[long] fields = new list[long]();
+  list[string] names = new list[string]();
+  if (obr::abi::listPage("/文", 1L, fields, names) != 1L || length(names) != 1 || names[0] != "🙂"
+      || length(fields) != 8 || fields[1] != 30L || fields[2] != 420L) { return 54; }
+  if (obr::abi::listPage("/坏", 0L, fields, names) != -67L || length(names) != 1) { return 68; }
+  if (obr::abi::makeDirectory("/文", 448L, 1L) != 0L || obr::abi::remove("/文") != 0L
+      || obr::abi::rename("/文", "/新") != 0L || obr::abi::resize(9L, 33L) != 0L
+      || obr::abi::setMetadata("/新", 384L, 8L, 7L, 1000L) != 0L || obr::abi::syncDirectory("/新") != 0L
+      || obr::abi::umask(535L) != 18L) { return 55; }
+  long seconds = 0L; long nanos = 0L;
+  if (obr::abi::realtime(&seconds, &nanos) != 0L || seconds != -1L || nanos != 999999999L) { return 56; }
+  if (obr::abi::monotonicMs() != 55L) { return 57; }
+  if (obr::abi::clockSleep(0L, 1L, &seconds, &nanos) != 0L || seconds != 0L || nanos != 0L) { return 69; }
+  long master = 0L; long slave = 0L;
+  if (obr::abi::pty(80L, 24L, &master, &slave) != 0L || master != 24L || slave != 25L) { return 58; }
+  long cols = 0L; long rows = 0L; long flags = 0L; long group = 0L;
+  if (obr::abi::terminal(slave, &cols, &rows, &flags, &group) != 0L
+      || cols != 80L || rows != 24L || flags != 7L || group != 50L) { return 59; }
+  if (obr::abi::setTerminal(slave, cols, rows, 0L, group) != 0L || obr::abi::setsid() != 50L
+      || obr::abi::setpgid(72L, 0L) != 0L) { return 60; }
+  if (obr::abi::watch(slave, 5L, 88L) != 1L || obr::abi::watch(slave, 1L, 89L) != -110L) { return 61; }
+  long octets = 0L;
+  if (obr::abi::readUntil(slave, (long)&octets, 3L, 90L) != -110L || octets != 0L) { return 65; }
+  if (obr::abi::writeUntil(master, (long)&octets, 3L, 91L) != -11L) { return 66; }
+  if (obr::abi::randomInto((long)&octets, 3L) != 3L || octets != 0x020100L) { return 62; }
+  return 0;
+}
+
+deRfun registeredAdditions(): int {
+  long ruid = 0L; long rgid = 0L; long euid = 0L; long egid = 0L;
+  if (obr::abi::credentials(&ruid, &rgid, &euid, &egid) != 0L || ruid != 10L || rgid != 11L
+      || euid != 20L || egid != 21L || obr::id::euid() != 20L) { return 71; }
+  string name = "";
+  if (obr::abi::access("/文", 4L) != -1L || obr::abi::termPathAt(25L, &name) != 0L
+      || name != "/dev/文" || obr::abi::sysconf(2L) != 100L) { return 72; }
+  if (obr::abi::termPath(&name) != 0L || name != "/dev/控制" || obr::abi::termPathAt(-1L, &name) != -22L) { return 81; }
+  array[long, 4] requests;
+  array[long, 2] results;
+  requests[0] = 24L; requests[1] = 2L; requests[2] = 25L; requests[3] = 5L;
+  if (obr::abi::watchMany((long)&requests[0], 2L, (long)&results[0], 90L) != 0L
+      || results[0] != 0L || results[1] != 5L) { return 73; }
+  if (obr::abi::watchMany((long)&requests[0], 2L, (long)&requests[0], 0L) != -22L) { return 74; }
+  if (obr::abi::watchMany((long)&requests[0], 2L, (long)&results[0], 91L) != -67L) { return 82; }
+  try {
+    long redirected = obr::handle::dup3(24L, 10L, 1L)?;
+    if (redirected != 4294967306L) { return 75; }
+    long total = obr::pages::total()?;
+    long free = obr::pages::free()?;
+    if (total != 1048576L || free != 65536L) { return 76; }
+    long address = obr::map::span(4096L)?;
+    obr::prot::place(address, 4096L, 1L)?;
+    obr::unmap::drop(address, 4096L)?;
+    string line = obr::in::line()?;
+    if (line != "文") { return 77; }
+  } catch (fail failure) {
+    return 78;
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  if (obr::abi::entryCount(false) != 1L || obr::abi::entryCount(true) != 1L) { return 1; }
+  long address = 0L;
+  long bytes = 0L;
+  if (obr::abi::entryItem(false, 0L, &address, &bytes) != 0L || bytes != 3L
+      || (memory::loadOctet(address) & 255L) != 230) { return 2; }
+  if (obr::abi::entryItem(true, 0L, &address, &bytes) != 0L || bytes != 3L
+      || (long)memory::loadOctet(address + 1L) != 61L) { return 3; }
+  long pid = 0L; long parent = 0L; long thread = 0L; long uid = 0L; long gid = 0L;
+  if (obr::abi::identity(&pid, &parent, &thread, &uid, &gid) != 0L
+      || pid != 50L || parent != 20L || thread != 51L || uid != 1000L || gid != 1001L) { return 4; }
+  if (obr::stdout::text("é") != 0L) { return 5; }
+  try { obr::io::print("文🙂")?; } catch (fail failure) { return 5; }
+  if (obr::stdout::flush() != 0L || obr::abi::flush(1L) != 0L) { return 6; }
+  long payload = 0xCCBBAA7879L;
+  if (kabi_client_peer(1L, (long)&payload, 2L) != 2L) { return 7; }
+  if (obr::stream::read(0L, (long)&payload, 5L) != 3L || payload != 0xCCBB020100L) { return 8; }
+  if (obr::stream::read(0L, 0L, 0L) != 0L) { return 9; }
+  long fd = obr::stream::open("/文🙂", obr::stream::OpenReadWrite);
+  if (fd != 9L) { return 10; }
+  if (obr::stream::seek(fd, 30L, 0L) != 30L || obr::stream::seek(fd, 0L, 1L) != -38L) { return 11; }
+  if (obr::stream::writeAll(fd, 44L, (long)&payload, 3L) != 3L) { return 12; }
+  payload = 0L;
+  if (obr::stream::readInto(fd, 44L, (long)&payload, 3L) != 3L || payload != 0x020100L) { return 13; }
+  if (obr::abi::dup(fd) != 10L || obr::stream::close(fd) != 0L) { return 14; }
+  long reader = 0L; long writer = 0L;
+  if (obr::abi::lockCreate(&reader, &writer) != 0L || reader != 11L || writer != 12L
+      || obr::abi::lockAcquire(reader) != 0L || obr::abi::lockRelease(writer) != 0L) { return 15; }
+  long block = obr::mem::alloc(16L);
+  if (block == 0L || obr::mem::free(block, 16L) != 0L || obr::mem::alloc(9999L) != 0L) { return 16; }
+  int arrays = arrayIo(10L);
+  if (arrays != 0) { return arrays; }
+  if (obr::stream::write(1L, (long)&payload, 3L) != -67L) { return 31; }
+
+  long used = 0L;
+  long detail = 0L;
+  long output = 1234L;
+  array[long, 2] ov;
+  ov[0] = (long)&output; ov[1] = 8L;
+  long vec = (long)&ov[0];
+  if (obr::abi::request(1L, 0L, 0L, vec, 1L, 77L, &used, &detail) != 11L
+      || used != 0L || detail != 40L || output != 1234L) { return 17; }
+  if (obr::abi::request(999L, 0L, 0L, 0L, 0L, 0L, &used, &detail) != 2L) { return 18; }
+  if (obr::abi::request(1L, 0L, 0L, vec, 1L, 0L, &used, &detail) != 3L || used != 0L) { return 19; }
+  if (obr::abi::request(1L, vec, 0L, 0L, 0L, 0L, &used, &detail) != 1L) { return 20; }
+  ov[0] = -2L; ov[1] = 3L;
+  if (obr::abi::request(1L, 0L, 0L, vec, 1L, 0L, &used, &detail) != 5L) { return 32; }
+  if (obr::abi::request(999L, 0L, 0L, 0L, 0L, 0L, &used, &detail) != 15L) { return 21; }
+  if (obr::abi::request(999L, 0L, 0L, 0L, 0L, 0L, &used, &detail) != 15L) { return 22; }
+  if (obr::exit::once(256L) != -22L) { return 23; }
+  if (obr::stdout::text("hold") != 0L || obr::exit::once(73L) != -1L) { return 79; }
+  if (obr::exit::once(73L) != -1L) { return 24; }
+  int process = processIo();
+  if (process != 0) { return process; }
+  int metadata = extendedFiles();
+  if (metadata != 0) { return metadata; }
+  int files = fileAndTerminal();
+  if (files != 0) { return files; }
+  int registered = registeredAdditions();
+  if (registered != 0) { return registered; }
+  int jobs = launchJobs();
+  if (jobs != 0) { return jobs; }
+  if (obr::stream::writeAll(1L, (long)&payload, 3L) != 3L) { return 63; }
+  /* Simulate the boundary without issuing 2^64 calls: the all-ones tag is valid;
+     the request after it must never reach svc. */
+  long tagAddress = obr::zcp3::threadBase() + 8L;
+  long savedTag = memory::load64(tagAddress);
+  memory::store64(-2L, tagAddress);
+  if (obr::abi::request(999L, 0L, 0L, 0L, 0L, 0L, &used, &detail) != 2L
+      || obr::abi::request(999L, 0L, 0L, 0L, 0L, 0L, &used, &detail) != 5L) { return 25; }
+  /* Restore the last ordinary tag to test a successful explicit exit. */
+  memory::store64(savedTag, tagAddress);
+  if (obr::stdout::text("bye") != 0L) { return 80; }
+  obr::exit::once(74L);
+  return 26;
+}
+
+deRfun launchJobs(): int {
+  array[obr::abi::JobStage] stages = new array[obr::abi::JobStage](16);
+  array[string] argv = new array[string](1);
+  argv[0] = "文";
+  array[long] pairs = new array[long](2);
+  pairs[0] = 9L; pairs[1] = 0L;
+  for (int i = 0; i < 16; i = i + 1) {
+    stages[i].path = "/文";
+    stages[i].argv = argv;
+    stages[i].env = new array[string](0);
+    stages[i].pairs = pairs;
+  }
+  stages[0].env = null;
+  stages[1].path = "/b";
+  stages[1].pairs = null;
+  array[long, 33] result;
+  result[32] = 123L;
+  long generation = 99L;
+  if (obr::abi::launchJob(2L, 0L, 7L, stages, 16L, &result[0], &generation) != 71L
+      || generation != 3L || result[32] != 123L) { return 201; }
+  for (long i = 0L; i < 16L; i = i + 1L) {
+    if (result[2L * i] != 71L + i || result[2L * i + 1L] != 30L + i) { return 202; }
+  }
+
+  array[long, 7] failures;
+  failures[0] = -8L; failures[1] = -18L; failures[2] = -67L; failures[3] = -67L;
+  failures[4] = -67L; failures[5] = -38L; failures[6] = -22L;
+  for (long i = 0L; i < 7L; i = i + 1L) {
+    for (long j = 0L; j < 4L; j = j + 1L) { result[j] = 99L; }
+    generation = 99L;
+    if (obr::abi::launchJob(i == 6L ? 3L : 0L, 0L, 0L, stages, 2L, &result[0], &generation) != failures[i]
+        || generation != 0L) { return 203; }
+    for (long j = 0L; j < 4L; j = j + 1L) {
+      if (result[j] != 0L) { return 204; }
+    }
+  }
+  string path = "/";
+  string piece = "x";
+  for (int i = 0; i < 13; i = i + 1) {
+    path = path + piece;
+    piece = piece + piece;
+  }
+  stages[0].path = path;
+  if (obr::abi::launchJob(1L, 0L, 0L, stages, 1L, &result[0], &generation) != 91L
+      || generation != 6L || result[0] != 91L || result[1] != 7L) { return 205; }
+  if (obr::abi::launchJob(1L, 0L, 0L, stages, 1L, &result[0], &generation) != -8L
+      || generation != 0L || result[0] != 0L || result[1] != 0L) { return 209; }
+  if (obr::abi::launchJob(1L, 0L, 0L, stages, 1L, &result[0], &generation) != -12L
+      || generation != 0L || result[0] != 0L || result[1] != 0L) { return 206; }
+  stages[0].path = path + "x";
+  if (obr::abi::launchJob(1L, 0L, 0L, stages, 1L, &result[0], &generation) != -36L) { return 207; }
+  stages[1].pairs = new array[long](1);
+  stages[0].path = "/文";
+  if (obr::abi::launchJob(0L, 0L, 0L, stages, 2L, &result[0], &generation) != -22L) { return 208; }
+  if (obr::abi::launchJob(0L, 0L, 0L, stages, 1L, &result[0], &generation) != 55L
+      || generation != 6L || result[0] != 92L || result[1] != 8L) { return 210; }
+  stages[0].argv = new array[string](129);
+  if (obr::abi::launchJob(0L, 0L, 0L, stages, 1L, &result[0], &generation) != -7L
+      || generation != 0L || result[0] != 0L || result[1] != 0L) { return 211; }
+  result[32] = 123L;
+  generation = 99L;
+  if (obr::abi::launchJob(0L, 0L, 0L, stages, 17L, &result[0], &generation) != -22L
+      || generation != 0L || result[32] != 123L) { return 212; }
+  return 0;
+}

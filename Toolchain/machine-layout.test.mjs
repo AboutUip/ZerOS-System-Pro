@@ -1,11 +1,4 @@
-/**
- * MachineSpec 派生器的回归测试。
- *
- * 重点不是“数值是多少”，而是证明：
- *   改 RAM 不会改 CPU 地址宽度、槽距、编译器窗口或监督核窗口；
- *   浅切块数只由策略决定，不再和 UnitCount 绑死；
- *   兼容尾区只有 CompatSpaceBytes × 8 这一个来源。
- */
+/** MachineSpec: RAM capacity must be independent of slot and task placement. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,23 +10,31 @@ const specPath = path.resolve(here, "../ZerOS-PRO/Hardware/Machine/MachineSpec.j
 const base = JSON.parse(fs.readFileSync(specPath, "utf8"));
 const current = derive(base);
 
-assert.equal(current.compatTailBits, current.compatSpaceBytes * 8);
+assert.ok(!Object.keys(current).some(k => /^(compiler|compat|vmBrk)/i.test(k)));
+for (const section of ['compiler','compat']) assert.throws(()=>derive({...base,[section]:{}}),/retired/);
+assert.throws(()=>derive({...base,vm:{...base.vm,brkBaseBytes:0}}),/retired/);
+for (const override of [{entryOffsetBytes:1},{entryLimitBytes:base.taskWindow.entryOffsetBytes+56},
+  {entryLimitBytes:base.taskWindow.imageOffsetBytes},{imageOffsetBytes:base.taskWindow.quantumBytes},
+  {imageOffsetBytes:base.taskWindow.imageOffsetBytes+8},{quantumBytes:base.taskWindow.quantumBytes+8}]) {
+  assert.throws(()=>derive({...base,taskWindow:{...base.taskWindow,...override}}),/taskWindow/);
+}
+assert.throws(()=>derive({...base,vm:{...base.vm,userBaseBytes:1}}),/vm/);
+assert.throws(()=>derive({...base,vm:{...base.vm,pageBytes:3072}}),/vm/);
 assert.equal(current.addressUnit, "bit");
 assert.equal(current.ramBits, current.unitCount * current.unitSizeBytes * 8);
 assert.equal(current.ramBytes, current.ramBits / 8);
 assert.equal(current.lineBytes, current.lineBits / 8);
 assert.ok(current.ramBytes <= current.lineBytes);
-assert.equal(current.mapEndBits + current.compatTailBits, current.ramBits);
+assert.equal(current.taskPoolLimitBits,current.ramBits);
 assert.ok(current.ramBits <= current.lineBits);
 assert.equal(current.taskPoolOriginBits, current.mapArenaEndBits);
-assert.equal(current.taskPoolLimitBits, current.mapEndBits);
+assert.equal(current.taskPoolUsableOriginBits % 64,0);
 assert.equal(current.taskPoolBits, current.taskPoolLimitBits - current.taskPoolOriginBits);
-assert.equal(current.legacyRegionBits, current.legacyRegionOctets * 8);
 assert.equal(current.largeRegionBits, current.largeRegionOctets * 8);
 assert.ok(current.mapArenaEndBits - current.mapArenaOriginBits >= current.fontFileOctetsMax * 8);
 assert.ok(current.taskPoolBits >= current.largeRegionBits);
 
-/* 384 MiB：RAM 变小，CPU/窗口/编译器常量一个都不动。 */
+/* 640 x 2 MiB, unchanged physical slot boundaries. */
 const smaller = structuredClone(base);
 smaller.ram.unitCount = 640;
 const shrunk = derive(smaller);
@@ -41,17 +42,17 @@ assert.equal(shrunk.lineBits, current.lineBits);
 assert.equal(shrunk.slotBits, current.slotBits);
 assert.equal(shrunk.addressBits, current.addressBits);
 assert.equal(shrunk.dataFloorBits, current.dataFloorBits);
-assert.equal(shrunk.compilerSpAtBits, current.compilerSpAtBits);
-assert.equal(shrunk.compilerStackAtBits, current.compilerStackAtBits);
-assert.equal(shrunk.compilerHeapAtBits, current.compilerHeapAtBits);
+assert.equal(shrunk.taskEntryOffsetBytes,current.taskEntryOffsetBytes);
+assert.equal(shrunk.taskEntryLimitBytes,current.taskEntryLimitBytes);
+assert.equal(shrunk.taskImageOffsetBytes,current.taskImageOffsetBytes);
 assert.equal(shrunk.supervisorOriginBits, current.supervisorOriginBits);
 assert.equal(shrunk.windowOriginBits, current.windowOriginBits);
 assert.equal(shrunk.supervisorSpanBits, current.supervisorSpanBits);
-assert.equal(shrunk.compatTailBits, current.compatTailBits);
+assert.equal(shrunk.taskWindowQuantumBytes,current.taskWindowQuantumBytes);
 assert.equal(shrunk.mapArenaEndBits, current.mapArenaEndBits);
 assert.equal(shrunk.taskPoolOriginBits, current.taskPoolOriginBits);
 assert.notEqual(shrunk.ramBits, current.ramBits);
-assert.notEqual(shrunk.mapEndBits, current.mapEndBits);
+assert.notEqual(shrunk.taskPoolLimitBits,current.taskPoolLimitBits);
 assert.notEqual(shrunk.taskPoolBits, current.taskPoolBits);
 assert.equal(shrunk.shallowDimension, 640);
 
@@ -66,7 +67,7 @@ wider.addressBits = base.addressBits + 1;
 const wide = derive(wider);
 assert.equal(wide.lineBits, 2 ** (base.addressBits + 1));
 assert.equal(wide.ramBits, current.ramBits);
-assert.equal(wide.mapEndBits, current.mapEndBits);
+assert.equal(wide.taskPoolLimitBits,current.taskPoolLimitBits);
 assert.equal(wide.slotBits, current.slotBits);
 
 /* 旧内核中这些检查靠解析单个无参函数；现在逐字段核对整个生成头。
@@ -74,33 +75,52 @@ assert.equal(wide.slotBits, current.slotBits);
 const code = file => fs.readFileSync(path.resolve(here, "../ZerOS-PRO/Kernel", file), "utf8");
 const header = code("Mm/machine.mr");
 const constants = new Map([...header.matchAll(/^const long Machine(\w+) = (\d+)L;/gm)].map(m => [m[1], Number(m[2])]));
-for (const [key, value] of Object.entries(current)) {
-  if (typeof value === "number") assert.equal(constants.get(key[0].toUpperCase() + key.slice(1)), value, key);
+assert.equal(constants.get("AddressBits"), base.addressBits, "physical address width is still in bits");
+for (const [name, value] of constants) {
+  assert.ok(!name.endsWith("Bits") || name === "AddressBits", `old supervisor address field: ${name}`);
+  assert.ok(!/^(?:Compiler|Compat|LegacyRegion)/u.test(name), `old supervisor layout export: ${name}`);
+  assert.ok(Number.isSafeInteger(value));
 }
-assert.equal(constants.get("MapEndBits"), current.mapEndBits);
+assert.equal(constants.get('TaskPoolLimitBytes'), constants.get('RamBytes'));
+assert.deepEqual([current.taskEntryOffsetBytes,current.taskEntryLimitBytes,current.taskImageOffsetBytes,current.taskWindowQuantumBytes],
+  [1,2,4,8].map(mib=>mib*1024*1024));
+for (const name of ['TaskEntryOffsetBytes','TaskEntryLimitBytes','TaskImageOffsetBytes','TaskWindowQuantumBytes']) {
+  assert.equal(constants.get(name), current[name[0].toLowerCase()+name.slice(1)]);
+}
+assert.ok(!constants.has('VmBrkBaseBytes'));
+assert.doesNotMatch(code('Mm/vm.obr')+code('Mm/vm.mr'), /vmBrk/i);
+assert.equal(constants.get("UserStackStrideBytes"), base.window.userStackBytes);
+assert.equal(constants.get("SupervisorOriginBytes"), constants.get("DataFloorBytes") + base.residentCore * constants.get("SlotBytes"));
+assert.equal(constants.get("NasHoldBytes") + base.kernel.nasHoldOctets, constants.get("SupervisorSlotEndBytes"));
 assert.equal(constants.get("ProcLimit"), current.procLimit);
 assert.equal(constants.get("ThreadLimit"), current.threadLimit);
 assert.equal(current.fileCount, current.taskCount * 8);
 assert.ok(current.procLimit >= 4096, "扩展配置进程容量至少 4096");
 assert.ok(current.threadLimit >= 16384, "扩展配置线程容量至少 16384");
 assert.ok(current.threadLimit >= current.procLimit);
-assert.ok(code("Proc/proc.obr").includes("new array[ProcEntry](ProcInitialSlots)"));
+const procSource = code("Proc/proc.obr");
+assert.match(procSource, /static array\[ProcEntry\] table = procGrowSlots\(null, ProcInitialSlots\);/u);
+assert.match(procSource, /deRfun procGrowSlots\([^]*?nextCap = cap == 0L \? ProcInitialSlots : cap;[^]*?grown = nextCap \* 2L;[^]*?new array\[ProcEntry\]\(nextCap\)/u,
+  "initialize the process table at the initial slot count and grow only as needed");
 assert.ok(code("Proc/proc.obr").includes("new array[ThreadEntry](ThreadInitialSlots)"));
 assert.ok(code("Proc/proc.obr").includes("deRfun procSlotsFor(long need)"));
 assert.ok(code("Proc/proc.obr").includes("deRfun threadSlotsFor(long need)"));
 assert.ok(code("Fs/fd.obr").includes("new array[FdTable](FdTableInitialCount)"));
 assert.ok(code("Fs/fd.obr").includes("deRfun fdTablesFor(long need)"));
-assert.ok(code("Proc/terminals.obr").includes("new array[long](TerminalRouteInitial)"));
-assert.ok(code("Proc/terminals.obr").includes("deRfun terminalRoutesFor(long need)"));
 assert.ok(!code("Proc/proc.obr").includes("new array[ProcEntry](MachineProcLimit)"));
 assert.ok(!code("Proc/proc.obr").includes("new array[ThreadEntry](MachineThreadLimit)"));
 assert.ok(!code("Fs/fd.obr").includes("new array[FdTable](MachineProcLimit)"));
-assert.ok(!code("Proc/terminals.obr").includes("new array[long](MachineProcLimit + 1L)"));
-assert.equal(current.fileBytes, current.fileCount * current.fileStrideBits);
-assert.equal(current.ofdBytes, current.ofdCount * current.ofdStrideBits);
-assert.equal(current.ofdBaseBits, current.fileBaseBits + current.fileBytes);
+assert.equal(current.fileTableBits, current.fileCount * current.fileStrideBits);
+assert.equal(current.ofdTableBits, current.ofdCount * current.ofdStrideBits);
+assert.equal(current.ofdBaseBits, current.fileBaseBits + current.fileTableBits);
 assert.ok(current.ofdBitsWords * 32 >= current.ofdCount);
-assert.equal(current.scratchBaseBits, current.ofdBaseBits + current.ofdBytes + current.ofdBits);
+assert.equal(current.scratchBaseBits, current.ofdBaseBits + current.ofdTableBits + current.ofdBits);
+for (const [table, count] of [["Inode", "Inode"], ["Dentry", "Dentry"], ["Name", "Dentry"], ["File", "File"], ["Ofd", "Ofd"]]) {
+  assert.equal(constants.get(`${table}Bytes`), constants.get(`${count}Count`) * constants.get(`${table}StrideBytes`));
+}
+assert.equal(constants.get("InodeBytes"), 49152);
+assert.equal(constants.get("ScratchBaseBytes"), constants.get("OfdBaseBytes") + constants.get("OfdBytes") + constants.get("OfdBitmapBytes"));
+assert.equal(constants.get("ScratchSpanBytes"), constants.get("ScratchBytes") + 8);
 
 /* 唯一 MachineSpec 同时承载设备/平台不变量；旧 /2 草案已退出。 */
 const draftPath = path.resolve(here, "../ZerOS-PRO/Hardware/Machine/MachineSpec.v2.draft.json");
@@ -132,8 +152,8 @@ assert.ok(!consoleSource.includes("ConsoleOutCap"), "控制台输出环不再固
 assert.ok(!consoleSource.includes("ConsoleRowScratchWords"), "行暂存不再固定 8192 字");
 assert.match(consoleSource, /deRfun consoleCapacity\(\): long/);
 assert.match(consoleSource, /deRfun consoleReserve\(long need\): long/);
-assert.match(consoleSource, /deRfun consoleArenaAlloc\(long needBits\): long/);
-assert.match(consoleSource, /deRfun consoleArenaFree\(long base, long bitsIn\): void/);
+assert.match(consoleSource, /deRfun consoleArenaAlloc\(long \w+\): long/);
+assert.match(consoleSource, /deRfun consoleArenaFree\(long base, long \w+\): void/);
 assert.match(consoleSource, /deRfun consoleGrowOut\(ConsoleSlot view, long need\): long/);
 assert.match(consoleSource, /deRfun consoleGrowScroll\(ConsoleSlot view\): long/);
 assert.ok(consoleSource.includes("new array[ConsoleSlot](ConsoleInitialSlots)"));
@@ -158,19 +178,18 @@ assert.ok(!("memSlots" in base.kernel), "MachineSpec has no fixed memory-file sl
 assert.ok(!("memCapBytes" in base.kernel), "MachineSpec has no fixed memory-file slot size");
 assert.ok(!("cols" in base.console) && !("rows" in base.console), "MachineSpec has no fixed 160×48 console geometry");
 assert.ok(!("gridEndBits" in base.console) && !("attrEndBits" in base.console), "MachineSpec has no fixed console grid/attr array");
-assert.ok(constants.has("ConsoleArenaOriginBits") && constants.has("ConsoleArenaBits") && constants.has("ConsoleArenaEndBits"));
+assert.equal(constants.get("ConsoleArenaOriginBytes") + constants.get("ConsoleArenaBytes"), constants.get("ConsoleArenaEndBytes"));
 assert.ok(current.consoleArenaOriginBits >= current.vfsEndBits);
 assert.equal(current.consoleArenaEndBits, current.consoleArenaOriginBits + current.consoleArenaBits);
-assert.equal(current.consoleArenaEndBits, current.compilerSpAtBits + current.residentCore * current.slotBits);
+assert.equal(current.consoleArenaBits,base.kernel.arenaBytes*8);
 assert.ok(current.consoleArenaBits >= 1024 * 1024, "console arena holds growth probes");
 for (const file of ["Fs/console.obr", "Sys/session.obr", "Proc/terminals.obr", "Fs/fd.obr", "Fs/termtheme.obr", "Fs/conline.obr", "Fs/vfs/Node.obr", "Fs/vfs/Init.obr", "Sys/auth.obr"]) {
   assert.ok(!code(file).includes("ConsoleCapacity"), `${file} no longer references fixed ConsoleCapacity`);
 }
 assert.ok(code("Sys/session.obr").includes("sessionSlots(long need)"));
-assert.ok(code("Proc/terminals.obr").includes("terminalTables(long need)"));
-assert.ok(code("Proc/terminals.obr").includes("terminalBase(long slot)"));
-assert.ok(code("Proc/terminals.obr").includes("MachineTaskPoolLimitBits"));
-assert.ok(code("Proc/terminals.obr").includes("terminalBump(long mode, long value)"));
+const terminalRoutes = code("Proc/terminals.obr");
+assert.match(terminalRoutes, /terminalRoutes\(long need\): array\[ConsoleRoute\]/);
+assert.match(terminalRoutes, /new array\[ConsoleRoute\]\(next\)/, "per-process terminal routing grows on demand");
 assert.ok(code("Fs/vfs/Node.obr").includes("consoleCapacity() * 56L"));
 assert.ok(code("Fs/vfs/Init.obr").includes("consoleCapacity() * 56L"));
 assert.ok(code("Fs/fd.obr").includes("index >= consoleCapacity()"));
@@ -183,7 +202,7 @@ const pipeHeader = code("Fs/pipe.mr");
 assert.match(pipeSource, /deRfun pipeSlots\(long need\)/);
 assert.match(pipeSource, /deRfun pipeGrow\(PipeBuffer ring, long need\)/);
 assert.ok(pipeSource.includes("new array[PipeBuffer](PipeInitialSlots)"));
-assert.ok(pipeSource.includes("kernelArenaAlloc(nextCap * 8L)"));
+assert.match(pipeSource, /kernelArenaAlloc\(nextCap\)/u);
 assert.ok(pipeHeader.includes("const long PipeInitialSlots = 8L;"));
 assert.ok(pipeHeader.includes("const long PipeInitialOctets = 8192L;"));
 assert.ok(!pipeHeader.includes("65536L"));
@@ -205,16 +224,20 @@ assert.match(pttySource, /deRfun pttyGrowLine\(/);
 assert.ok(!pttySource.includes("new array[long](1024)"), "PTY 输入环不再启动固定 1024");
 assert.ok(!pttySource.includes("new array[long](2048)"), "PTY 输出环不再启动固定 2048");
 assert.ok(pttySource.includes("while (opened < 260L)"), "内核自检实际越过旧 256 槽上限");
-assert.ok(current.consoleArenaEndBits <= current.compilerSpAtBits + current.residentCore * current.slotBits);
-assert.equal(current.windowBits, 4194304);
-assert.equal(current.windowPerCore * current.userCores.length, 520);
-assert.match(code("Exec/spawn.obr"), /MachineWindowArgBlockBits/);
-assert.match(code("Exec/loader.obr"), /MachineDataFloorBits \+ core \* MachineSlotBits/);
+assert.equal(current.consoleArenaEndBits,current.windowLimitBits);
+assert.deepEqual(Object.keys(base.window), ["userStackBytes"]);
+assert.ok(current.imageStageOctets >= 64 * 1024 * 1024);
+assert.ok(current.imageBudgetOctets >= 64 * 1024 * 1024);
+assert.ok(current.imageStageOriginBits >= current.taskPoolOriginBits);
+assert.ok(current.imageStageOriginBits + current.imageStageBits + current.imageStageScratchBits <= current.loaderCacheOriginBits);
+assert.ok(current.loaderCacheOriginBits + current.loaderCacheBits <= current.taskPoolUsableOriginBits,
+  "image staging and loader cache cannot overlap the usable task pool");
 assert.ok(current.taskPoolBits / current.largeRegionBits >= 16, "任务池仍容得下远超 8 块终端区");
 
 /* BringupSpec：TrapCtl 总大小/对齐/字段位地址/生成物一致。 */
 const bringupSpec = JSON.parse(fs.readFileSync(path.resolve(here, "../ZerOS-PRO/Hardware/Machine/BringupSpec.json"), "utf8"));
 const trapCtl = deriveTrapCtl(bringupSpec, current);
+assert.throws(()=>deriveTrapCtl({...bringupSpec,trapCtl:{...bringupSpec.trapCtl,baseBytes:4096}},current),/TrapCtl/);
 assert.equal(trapCtl.schema, "zeros.bringup.spec/1");
 assert.equal(trapCtl.totalBytes, 16640);
 assert.equal(trapCtl.baseBytes % trapCtl.alignBytes, 0);

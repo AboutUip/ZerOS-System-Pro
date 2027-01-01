@@ -1,0 +1,111 @@
+import kabi;
+import proc;
+import cpu;
+import fd;
+import entry;
+import dynbind;
+import machine;
+import dispatch;
+
+const long PolicySq = 67000000L;
+const long PolicyInput = PolicySq + 320L;
+const long PolicyOutput = PolicySq + 640L;
+
+deRfun policyCall(long core, long pid, long op, long bytes, long room, long a, long b, long c, long d): long {
+  procSetCurrent(pid);
+  kabiStore(PolicySq + 4104L, core);
+  kabiStore(PolicySq, 1L); kabiStore(PolicySq + 8L, 1L); kabiStore(PolicySq + 16L, 1L);
+  kabiStore(PolicySq + 24L, kabiLoad(PolicySq + 24L) + 1L); kabiStore(PolicySq + 32L, op);
+  kabiStore(PolicySq + 48L, bytes == 0L ? 0L : PolicySq + 192L); kabiStore(PolicySq + 56L, bytes == 0L ? 0L : 1L);
+  kabiStore(PolicySq + 64L, PolicySq + 224L); kabiStore(PolicySq + 72L, 1L); kabiStore(PolicySq + 88L, PolicySq + 128L);
+  kabiStore(PolicySq + 192L, PolicyInput); kabiStore(PolicySq + 200L, bytes);
+  kabiStore(PolicySq + 224L, PolicyOutput); kabiStore(PolicySq + 232L, room);
+  kabiStore(PolicyInput, a); kabiStore(PolicyInput + 8L, b); kabiStore(PolicyInput + 16L, c); kabiStore(PolicyInput + 24L, d);
+  kabiStore(PolicyOutput, -1L); kabiStore(PolicyOutput + 8L, -1L);
+  return kabiDispatch(core, pid, PolicySq);
+}
+
+private deRfun policySpawn(long parent, long core, long base): long {
+  procBound(core, base, 4000000L);
+  long image = procImagePrepare(0L, "/policy-probe");
+  long plan = procEntryFromLines("policy-probe", "");
+  long pid = procSpawnImageWithEntry(parent, core, fdTableAlloc(), image, plan);
+  procEntryRelease(plan); procImageRelease(image);
+  return pid;
+}
+
+deRfun main(): int {
+  long mask = (1L << 4L) | (1L << 5L) | (1L << 6L);
+  if (cpuApplyOnlineMask(mask) != 0L) { return 1; }
+  dynbindKept(1L, 0L);
+  long pid = policySpawn(0L, 4L, 78000000L);
+  long other = policySpawn(0L, 5L, 82000000L);
+  if (pid <= 0L || other <= 0L) { return 2; }
+  if (policyCall(4L, pid, 108L, 32L, 16L, 6L, 0L, 0L, 0L) != 2L
+      || policyCall(4L, pid, 108L, 32L, 16L, 6L, 1L, 0L, 0L) != 2L) { return 3; }
+  if (policyCall(4L, pid, 108L, 32L, 16L, 7L, 0L, 0L, 0L) != 0L
+      || kabiLoad(PolicyOutput) != MachineFileCount || kabiLoad(PolicyOutput + 8L) != MachineFileCount) { return 4; }
+  if (policyCall(4L, pid, 108L, 32L, 8L, 7L, 1L, 4L, 8L) != 11L
+      || kabiLoad(PolicySq + 176L) != 16L || kabiLoad(PolicyOutput) != -1L || fdWireLimit(pid) != MachineFileCount) { return 5; }
+  if (policyCall(4L, pid, 108L, 32L, 16L, 7L, 1L, 4L, 8L) != 0L
+      || kabiLoad(PolicyOutput) != 4L || kabiLoad(PolicyOutput + 8L) != 8L) { return 6; }
+  long table = procFdTable(pid);
+  if (policyCall(4L, pid, 13L, 0L, 16L, 0L, 0L, 0L, 0L) != 28L || fdWireUsed(table) != 0L) { return 7; }
+  if (policyCall(4L, pid, 108L, 32L, 16L, 7L, 1L, 5L, 9L) != 3L
+      || policyCall(4L, pid, 108L, 32L, 16L, 7L, 1L, 9L, 8L) != 1L || fdWireLimit(pid) != 4L) { return 8; }
+  if (policyCall(4L, pid, 108L, 32L, 16L, 7L, 1L, 5L, 8L) != 0L
+      || policyCall(4L, pid, 13L, 0L, 16L, 0L, 0L, 0L, 0L) != 0L || fdWireUsed(table) != 2L
+      || fdWireLimit(other) != MachineFileCount) { return 9; }
+  kabiStore(PolicySq + 80L, 1000L);
+  if (policyCall(4L, pid, 108L, 32L, 16L, 7L, 1L, 0L, 0L) != 13L || fdWireLimit(pid) != 5L) { return 24; }
+  kabiStore(PolicySq + 80L, 0L);
+  if (policyCall(4L, pid, 108L, 24L, 16L, 7L, 0L, 0L, 0L) != 1L
+      || policyCall(4L, pid, 108L, 32L, 16L, 7L, 0L, 1L, 0L) != 1L) { return 25; }
+  long page = MachineVmPageBytes;
+  kabiStore(PolicyInput + 32L, 1L);
+  if (policyCall(4L, pid, 108L, 32L, 16L, 9L, 1L, page - 1L, page * 2L) != 0L
+      || kabiLoad(PolicyOutput) != page - 1L
+      || policyCall(4L, pid, 18L, 40L, 8L, 0L, 0L, 1L, 3L) != 6L) { return 10; }
+  if (policyCall(4L, pid, 108L, 32L, 16L, 9L, 1L, page, page * 2L) != 0L
+      || policyCall(4L, pid, 18L, 40L, 8L, 0L, 0L, 1L, 3L) != 0L) { return 11; }
+  long mapping = kabiLoad(PolicyOutput);
+  if (policyCall(4L, pid, 18L, 40L, 8L, 0L, 0L, 1L, 3L) != 6L
+      || policyCall(4L, pid, 19L, 16L, 8L, mapping, 1L, 0L, 0L) != 0L) { return 12; }
+
+  long primary = procRuntimeTid(pid, 4L);
+  long me = 1L << 4L;
+  long next = 1L << 6L;
+  if (policyCall(4L, pid, 109L, 24L, 8L, 0L, 0L, 0L, 0L) != 0L || kabiLoad(PolicyOutput) != mask) { return 13; }
+  if (policyCall(4L, pid, 109L, 24L, 8L, threadPrimary(other), 0L, 0L, 0L) != 3L
+      || policyCall(4L, pid, 109L, 24L, 8L, 999999L, 0L, 0L, 0L) != 10L
+      || policyCall(4L, pid, 109L, 24L, 8L, 0L, 1L, 1L, 0L) != 1L
+      || policyCall(4L, pid, 109L, 24L, 8L, 0L, 1L, 1L << 7L, 0L) != 1L) { return 14; }
+  if (policyCall(4L, pid, 109L, 24L, 8L, 0L, 1L, next, 0L) != 8L
+      || threadCore(primary) != 4L || threadAffinity(primary) != mask) { return 15; }
+  long peer = threadCreate(pid);
+  long slot = procCtxSlotAlloc(peer);
+  if (peer <= 0L || slot < 0L || procDequeueThread(peer) != 0L || procBranchPublish(pid, peer, slot) != 0L) { return 16; }
+  kabiStore(PolicySq + 4112L, slot);
+  long oldCore = threadCore(peer);
+  long target = 5L;
+  long targetMask = 1L << target;
+  if (policyCall(4L, pid, 109L, 24L, 8L, peer, 1L, next, 0L) != 8L
+      || threadCore(peer) != oldCore || cpuRqContains(oldCore, peer) != 1L) { return 23; }
+  if (policyCall(4L, pid, 109L, 24L, 4L, peer, 1L, targetMask, 0L) != 11L
+      || threadCore(peer) != oldCore || cpuRqContains(oldCore, peer) != 1L) { return 17; }
+  if (policyCall(4L, pid, 109L, 24L, 8L, peer, 1L, targetMask, 0L) != 0L
+      || threadCore(peer) != target || cpuRqContains(oldCore, peer) != 0L || cpuRqContains(target, peer) != 1L
+      || threadAffinity(primary) != mask || kabiLoad(PolicyOutput) != targetMask) { return 18; }
+  if (policyCall(4L, pid, 109L, 24L, 8L, 0L, 1L, me, 0L) != 0L
+      || policyCall(4L, pid, 109L, 24L, 8L, 0L, 1L, me | next, 0L) != 3L
+      || threadAffinity(primary) != me) { return 19; }
+  if (procThreadCtxCapture(primary, 4L, 1L) < 0L || procThreadCtxCapture(threadPrimary(other), target, 1L) < 0L
+      || dispatchScheduleCore(target) != 1L || procRuntimeTid(pid, target) != peer) { return 20; }
+  if (policyCall(target, pid, 109L, 24L, 8L, 0L, 0L, 0L, 0L) != 0L || kabiLoad(PolicyOutput) != targetMask) { return 21; }
+  procSupervise(pid);
+  if (policyCall(target, pid, 108L, 32L, 16L, 7L, 1L, 0L, 0L) != 3L || fdWireLimit(pid) != 5L) { return 22; }
+  long restricted = policySpawn(0L, 6L, 86000000L);
+  if (restricted <= 0L || procRestrictDriver(restricted) != 0L
+      || policyCall(6L, restricted, 109L, 24L, 8L, 0L, 0L, 0L, 0L) != 3L) { return 26; }
+  return 0;
+}

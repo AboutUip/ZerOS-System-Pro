@@ -8,22 +8,23 @@
  * - user-defined `halt(long)` function names not being captured by the
  *   zero-argument `halt` intrinsic (the remaining shipped bin targets that
  *   failed the first 224-target ZBIN build);
- * - build-guest/build-kernel --zbin dry-run plan reporting all 224 guest
- *   targets in zbin-full mode and the ZBIN kernel output path.
+ * - default guest/kernel ZBIN plans, isolated output roots and role selection.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
+import { firmwareTargets, guestTargets, kernelZbinArgs } from "./Build/Plan.mjs";
+import { compilerTool } from "./Build/CheckRuntime.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const suffix = process.platform === "win32" ? ".exe" : "";
-const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
-const obrld = path.join(repo, "Compiler/ObrCompiler", `obrld${suffix}`);
+const obrc = compilerTool("obrc");
+const obrld = compilerTool("obrld");
 for (const [label, tool] of [["obrc", obrc], ["obrld", obrld]]) {
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
@@ -50,8 +51,7 @@ async function loadRuntime() {
 }
 
 const { Runtime } = await loadRuntime();
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "w48-c1zbinbuild-"));
+const work = fs.mkdtempSync(path.join(process.env.ZEROS_BUILD_TEST_TMP ?? os.tmpdir(), "w48-c1zbinbuild-"));
 
 function run(tool, args, expectedStatus = 0) {
   const result = spawnSync(tool, args, {
@@ -93,9 +93,10 @@ try {
   assert.equal(fs.existsSync(path.join(work, "bad-shared.zo")), false);
   run(obrc, ["driver-main.obr", "-zbin", "-driver", "-c", "-o", "bad-object.zlo"], 1);
   assert.equal(fs.existsSync(path.join(work, "bad-object.zlo")), false);
-  const legacyDriver = run(obrc, ["driver-main.obr", "--legacy", "-driver", "-o", "bad-legacy.zo"], 1);
-  assert.match(legacyDriver.stderr, /-driver/);
+  const legacyDriver = run(obrc, ["driver-main.obr", "--legacy", "-driver", "-debug", "-o", "bad-legacy.zo"], 2);
+  assert.match(legacyDriver.stderr, /CLI001.*--legacy/);
   assert.equal(fs.existsSync(path.join(work, "bad-legacy.zo")), false);
+  assert.equal(fs.existsSync(path.join(work, "bad-legacy.zo.debug")), false);
 
   /* 2. obrld -zbin -driver links kind 3 and rejects legacy/conflicting modes. */
   run(obrc, ["driver-main.obr", "-c", "-o", "driver-main.zlo"]);
@@ -106,7 +107,7 @@ try {
   run(obrld, ["driver-main.zlo", "-zbin", "-driver", "-shared", "-o", "linked-shared.zo"], 1);
   assert.equal(fs.existsSync(path.join(work, "linked-shared.zo")), false);
   const legacyLink = run(obrld, ["driver-main.zlo", "--legacy", "-driver", "-o", "linked-legacy.zo"], 1);
-  assert.match(legacyLink.stderr, /-driver|未知选项/);
+  assert.match(legacyLink.stderr, /未知选项 --legacy/);
   assert.equal(fs.existsSync(path.join(work, "linked-legacy.zo")), false);
 
   /* 3. Local function named halt(long) compiles and runs as a normal call. */
@@ -121,65 +122,44 @@ try {
   assert.equal(outcome.kind, "halt");
   assert.equal(installed.core.getRegister(0), 7n, "local halt(7L) returns 7 instead of invoking the intrinsic");
 
-  /* 4. Build scripts expose non-destructive kernel ZBIN and guest format plans. */
-  const guestDefaultPlan = spawnSync(
-    process.execPath,
-    [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs"), "--dry-run"],
-    { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
-  );
-  assert.equal(guestDefaultPlan.status, 0, guestDefaultPlan.stderr || guestDefaultPlan.stdout);
-  assert.match(guestDefaultPlan.stdout, /^mode=full jobs=\d+ targets=230/m);
-  assert.match(guestDefaultPlan.stdout, /^zbin: kernel -> .*kernel[\\/]start sources=\d+$/m);
-  assert.match(guestDefaultPlan.stdout, /^full: kernel\/init -> /m);
-  assert.match(guestDefaultPlan.stdout, /^full: app\/pi -> .*app[\\/]pi sources=\d+$/m);
-  assert.doesNotMatch(guestDefaultPlan.stdout, /^full: bin\/pi -> /m);
-  const serial = spawnSync(process.execPath, [path.join(repo, 'ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs'), '--serial', '--dry-run'],
-    { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 120000 });
-  assert.equal(serial.status, 0, serial.stderr || serial.stdout);
-  assert.equal(serial.stdout.replace('jobs=1 ', 'jobs=N '), guestDefaultPlan.stdout.replace(/jobs=\d+ /u, 'jobs=N '));
-  const guestLegacyPlan = spawnSync(
-    process.execPath,
-    [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs"), "--legacy", "--dry-run"],
-    { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
-  );
-  assert.equal(guestLegacyPlan.status, 0, guestLegacyPlan.stderr || guestLegacyPlan.stdout);
-  assert.match(guestLegacyPlan.stdout, /^mode=full jobs=\d+ targets=230/m);
-  assert.match(guestLegacyPlan.stdout, /^zbin: kernel -> .*kernel[\\/]start sources=\d+$/m);
-  const kernelDefaultPlan = spawnSync(
-    process.execPath,
-    [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs"), "--dry-run"],
-    { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
-  );
-  assert.equal(kernelDefaultPlan.status, 0, kernelDefaultPlan.stderr || kernelDefaultPlan.stdout);
-  assert.match(kernelDefaultPlan.stdout, /^zbin: .*kernel[\\/]start/m);
-  const legacyPlan = spawnSync(
-    process.execPath,
-    [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs"), "--legacy", "--dry-run"],
-    { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
-  );
-  assert.equal(legacyPlan.status, 0, legacyPlan.stderr || legacyPlan.stdout);
-  assert.match(legacyPlan.stdout, /^zlo: /m);
-  const guestPlan = spawnSync(
-    process.execPath,
-    [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs"), "--zbin", "--dry-run"],
-    { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
-  );
-  assert.equal(guestPlan.status, 0, guestPlan.stderr || guestPlan.stdout);
-  assert.match(guestPlan.stdout, /^mode=zbin-full jobs=\d+ targets=230/m);
-  assert.match(guestPlan.stdout, /zbin: drivers\/kbd ->/);
-  assert.doesNotMatch(guestPlan.stdout, /drivers\/flat-v1/);
-  assert.doesNotMatch(guestPlan.stdout, /drivers\/gpuflat/);
-  const kernelPlan = spawnSync(
-    process.execPath,
-    [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs"), "--zbin", "--dry-run"],
-    { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
-  );
-  assert.equal(kernelPlan.status, 0, kernelPlan.stderr || kernelPlan.stdout);
-  assert.match(kernelPlan.stdout, /^zbin: .*kernel[\\/]start/m);
+  /* 4. Build entry points use one plan in serial, parallel and cache modes. */
+  const guest = path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs");
+  const kernel = path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs");
+  const root = path.join(work, "isolated root");
+  const dry = (entry, args = [], status = 0) => run(process.execPath, [entry, "--root", root, "--dry-run", ...args], status);
+  const plan = guestTargets(repo, { root });
+  assert.ok(kernelZbinArgs.includes("--freestanding"));
+  assert.ok(!kernelZbinArgs.includes("--bit-address-memory"));
+  assert.equal(plan.find((target) => target.id === "kernel").modeFlags, kernelZbinArgs);
+  for (const target of firmwareTargets(repo)) {
+    assert.ok(target.flags.includes("--freestanding"));
+    assert.ok(!target.flags.includes("--bit-address-memory"));
+  }
+  const parallel = dry(guest, ["--jobs", "4"]).stdout;
+  assert.ok(parallel.startsWith(`mode=zbin-full jobs=4 targets=${plan.length}`));
+  for (const target of plan) {
+    assert.ok(parallel.includes(`zbin: ${target.id} -> ${target.output || target.outputName} sources=${target.sources.length} kind=${target.kind}`));
+    assert.ok(target.flags.every((flag) => !["-slot", "-flat", "-pie", "--bit-address-memory", "--freestanding"].includes(flag)));
+    if (target.id !== "kernel") assert.equal(target.modeFlags, undefined);
+  }
+  assert.match(parallel, /^zbin: app\/pi -> .* kind=1$/m);
+  assert.doesNotMatch(parallel, /^zbin: bin\/pi -> /m);
+  assert.match(parallel, /^zbin: drivers\/kbd -> .* kind=3$/m);
+  assert.match(parallel, /^zbin: lib\/netlib -> .*netlib\.zdll .* kind=2$/m);
+  assert.doesNotMatch(parallel, /drivers\/(?:flat-v1|gpuflat)/);
+  assert.equal(dry(guest, ["--serial"]).stdout, parallel.replace("jobs=4", "jobs=1"));
+  assert.equal(dry(guest, ["--jobs", "4", "--incremental"]).stdout, parallel.replace("mode=zbin-full", "mode=zbin-cache"));
+  assert.match(dry(kernel).stdout, /^zbin: kernel -> .*kernel[\\/]start .* kind=1$/m);
+  for (const entry of [guest, kernel]) {
+    for (const flag of ["--bit-address-memory", "--zbin", "--legacy", "--verify-full", "--link-cache", "--clear-link-cache", "-slot", "-pie", "-flat"]) {
+      assert.ok(dry(entry, [flag], 1).stderr.includes(`unknown argument ${flag}`));
+    }
+  }
+  assert.equal(fs.existsSync(root), false);
 
   console.log(
     "w48-c1zbinbuild: -driver kind3 obrc/obrld, local halt(long) function isolation, " +
-      "ZBIN kernel default and legacy/--zbin guest build plans ok",
+      "default ZBIN guest/kernel plans and legacy-option rejection ok",
   );
 } finally {
   fs.rmSync(work, { recursive: true, force: true });

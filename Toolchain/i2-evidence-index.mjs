@@ -1,15 +1,14 @@
 /**
  * I2 evidence index generator/verifier.
  *
- * Read-only scan of evidence directories under the ZAP-Rewrite debug root
- * (`$ZEROS_DEV_ROOT/Debug/ZAP-Rewrite` or `<repo>/dev/Debug/ZAP-Rewrite`).
+ * Read-only scan of directories under an explicitly selected evidence root.
  * Every evidence directory is expected to carry SHA256SUMS plus summary.json
  * and/or audit.json. The index verifies SHA-256 digests of listed files,
  * parses summary/audit manifests, reports explicit failures for missing
  * evidence and checksum mismatches, and never modifies existing evidence.
  *
  * Usage:
- *   node Toolchain/i2-evidence-index.mjs [--evidence-root=<dir>] [--dev-root=<dir>]
+ *   node Toolchain/i2-evidence-index.mjs --evidence-root=<dir>
  *     [--since=YYYYMMDD] [--allow-unindexed] [--allow-missing-sums]
  *     [--out=<file>]
  */
@@ -18,7 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const I2_EVIDENCE_INDEX_SCHEMA = "zeros.zap-rewrite.i2-evidence-index/1";
+export const I2_EVIDENCE_INDEX_SCHEMA = "zeros.evidence.i2-evidence-index/1";
 export const EVIDENCE_MANIFEST_FILES = Object.freeze(["SHA256SUMS", "summary.json", "audit.json"]);
 const SUMS_REGEX = /^([0-9a-f]{64}) [ *](.+)$/;
 
@@ -226,15 +225,11 @@ function manifestIdentity(data) {
   return identity;
 }
 
-export function defaultEvidenceRoot(env = process.env, repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")) {
-  if (typeof env.ZEROS_DEV_ROOT === "string" && env.ZEROS_DEV_ROOT.trim().length > 0) {
-    return path.resolve(env.ZEROS_DEV_ROOT, "Debug", "ZAP-Rewrite");
-  }
-  return path.resolve(repoRoot, "dev", "Debug", "ZAP-Rewrite");
-}
-
 export function buildEvidenceIndex(options = {}) {
-  const evidenceRoot = path.resolve(options.evidenceRoot ?? defaultEvidenceRoot());
+  if (typeof options.evidenceRoot !== "string" || !options.evidenceRoot.trim()) {
+    throw new Error("--evidence-root=<dir> is required");
+  }
+  const evidenceRoot = path.resolve(options.evidenceRoot);
   const since = typeof options.since === "string" && options.since.length > 0 ? options.since : null;
   const allowUnindexed = options.allowUnindexed === true;
   const allowMissingSums = options.allowMissingSums === true;
@@ -455,9 +450,8 @@ function main(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
     process.stdout.write([
       "I2 evidence index generator/verifier",
-      "Usage: node Toolchain/i2-evidence-index.mjs [options]",
-      "  --evidence-root=<dir>  scan this ZAP-Rewrite evidence root directly",
-      "  --dev-root=<dir>       scan <dir>/Debug/ZAP-Rewrite",
+      "Usage: node Toolchain/i2-evidence-index.mjs --evidence-root=<dir> [options]",
+      "  --evidence-root=<dir>  scan evidence runs under this directory",
       "  --since=YYYYMMDD       only include directory names >= prefix",
       "  --allow-unindexed      report unindexed dirs as warnings instead of errors",
       "  --allow-missing-sums   report missing SHA256SUMS as warnings instead of errors",
@@ -466,13 +460,15 @@ function main(argv) {
     ].join("\n"));
     return 0;
   }
-  const evidenceRootArg = parseArg(argv, "--evidence-root");
-  const devRootArg = parseArg(argv, "--dev-root");
-  const evidenceRoot = evidenceRootArg !== null
-    ? path.resolve(evidenceRootArg)
-    : devRootArg !== null
-      ? path.resolve(devRootArg, "Debug", "ZAP-Rewrite")
-      : defaultEvidenceRoot();
+  if (argv.some((argument) => argument === "--dev-root" || argument.startsWith("--dev-root="))) {
+    process.stderr.write("--dev-root is retired; pass --evidence-root=<dir> directly\n");
+    return 2;
+  }
+  const evidenceRoot = parseArg(argv, "--evidence-root");
+  if (evidenceRoot === null || !evidenceRoot.trim()) {
+    process.stderr.write("--evidence-root=<dir> is required\n");
+    return 2;
+  }
   const since = parseArg(argv, "--since");
   const out = parseArg(argv, "--out");
   const index = buildEvidenceIndex({

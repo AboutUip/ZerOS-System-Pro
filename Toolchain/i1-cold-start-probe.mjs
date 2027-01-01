@@ -1,13 +1,16 @@
+import { probePort, probePorts, isolatedViteArguments } from "./i1-vite.mjs";
+import { installTerminalObservation, isTraceClosed } from "./i1-terminal-observe.mjs";
+import { measureTerminalSwitches } from "./i1-terminal-switch.mjs";
 /**
- * I1 independent cold-start probe (ToDo-Plan line 94 / I1 method contract).
+ * I1 independent cold-start probe.
  *
  * Measures independent cold starts of the current build in a fixed environment:
- * one NAS instance on 8765, one Vite preview server on 5181, headed Chrome in
+ * one NAS instance on 18765, one Vite preview server on 15181, headed Chrome in
  * the foreground, a fresh temporary Chrome profile and fresh browser process
- * for every start, and boot/debug=0 for a status-only trace. Each start waits
- * for the product page's `prompt` boot mark and records:
- *   - page timeOrigin -> prompt boot mark (page performance.timeOrigin clock);
- *   - host Chrome spawn -> prompt boot mark (same epoch clock);
+ * for every start, and boot/debug=0 with trace closed. Each start waits
+ * for the real tty1 shell prompt and records:
+ *   - page timeOrigin -> prompt observation (page performance.timeOrigin clock);
+ *   - host Chrome spawn -> prompt observation (same epoch clock);
  *   - raw boot marks, trace status, console errors, canvas/viewport state.
  *
  * Timeouts, crashes and invalid samples are retained as raw non-ok start
@@ -16,12 +19,8 @@
  * finally, every temporary profile and child process is removed, and all
  * evidence files are UTF-8 without NUL and covered by SHA256SUMS.
  *
- * `--old-root` is optional provenance metadata only; old/new alternation is
- * intentionally out of scope for this single-build cold-start probe.
- *
- * Usage:
- *   node Toolchain/i1-cold-start-probe.mjs --out=<dir> [options]
  */
+import { isolatedGuestRoot, nasArguments, prepareEvidenceDirectory, requireBuiltGuest, requireTerminalGuest } from "./i1-guest-root.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -34,24 +33,25 @@ import { summarizeSamples } from "./i1-bench-lib.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 
-export const I1_COLD_START_SCHEMA = "zeros.zap-rewrite.i1-cold-start-probe/1";
-export const I1_COLD_START_PLAN_SCHEMA = "zeros.zap-rewrite.i1-cold-start-plan/1";
-export const I1_COLD_START_SOURCE_STATE_SCHEMA = "zeros.zap-rewrite.i1-cold-start-source-state/1";
-export const I1_COLD_START_FIXED_PORTS = Object.freeze({ preview: 5181, nas: 8765, forbiddenPreview: 5173 });
+export const I1_COLD_START_SCHEMA = "zeros.performance.i1-cold-start-probe/1";
+export const I1_COLD_START_PLAN_SCHEMA = "zeros.performance.i1-cold-start-plan/1";
+export const I1_COLD_START_SOURCE_STATE_SCHEMA = "zeros.performance.i1-cold-start-source-state/1";
+export const I1_COLD_START_FIXED_PORTS = probePorts();
 export const I1_COLD_START_MIN_STARTS = 10;
 export const I1_COLD_START_GATES = Object.freeze({ startsMin: I1_COLD_START_MIN_STARTS });
 
-const BUILD_ID = "2026-12-22-w7-i1-cold-start-v1";
+const BUILD_ID = "i1-cold-start-probe";
 const MAX_WIDTH = 2560;
 const MAX_HEIGHT = 1600;
-const DEBUG_PORT_DEFAULT = 9421;
+const DEBUG_PORT_DEFAULT = probePort("debug", 19421);
 const START_TIMEOUT_MS_DEFAULT = 180000;
 const POLL_MS_DEFAULT = 50;
 const DISPLAY_FIXED_PRESETS = Object.freeze([[640, 480], [800, 600], [1024, 768], [1280, 720], [1920, 1080]]);
 
-const BOOT_SNAPSHOT_EXPR = `(() => {
+const BOOT_SNAPSHOT_EXPR = `(async () => {
   const marks = Array.isArray(globalThis.__zerosBoot) ? globalThis.__zerosBoot : [];
-  const prompt = marks.find((mark) => mark && mark.Name === "prompt" && Number.isFinite(mark.At)) ?? null;
+  const promptBootMark = marks.find((mark) => mark && mark.Name === "prompt" && Number.isFinite(mark.At)) ?? null;
+  const prompt = await globalThis.__i1Terminal?.ready() ?? null;
   const g = globalThis.__zerosG3R ?? null;
   let traceStatus = null;
   try {
@@ -65,6 +65,7 @@ const BOOT_SNAPSHOT_EXPR = `(() => {
     now: performance.now(),
     marks,
     prompt,
+    promptBootMark,
     traceStatus,
     canvas: canvas ? { width: canvas.width, height: canvas.height, clientWidth: canvas.clientWidth, clientHeight: canvas.clientHeight } : null,
     devicePixelRatio: window.devicePixelRatio,
@@ -117,7 +118,6 @@ export function parseArgs(argv, env = process.env) {
   const valueFlags = new Set([
     "--out",
     "--root",
-    "--old-root",
     "--chrome",
     "--starts",
     "--width",
@@ -126,13 +126,9 @@ export function parseArgs(argv, env = process.env) {
     "--poll",
     "--debug-port",
   ]);
-  const envOldRoot = typeof env.ZEROS_I1_OLD_ROOT === "string" && env.ZEROS_I1_OLD_ROOT.length > 0
-    ? path.resolve(env.ZEROS_I1_OLD_ROOT)
-    : null;
   const options = {
     out: null,
     root: repo,
-    oldRoot: envOldRoot,
     chrome: findChromeExecutable(env),
     starts: I1_COLD_START_MIN_STARTS,
     width: 2560,
@@ -140,10 +136,15 @@ export function parseArgs(argv, env = process.env) {
     timeoutMs: START_TIMEOUT_MS_DEFAULT,
     pollMs: POLL_MS_DEFAULT,
     debugPort: DEBUG_PORT_DEFAULT,
+    switches: false,
     help: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const raw = argv[index];
+    if (raw === "--switches") {
+      options.switches = true;
+      continue;
+    }
     if (raw === "--help" || raw === "-h") {
       options.help = true;
       continue;
@@ -160,7 +161,6 @@ export function parseArgs(argv, env = process.env) {
     }
     if (flag === "--out") options.out = path.resolve(value);
     else if (flag === "--root") options.root = path.resolve(value);
-    else if (flag === "--old-root") options.oldRoot = path.resolve(value);
     else if (flag === "--chrome") options.chrome = path.resolve(value);
     else if (flag === "--starts") options.starts = Number(value);
     else if (flag === "--width") options.width = Number(value);
@@ -207,22 +207,22 @@ export function usage() {
     "Options:",
     "  --out=<dir>          Evidence directory (required)",
     "  --root=<dir>         Current product worktree root (default current worktree)",
-    "  --old-root=<dir>     Optional sealed old root metadata only (or ZEROS_I1_OLD_ROOT)",
     "  --chrome=<path>      Chrome/Edge executable (default auto-detect or ZEROS_I1_CHROME)",
     `  --starts=<n>         Independent cold starts (default ${I1_COLD_START_MIN_STARTS}, evidence gate >=${I1_COLD_START_MIN_STARTS})`,
     `  --width=<n>          Display width in [640, ${MAX_WIDTH}] (default 2560)`,
     `  --height=<n>         Display height in [480, ${MAX_HEIGHT}] (default 1440)`,
     `  --timeout=<ms>       Per-start prompt timeout (default ${START_TIMEOUT_MS_DEFAULT})`,
+    "  --switches           Measure 5 rounds of tty1/tty3 switching after the last cold start",
     `  --poll=<ms>          Prompt poll interval in [5, 5000] (default ${POLL_MS_DEFAULT})`,
-    "  --debug-port=<n>     CDP port (default 9421; must not collide with 5181/8765/5173)",
+    "  --debug-port=<n>     CDP port (default 19421; must not collide with 15181/18765/5173)",
     "",
-    "Fixed ports 5181 (Vite preview) and 8765 (single NAS instance) are enforced; 5173 is forbidden.",
-    "Each start uses a fresh Chrome process and fresh temporary profile; boot/debug=0 status-only trace.",
+    "Fixed ports 15181 (Vite preview) and 18765 (single NAS instance) are enforced; 5173 is forbidden.",
+    "Each start uses a fresh Chrome process and fresh temporary profile; boot/debug=0 with trace closed.",
   ].join("\n");
 }
 
 function variantPaths(root) {
-  const nasRoot = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root");
+  const nasRoot = isolatedGuestRoot(root);
   return {
     root,
     nasServer: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
@@ -305,7 +305,7 @@ async function waitHttp(url, timeoutMs) {
   while (epochNowMs() < end) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(1200) });
-      if (response.status > 0) return response.status;
+      if (new URL(url).pathname === "/fs" ? response.status === 426 : response.ok) return response.status;
     } catch {
       /* wait */
     }
@@ -429,11 +429,6 @@ function detectHostInfo(chromePath) {
   };
 }
 
-function gitValue(root, args) {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", timeout: 15000, windowsHide: true });
-  return result.status === 0 ? cleanText(result.stdout).trim() : null;
-}
-
 function kernelInfo(root) {
   const file = variantPaths(root).kernel;
   if (!fs.existsSync(file)) return null;
@@ -442,24 +437,10 @@ function kernelInfo(root) {
   if (data.length >= 4) {
     const magic = data.subarray(0, 4).toString("latin1");
     if (magic === "ZBIN") format = "ZBIN";
-    else if (magic.startsWith("ZNB")) format = magic;
-    else if (magic === "ZPB1") format = "ZPB1";
   }
   return { path: file, bytes: data.length, sha256: sha256(data), format };
 }
 
-function rootProvenance(root) {
-  if (root === null) return null;
-  const status = gitValue(root, ["status", "--porcelain"]);
-  return {
-    path: root,
-    exists: fs.existsSync(root),
-    gitHead: gitValue(root, ["rev-parse", "HEAD"]),
-    dirty: status === null ? null : status.length > 0,
-    kernel: kernelInfo(root),
-    osSh: fileInfo(variantPaths(root).osSh),
-  };
-}
 
 function chromeArgsTemplate(options) {
   return [
@@ -530,14 +511,12 @@ export function planColdStarts(options) {
     schema: I1_COLD_START_PLAN_SCHEMA,
     mode: "new",
     root: options.root,
-    oldRoot: options.oldRoot ?? null,
-    oldRootRole: options.oldRoot ? "provenance-metadata-only" : null,
     starts: options.starts,
     minimumStarts: I1_COLD_START_MIN_STARTS,
     display: { width: options.width, height: options.height, flagBytes: display.length, flagHex: display.hex, mode: display.mode },
     fixedPorts: { ...I1_COLD_START_FIXED_PORTS },
     debugPort: options.debugPort,
-    trace: { debugFlag: 0, mode: "status-only" },
+    trace: { debugFlag: 0, mode: "closed" },
     environmentPolicy: {
       singleNasInstance: true,
       singleViteInstance: true,
@@ -629,25 +608,10 @@ function consoleErrorsFrom(events) {
       const entry = event.params.entry;
       const text = cleanText(entry.text ?? "");
       const url = cleanText(entry.url ?? "");
-      /* Optional external shell bridge (ws://127.0.0.1:8773/session) is not
-         started by this fixed-port cold-start probe; record it separately. */
-      if (entry.source === "network" && /127\.0\.0\.1:8773\/session/.test(text)) {
-        errors.push({ source: "optional-shell-bridge", text, url, ignored: true });
-      } else {
-        errors.push({ source: entry.source ?? "log", text, url, ignored: false });
-      }
+      errors.push({ source: entry.source ?? "log", text, url });
     }
   }
   return errors;
-}
-
-function traceStatusIsStatusOnly(status) {
-  return status !== null && typeof status === "object"
-    && Number(status.Records) === 0
-    && Number(status.Dropped) === 0
-    && Number(status.Overwritten) === 0
-    && Number(status.Rejected) === 0
-    && Number(status.Prompts) >= 1;
 }
 
 function applySnapshotDebugFields(result, snapshot) {
@@ -655,7 +619,7 @@ function applySnapshotDebugFields(result, snapshot) {
   result.bootMarks = Array.isArray(snapshot.marks) ? snapshot.marks : [];
   result.markNames = result.bootMarks.map((mark) => (mark && typeof mark.Name === "string" ? mark.Name : null));
   result.traceStatus = snapshot.traceStatus ?? null;
-  result.traceStatusOk = traceStatusIsStatusOnly(result.traceStatus);
+  result.traceStatusOk = isTraceClosed(result.traceStatus);
   result.canvas = snapshot.canvas ?? null;
   result.devicePixelRatio = snapshot.devicePixelRatio ?? null;
   result.inner = snapshot.inner ?? null;
@@ -711,7 +675,6 @@ async function runColdStart(options, paths, slot, logDir, allProfiles) {
     displayFlagHexAtPrompt: null,
     consoleErrors: [],
     realConsoleErrors: 0,
-    ignoredConsoleErrors: 0,
     processLog: `process-logs/chrome-start-${pad}.log`,
     cleanup: {
       profileRemoved: false,
@@ -776,7 +739,8 @@ async function runColdStart(options, paths, slot, logDir, allProfiles) {
       deviceScaleFactor: 1,
       mobile: false,
     });
-    await cdp.send("Page.navigate", { url: `http://localhost:${I1_COLD_START_FIXED_PORTS.preview}/?g3r=1` });
+    await installTerminalObservation(cdp);
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${I1_COLD_START_FIXED_PORTS.preview}/?g3r=1` });
 
     let snapshot = null;
     let lastSnapshot = null;
@@ -792,7 +756,7 @@ async function runColdStart(options, paths, slot, logDir, allProfiles) {
         if (typeof raw === "string" && raw.length > 0) {
           const parsed = JSON.parse(raw);
           lastSnapshot = parsed;
-          if (parsed && parsed.prompt && Number.isFinite(parsed.prompt.At)) {
+          if (parsed && parsed.prompt && Number.isFinite(parsed.prompt.at)) {
             snapshot = parsed;
             break;
           }
@@ -810,12 +774,14 @@ async function runColdStart(options, paths, slot, logDir, allProfiles) {
         ? ""
         : `; last eval error: ${cleanText(lastEvalError instanceof Error ? lastEvalError.message : String(lastEvalError))}`;
       result.status = "timeout";
-      result.message = cleanText(`page did not reach prompt mark within ${options.timeoutMs} ms; marks=${names.slice(-12).join(",")}${detail}`);
+      result.message = cleanText(`no shell prompt observed on tty1 within ${options.timeoutMs} ms; marks=${names.slice(-12).join(",")}${detail}`);
     } else {
       applySnapshotDebugFields(result, snapshot);
       const timeOrigin = Number(snapshot.timeOrigin);
-      const promptAt = Number(snapshot.prompt?.At);
-      result.promptBootMark = { Name: String(snapshot.prompt?.Name ?? "prompt"), At: Number.isFinite(promptAt) ? promptAt : null };
+      const promptAt = snapshot.prompt.at;
+      result.promptBootMark = snapshot.promptBootMark;
+      result.terminalReady = snapshot.prompt;
+      result.clockBasis = "terminal-grid-wall";
       result.pageTimeOrigin = Number.isFinite(timeOrigin) ? timeOrigin : null;
       result.pageTimeOriginIso = Number.isFinite(timeOrigin) ? new Date(timeOrigin).toISOString() : null;
       result.promptAt = Number.isFinite(promptAt) ? promptAt : null;
@@ -838,11 +804,10 @@ async function runColdStart(options, paths, slot, logDir, allProfiles) {
       let traceStatus = result.traceStatus;
       let canvas = result.canvas;
       for (let attempt = 0; attempt < 10; attempt += 1) {
-        const traceOk = traceStatusIsStatusOnly(traceStatus);
+        const traceOk = isTraceClosed(traceStatus);
         const canvasOk = canvas !== null && canvas !== undefined
           && Number(canvas.width) === options.width && Number(canvas.height) === options.height;
         if (traceOk && canvasOk) break;
-        if (traceStatus !== null && typeof traceStatus === "object" && Number(traceStatus.Prompts) >= 1 && canvasOk) break;
         await sleep(50);
         try {
           const refreshedRaw = await cdp.evaluate(BOOT_SNAPSHOT_EXPR);
@@ -857,15 +822,14 @@ async function runColdStart(options, paths, slot, logDir, allProfiles) {
         }
       }
       result.traceStatus = traceStatus;
-      result.traceStatusOk = traceStatusIsStatusOnly(traceStatus);
+      result.traceStatusOk = isTraceClosed(traceStatus);
       result.canvas = canvas;
       result.debugFlagHexAtPrompt = flagInfo(paths.debugFlag)?.hex ?? null;
       result.displayFlagHexAtPrompt = flagInfo(paths.displayFlag)?.hex ?? null;
 
       const allErrors = consoleErrorsFrom(cdp.events);
       result.consoleErrors = allErrors;
-      result.realConsoleErrors = allErrors.filter((item) => item.ignored !== true).length;
-      result.ignoredConsoleErrors = allErrors.filter((item) => item.ignored === true).length;
+      result.realConsoleErrors = allErrors.length;
 
       if (!Number.isFinite(timeOriginToPromptMs) || timeOriginToPromptMs <= 0) {
         result.status = "invalid";
@@ -876,6 +840,9 @@ async function runColdStart(options, paths, slot, logDir, allProfiles) {
       } else {
         result.status = "ok";
       }
+      if (options.switches && slot.start === options.starts && result.status === "ok") {
+        result.terminalSwitches = await measureTerminalSwitches(cdp, path.dirname(logDir));
+      }
     }
   } catch (error) {
     if (result.status !== "timeout" && result.status !== "invalid") result.status = "crash";
@@ -884,8 +851,7 @@ async function runColdStart(options, paths, slot, logDir, allProfiles) {
       try {
         const allErrors = consoleErrorsFrom(cdp.events);
         result.consoleErrors = allErrors;
-        result.realConsoleErrors = allErrors.filter((item) => item.ignored !== true).length;
-        result.ignoredConsoleErrors = allErrors.filter((item) => item.ignored === true).length;
+        result.realConsoleErrors = allErrors.length;
       } catch {
         /* ignore */
       }
@@ -933,11 +899,10 @@ async function runColdStart(options, paths, slot, logDir, allProfiles) {
 
 async function runProbe(options) {
   const paths = variantPaths(options.root);
+  await requireBuiltGuest(options.root, paths.nasRoot);
+  requireTerminalGuest(paths.nasRoot);
   if (!fs.existsSync(paths.nasServer)) throw new Error(`NAS server not found: ${paths.nasServer}`);
   if (!fs.existsSync(paths.viteCli)) throw new Error(`Vite CLI not found: ${paths.viteCli}`);
-  if (options.oldRoot !== null && !fs.existsSync(options.oldRoot)) {
-    throw new Error(`--old-root directory not found: ${options.oldRoot}`);
-  }
 
   const outDir = options.out;
   const resolvedRoot = path.resolve(options.root);
@@ -945,8 +910,7 @@ async function runProbe(options) {
   if (resolvedOut === resolvedRoot || resolvedRoot.startsWith(`${resolvedOut}${path.sep}`)) {
     throw new Error("--out must not be the product root or one of its parents");
   }
-  fs.rmSync(outDir, { recursive: true, force: true });
-  fs.mkdirSync(outDir, { recursive: true });
+  prepareEvidenceDirectory(outDir);
   const logDir = path.join(outDir, "process-logs");
   fs.mkdirSync(logDir, { recursive: true });
 
@@ -955,7 +919,6 @@ async function runProbe(options) {
   const displayBefore = readFlagBytes(paths.displayFlag);
   const displayWritten = displayBytesInfo(options.width, options.height);
   const writtenDisplayBytes = displayWritten.bytes;
-  const oldRootInfo = rootProvenance(options.oldRoot);
 
   const report = {
     schema: I1_COLD_START_SCHEMA,
@@ -966,7 +929,6 @@ async function runProbe(options) {
     error: null,
     options: {
       root: options.root,
-      oldRoot: options.oldRoot,
       chrome: options.chrome,
       starts: options.starts,
       width: options.width,
@@ -979,12 +941,7 @@ async function runProbe(options) {
     plan,
     provenance: {
       root: options.root,
-      gitHead: gitValue(options.root, ["rev-parse", "HEAD"]),
-      dirty: (() => {
-        const status = gitValue(options.root, ["status", "--porcelain"]);
-        return status === null ? null : status.length > 0;
-      })(),
-      oldRoot: oldRootInfo,
+      guestRoot: paths.nasRoot,
       toolSha256: sha256File(fileURLToPath(import.meta.url)),
       toolPath: fileURLToPath(import.meta.url),
       kernel: kernelInfo(options.root),
@@ -1020,7 +977,7 @@ async function runProbe(options) {
       },
       vite: {
         port: I1_COLD_START_FIXED_PORTS.preview,
-        url: `http://localhost:${I1_COLD_START_FIXED_PORTS.preview}/`,
+        url: `http://127.0.0.1:${I1_COLD_START_FIXED_PORTS.preview}/`,
         pid: null,
         startedAt: null,
         readyMs: null,
@@ -1032,7 +989,7 @@ async function runProbe(options) {
     gates: {
       ...I1_COLD_START_GATES,
       allStartsValid: true,
-      statusOnlyTrace: "boot/debug=0 (Records/Dropped/Overwritten/Rejected=0, Prompts>=1)",
+      traceMode: "boot/debug=0; closed host trace, prompt observed independently on tty1",
       freshChromeProfilePerStart: true,
       singleNasInstance: true,
       singleViteInstance: true,
@@ -1055,7 +1012,7 @@ async function runProbe(options) {
     fs.writeFileSync(paths.displayFlag, writtenDisplayBytes);
 
     const nasStartedAt = epochNowMs();
-    const nas = startLoggedProcess("nas", process.execPath, [paths.nasServer], options.root, serverLogs, serverProcesses);
+    const nas = startLoggedProcess("nas", process.execPath, nasArguments(paths.nasServer, paths.nasRoot, I1_COLD_START_FIXED_PORTS.nas), options.root, serverLogs, serverProcesses);
     report.servers.nas.pid = nas.pid ?? null;
     report.servers.nas.startedAt = new Date(nasStartedAt).toISOString();
     await waitHttp(`http://127.0.0.1:${I1_COLD_START_FIXED_PORTS.nas}/fs`, 30000);
@@ -1065,14 +1022,14 @@ async function runProbe(options) {
     const vite = startLoggedProcess(
       "vite",
       process.execPath,
-      [paths.viteCli, "--port", String(I1_COLD_START_FIXED_PORTS.preview), "--strictPort"],
+      isolatedViteArguments(paths.viteCli, I1_COLD_START_FIXED_PORTS),
       path.join(options.root, "Toolchain"),
       serverLogs,
       serverProcesses,
     );
     report.servers.vite.pid = vite.pid ?? null;
     report.servers.vite.startedAt = new Date(viteStartedAt).toISOString();
-    await waitHttp(`http://localhost:${I1_COLD_START_FIXED_PORTS.preview}/`, 120000);
+    await waitHttp(`http://127.0.0.1:${I1_COLD_START_FIXED_PORTS.preview}/`, 120000);
     report.servers.vite.readyMs = epochNowMs() - viteStartedAt;
 
     for (let index = 0; index < options.starts; index += 1) {
@@ -1164,10 +1121,15 @@ async function runProbe(options) {
 
   const environmentAfter = detectHostInfo(options.chrome);
   const summary = summarizeColdStarts(report.starts, options.starts);
+  if (options.switches) {
+    report.terminalSwitches = report.starts.at(-1)?.terminalSwitches ?? { ok: false, status: "missing" };
+    writeJson(path.join(outDir, "terminal-switches.json"), report.terminalSwitches);
+  }
   const validStarts = report.starts.filter((item) => item.status === "ok");
   const stableKeys = ["host", "platform", "release", "arch", "cpuModel", "logicalCpus", "totalMemBytes", "chromeVersion"];
   const environmentStable = stableKeys.every((key) => report.environment?.[key] === environmentAfter?.[key]);
   const checks = {
+    ...(!options.switches ? {} : { terminalSwitchesComplete: report.terminalSwitches.ok === true }),
     startsRequestedAtLeastMinimum: options.starts >= I1_COLD_START_MIN_STARTS,
     startsCompleted: report.starts.length === options.starts,
     validStartsAtLeastMinimum: summary.validCount >= I1_COLD_START_MIN_STARTS
@@ -1181,7 +1143,7 @@ async function runProbe(options) {
     timingBreakdownConsistent: validStarts.length > 0
       && validStarts.every((item) => Number.isFinite(item.hostSpawnToTimeOriginMs)
         && Math.abs(item.hostSpawnToTimeOriginMs + item.timeOriginToPromptMs - item.hostSpawnToPromptMs) < 0.001),
-    statusOnlyTraceAll: report.starts.length === options.starts
+    traceClosedAll: report.starts.length === options.starts
       && report.starts.every((item) => item.status === "ok" && item.traceStatusOk === true),
     debugFlagZero: report.provenance.debugWrittenHex === "00"
       && report.starts.every((item) => item.status !== "ok" || item.debugFlagHexAtPrompt === "00"),
@@ -1214,7 +1176,7 @@ async function runProbe(options) {
     uniqueChromeProcesses,
     uniqueProfiles: new Set(report.starts.map((item) => item.profile)).size,
     validStarts: validStarts.length,
-    traceStatusOnlyStarts: report.starts.filter((item) => item.status === "ok" && item.traceStatusOk === true).length,
+    traceClosedStarts: report.starts.filter((item) => item.status === "ok" && item.traceStatusOk === true).length,
     failedStarts: report.starts.filter((item) => item.status !== "ok").length,
   };
   const failedChecks = Object.entries(checks).filter(([, value]) => value !== true).map(([key]) => key);
@@ -1230,9 +1192,7 @@ async function runProbe(options) {
   writeJson(path.join(outDir, "source-state.json"), {
     schema: I1_COLD_START_SOURCE_STATE_SCHEMA,
     generatedAt: new Date().toISOString(),
-    gitHead: report.provenance.gitHead,
-    dirty: report.provenance.dirty,
-    oldRoot: oldRootInfo,
+    guestRoot: paths.nasRoot,
     files: {
       "Toolchain/i1-cold-start-probe.mjs": fileInfo(fileURLToPath(import.meta.url)),
       "Toolchain/i1-bench-lib.mjs": fileInfo(path.join(here, "i1-bench-lib.mjs")),
@@ -1242,9 +1202,16 @@ async function runProbe(options) {
       "ZerOS-PRO/Hardware/Debug/Host/BootTrace.ts": fileInfo(path.join(options.root, "ZerOS-PRO", "Hardware", "Debug", "Host", "BootTrace.ts")),
       "ZerOS-PRO/Hardware/Diagnostics/Host/TracePage.ts": fileInfo(path.join(options.root, "ZerOS-PRO", "Hardware", "Diagnostics", "Host", "TracePage.ts")),
       "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts": fileInfo(path.join(options.root, "ZerOS-PRO", "Hardware", "Cpu", "Bootstrap", "CpuRuntime.ts")),
-      "ZerOS-PRO/Hardware/Nas/Root/kernel/start": fileInfo(paths.kernel),
-      "ZerOS-PRO/Hardware/Nas/Root/os/sh": fileInfo(paths.osSh),
+      "guest:/kernel/start": fileInfo(paths.kernel),
+      "guest:/os/sh": fileInfo(paths.osSh),
     },
+  });
+  writeJson(path.join(outDir, "summary.json"), {
+    schema: "zeros.performance.i1-cold-start-summary/1",
+    ok: report.ok,
+    error: report.error,
+    statistics: report.summary,
+    checks: report.checks,
   });
   fs.writeFileSync(path.join(outDir, "notes.md"), buildNotes(report), "utf8");
   const shaCount = writeSha256Sums(outDir);
@@ -1254,22 +1221,21 @@ async function runProbe(options) {
 
 function buildNotes(report) {
   const lines = [];
-  lines.push("# I1 independent cold-start probe (ToDo-Plan line 94)");
+  lines.push("# I1 independent cold-start probe");
   lines.push("");
   lines.push(`- schema: \`${report.schema}\``);
   lines.push(`- started: ${report.startedAt} / finished: ${report.finishedAt}`);
   lines.push(`- ok: **${report.ok}**${report.error ? ` — ${String(report.error).split(/\r?\n/)[0]}` : ""}`);
-  lines.push(`- root: \`${report.options.root}\`${report.options.oldRoot ? `; old-root metadata: \`${report.options.oldRoot}\`` : ""}`);
   lines.push(`- fixed ports: preview=${report.fixedPorts.preview}, nas=${report.fixedPorts.nas}, forbidden=${report.fixedPorts.forbiddenPreview}; single NAS + single Vite; fresh Chrome process/profile per start`);
-  lines.push(`- trace: boot/debug=0 status-only (Records/Dropped/Overwritten/Rejected=0, Prompts>=1); display flag ${report.provenance.displayWrittenMode} ${report.options.width}x${report.options.height} hex=${report.provenance.displayWrittenHex}`);
+  lines.push(`- trace: boot/debug=0 with host trace closed; prompt from tty1 grid; display flag ${report.provenance.displayWrittenMode} ${report.options.width}x${report.options.height} hex=${report.provenance.displayWrittenHex}`);
   lines.push(`- flags before/during/after: debug ${JSON.stringify(report.provenance.debugBefore?.hex ?? null)} / ${JSON.stringify(report.provenance.debugDuringHex)} / ${JSON.stringify(report.provenance.debugAfter?.hex ?? null)} restored=${report.provenance.debugRestored}; display ${JSON.stringify(report.provenance.displayBefore?.hex ?? null)} / ${JSON.stringify(report.provenance.displayDuringHex)} / ${JSON.stringify(report.provenance.displayAfter?.hex ?? null)} restored=${report.provenance.displayRestored}`);
   lines.push(`- cleanup: profilesRemoved=${report.provenance.profilesRemoved}, processesRemoved=${report.provenance.processesRemoved}, serverPortsReleased=${report.provenance.serverPortsReleased}, debugPortReleased=${report.provenance.debugPortReleased}`);
-  lines.push(`- gitHead: ${report.provenance.gitHead} dirty=${report.provenance.dirty}; toolSha256=${report.provenance.toolSha256}; kernel: ${report.provenance.kernel?.format ?? "missing"} ${report.provenance.kernel?.sha256 ?? "null"} (${report.provenance.kernel?.bytes ?? "null"} B)`);
+  lines.push(`- guest root: \`${report.provenance.guestRoot}\`; toolSha256=${report.provenance.toolSha256}; kernel: ${report.provenance.kernel?.format ?? "missing"} ${report.provenance.kernel?.sha256 ?? "null"} (${report.provenance.kernel?.bytes ?? "null"} B)`);
   lines.push("");
   lines.push("## Method");
-  lines.push("- Fixed environment: headed Chrome foreground, clean temporary Chrome profile and fresh Chrome process per start, single NAS instance on 8765, single Vite preview server on 5181, boot/debug=0 status-only trace.");
-  lines.push("- Each start navigates a fresh page to the current build; timing ends at the page `prompt` boot mark. Raw start objects retain timeouts/crashes/invalid samples.");
-  lines.push("- page timeOrigin->prompt = prompt.At - performance.timeOrigin; host spawn->prompt = prompt.At - host Chrome spawn timestamp on the same epoch clock; host spawn->timeOrigin is recorded for breakdown.");
+  lines.push("- Fixed environment: headed Chrome foreground, clean temporary Chrome profile and fresh Chrome process per start, single NAS instance on 18765, single Vite preview server on 15181, boot/debug=0 with trace closed.");
+  lines.push("- Each start navigates a fresh page; timing ends at the first successful tty1 shell-prompt grid read. Boot marks are retained as diagnostics. Raw start objects retain timeouts/crashes/invalid samples.");
+  lines.push("- Page timeOrigin and host Chrome spawn look at the same epoch clock; the prompt endpoint includes the grid-read and polling delay. It is not compositor presentation.");
   lines.push("");
   lines.push("## Results");
   const summary = report.summary;

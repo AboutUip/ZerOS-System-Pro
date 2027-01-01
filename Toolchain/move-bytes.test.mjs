@@ -1,54 +1,25 @@
-/**
- * B1 item 1: memory::moveBytes compiler byte-u64 path. It must lower to the
- * existing move instruction with checked range bounds and ×8 scaling, without
- * adding a CPU instruction or leaving bit-address conversion in Obr callers.
- */
+/* Test the public Obr byte-address intrinsic through the compiler and ZCP3 loader. */
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { bundle, compile, ram, runtimeSource } from "./zcp3-migration-fixture.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const compiler = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-const work = path.join(repo, "dev", "tmp", `move-bytes-${String(process.pid)}`);
-fs.mkdirSync(work, { recursive: true });
-const source = path.join(work, "move-bytes.obr");
-const output = path.join(work, "move-bytes");
-try {
-  fs.writeFileSync(source, `#VERSION 2
+const { ZbinRuntime } = await bundle(runtimeSource);
+const { bytes } = compile(`#VERSION 2
 import memory;
-
 deRfun main(): int {
-  long moved = memory::moveBytes(4096L, 8192L, 16L);
-  if (moved < 0L) { return 1; }
+  if (memory::moveBytes(2147487751L, 2147487739L, 29L) != 29L) return 1;
+  if (memory::moveBytes(-1L, -1L, 0L) != 0L) return 2;
+  if (memory::moveBytes(2147487751L, 2147487739L, -1L) != -22L) return 3;
+  if (memory::moveBytes(2147487751L, 2147487739L, 268435457L) != -22L) return 4;
   return 0;
-}
-`);
-  const built = spawnSync(compiler, [
-    source,
-    "--legacy",
-    "-zap",
-    "-slot", "0",
-    "-I", path.join(repo, "Compiler/ObrCompiler/lib"),
-    "-I", path.join(repo, "ZerOS-PRO/Hardware/Memory"),
-    "-o", output,
-  ], { encoding: "utf8", timeout: 60000 });
-  assert.equal(built.status, 0, built.stderr || built.stdout);
-  const zapPath = output.endsWith(".zap") ? output : `${output}.zap`;
-  assert.ok(fs.existsSync(zapPath), "compiler emitted .zap alongside moveBytes program");
-  const zap = fs.readFileSync(zapPath, "utf8");
-  assert.ok(!zap.includes("moveBytes"), "no new CPU mnemonic is emitted");
-  assert.ok(zap.includes("place r5, 1152921504606846975"), "upper u64 byte-address bound check present");
-  assert.ok(zap.includes("lt r6, r1, r5") && zap.includes("lt r6, r2, r5"), "negative byte-address checks present");
-  assert.ok(zap.includes("gt r6, r1, r5") && zap.includes("gt r6, r2, r5"), "overflow byte-address checks present");
-  assert.ok(zap.includes("place r5, 3"), "shift count 3 present");
-  assert.ok(zap.includes("shl r1, r1, r5") && zap.includes("shl r2, r2, r5"), "byte addresses scaled to bit addresses in compiler lowering");
-  assert.equal((zap.match(/^move r0, r1, r2, r3$/gm) ?? []).length, 1, "single existing move instruction emitted");
-  assert.ok(zap.includes("place r0, -22"), "out-of-range byte address returns -22");
-  assert.ok(zap.includes("mbad") && zap.includes("mbdone"), "controlled branch labels present");
-  console.log("move-bytes: compiler byte-u64 path lowers to checked bounds + shl x8 + existing move (no new CPU opcode)");
-} finally {
-  fs.rmSync(work, { recursive: true, force: true });
-}
+}`);
+const memory = Buffer.from(Array.from({ length: 8192 }, (_, index) => (index * 13) & 255));
+const expected = Buffer.from(memory);
+expected.copyWithin(4103, 4091, 4091 + 29);
+const base = 0x80000000;
+const instance = new ZbinRuntime({ extraMappings: [ram(base, memory.subarray(0, 4096)), ram(base + 4096, memory.subarray(4096))] })
+  .loadExecutable(bytes);
+const result = instance.runSlice(10000);
+assert.equal(result.kind, "halt", `${result.fault?.message} address=${result.fault?.address} ${result.fault?.mnemonic}`);
+assert.equal(instance.core.getRegister(0), 0n);
+assert.deepEqual(memory, expected);
+console.log("move-bytes: compiler ZBIN uses byte addresses; overlap, zero-length no-access and invalid counts verified");

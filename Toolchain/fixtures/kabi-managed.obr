@@ -1,0 +1,401 @@
+import proc;
+import cpu;
+import sched;
+import fd;
+import kabi;
+import ptty;
+import machine;
+import loader;
+import dynbind;
+import dispatch;
+import memory;
+import Share;
+import vfs;
+import user;
+import park;
+import obr.text.text;
+
+const long Base = 67000000L;
+const long Sq = Base + 256L;
+const long Out = Base + 1024L;
+const long Input = Base + 4096L;
+const long Origin = MachineRamBytes - 4000000L;
+
+deRfun call(long pid, long op, long input, long size, long room, long deadline): long {
+  kabiStore(Sq, 1L); kabiStore(Sq + 8L, 1L); kabiStore(Sq + 16L, 1L);
+  kabiStore(Sq + 24L, kabiLoad(Sq + 24L) + 1L); kabiStore(Sq + 32L, op);
+  kabiStore(Sq + 48L, size == 0L ? 0L : Sq + 192L); kabiStore(Sq + 56L, size == 0L ? 0L : 2L);
+  kabiStore(Sq + 64L, room == 0L ? 0L : Sq + 224L); kabiStore(Sq + 72L, room == 0L ? 0L : 1L);
+  kabiStore(Sq + 80L, deadline); kabiStore(Sq + 88L, Sq + 128L);
+  kabiStore(Sq + 192L, input); kabiStore(Sq + 200L, 3L);
+  kabiStore(Sq + 208L, input + 3L); kabiStore(Sq + 216L, size - 3L);
+  kabiStore(Sq + 224L, room > 272L ? Base + 65536L : Out); kabiStore(Sq + 232L, room);
+  memory::repeat(Out, 255L, 272L);
+  long result = kabiDispatch(4L, pid, Sq);
+  kabiStore(Base + 24L, result);
+  return result;
+}
+
+deRfun control(long pid, long action, long object): long {
+  kabiStore(Base + 128L, action); kabiStore(Base + 136L, object);
+  return call(pid, 102L, Base + 128L, 16L, 16L, 0L);
+}
+
+deRfun launch(long pid, long slave, long which, long room, long deadline): long {
+  long record = Input + which * 2048L;
+  long size = kabiLoad(record); long pairs = record + 16L + kabiLoad(record + 8L);
+  for (long i = 0L; i < 3L; i++) { kabiStore(pairs + i * 16L, slave); }
+  kabiStore(Base + 8L, which);
+  return call(pid, 101L, record + 16L, size, room, deadline);
+}
+
+deRfun pair(long owner): long {
+  kabiStore(Base + 128L, 80L); kabiStore(Base + 136L, 24L);
+  if (call(owner, 45L, Base + 128L, 16L, 16L, 0L) != 0L) { return -1L; }
+  return kabiLoad(Out + 8L);
+}
+
+private deRfun openWire(long pid, long op, long mode, string name): long {
+  long at = Base + 1536L;
+  long header = op == 93L ? 24L : 16L;
+  long bytes = obr::text::encode(at + header, 256L, name);
+  if (op == 93L) { kabiStore(at, -1L); }
+  kabiStore(at + header - 16L, mode); kabiStore(at + header - 8L, bytes);
+  return call(pid, op, at, header + bytes, 8L, 0L);
+}
+
+private deRfun readChecks(long pid, long op): long {
+  for (long mode = 0L; mode <= 3L; mode++) {
+    if (mode == 1L) { continue; }
+    if (openWire(pid, op, mode, "/samples/plain") != 3L || kabiLoad(Out) != -1L) { return 60L; }
+  }
+  if (openWire(pid, op, 5L, "/samples/plain") != 3L || openWire(pid, op, 17L, "/samples/plain") != 3L
+      || openWire(pid, op, 1L, "/blocked") == 0L || openWire(pid, op, 1L, "/samples/alias") == 0L
+      || openWire(pid, op, 1L, "/samples/other") == 0L || openWire(pid, op, 1L, "/samples/linked") == 0L
+      || openWire(pid, op, 1L, "/samples/noaccess") == 0L) { return 61L; }
+  if (openWire(pid, op, 1L, "/samples/plain") != 0L || kabiLoad(Sq + 168L) != 8L) { return 62L; }
+  long handle = kabiLoad(Out);
+  kabiStore(Base + 128L, handle); kabiStore(Base + 136L, 3L);
+  if (call(pid, 7L, Base + 128L, 16L, 11L, 0L) != 0L || kabiLoad(Out) != 3L || kabiLoad(Sq + 168L) != 11L
+      || memory::loadOctet(Out + 8L) != 65L || memory::loadOctet(Out + 9L) != 66L || memory::loadOctet(Out + 10L) != 67L) { return 63L; }
+  /* Same spelling, device and inode, new generation. Pread avoids an EOF
+     false positive; both the old OFD and a new open must lose admission. */
+  kabiStore(Base + 48L, 1L);
+  kabiStore(Base + 136L, 0L); kabiStore(Base + 144L, 1L);
+  if (call(pid, 9L, Base + 128L, 24L, 9L, 0L) == 0L || kabiLoad(Out) != -1L
+      || openWire(pid, op, 1L, "/samples/plain") == 0L) { return 65L; }
+  kabiStore(Base + 48L, 0L); kabiStore(Base + 136L, 3L);
+  if (call(pid, 8L, Base + 128L, 19L, 8L, 0L) == 0L || call(pid, 6L, Base + 128L, 8L, 0L, 0L) != 0L) { return 64L; }
+  return 0L;
+}
+
+deRfun exitMember(long pid, long code): long {
+  long ignored = 0L;
+  kabiPtyIdentityChanged(pid);
+  return procExitNotify(pid, code, &ignored);
+}
+
+private deRfun probeMeta(long pid, long op, string name, long kind): boolean {
+  long at = Base + 1536L; long header = op == 15L ? 8L : 16L;
+  long bytes = obr::text::encode(at + header, 256L, name);
+  kabiStore(at, -1L); kabiStore(at + header - 8L, bytes);
+  long status = call(pid, op, at, header + bytes, 272L, 0L);
+  if (kind == 0L) { return status != 0L && kabiLoad(Sq + 168L) == 0L && kabiLoad(Out) == -1L; }
+  return status == 0L && kabiLoad(Out + 8L) == kind && kabiLoad(Sq + 168L) == (op == 15L ? 56L : 104L)
+      && (op == 15L || (kabiLoad(Out + 96L) == 0L && (kind != 2L || kabiLoad(Out + 80L) == -1L)));
+}
+
+private deRfun listWire(long pid, string path, long token, long cursor, long room): long {
+  long input = Base + 1536L;
+  long n = obr::text::encode(input + 24L, 256L, path);
+  kabiStore(input, token); kabiStore(input + 8L, cursor); kabiStore(input + 16L, n);
+  return call(pid, 16L, input, 24L + n, room, 0L);
+}
+
+private deRfun releaseWire(long pid, long token): long {
+  kabiStore(Base + 128L, token);
+  return call(pid, 17L, Base + 128L, 8L, 0L, 0L);
+}
+
+private deRfun listed(long at, string name, long ino): boolean {
+  return kabiLoad(at) == ino && obr::text::same(vfsCountedText(at + 56L), name) == 1L;
+}
+
+private deRfun directoryChecks(long root, long owner, long caller): int {
+  if (listWire(root, "/samples/nosearch", 0L, 0L, 272L) != 3L || listWire(root, "/samples/nolist", 0L, 0L, 272L) != 3L
+      || listWire(root, "/etc", 0L, 0L, 272L) != 3L || listWire(root, "/samples/plain", 0L, 0L, 272L) != 3L
+      || listWire(root, "/samples/revoked", 0L, 0L, 272L) != 3L || kabiLoad(Out) != -1L) { return 101; }
+  if (listWire(root, "/broken", 0L, 0L, 272L) != 9L || kabiLoad(Out) != -1L || kabiLoad(Sq + 168L) != 0L) { return 102; }
+  if (listWire(root, "/empty", 0L, 0L, 24L) != 0L || kabiLoad(Out + 8L) != 0L || kabiLoad(Out + 16L) != 1L
+      || kabiLoad(Sq + 168L) != 24L || releaseWire(root, kabiLoad(Out)) != 0L) { return 103; }
+  if (listWire(root, "/bin", 0L, 0L, 89L) != 11L || kabiLoad(Sq + 176L) != 90L || kabiLoad(Out) != -1L) { return 104; }
+  if (listWire(root, "/bin", 0L, 0L, 90L) != 0L || kabiLoad(Out + 8L) != 1L || kabiLoad(Out + 16L) != 0L
+      || !listed(Out + 24L, "ls", 74L) || kabiLoad(Sq + 168L) != 90L) { return 105; }
+  long token = kabiLoad(Out);
+  if (token <= 0L || listWire(root, "/bin", token, 0L, 272L) != 9L || listWire(root, "/samples", token, 1L, 272L) != 9L
+      || listWire(root, "/bin", token + 1L, 1L, 272L) != 9L || releaseWire(root, token + 1L) != 9L) { return 106; }
+  /* A separate sealed tree with the very same uid, gid and controller
+     cannot consume or release the first tree's still-live snapshot. */
+  long tid = threadPrimary(root);
+  if (procThreadCtxCapture(tid, 4L, 1L) < 0L || procThreadCtxRestore(caller, 4L) != 0L || procSetCurrent(owner) != 0L
+      || releaseWire(owner, token) != 9L) { return 107; }
+  long slave = pair(owner);
+  if (slave < 0L || launch(owner, slave, 0L, 24L, 0L) != 0L) { return 108; }
+  long other = kabiLoad(Out + 8L); long object = kabiLoad(Out);
+  if (procThreadCtxCapture(caller, 4L, 1L) < 0L || procThreadCtxRestore(threadPrimary(other), 4L) != 0L
+      || procSetCurrent(other) != 0L || procManagedObject(root) == object || listWire(other, "/bin", token, 1L, 272L) != 9L
+      || releaseWire(other, token) != 9L || exitMember(other, 0L) != 0L) { return 109; }
+  procUnbound(4L);
+  if (procThreadCtxRestore(caller, 4L) != 0L || procSetCurrent(owner) != 0L || control(owner, 3L, object) != 0L
+      || procThreadCtxCapture(caller, 4L, 1L) < 0L || procThreadCtxRestore(tid, 4L) != 0L || procSetCurrent(root) != 0L) { return 110; }
+  if (listWire(root, "/bin", token, 1L, 272L) != 0L || kabiLoad(Out) != token || kabiLoad(Out + 8L) != 3L
+      || kabiLoad(Out + 16L) != 1L || !listed(Out + 24L, "ok", 71L) || !listed(Out + 90L, "swap", 73L)
+      || kabiLoad(Sq + 168L) != 158L || releaseWire(root, token) != 0L || releaseWire(root, token) != 9L
+      || listWire(root, "/bin", token, 3L, 272L) != 9L) { return 111; }
+  if (listWire(root, "/samples", 0L, 0L, 272L) != 0L || kabiLoad(Out + 8L) != 3L || kabiLoad(Out + 16L) != 1L
+      || !listed(Out + 24L, "dir", 87L) || !listed(Out + 91L, "plain", 81L) || !listed(Out + 160L, "retired", 94L)
+      || kabiLoad(Sq + 168L) != 231L || releaseWire(root, kabiLoad(Out)) != 0L) { return 112; }
+  if (listWire(root, "/samples", 0L, 0L, 91L) != 0L) { return 113; }
+  token = kabiLoad(Out); kabiStore(Base + 48L, 1L);
+  if (listWire(root, "/samples", token, 1L, 24L) != 9L || kabiLoad(Sq + 176L) != 0L
+      || listWire(root, "/samples", token, 1L, 272L) != 9L || kabiLoad(Out) != -1L || releaseWire(root, token) != 0L) { return 114; }
+  kabiStore(Base + 48L, 0L);
+  long large = Base + 65536L;
+  if (listWire(root, "/large", 0L, 0L, 32768L) != 0L || kabiLoad(large + 8L) != 270L || kabiLoad(large + 16L) != 1L
+      || releaseWire(root, kabiLoad(large)) != 0L || !probeMeta(root, 15L, "/samples/dir", 2L)) { return 115; }
+  return 0;
+}
+
+private deRfun pipelineCheck(long root): int {
+  if (call(root, 13L, 0L, 0L, 16L, 0L) != 0L) { return 85; }
+  long reader = kabiLoad(Out); long writer = kabiLoad(Out + 8L);
+  long job = Input + 15L * 2048L; long body = job + 24L;
+  kabiStore(body + kabiLoad(job + 8L), writer); kabiStore(body + kabiLoad(job + 16L), reader);
+  if (call(root, 100L, body, kabiLoad(job), 48L, 0L) != 0L || kabiLoad(Out) != root) { return 86; }
+  long a = kabiLoad(Out + 16L); long b = kabiLoad(Out + 32L);
+  if (!procManagedPeer(root, a) || !procManagedPeer(root, b) || procPpid(a) != root || procPpid(b) != root
+      || procPgid(a) != root || procPgid(b) != root || procCtty(a) != procCtty(root) || procCtty(b) != procCtty(root)
+      || fdPipeOf(procFdTable(a), 1L) <= 0L || fdPipeOf(procFdTable(a), 1L) != fdPipeOf(procFdTable(b), 0L)) { return 87; }
+  long table = procFdTable(root);
+  if (fdClose(table, fdResolveHandle(table, reader)) != 0L || fdClose(table, fdResolveHandle(table, writer)) != 0L
+      || exitMember(a, 7L) != 0L || exitMember(b, 8L) != 0L) { return 88; }
+  kabiStore(Base + 128L, a); kabiStore(Base + 136L, 0L);
+  if (call(root, 83L, Base + 128L, 16L, 24L, 0L) != 0L || kabiLoad(Out) != a || kabiLoad(Out + 16L) != 7L
+      || procWaitFor(root, 0L) != b || procWaitStatus() != 8L) { return 89; }
+  return 0;
+}
+
+/* Give the two detached SQs disjoint buffers. The root waits on a live
+   child; that child sleeps well past the cancellation deadline. */
+private deRfun parkRequest(long sq, long op, long arg): void {
+  memory::repeat(sq, 0L, 512L);
+  kabiStore(sq, 1L); kabiStore(sq + 8L, 1L); kabiStore(sq + 16L, 1L);
+  kabiStore(sq + 24L, op); kabiStore(sq + 32L, op);
+  kabiStore(sq + 48L, sq + 192L); kabiStore(sq + 56L, 1L);
+  kabiStore(sq + 64L, sq + 224L); kabiStore(sq + 72L, 1L); kabiStore(sq + 88L, sq + 128L);
+  kabiStore(sq + 192L, sq + 256L); kabiStore(sq + 200L, 8L);
+  kabiStore(sq + 224L, sq + 320L); kabiStore(sq + 232L, 8L); kabiStore(sq + 256L, arg);
+  kabiStore(Base + 56L, sq);
+  dispatchWire(4L);
+}
+
+private deRfun cancelParked(long owner, long caller): int {
+  long slave = pair(owner);
+  if (slave < 0L || launch(owner, slave, 0L, 24L, 0L) != 0L) { return 93; }
+  long root = kabiLoad(Out + 8L); long ticket = kabiLoad(Out);
+  if (procThreadCtxCapture(caller, 4L, 1L) < 0L || dispatchScheduleCore(4L) != 1L
+      || procByCore(4L) != root || procSetCurrent(root) != 0L) { return 94; }
+  long job = Input + 12L * 2048L;
+  if (call(root, 100L, job + 16L, kabiLoad(job), 32L, 0L) != 0L) { return 95; }
+  long child = kabiLoad(Out + 16L);
+  parkRequest(Base + 40000L, 3L, child);
+  if (procByCore(4L) != child || threadState(threadPrimary(root)) != 2L || procQueueThread(caller) != 0L) { return 96; }
+  parkRequest(Base + 41024L, 24L, 99999999999L);
+  kabiStore(Base + 56L, 0L);
+  if (procByCore(4L) != owner || threadState(threadPrimary(child)) != 2L || procSetCurrent(owner) != 0L
+      || procCtxSlotUsed() != 2L || control(owner, 2L, ticket) != 0L) { return 97; }
+  dispatchSignalPump(); parkEventService(); dispatchSyncPoll();
+  if (procState(root) != 0L || procState(child) != 0L || procState(1L) != 1L || procCtxSlotUsed() != 0L
+      || procByCore(4L) != owner || control(owner, 3L, ticket) != 0L || kabiLoad(Out) != 2L
+      || kabiLoad(Out + 8L) != 137L || control(owner, 3L, ticket) != 9L) { return 98; }
+  return 0;
+}
+
+deRfun main(): int {
+  kabiStore(Base, 1000L);
+  if (vfsInitFill() != 0L) { return 1; }
+  vfsContextInit(); vfsScanEnd(2L, 294L); vfsIndexRebuild();
+  if (cpuApplyOnlineMask(49L) != 0L || fdTableAlloc() != 0L || procAlloc(0L) != 1L) { return 2; }
+  dynbindKept(1L, 0L);
+  long table = fdTableAlloc();
+  procBound(4L, Origin, 4000000L);
+  long owner = procSpawnConfigured(0L, 4L, table, "/owner", "");
+  if (owner <= 0L || procSetCurrent(owner) != 0L || procSetUidForced(owner, 1234L, 2345L) != 0L
+      || procCapsEffective(owner) != 0L || procUid(owner) == 0L) { return 3; }
+  long caller = threadPrimary(owner);
+  if (procExecSetIds(owner, 2048L, 1236L, 2345L) != 0L || control(owner, 0L, 0L) != 3L
+      || procSetUidForced(owner, 1234L, 2345L) != 0L) { return 38; }
+  if (control(owner, 0L, 0L) != 0L || kabiLoad(Out) != 0L || kabiLoad(Out + 8L) != 0L
+      || control(owner, 0L, 1L) != 1L || control(owner, 1L, owner) != 9L) { return 4; }
+  long slave = pair(owner);
+  if (slave < 0L) { return 5; }
+  long id = fdPty(table, fdResolveHandle(table, slave), 2L);
+  long initial = procCount(); long epoch = procKabiEpoch(); long threads = threadTotal(); long pages = procWindowPages();
+  if (launch(owner, slave, 0L, 23L, 0L) != 11L || kabiLoad(Sq + 176L) != 24L || kabiLoad(Out) != -1L) { return 6; }
+  for (long i = 1L; i <= 10L; i++) {
+    if (launch(owner, slave, i, 24L, 0L) == 0L || kabiLoad(Out) != -1L || kabiLoad(Sq + 168L) != 0L) { return 7; }
+  }
+  if (launch(owner, slave, 11L, 24L, 1500L) != 13L || kabiLoad(Out) != -1L) { return 8; }
+  if (procCount() != initial || procKabiEpoch() != epoch || threadTotal() != threads || procWindowPages() != pages
+      || procCtxSlotUsed() != 0L || loaderWindowUsedQuanta() != 0L || !pttyManagedFresh(id, owner)) { return 9; }
+  /* The initial cwd is independent of the synthetic file's directory.
+     No regular-file descriptor is opened by the parent. */
+  if (openWire(owner, 5L, 1L, "/home") != 0L) { return 57; }
+  long dir = kabiLoad(Out);
+  kabiStore(Input + 24L, dir);
+  if (launch(owner, slave, 0L, 24L, 0L) != 0L || kabiLoad(Sq + 168L) != 24L) { return 10; }
+  long object = kabiLoad(Out); long root = kabiLoad(Out + 8L); long gen = kabiLoad(Out + 16L);
+  if (threadCore(threadPrimary(root)) != 4L || procPpid(root) != 0L) { return 80; }
+  kabiStore(Input + 24L, -1L);
+  if (fdClose(table, fdResolveHandle(table, dir)) != 0L || !procNasCwdMatches(root, "/home", 1L, 2L)
+      || fdWireUsed(procFdTable(root)) != 3L) { return 59; }
+  if (object <= 0L || object == root || gen <= 0L || procGeneration(root) != gen || procManagedObject(root) != object
+      || procUid(root) != 1234L || procGid(root) != 2345L || procCapsBounding(root) != 0L || procCapsEffective(root) != 0L
+      || procCapsPermitted(root) != 0L || procSetCaps(root, 1L, 1L) == 0L || procSetSid(root) >= 0L
+      || procPgid(root) != root || pttyGetFg(id) != root || procCtty(root) != PtyFirstNode + id
+      || procWaitFor(owner, root) != -10L || procWaitFor(owner, 0L) != -10L || !procManagedActive(root)
+      || !procFileDenied(root, 0L, 1L, 91L, -1L) || procSetPgid(root, owner) == 0L) { return 11; }
+  for (long f = 0L; f < 3L; f++) { if (fdPty(procFdTable(root), f, 2L) != id) { return 12; } }
+  if (launch(owner, slave, 0L, 24L, 0L) == 0L || control(owner, 1L, root) != 9L) { return 13; }
+  long other = procFork(owner); long code = 0L;
+  if (other <= 0L || procManagedControl(other, 2L, object, &code) != -116L || procSignalPending(root) != 0L) { return 14; }
+  if (procExit(other, 0L) != 0L || procWaitFor(owner, other) != other) { return 15; }
+  if (control(owner, 3L, object) != UserBlocked || call(owner, 102L, Base + 128L, 16L, 16L, 1L) != 13L) { return 16; }
+  if (call(owner, 102L, Base + 128L, 15L, 16L, 0L) != 1L || call(owner, 102L, Base + 128L, 17L, 16L, 0L) != 1L) { return 39; }
+  kabiStore(Base + 128L, 2L);
+  if (call(owner, 102L, Base + 128L, 16L, 15L, 0L) != 11L || procSignalPending(root) != 0L) { return 17; }
+  kabiStore(Base + 16L, procWindowBase(root));
+  if (procThreadCtxCapture(caller, 4L, 1L) < 0L || dispatchScheduleCore(4L) != 1L
+      || procByCore(4L) != root || procSetCurrent(root) != 0L || kabiLoad(Base + 32L) != 37L) { return 18; }
+  long checked = readChecks(root, 5L);
+  if (checked != 0L) { return (int)checked; }
+  checked = readChecks(root, 93L);
+  if (checked != 0L) { return (int)(checked + 10L); }
+  for (long op = 15L; op <= 90L; op += 75L) {
+    if (!probeMeta(root, op, "/", 2L) || !probeMeta(root, op, "/bin", 2L)) { return 81; }
+    if (!probeMeta(root, op, "/bin/ls", 1L) || !probeMeta(root, op, "/bin/ok", 1L)
+        || !probeMeta(root, op, "/samples/plain", 1L)) { return 82; }
+    if (!probeMeta(root, op, "/blocked", 0L) || !probeMeta(root, op, "/samples/alias", 0L)
+        || !probeMeta(root, op, "/samples/linked", 0L) || !probeMeta(root, op, "/samples/other", 0L)
+        || !probeMeta(root, op, "/samples/noaccess", 0L) || !probeMeta(root, op, "/bin/setid", 0L)
+        || !probeMeta(root, op, "/etc/environment", 0L) || !probeMeta(root, op, "/samples/secret", 0L)) { return 83; }
+    kabiStore(Base + 48L, 1L);
+    if (!probeMeta(root, op, "/samples/plain", 0L)) { return 84; }
+    kabiStore(Base + 48L, 0L);
+  }
+  int directories = directoryChecks(root, owner, caller);
+  if (directories != 0) { return directories; }
+  /* Metadata admission cannot authorize new descriptors or
+     extended metadata via a terminal handle. The admitted cwd stays fixed. */
+  if (openWire(root, 5L, 1L, "/bin/ls") == 0L) { return 99; }
+  kabiStore(Base + 128L, 0L); kabiStore(Base + 136L, 0L); kabiStore(Base + 144L, 1L);
+  memory::storeOctet(47L, Base + 152L);
+  if (call(root, 90L, Base + 128L, 16L, 104L, 0L) != 3L
+      || call(root, 31L, Base + 144L, 9L, 0L, 0L) != 31L || !procNasCwdMatches(root, "/home", 1L, 2L)) { return 100; }
+  if (call(root, 103L, Base + 128L, 24L, 8L, 0L) != 3L || control(root, 0L, 0L) != 3L
+      || call(root, 22L, Base + 128L, 16L, 8L, 0L) != 3L || call(root, 48L, 0L, 0L, 16L, 0L) != 3L) { return 19; }
+  kabiStore(Base + 128L, owner); kabiStore(Base + 136L, 4L);
+  if (call(root, 29L, Base + 128L, 16L, 0L, 0L) != 3L || call(root, 49L, Base + 128L, 16L, 0L, 0L) != 3L) { return 20; }
+  kabiStore(Base + 128L, FdDeviceFirst);
+  if (call(root, 28L, Base + 128L, 16L, 8L, 0L) != 3L || procCanDisclose(root, owner)) { return 40; }
+  long exec = Input + 13L * 2048L;
+  long forbidden = Input + 14L * 2048L;
+  long oldToken = procProgToken(root);
+  if (call(root, 39L, forbidden + 16L, kabiLoad(forbidden) - 8L, 0L, 0L) == UserRescheduled
+      || procProgToken(root) != oldToken || procManagedObject(root) != object) { return 41; }
+  if (call(root, 39L, exec + 16L, kabiLoad(exec) - 8L, 0L, 0L) != UserRescheduled
+      || procProgToken(root) == oldToken || procManagedObject(root) != object || !procManagedActive(root)
+      || procCapsBounding(root) != 0L || !procFileDenied(root, 0L, 1L, 91L, -1L)) { return 42; }
+  long external = Input + 16L * 2048L;
+  if (cpuApplyOnlineMask(49L) != 0L || call(root, 2L, external + 16L, kabiLoad(external), 8L, 0L) != 0L) { return 43; }
+  long spawned = kabiLoad(Out);
+  if (procByCore(5L) != spawned || !procManagedPeer(root, spawned) || procCapsBounding(spawned) != 0L
+      || !procFileDenied(spawned, 0L, 1L, 91L, -1L) || exitMember(spawned, 19L) != 0L
+      || procWaitFor(root, spawned) != spawned || procWaitStatus() != 19L) { return 44; }
+  procUnbound(5L);
+  if (cpuApplyOnlineMask(17L) != 0L) { return 45; }
+  int pipeline = pipelineCheck(root);
+  if (pipeline != 0) { return pipeline; }
+  if (call(root, 38L, 0L, 0L, 8L, 0L) != 0L) { return 21; }
+  long worker = kabiLoad(Out);
+  if (!procManagedPeer(root, worker) || procCapsBounding(worker) != 0L || !procFileDenied(worker, 0L, 1L, 91L, -1L)) { return 22; }
+  kabiStore(Base + 128L, worker); kabiStore(Base + 136L, 0L);
+  if (call(root, 49L, Base + 128L, 16L, 0L, 0L) != 0L || procPgid(worker) != worker) { return 23; }
+  long job = Input + 12L * 2048L;
+  if (call(root, 100L, job + 16L, kabiLoad(job), 32L, 0L) != 0L) { return 24; }
+  long last = kabiLoad(Out + 16L);
+  if (!procManagedPeer(root, last) || procCapsBounding(last) != 0L || procFileRuleSize(last) <= 0L) { return 25; }
+  if (exitMember(root, 37L) != 0L || procState(root) != 0L) { return 26; }
+  procUnbound(4L);
+  if (procThreadCtxRestore(caller, 4L) != 0L || procSetCurrent(owner) != 0L || control(owner, 1L, object) != 0L
+      || kabiLoad(Out) != 1L || control(owner, 3L, object) != UserBlocked) { return 27; }
+  long reused = procAlloc(owner);
+  if (procSetSignalMask(worker, 512L) < 0L || procSignalIgnore(worker, 9L, 1L) != 0L) { return 46; }
+  if (reused != root || procGeneration(reused) == gen || control(owner, 2L, object) != 0L
+      || control(owner, 2L, object) != 0L || procSignalPending(reused) != 0L || procManagedActive(worker)
+       || procSignalPending(worker) != 512L || procSignalPending(last) != 512L
+       || procPpid(worker) != 1L || procPpid(last) != 1L || procWaitFor(1L, worker) != -10L) { return 28; }
+  dispatchSignalPump();
+  if (procState(worker) != 0L || procState(last) != 0L || procState(1L) != 1L
+      || procState(reused) != 1L || procByCore(4L) != owner) { return 29; }
+  if (control(owner, 1L, object) != 0L || kabiLoad(Out) != 2L || kabiLoad(Out + 8L) != 37L
+      || control(owner, 3L, object) != 0L || kabiLoad(Out + 8L) != 37L || control(owner, 3L, object) != 9L) { return 30; }
+  if (procExit(reused, 0L) != 0L || procWaitFor(owner, reused) != reused || procCount() != initial
+      || threadTotal() != threads || procWindowPages() != pages || loaderWindowUsedQuanta() != 0L || procCtxSlotUsed() != 0L) { return 31; }
+  /* The controller's first wait expires while the child is stopped and
+     parked on the sole user core. Cancel and re-wait without CONT. */
+  slave = pair(owner);
+  if (launch(owner, slave, 0L, 24L, 0L) != 0L) { return 50; }
+  long stopped = kabiLoad(Out + 8L); long held = kabiLoad(Out);
+  if (control(owner, 3L, held) != UserBlocked) { return 51; }
+  kabiStore(Base + 40L, 1L); kabiStore(Sq + 80L, 3000L);
+  dispatchWire(4L);
+  if (procByCore(4L) != stopped || procSignal(stopped, 19L) != 0L) { return 52; }
+  dispatchSignalPump();
+  if (threadState(threadPrimary(stopped)) != 2L || procManagedObject(stopped) != held) { return 53; }
+  kabiStore(Base, 4000L);
+  parkEventService(); dispatchSyncPoll(); dispatchSyncPoll();
+  if (procByCore(4L) != owner || kabiLoad(Sq + 160L) != 13L || procState(stopped) != 1L) { return 54; }
+  if (control(owner, 2L, held) != 0L || control(owner, 3L, held) != UserBlocked) { return 55; }
+  dispatchWire(4L);
+  for (long round = 0L; round < 5L; round++) { parkEventService(); dispatchSyncPoll(); dispatchSignalPump(); }
+  if (procByCore(4L) != owner || procState(stopped) != 0L || kabiLoad(Sq + 160L) != 0L
+      || kabiLoad(Out) != 2L || kabiLoad(Out + 8L) != 137L || procCtxSlotUsed() != 0L) { return 56; }
+  /* Cancel a queued image before its first instruction. The controller can
+     issue wait in this same harvest batch. No child SVC or timer is due. */
+  slave = pair(owner);
+  if (launch(owner, slave, 0L, 24L, 0L) != 0L) { return 90; }
+  long queued = kabiLoad(Out + 8L); long ticket = kabiLoad(Out);
+  if (control(owner, 2L, ticket) != 0L || control(owner, 3L, ticket) != UserBlocked) { return 91; }
+  dispatchWire(4L);
+  dispatchSignalPump(); parkEventService(); dispatchSyncPoll();
+  if (procByCore(4L) != owner || procState(queued) != 0L || procState(1L) != 1L || kabiLoad(Sq + 160L) != 0L
+      || kabiLoad(Out) != 2L || kabiLoad(Out + 8L) != 137L || procCtxSlotUsed() != 0L
+      || control(owner, 3L, ticket) != 9L) { return 92; }
+  kabiStore(Base + 40L, 0L);
+  int cancelled = cancelParked(owner, caller);
+  if (cancelled != 0) { return cancelled; }
+  for (long i = 0L; i < 2L; i++) {
+    slave = pair(owner);
+    if (slave < 0L || launch(owner, slave, 0L, 24L, 0L) != 0L) { return 32; }
+    long fresh = kabiLoad(Out); long member = kabiLoad(Out + 8L);
+    if (fresh == object || control(owner, 2L, object) != 9L || procSignalPending(member) != 0L) { return 33; }
+    if (i == 0L) {
+      if (procSetUidForced(owner, 1235L, 2345L) != 0L || control(owner, 1L, fresh) != 9L) { return 34; }
+    } else if (procExit(owner, 0L) != 0L) { return 35; }
+    dispatchSignalPump();
+    if (procState(member) != 0L || procState(1L) != 1L) { return 36; }
+  }
+  if (procCtxSlotUsed() != 0L || loaderWindowUsedQuanta() != 0L) { return 37; }
+  return 0;
+}

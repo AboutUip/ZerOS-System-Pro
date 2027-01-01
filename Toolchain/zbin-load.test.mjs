@@ -4,10 +4,10 @@
  * Runs real obrc -zbin OBR outputs through the product CpuDispatch Worker /
  * CpuRuntime scheduling path (not the standalone library probe), checks DATA/
  * register/halt observability, root/guest imagecheck wiring, failure cases and
- * atomic rollback, shared-library next-launch replacement, and legacy ZZAP
- * coexistence.
+ * atomic rollback, library replacement and retired format rejection.
  */
 import assert from "node:assert/strict";
+import console from "node:console";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,8 +32,7 @@ assert.equal(summary.libraryReplacement.secondLibraryResult, "9");
 assert.equal(summary.libraryReplacement.launchReloadsNewLibrary, true);
 assert.equal(summary.libraryReplacement.failedReplacementRejected, true);
 assert.equal(summary.libraryReplacement.oldSpacePreserved, true);
-assert.equal(summary.legacyCoexist.zzapRunOk, true);
-assert.equal(summary.legacyCoexist.zbinClearedByLegacy, true);
+assert.equal(summary.retiredRejected, true);
 
 /* Guest imagecheck recognizes/validates ZBIN instead of returning -38. */
 const imagecheck = read("ZerOS-PRO/Kernel/Exec/imagecheck.obr");
@@ -42,14 +41,15 @@ assert.ok(imagecheck.includes("imagecheckZbin(base, size, role)"), "imagecheck Z
 assert.ok(!imagecheck.includes("return ImagecheckUnsupportedError;"), "ZBIN magic is no longer rejected with -38");
 assert.ok(imagecheck.includes("ImagecheckSizeError"), "ZBIN effective imageBytes uses shared size error");
 const loader = read("ZerOS-PRO/Kernel/Exec/loader.obr");
-assert.match(loader, /checked == ImagecheckSizeError/);
+assert.match(loader, /imagecheckValidAt\(base, size, role\)/);
+assert.ok(loader.includes('ImagecheckRoleExec') && loader.includes('ImagecheckRoleDriver'));
 const dynbind = read("ZerOS-PRO/Kernel/Exec/dynbind.obr");
-assert.ok(dynbind.includes("dynbindZbinAt(") && dynbind.includes("dynbindZbinAt(core, size, base)"));
+assert.ok(dynbind.includes("dynbindZbinRole(") && loader.includes("dynbindZbinRole(core, size, base, role)"));
 const systemLoader = read("ZerOS-PRO/System/Loader/loader.obr");
-assert.ok(systemLoader.includes("bindZbinLibs(") && systemLoader.includes("bindZbinLibs(core, home, base, bytes)"));
+assert.ok(systemLoader.includes("loaderPrepareAt(") && dynbind.includes("ImagecheckRoleLibrary"));
 const runtime = read("ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
 assert.ok(runtime.includes("export function seatZbinImage("));
-assert.ok(runtime.includes("async function installZbinImage("));
+assert.ok(runtime.includes("function installZbinImage("));
 assert.ok(runtime.includes("zcp3CoreReport("));
 const dispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CpuDispatch.ts");
 assert.ok(dispatch.includes("seatZbinImage("));
@@ -57,6 +57,6 @@ assert.ok(dispatch.includes("kind === \"zbin-query\""));
 
 console.log(
   "zbin-load: obrc -zbin -> real CpuDispatch Worker/CpuRuntime execution, DATA/return/halt, " +
-    "5 failure cases preserve old image, atomic rollback, library next-launch replacement, legacy ZZAP coexist, " +
+    "5 failure cases preserve old image, atomic rollback, library next-launch replacement, retired images rejected, " +
     "guest ZBIN imagecheck/dynbind wiring ok",
 );

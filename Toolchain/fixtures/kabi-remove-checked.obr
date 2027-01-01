@@ -1,0 +1,119 @@
+#VERSION 2
+import kabi;
+import cpu;
+import proc;
+import fd;
+import vfs;
+import Share;
+import memory;
+import fsmeta;
+import obr.text.text;
+
+const long Sq = 67000000L;
+const long Cq = Sq + 128L;
+const long Vector = Sq + 256L;
+const long Input = Sq + 512L;
+const long Output = Sq + 2048L;
+
+private deRfun removeCall(long op, long bytes, long room): long {
+  kabiStore(Sq + 24L, kabiLoad(Sq + 24L) + 1L);
+  kabiStore(Sq + 32L, op);
+  kabiStore(Sq + 48L, Vector); kabiStore(Sq + 56L, 2L);
+  kabiStore(Vector, Input); kabiStore(Vector + 8L, 7L);
+  kabiStore(Vector + 16L, Input + 7L); kabiStore(Vector + 24L, bytes - 7L);
+  kabiStore(Sq + 64L, room == 0L ? 0L : Vector + 32L);
+  kabiStore(Sq + 72L, room == 0L ? 0L : 1L);
+  kabiStore(Vector + 32L, Output); kabiStore(Vector + 40L, room);
+  kabiStore(Output, -1L);
+  long status = kabiDispatch(4L, procCurrentPid(), Sq);
+  if (kabiLoad(Cq + 32L) != status || kabiLoad(Cq + 48L) != 0L) return -1L;
+  if ((status != 0L || op == 110L) && (kabiLoad(Cq + 40L) != 0L || kabiLoad(Output) != -1L)) return -1L;
+  return status;
+}
+
+private deRfun removeTarget(string name, long flags, long object, long modified): long {
+  long before = fsEventCurrent();
+  kabiStore(Input, flags); kabiStore(Input + 8L, object); kabiStore(Input + 16L, modified);
+  if (obr::text::put(Input + 24L, name) != 0L) return -2L;
+  long status = removeCall(110L, 32L + kabiLoad(Input + 24L), 0L);
+  if (fsEventCurrent() != before + (status == 0L ? 1L : 0L)) return -3L;
+  return status;
+}
+
+private deRfun localRemove(long pid): int {
+  long dir = vfsMkdirUser(0L, vfsSelfPath("/local"), 1023L, 0L, 0L, procRootCaps());
+  if (dir <= 0L) return 10;
+  long file = vfsCreateUser(dir, vfsSelfPath("old"), 384L, 0L, 0L, procRootCaps());
+  if (file <= 0L) return 11;
+  long id = vfsObject(file); long stamp = vfsModified(file);
+  long table = procFdTable(pid);
+  long fd = fdOpenNode(table, file, 0L);
+  if (fd < 0L) return 12;
+  if (removeTarget("/local", 2L, 0L, 0L) != 20L || removeTarget("/local", 1L, 0L, 0L) != 19L) return 13;
+  if (removeTarget("/local/old", 2L, 0L, 0L) != 18L || removeTarget("/local/old/", 1L, 0L, 0L) != 18L) return 14;
+  if (removeTarget("/local/old", 5L, id + 1L, 0L) != 9L || removeTarget("/local/old", 13L, id, stamp + 1L) != 9L) return 15;
+  if (removeTarget("/local/old", 13L, id, stamp) != 0L || vfsLookup("/local/old") >= 0L) return 16;
+  long next = vfsCreateUser(dir, vfsSelfPath("old"), 384L, 0L, 0L, procRootCaps());
+  if (next != file || vfsObject(next) == id || fdCheckIo(table, fd, false, false, 0L, 1L) != -116L) return 17;
+  if (fdClose(table, fd) != 0L || removeTarget("/local/old", 5L, id, 0L) != 9L) return 18;
+  if (removeTarget("/local/old", 1L, 0L, 0L) != 0L) return 19;
+  if (removeTarget("/local/.", 2L, 0L, 0L) != 1L || removeTarget("/local/../../", 2L, 0L, 0L) != 1L) return 20;
+  if (procSetCwd(pid, dir) != 0L || removeTarget("/local", 2L, 0L, 0L) != 8L || procSetCwd(pid, 0L) != 0L) return 23;
+  if (removeTarget("/local/", 6L, vfsObject(dir), 0L) != 0L) return 21;
+  if (removeTarget("/dev", 2L, 0L, 0L) != 3L || removeTarget("/", 2L, 0L, 0L) != 8L) return 22;
+  return 0;
+}
+
+private deRfun remoteRemove(long pid): int {
+  if (removeTarget("/remote/file", 0L, 0L, 0L) != 1L || removeTarget("/remote/file", 3L, 0L, 0L) != 1L
+      || removeTarget("/remote/file", 9L, 0L, 0L) != 1L || removeTarget("/remote/file", 17L, 0L, 0L) != 1L
+      || removeTarget("/remote/file", 1L, 1L, 0L) != 1L || removeTarget("/remote/file", 5L, 1L, 1L) != 1L) return 30;
+  if (removeTarget("", 1L, 0L, 0L) != 1L || removeCall(110L, 33L, 0L) != 1L) return 31;
+  if (removeTarget("/remote/file", 2L, 0L, 0L) != 18L || removeTarget("/remote", 1L, 0L, 0L) != 19L) return 32;
+  if (removeTarget("/remote", 2L, 0L, 0L) != 20L) return 33;
+  if (removeTarget("/remote/missing", 1L, 0L, 0L) != 10L) return 34;
+  kabiStore(Input, -1L); obr::text::put(Input + 8L, "/remote/file");
+  if (removeCall(90L, 16L + kabiLoad(Input + 8L), 360L) != 0L) return 35;
+  long id = kabiLoad(Output); long stamp = kabiLoad(Output + 24L);
+  if (removeTarget("/remote/file", 5L, id + 1L, 0L) != 9L || removeTarget("/remote/file", 13L, id, stamp + 1L) != 9L) return 36;
+  kabiStore(Input, 1L); obr::text::put(Input + 8L, "/remote/file");
+  if (removeCall(5L, 16L + kabiLoad(Input + 8L), 8L) != 0L) return 37;
+  long table = procFdTable(pid);
+  long fd = fdResolveHandle(table, kabiLoad(Output));
+  if (fd < 0L || fdNasPathOf(table, fd) != "/remote/file") return 38;
+  if (removeTarget("/remote/file", 13L, id, stamp) != 0L || length(fdNasPathOf(table, fd)) != 0) return 39;
+  if (fdClose(table, fd) != 0L || removeTarget("/remote", 2L, 0L, 0L) != 0L) return 40;
+  if (removeTarget("/race", 1L, 0L, 0L) != 9L) return 41;
+  if (removeTarget("/unsupported", 1L, 0L, 0L) != 2L) return 42;
+  kabiStore(Sq + 80L, 10L);
+  if (removeTarget("/timeout", 1L, 0L, 0L) != 13L) return 43;
+  kabiStore(Sq + 80L, 0L);
+  return 0;
+}
+
+deRfun main(): int {
+  if (cpuApplyOnlineMask(65535L) != 0L || fdTableAlloc() != 0L || vfsInit() != 0L) return 1;
+  long pid = procAlloc(0L);
+  if (pid != 1L || procBindCore(pid, 4L) != 0L) return 2;
+  procSetCurrent(pid);
+  kabiStore(Sq, 1L); kabiStore(Sq + 8L, 1L); kabiStore(Sq + 16L, 1L); kabiStore(Sq + 88L, Cq);
+  int stage = localRemove(pid);
+  if (stage != 0) return stage;
+  stage = remoteRemove(pid);
+  if (stage != 0) return stage;
+  long sticky = vfsMkdirUser(0L, vfsSelfPath("/sticky"), 1023L, 0L, 0L, procRootCaps());
+  if (sticky <= 0L || vfsCreateUser(sticky, vfsSelfPath("other"), 438L, 0L, 0L, procRootCaps()) <= 0L) return 50;
+  if (procSetUidForced(pid, 1234L, 1234L) != 0L) return 51;
+  if (removeTarget("/sticky/other", 1L, 0L, 0L) != 3L) return 52;
+  if (removeTarget("/public/other", 1L, 0L, 0L) != 3L) return 53;
+  if (removeTarget("/public/mine", 1L, 0L, 0L) != 0L) return 54;
+  if (removeTarget("/readonly/file", 1L, 0L, 0L) != 31L) return 55;
+  if (removeTarget("/blocked/../public/other", 1L, 0L, 0L) != 31L) return 56;
+  procSupervise(pid);
+  if (removeTarget("/public/other", 1L, 0L, 0L) != 3L || procBindCore(pid, -1L) != 0L) return 57;
+  long driver = procAlloc(0L);
+  if (driver <= 0L || procBindCore(driver, 4L) != 0L || procRestrictDriver(driver) != 0L) return 58;
+  procSetCurrent(driver);
+  if (removeTarget("/public/other", 1L, 0L, 0L) != 3L) return 59;
+  return 0;
+}

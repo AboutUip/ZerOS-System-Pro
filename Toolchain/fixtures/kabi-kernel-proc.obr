@@ -1,0 +1,157 @@
+/* This fixture replaces only the boot entry in a private link. All process,
+   entry, scheduler, wait and request implementations are production Obr. */
+import proc;
+import entry;
+import kabi;
+import park;
+import dispatch;
+import cpu;
+import fd;
+import dynbind;
+import memory;
+import loader;
+import machine;
+import charge;
+
+const long TestBase = 67000000L;
+const long TestSq = TestBase + 256L;
+const long TestCq = TestBase + 384L;
+const long TestInput = TestBase + 512L;
+const long TestOutput = TestBase + 1024L;
+const long TestArgs = TestBase + 32768L;
+const long TestWindow = 78000000L;
+const long TestReplacement = 82000000L;
+
+deRfun probeCall(long pid, long op, long value, long capacity): long {
+  procSetCurrent(pid);
+  kabiStore(TestSq + 24L, kabiLoad(TestSq + 24L) + 1L);
+  kabiStore(TestSq + 32L, op);
+  kabiStore(TestSq + 48L, op == 44L ? 0L : TestInput);
+  kabiStore(TestSq + 56L, op == 44L ? 0L : 1L);
+  kabiStore(TestSq + 64L, TestInput + 16L); kabiStore(TestSq + 72L, 1L);
+  kabiStore(TestInput, TestInput + 32L); kabiStore(TestInput + 8L, op == 18L ? 40L : (op == 19L || op == 51L ? 16L : 8L));
+  kabiStore(TestInput + 16L, TestOutput); kabiStore(TestInput + 24L, capacity);
+  kabiStore(TestInput + 32L, value); kabiStore(TestOutput, -1L);
+  long status = kabiDispatch(procCore(pid), pid, TestSq);
+  if (status != kabiLoad(TestCq + 32L) || (status != 0L && (kabiLoad(TestCq + 40L) != 0L || kabiLoad(TestOutput) != -1L))) { return -1L; }
+  return status;
+}
+
+deRfun probeSpawn(long parent, long core, long base): long {
+  long table = fdTableAlloc();
+  procBound(core, base, 4000000L);
+  long image = procImagePrepare(0L, "/bin/test");
+  long plan = procEntryFromWire(TestArgs, 30L, TestArgs + 64L, 11L);
+  if (plan < 1L || image < 1L) { return -1L; }
+  long pid = procSpawnImageWithEntry(parent, core, table, image, plan);
+  procEntryRelease(plan); procImageRelease(image);
+  return pid;
+}
+
+deRfun main(): int {
+  if (CapSysTime != 12L || CapFsDrivers != 34L || CapDevGpu != 16L || CapDevNic != 17L) { return 1; }
+  if (cpuApplyOnlineMask(65535L) != 0L || fdTableAlloc() != 0L || procAlloc(0L) != 1L) { return 2; }
+  dynbindKept(1L, 0L);
+  kabiStore(TestSq, 1L); kabiStore(TestSq + 8L, 1L); kabiStore(TestSq + 16L, 1L); kabiStore(TestSq + 88L, TestCq);
+  /* argv = ["abc", "", "中"], env = ["X=Y"]. */
+  kabiStore(TestArgs, 3L); kabiStore(TestArgs + 8L, 0x636261L); kabiStore(TestArgs + 11L, 0L);
+  kabiStore(TestArgs + 19L, 3L); kabiStore(TestArgs + 27L, 0xADB8E4L);
+  kabiStore(TestArgs + 64L, 3L); kabiStore(TestArgs + 72L, 0x593D58L);
+  kabiStore(TestBase, 1000L);
+  long pid = probeSpawn(1L, 4L, TestWindow);
+  if (pid != 2L) { return 3; }
+  long gen = procGeneration(pid);
+  if (gen <= 0L) { return 4; }
+  kabiStore(TestBase, 2600L); procAccountCore(4L, ProcBlocked);
+  kabiStore(TestBase, 4700L); procAccountCore(4L, ProcRunning);
+  kabiStore(TestBase, 5000L);
+  if (probeCall(pid, 44L, 0L, 16L) != 11L || kabiLoad(TestCq + 48L) != 24L) { return 5; }
+  if (probeCall(pid, 44L, 0L, 24L) != 0L || kabiLoad(TestOutput) != 1900L || kabiLoad(TestOutput + 8L) != 2100L) { return 6; }
+  long committed = kabiLoad(TestOutput + 16L); kabiStore(TestBase + 8L, committed);
+  if (committed <= 0L || committed == procWindowSpan(pid)) { return 7; }
+  kabiStore(TestInput + 40L, 0L); kabiStore(TestInput + 48L, 4097L);
+  kabiStore(TestInput + 56L, 3L); kabiStore(TestInput + 64L, 1L);
+  if (probeCall(pid, 18L, 0L, 8L) != 0L) { return 29; }
+  long mapping = kabiLoad(TestOutput);
+  if (mapping != 0x1000000000L || procUserAccessOk(pid, mapping, 1L) != 0L
+      || procUserCStringOk(pid, mapping, 8L) != 0L || procUserAccessOk(pid, TestWindow, 1L) != 1L) { return 43; }
+  if (probeCall(pid, 89L, pid, 64L) != 11L || kabiLoad(TestCq + 48L) != 179L) { return 8; }
+  if (probeCall(pid, 89L, pid, 179L) != 0L || kabiLoad(TestCq + 40L) != 179L) { return 9; }
+  if (kabiLoad(TestOutput) != gen || kabiLoad(TestOutput + 8L) != 1L || kabiLoad(TestOutput + 64L) != 1L || kabiLoad(TestOutput + 72L) != 1L) { return 10; }
+  if (kabiLoad(TestOutput + 80L) != 1900L || kabiLoad(TestOutput + 88L) != 2100L || kabiLoad(TestOutput + 96L) != committed + 8192L) { return 11; }
+  if (kabiLoad(TestOutput + 104L) != 4L || kabiLoad(TestOutput + 116L) != 0L || kabiLoad(TestOutput + 124L) != 9L || kabiLoad(TestOutput + 141L) != 30L) { return 12; }
+  if (memory::compare((TestOutput + 149L), TestArgs, 30L) != 0L) { return 13; }
+  memory::move((TestBase + 4096L), TestOutput, 179L);
+  kabiStore(TestInput + 40L, 4097L);
+  if (probeCall(pid, 19L, mapping, 8L) != 0L || procCommitted(pid) != committed) { return 30; }
+  parkSuspend(4L, 19L); procAccountCore(4L, ProcStopped); kabiStore(TestBase, 7500L);
+  if (probeCall(pid, 89L, pid, 512L) != 0L || kabiLoad(TestOutput + 64L) != 3L || kabiLoad(TestOutput + 80L) != 1900L) { return 14; }
+  parkResume(4L); procAccountCore(4L, ProcRunning);
+  if (probeCall(pid, 52L, 0L, 72L) != 0L || kabiLoad(TestOutput + 8L) != 0L) { return 15; }
+  long cursor = kabiLoad(TestOutput);
+  long other = procAlloc(pid);
+  if (other != 3L || procExit(other, 7L) != 0L || procWaitFor(pid, other) != other) { return 16; }
+  if (probeCall(pid, 52L, cursor, 512L) != 9L) { return 17; }
+  long child = probeSpawn(pid, 5L, 86000000L);
+  if (child != other || procSetUidForced(child, 300L, 400L) != 0L) { return 18; }
+  if (probeCall(pid, 89L, child, 512L) != 0L || kabiLoad(TestCq + 40L) != 140L || kabiLoad(TestOutput + 132L) != 0L) { return 19; }
+  if (probeCall(child, 89L, pid, 512L) != 10L || probeCall(child, 89L, 999L, 512L) != 10L) { return 20; }
+  if (procExit(child, 27L) != 0L || probeCall(pid, 89L, child, 512L) != 0L || kabiLoad(TestOutput + 64L) != 2L || kabiLoad(TestOutput + 96L) != 0L) { return 21; }
+  long old = kabiLoad(TestOutput);
+  if (procWaitFor(pid, child) != child || probeCall(pid, 89L, child, 512L) != 10L) { return 22; }
+  long reused = procAlloc(pid);
+  if (reused != child || procGeneration(reused) == old) { return 23; }
+  long image = procImagePrepare(0L, "/bin/next");
+  long plan = procEntryFromLines("alias", "one\ntwo");
+  long epoch = procKabiEpoch();
+  long freeBefore = chargeAvailable();
+  kabiStore(TestInput + 40L, 0L); kabiStore(TestInput + 48L, 4097L);
+  kabiStore(TestInput + 56L, 3L); kabiStore(TestInput + 64L, 1L);
+  if (probeCall(pid, 18L, 0L, 8L) != 0L || chargeAvailable() != freeBefore - 2L) { return 44; }
+  if (procExecSwitch(pid, 4L, 4L, TestReplacement, 4000000L, image, 91L, plan, 512L) >= 0L) { return 24; }
+  if (procKabiEpoch() != epoch || probeCall(pid, 89L, pid, 512L) != 0L || kabiLoad(TestOutput + 141L) != 30L) { return 25; }
+  if (chargeAvailable() != freeBefore - 2L || kabiMappingCount(pid) != 2L || kabiLoad(TestOutput + 96L) != committed + 8192L) { return 45; }
+  if (procExecSwitch(pid, 4L, 4L, TestReplacement, 4000000L, image, 91L, plan, 512L) != 0L) { return 26; }
+  procEntryRelease(plan); procImageRelease(image);
+  if (procGeneration(pid) != gen || probeCall(pid, 89L, pid, 512L) != 0L || kabiLoad(TestOutput + 141L) != 35L) { return 27; }
+  if (chargeAvailable() != freeBefore || kabiMappingCount(pid) != 0L || kabiLoad(TestOutput + 96L) != procCommitted(pid)) { return 46; }
+  memory::move((TestBase + 8192L), TestOutput, 184L);
+  if (procSetCtty(pid, 19L) != 0L || probeCall(pid, 89L, pid, 512L) != 0L || kabiLoad(TestOutput + 116L) != 10L) { return 31; }
+  if (procExecSetIds(pid, 2048L, 123L, 0L) != 0L || probeCall(pid, 89L, pid, 512L) != 0L
+      || kabiLoad(TestCq + 40L) != 140L || kabiLoad(TestOutput + 32L) != 123L) { return 32; }
+  if (procSetUidForced(pid, 0L, 0L) != 0L) { return 33; }
+  if (procRestrictDriver(reused) != 0L || probeCall(pid, 89L, reused, 512L) != 0L || kabiLoad(TestCq + 40L) != 140L) { return 28; }
+  /* A real process sleeps on its shared word. The timeout must reactivate
+     its thread and leave nothing for a subsequent wake to collect. */
+  kabiStore(TestInput + 40L, 0L); kabiStore(TestInput + 48L, 4097L);
+  kabiStore(TestInput + 56L, 3L); kabiStore(TestInput + 64L, 0L);
+  if (probeCall(pid, 18L, 0L, 8L) != 0L) { return 34; }
+  mapping = kabiLoad(TestOutput);
+  kabiStore(TestSq + 24L, kabiLoad(TestSq + 24L) + 1L); kabiStore(TestSq + 32L, 50L);
+  kabiStore(TestSq + 80L, 8100L); kabiStore(TestInput + 8L, 16L);
+  kabiStore(TestInput + 32L, mapping); kabiStore(TestCq + 32L, 99L);
+  long tid = procRuntimeTid(pid, 4L);
+  dispatchWire(4L); dispatchSyncPoll();
+  if (kabiLoad(TestCq + 32L) != 99L || threadState(tid) != 2L) { return 35; }
+  kabiStore(TestBase, 8100L); dispatchSyncPoll(); dispatchSyncPoll();
+  if (kabiLoad(TestCq + 32L) != 13L || threadState(tid) != 1L || parkWaitKind(pid, 4L) != 0L) { return 36; }
+  kabiStore(TestSq + 80L, 0L); kabiStore(TestInput + 40L, 1L);
+  if (probeCall(pid, 51L, mapping, 8L) != 0L || kabiLoad(TestOutput) != 0L) { return 37; }
+  /* Force the captured-waiter path with a second, non-running thread.
+     A spurious wake must repark the original TID without publishing a CQ. */
+  long peer = threadCreate(pid);
+  if (peer <= 0L || procDequeueThread(peer) != 0L || threadSetState(peer, 2L) != 0L) { return 39; }
+  kabiStore(TestSq + 24L, kabiLoad(TestSq + 24L) + 1L); kabiStore(TestSq + 32L, 50L);
+  kabiStore(TestSq + 80L, 8200L); kabiStore(TestInput + 40L, 0L); kabiStore(TestCq + 32L, 99L);
+  dispatchWire(4L);
+  if (procByCore(4L) != 0L || procThreadCtxSlot(tid) <= 0L || threadState(tid) != 2L) { return 40; }
+  parkDeviceChanged(); parkEventService(); dispatchSyncPoll();
+  if (kabiLoad(TestCq + 32L) != 99L || procThreadCtxSlot(tid) <= 0L || threadState(tid) != 2L) { return 41; }
+  kabiStore(TestBase, 8200L); dispatchSyncPoll(); dispatchSyncPoll();
+  if (kabiLoad(TestCq + 32L) != 13L || procRuntimeTid(pid, 4L) != tid || procByCore(4L) != pid
+      || procThreadCtxSlot(tid) != 0L || threadState(tid) != 1L || threadExit(peer) != 0L) { return 42; }
+  kabiStore(TestSq + 80L, 0L);
+  kabiStore(TestInput + 40L, 4097L);
+  if (probeCall(pid, 19L, mapping, 8L) != 0L) { return 38; }
+  return 0;
+}

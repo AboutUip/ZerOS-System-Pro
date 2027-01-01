@@ -10,7 +10,7 @@
  * - const T* read/write rules, T* -> const T* implicit, reverse implicit reject,
  *   explicit cast escape, const pointer arithmetic preserving const, const
  *   volatile both orders, fields/arrays/lists/maps/generics/fn/closure/out-ref;
- * - both ZCP3/ZBIN and legacy positive execution; ZCP3 closure/pointer-arithmetic
+ * - ZCP3/ZBIN execution including closure/pointer-arithmetic
  *   paths; object/archive/link + shared library boundaries; determinism/debug.
  */
 import assert from "node:assert/strict";
@@ -19,6 +19,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -34,17 +35,12 @@ const boardInclude = path.join(repo, "ZerOS-PRO/Hardware/Motherboard");
 for (const [label, tool] of [["obrc", compiler], ["obrld", linker], ["obrar", archiver]]) {
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-type-alias-constptr-"));
+const work = languageTestWork("obr-type-alias-constptr");
 
 const { outputFiles } = await build({
   stdin: {
     contents: `
-      import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
       import { ZerOS as Zbin } from "./Native/ZbinRuntime";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const freshNativeState = State.Hardware.Cpu.freshNativeState;
       export const ZbinRuntime = Zbin.Hardware.Cpu.ZbinRuntime;
     `,
     resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
@@ -56,7 +52,7 @@ const { outputFiles } = await build({
   platform: "node",
   target: "es2022",
 });
-const { runNative, freshNativeState, ZbinRuntime } = await import(
+const { ZbinRuntime } = await import(
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
 );
 
@@ -117,40 +113,17 @@ function executeZcp3(file) {
   return installed.core.getRegister(0);
 }
 
-function executeLegacy(file) {
-  const image = fs.readFileSync(file);
-  assert.equal(image.subarray(0, 4).toString("ascii"), "ZNB1", `${path.basename(file)} is ZNB1`);
-  const memory = new Uint8Array(32 * 1024 * 1024);
-  memory.set(image);
-  const result = runNative(
-    freshNativeState(96n),
-    {
-      limitBit: BigInt(memory.length) * 8n,
-      load: (bit) => memory[Number(bit / 8n)],
-      store: (bit, value) => {
-        memory[Number(bit / 8n)] = value & 0xff;
-      },
-    },
-    20_000_000,
-  );
-  assert.equal(result.kind, "halt", `${path.basename(file)} legacy did not halt`);
-  return result.state.reg[0];
-}
-
-function compileBothAndRun(name, source) {
+function compileAndRun(name, source) {
   write(`${name}.obr`, source);
-  const z = compile([`${name}.obr`], ["-zbin"], `${name}-z`, 0, `${name}.zbin`);
+  const z = compile([`${name}.obr`], [], `${name}-z`, 0, `${name}.zbin`);
   assert.equal(executeZcp3(z.output), 0n, `${name}: ZCP3 r0 must be 0`);
-  const l = compile([`${name}.obr`], ["--legacy"], `${name}-l`, 0, `${name}.bin`);
-  assert.equal(executeLegacy(l.output), 0n, `${name}: legacy r0 must be 0`);
-  return { z, l };
 }
 
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function compileNegative(name, source, pattern, flags = ["-zbin"], extraIncludes = [], extraInputs = []) {
+function compileNegative(name, source, pattern, flags = [], extraIncludes = [], extraInputs = []) {
   write(`${name}.obr`, source);
   const compiled = compile([`${name}.obr`, ...extraInputs], flags, name, 1, `${name}.bad`, extraIncludes);
   const text = `${compiled.result.stdout}\n${compiled.result.stderr}`;
@@ -562,16 +535,16 @@ const negatives = [
 ];
 
 try {
-  /* Both backends: aliases in all type positions + const pointer reads/fields/
+  /* Aliases in all type positions + const pointer reads/fields/
      collections/generics/fn/interface/volatile combos + explicit cast escape. */
-  compileBothAndRun("alias_constptr_common", commonSource);
+  compileAndRun("alias_constptr_common", commonSource);
 
   /* ZCP3-only: const pointer arithmetic preserves const, closure signatures,
      explicit pointer cast write escape. */
   write("alias_constptr_zcp3.obr", zcp3OnlyValidSource);
-  const z = compile(["alias_constptr_zcp3.obr"], ["-zbin"], "alias-constptr-zcp3", 0, "alias-constptr-zcp3.zbin");
+  const z = compile(["alias_constptr_zcp3.obr"], [], "alias-constptr-zcp3", 0, "alias-constptr-zcp3.zbin");
   assert.equal(executeZcp3(z.output), 0n, "ZCP3 const pointer arithmetic/closure fixture");
-  const zDebug = compile(["alias_constptr_zcp3.obr"], ["-zbin", "-debug"], "alias-constptr-zcp3d", 0, "alias-constptr-zcp3d.zbin");
+  const zDebug = compile(["alias_constptr_zcp3.obr"], ["-debug"], "alias-constptr-zcp3d", 0, "alias-constptr-zcp3d.zbin");
   assert.deepEqual(fs.readFileSync(z.output), fs.readFileSync(zDebug.output), "alias/constptr ZBIN deterministic");
   assert.match(fs.readFileSync(`${zDebug.output}.debug`, "utf8"), /^obr-zbin-debug 1/);
 
@@ -582,10 +555,8 @@ try {
   write("v15/alhdr.obr", hdrImpl);
   write("alhdr_main.obr", hdrMain);
   const verIncludes = [path.join(work, "v15")];
-  const hz = compile(["alhdr_main.obr"], ["-zbin"], "alhdr-z", 0, "alhdr.zbin", verIncludes);
+  const hz = compile(["alhdr_main.obr"], [], "alhdr-z", 0, "alhdr.zbin", verIncludes);
   assert.equal(executeZcp3(hz.output), 0n, "versioned header alias fixture on ZCP3");
-  const hl = compile(["alhdr_main.obr"], ["--legacy"], "alhdr-l", 0, "alhdr.bin", verIncludes);
-  assert.equal(executeLegacy(hl.output), 0n, "versioned header alias fixture on legacy");
 
   /* Source-local .obr alias must not leak into another source file. */
   write(
@@ -594,62 +565,44 @@ try {
   );
   const leakSource = "#VERSION 2\ndeRfun main(): int { LocalOnly x = 1U; return (int)x; }\n";
   write("local_alias_leak.obr", leakSource);
-  const leak = compile(["local_alias_leak.obr", "local_alias_helper.obr"], ["-zbin"], "alias-leak", 1, "alias-leak.bad");
+  const leak = compile(["local_alias_leak.obr", "local_alias_helper.obr"], [], "alias-leak", 1, "alias-leak.bad");
   assert.match(
     `${leak.result.stdout}\n${leak.result.stderr}`,
     /local_alias_leak\.obr:\d+: main: 没有类型 LocalOnly/,
     ".obr local alias does not leak across source files",
   );
 
-  /* Object/archive/link (ZBIN + legacy) with .mr aliases matched by canonical
+  /* Object/archive/link with .mr aliases matched by canonical
      .obr implementation signatures; plus shared library boundary. */
   write("objt.mr", objHeader);
   write("objlib.obr", objLibSource);
   write("objmain.obr", objMainSource);
-  compile(["objlib.obr"], ["-zbin", "-c"], "objlib", 0, "objlib.zlo");
-  compile(["objmain.obr"], ["-zbin", "-c"], "objmain", 0, "objmain.zlo");
-  runTool(archiver, ["r", "objlib.zla", "objlib.zlo", "--zbin", "--sort", "name"], 0, "obrar alias zbin");
+  compile(["objlib.obr"], ["-c"], "objlib", 0, "objlib.zlo");
+  compile(["objmain.obr"], ["-c"], "objmain", 0, "objmain.zlo");
+  runTool(archiver, ["r", "objlib.zla", "objlib.zlo", "--sort", "name"], 0, "obrar alias zbin");
   runTool(
     linker,
-    ["objmain.zlo", "objlib.zla", "-zbin", "--entry", "main", "--stack", "65536", "-o", "obj-linked.zbin"],
+    ["objmain.zlo", "objlib.zla", "--entry", "main", "--stack", "65536", "-o", "obj-linked.zbin"],
     0,
     "obrld alias zbin",
   );
   assert.equal(executeZcp3(path.join(work, "obj-linked.zbin")), 0n, "ZBIN alias archive/link runs");
-  compile(["objlib.obr"], ["--legacy", "-c"], "objlib_l", 0, "objlib_l.zlo");
-  compile(["objmain.obr"], ["--legacy", "-c"], "objmain_l", 0, "objmain_l.zlo");
-  runTool(archiver, ["r", "objlib_l.zla", "objlib_l.zlo", "--legacy"], 0, "obrar alias legacy");
-  runTool(
-    linker,
-    ["objmain_l.zlo", "objlib_l.zla", "--legacy", "-o", "obj-linked-legacy.bin"],
-    0,
-    "obrld alias legacy",
-  );
-  assert.equal(executeLegacy(path.join(work, "obj-linked-legacy.bin")), 0n, "legacy alias archive/link runs");
-
   write(
     "shared_alias.obr",
     "#VERSION 2\nusing SW = uint;\nusing SRet = ulong;\nexport deRfun sharedMix(SW a, SW b): SRet { return (SRet)a + (SRet)b; }\n",
   );
-  const shared = compile(["shared_alias.obr"], ["-zbin", "-shared"], "shared-alias", 0, "shared-alias.zdll");
+  const shared = compile(["shared_alias.obr"], ["-shared"], "shared-alias", 0, "shared-alias.zdll");
   const sharedBytes = fs.readFileSync(shared.output);
   assert.equal(sharedBytes.subarray(0, 4).toString("ascii"), "ZBIN", "shared alias library is ZBIN");
   assert.equal(sharedBytes.readUInt16LE(6), 2, "shared alias library kind=2");
 
   /* Negative diagnostics for const pointers and aliases (located). */
   for (const item of negatives) {
-    const flags = item.name === "const_arith_result_mutable" ? ["-zbin"] : ["-zbin"];
-    compileNegative(item.name, item.source, item.pattern, flags);
+    compileNegative(item.name, item.source, item.pattern);
   }
-  /* Some const-pointer negatives are frontend-only and must also reject on legacy. */
-  for (const item of negatives.filter((entry) =>
-    ["const_write_star", "const_out_ref", "const_drop_init", "const_drop_arg"].includes(entry.name))) {
-    compileNegative(`${item.name}_legacy`, item.source, item.pattern, ["--legacy"]);
-  }
-
   console.log(
-    `obr-type-alias-constptr: both-backend fixture, versioned header aliases, ZCP3 closure/arith fixture, ` +
-      `object/archive/link + shared boundary, ${negatives.length + 4} diagnostics ok`,
+    `obr-type-alias-constptr: common fixture, versioned header aliases, ZCP3 closure/arith fixture, ` +
+      `object/archive/link + shared boundary, ${negatives.length} diagnostics ok`,
   );
 } finally {
   fs.rmSync(work, { recursive: true, force: true });

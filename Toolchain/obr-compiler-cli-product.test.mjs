@@ -7,7 +7,7 @@
  *   - human/JSON diagnostics, stable codes, --explain, --list-rules;
  *   - progress/log JSONL schemas, --timings, --color, --quiet;
  *   - --lint/--check rules, exit codes, ZCP3 feature compatibility;
- *   - legacy options, old conflict messages and zdll stdout compatibility.
+ *   - default ZBIN output and module metadata.
  *
  * Set OBRC to test a compiler binary from a specific worktree.
  */
@@ -16,15 +16,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { languageTestWork } from "./obr-language-test-work.mjs";
+import { resolveObrc } from "./Build/Plan.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const suffix = process.platform === "win32" ? ".exe" : "";
-const obrc = process.env.OBRC ?? path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
+const obrc = resolveObrc(repo);
 assert.ok(fs.existsSync(obrc), `obrc is missing at ${obrc}; build ObrCompiler first`);
 
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-compiler-cli-product-"));
+const work = languageTestWork("obr-compiler-cli-product");
 
 function write(relative, text) {
   const file = path.join(work, relative);
@@ -78,7 +78,7 @@ function parseDiagnosticDoc(result, expectedStatus, label) {
   assert.equal(doc.exit_code, expectedStatus);
   assert.equal(doc.success, expectedStatus === 0);
   assert.ok(doc.compiler && doc.compiler.name === "obrc" && typeof doc.compiler.version === "string");
-  assert.ok(doc.backend === "zcp3" || doc.backend === "legacy");
+  assert.equal(doc.backend, "zcp3");
   assert.ok(["compile", "object", "shared", "driver", "lint"].includes(doc.mode));
   assert.ok(Array.isArray(doc.diagnostics));
   return doc;
@@ -166,7 +166,7 @@ try {
     const version = expectStatus(run(["--version"]), 0, "--version");
     assert.equal(version.stderr, "");
     assert.match(version.stdout, /^obrc \d+\.\d+\.\d+/);
-    assert.match(version.stdout, /backend: zcp3 \(default\), legacy/);
+    assert.match(version.stdout, /backend: zcp3\b/);
     assert.match(version.stdout, /protocol: ZBIN v1/);
     assert.match(version.stdout, /language-version: 1, 2/);
     assert.match(version.stdout, /diagnostics: human, json/);
@@ -174,7 +174,7 @@ try {
     const help = expectStatus(run(["--help"]), 0, "--help");
     assert.equal(help.stderr, "");
     assert.match(help.stdout, /用法: obrc/);
-    for (const text of ["--mode", "--backend", "--lint", "--diagnostic-format", "--print-options", "--version"]) {
+    for (const text of ["--mode", "--lint", "--diagnostic-format", "--print-options", "--version"]) {
       assert.ok(help.stdout.includes(text), `help mentions ${text}`);
     }
 
@@ -186,10 +186,30 @@ try {
     assert.deepEqual(optionsDoc.syntax.longOptionValueForms, ["--option value", "--option=value"]);
     assert.equal(optionsDoc.syntax.optionTerminator, "--");
     const byName = new Map(optionsDoc.options.map((item) => [item.name, item]));
+    const accepted = new Set(optionsDoc.options.flatMap(({ name, aliases }) => [name, ...aliases]));
+    assert.deepEqual(byName.get("--backend").choices, ["auto", "zcp3"]);
+    for (const option of ["--bit-address-memory", "--legacy", "-legacy", "--slot", "-slot", "--pie", "-pie", "--flat", "-flat",
+      "--zap", "-zap", "-S", "--source-object", "--static-base", "-static-base", "--const-base", "-const-base",
+      "--guest-panic", "-guest-panic"]) {
+      assert.equal(accepted.has(option), false, option);
+      const args = /slot|base/.test(option) ? [option, "0"] : [option];
+      const doc = parseDiagnosticDoc(run(["main.obr", "-c", "--debug", ...args,
+        "--diagnostic-format=json", "-o", "rejected.zlo"]), 2, option);
+      assert.equal(doc.diagnostics[0].code, "CLI001");
+      assert.ok(doc.diagnostics[0].message.includes(option));
+      for (const file of ["rejected.zlo", "rejected.zlo.debug", "rejected.zlo.obrmeta"]) {
+        assert.equal(fs.existsSync(path.join(work, file)), false, `${option}: ${file}`);
+      }
+    }
+    for (const selector of [["--backend=legacy"], ["--backend", "legacy"]]) {
+      const doc = parseDiagnosticDoc(run(["main.obr", ...selector, "--diagnostic-format=json", "-o", "rejected.zo"]), 2, selector.join(" "));
+      assert.equal(doc.diagnostics[0].code, "CLI003");
+      assert.equal(fs.existsSync(path.join(work, "rejected.zo")), false);
+    }
     for (const required of [
-      "--output", "--include", "--language-version", "--backend", "--mode", "--shared", "--driver",
-      "--legacy", "--zbin", "--heap-bytes", "--guest-panic", "--bit-address-memory", "--slot",
-      "--const-base", "--static-base", "--module-name", "--module-version", "--module-abi",
+      "--output", "--include", "--language-version", "--mode", "--shared", "--driver",
+      "--heap-bytes", "--freestanding",
+      "--module-name", "--module-version", "--module-abi",
       "--public-header", "--lint", "--check", "--deny-warnings", "--diagnostic-format", "--color",
       "--quiet", "--verbose", "--log-level", "--progress", "--timings", "--log-file",
       "--print-options", "--capabilities", "--explain", "--list-rules", "--version", "--help",
@@ -202,7 +222,6 @@ try {
     assert.ok(byName.get("--output").aliases.includes("-o"));
     assert.ok(byName.get("--include").aliases.includes("-I"));
     assert.ok(byName.get("--language-version").aliases.includes("-version"));
-    assert.deepEqual(byName.get("--backend").choices, ["auto", "zcp3", "legacy"]);
     assert.deepEqual(byName.get("--mode").choices, ["compile", "object", "shared", "driver", "lint"]);
     assert.ok(optionsDoc.exitCodes.some((item) => item.code === 0));
     assert.ok(optionsDoc.exitCodes.some((item) => item.code === 1));
@@ -213,8 +232,11 @@ try {
     const caps = JSON.parse(capabilities.stdout);
     assert.equal(caps.schema, "obr-capabilities");
     assert.equal(caps.version, 1);
-    assert.deepEqual(caps.backends.map((item) => item.id), ["zcp3", "legacy"]);
-    assert.equal(caps.backends[0].default, true);
+    assert.deepEqual(caps.backends.map(({ id, default: selected }) => [id, selected]), [["zcp3", true]]);
+    assert.deepEqual(caps.protocols.zbinKinds, ["executable", "shared", "driver", "object", "archive"]);
+    assert.ok(!Object.hasOwn(caps.protocols, "legacyFormats"));
+    assert.ok(!caps.diagnostics.codes.includes("BACKEND002"));
+    assert.deepEqual(caps.modes.map(mode => mode.shortFlag), [null, "-c", "-shared", "-driver", "--lint"]);
     assert.deepEqual(caps.languageVersions, [1, 2]);
     assert.equal(caps.defaultLanguageVersion, 2);
     assert.equal(caps.protocols.zbinFormatVersion, 1);
@@ -304,9 +326,9 @@ try {
     );
     assert.equal(includes.stderr, "");
 
-    expectStatus(run(["main.obr", "--backend=zcp3", "--language-version=2", "--output=eq.zbin"]), 0, "long=value");
+    expectStatus(run(["main.obr", "--language-version=2", "--output=eq.zbin"]), 0, "long=value");
     expectStatus(
-      run(["main.obr", "--heap-bytes=2097152", "--bit-address-memory", "--guest-panic", "-o", "flags.zbin"]),
+      run(["main.obr", "--heap-bytes=2097152", "--no-zcp3-opt", "-o", "flags.zbin"]),
       0,
       "long flags and values",
     );
@@ -334,7 +356,7 @@ try {
     const missingExplain = expectStatus(run(["--explain"]), 2, "missing explain value");
     assert.match(missingExplain.stderr, /CLI002/);
 
-    const invalid = expectStatus(run(["main.obr", "--backend=other", "-o", "badflag.zbin"]), 2, "invalid choice");
+    const invalid = expectStatus(run(["main.obr", "--mode=other", "-o", "badflag.zbin"]), 2, "invalid choice");
     assert.equal(invalid.stdout, "");
     assert.match(invalid.stderr, /CLI003/);
     const invalidInline = expectStatus(run(["main.obr", "--lint=yes"]), 2, "flag with inline value");
@@ -347,56 +369,7 @@ try {
     const modeConflict = expectStatus(run(["--mode=object", "-shared", "main.obr", "-o", "x"]), 2, "mode conflict");
     assert.match(modeConflict.stderr, /CLI004/);
 
-    /* Legacy conflict text + exit code 1 must remain unchanged. */
-    const legacyConflict = expectStatus(run(["main.obr", "--legacy", "-zbin", "-o", "conflict.zbin"]), 1, "legacy conflict");
-    assert.equal(legacyConflict.stdout, "");
-    assert.match(legacyConflict.stderr, /-legacy\/--legacy 不能与 -zbin\/-zcp3 同时使用/);
-    assert.equal(fs.existsSync(path.join(work, "conflict.zbin")), false);
-
-    const legacySlot = expectStatus(run(["main.obr", "-slot", "16", "-o", "slot.zbin"]), 1, "legacy slot validation");
-    assert.match(legacySlot.stderr, /-slot/);
-    const legacySlotJson = parseDiagnosticDoc(
-      run(["main.obr", "-slot", "16", "--diagnostic-format=json", "-o", "slot2.zbin"]),
-      1,
-      "legacy slot json",
-    );
-    assert.equal(legacySlotJson.diagnostics[0].code, "CLI003");
-
-    /* Legacy backend options still work and still emit .zap. */
-    const legacy = expectStatus(
-      run(["main.obr", "--legacy", "-zap", "-slot", "0", "-o", "legacy-out"]),
-      0,
-      "legacy compile",
-    );
-    assert.equal(legacy.stdout, "");
-    assert.equal(legacy.stderr, "");
-    const legacyBytes = fs.readFileSync(path.join(work, "legacy-out"));
-    assert.notEqual(legacyBytes.subarray(0, 4).toString("latin1"), "ZBIN");
-    assert.ok(fs.existsSync(path.join(work, "legacy-out.zap")), "legacy -zap writes text sidecar");
-    expectStatus(
-      run(["main.obr", "--legacy", "-no-block-lower", "-o", "legacy-scalar"]),
-      0,
-      "legacy -no-block-lower compatibility",
-    );
-    const legacyBackend = expectStatus(
-      run(["main.obr", "--backend=legacy", "-o", "legacy-backend-out"]),
-      0,
-      "--backend=legacy alias",
-    );
-    assert.equal(legacyBackend.stderr, "");
-    assert.notEqual(
-      fs.readFileSync(path.join(work, "legacy-backend-out")).subarray(0, 4).toString("latin1"),
-      "ZBIN",
-    );
-    const legacySourceObject = expectStatus(
-      run(["main.obr", "--legacy", "-c", "-S", "-o", "legacy-src.zlo"]),
-      0,
-      "legacy -c -S compatibility",
-    );
-    assert.equal(legacySourceObject.stderr, "");
-    assert.equal(fs.readFileSync(path.join(work, "legacy-src.zlo")).subarray(0, 4).toString("latin1"), "ZLO1");
-
-    /* Legacy manifest zdll stdout contract is unchanged. */
+    /* Manifest zdll stdout names the dynamic dependency. */
     write("zdllmod/zdllmod.mr", "const long ZDLL_VALUE = 7L;\n");
     write("zdllmod/zdllmod.manifest", "module zdllmod\nzdll libx.zdll\n");
     write("use-zdll.obr", "#VERSION 2\nimport zdllmod;\ndeRfun main(): int { return ZDLL_VALUE == 7L ? 0 : 1; }\n");
@@ -713,18 +686,9 @@ try {
       assert.ok(doc.diagnostics.every((item) => item.severity === "warning"), `${fixture} has no lint errors`);
     }
 
-    /* Legacy gate still applies when explicitly requested for lint. */
-    const legacyLint = run([
-      "--lint", "--legacy", path.join(testsDir, "zcp3-w43-lang.obr"), "-I", libDir,
-      "--diagnostic-format=json",
-    ]);
-    assert.equal(legacyLint.status, 1);
-    assert.equal(legacyLint.stdout, "");
-    const legacyDoc = JSON.parse(legacyLint.stderr);
-    assert.ok(legacyDoc.diagnostics.some((item) => item.severity === "error"));
   }
 
-  console.log("obr-compiler-cli-product: CLI/product support, diagnostics, progress/log/timings, lint, legacy compatibility ok");
+  console.log("obr-compiler-cli-product: CLI/product support, diagnostics, progress/log/timings, lint ok");
 } finally {
   fs.rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
 }

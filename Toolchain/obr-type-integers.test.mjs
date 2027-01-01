@@ -9,9 +9,6 @@
  *   union fields, arrays/lists/sets/maps/for-in, span strides, sizeof/alignof/
  *   offsetof, sizeof layout bits;
  * - ZCP3 pointer arithmetic strides and memory::alloc long casts;
- * - legacy positive coverage for ushort/uint/ulong arithmetic and comparisons,
- *   plus explicit located legacy rejection for 64-bit unsigned / and % and
- *   right shifts (old ZAP has signed-only compare/shift and udiv requires < 2^63);
  * - located diagnostics for mixed signed/unsigned, implicit narrowing, literal
  *   and const/enum boundary errors, and preserved byte isolation;
  * - determinism and debug sidecar.
@@ -22,6 +19,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { languageTestWork } from "./obr-language-test-work.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -37,17 +35,12 @@ const boardInclude = path.join(repo, "ZerOS-PRO/Hardware/Motherboard");
 for (const [label, tool] of [["obrc", compiler], ["obrld", linker], ["obrar", archiver]]) {
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
 }
-fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
-const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-type-integers-"));
+const work = languageTestWork("obr-type-integers");
 
 const { outputFiles } = await build({
   stdin: {
     contents: `
-      import { ZerOS as Run } from "./Native/NativeRun";
-      import { ZerOS as State } from "./Structure/NativeState";
       import { ZerOS as Zbin } from "./Native/ZbinRuntime";
-      export const runNative = Run.Hardware.Cpu.runNative;
-      export const freshNativeState = State.Hardware.Cpu.freshNativeState;
       export const ZbinRuntime = Zbin.Hardware.Cpu.ZbinRuntime;
     `,
     resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
@@ -59,7 +52,7 @@ const { outputFiles } = await build({
   platform: "node",
   target: "es2022",
 });
-const { runNative, freshNativeState, ZbinRuntime } = await import(
+const { ZbinRuntime } = await import(
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
 );
 
@@ -104,40 +97,17 @@ function executeZcp3(file) {
   return installed.core.getRegister(0);
 }
 
-function executeLegacy(file) {
-  const image = fs.readFileSync(file);
-  assert.equal(image.subarray(0, 4).toString("ascii"), "ZNB1", `${path.basename(file)} is ZNB1`);
-  const memory = new Uint8Array(32 * 1024 * 1024);
-  memory.set(image);
-  const result = runNative(
-    freshNativeState(96n),
-    {
-      limitBit: BigInt(memory.length) * 8n,
-      load: (bit) => memory[Number(bit / 8n)],
-      store: (bit, value) => {
-        memory[Number(bit / 8n)] = value & 0xff;
-      },
-    },
-    20_000_000,
-  );
-  assert.equal(result.kind, "halt", `${path.basename(file)} legacy did not halt`);
-  return result.state.reg[0];
-}
-
-function compileBothAndRun(name, source) {
+function compileAndRun(name, source) {
   write(`${name}.obr`, source);
-  const z = compile(`${name}.obr`, ["-zbin"], `${name}-z`, 0, `${name}.zbin`);
+  const z = compile(`${name}.obr`, [], `${name}-z`, 0, `${name}.zbin`);
   assert.equal(executeZcp3(z.output), 0n, `${name}: ZCP3 r0 must be 0`);
-  const l = compile(`${name}.obr`, ["--legacy"], `${name}-l`, 0, `${name}.bin`);
-  assert.equal(executeLegacy(l.output), 0n, `${name}: legacy r0 must be 0`);
-  return { z, l };
 }
 
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function compileNegative(name, source, pattern, flags = ["-zbin"]) {
+function compileNegative(name, source, pattern, flags = []) {
   write(`${name}.obr`, source);
   const compiled = compile(`${name}.obr`, flags, name, 1, `${name}.bad`);
   const text = `${compiled.result.stdout}\n${compiled.result.stderr}`;
@@ -324,39 +294,6 @@ deRfun main(): int {
 }
 `;
 
-const legacyRejections = [
-  {
-    name: "legacy_ulong_div",
-    source: "#VERSION 2\ndeRfun main(): int { ulong x = 8UL; ulong y = 2UL; return (int)(x / y); }\n",
-    pattern: /\.obr:\d+: main: 无符号 64 位除法\/取余只在 ZCP3\/ZBIN 后端支持/,
-  },
-  {
-    name: "legacy_ulong_rem",
-    source: "#VERSION 2\ndeRfun main(): int { ulong x = 8UL; ulong y = 2UL; return (int)(x % y); }\n",
-    pattern: /\.obr:\d+: main: 无符号 64 位除法\/取余只在 ZCP3\/ZBIN 后端支持/,
-  },
-  {
-    name: "legacy_ulong_compound_div",
-    source: "#VERSION 2\ndeRfun main(): int { ulong x = 8UL; x /= 2UL; return (int)x; }\n",
-    pattern: /\.obr:\d+: main: 无符号 64 位除法\/取余只在 ZCP3\/ZBIN 后端支持/,
-  },
-  {
-    name: "legacy_ulong_compound_rem",
-    source: "#VERSION 2\ndeRfun main(): int { ulong x = 8UL; x %= 2UL; return (int)x; }\n",
-    pattern: /\.obr:\d+: main: 无符号 64 位除法\/取余只在 ZCP3\/ZBIN 后端支持/,
-  },
-  {
-    name: "legacy_ulong_shr",
-    source: "#VERSION 2\ndeRfun main(): int { ulong x = 8UL; ulong y = x >> 1UL; return (int)y; }\n",
-    pattern: /\.obr:\d+: main: 无符号 64 位右移只在 ZCP3\/ZBIN 后端支持/,
-  },
-  {
-    name: "legacy_ulong_ushr",
-    source: "#VERSION 2\ndeRfun main(): int { ulong x = 8UL; ulong y = x >>> 1UL; return (int)y; }\n",
-    pattern: /\.obr:\d+: main: 无符号 64 位右移只在 ZCP3\/ZBIN 后端支持/,
-  },
-];
-
 const negatives = [
   {
     name: "mixed_add",
@@ -446,25 +383,19 @@ const negatives = [
 ];
 
 try {
-  /* Both backends: unsigned semantics, literals, const/enum, packed/union,
+  /* Unsigned semantics, literals, const/enum, packed/union,
      collections, for-in, span strides, layout, generic/interface. */
-  compileBothAndRun("unsigned_common", commonSource);
+  compileAndRun("unsigned_common", commonSource);
 
   /* ZCP3-only runtime paths: ulong high-bit division/shift/compare and pointer
      arithmetic strides for unsigned pointees + memory::alloc(long) cast. */
   write("unsigned_zcp3.obr", zcp3OnlySource);
-  const z = compile("unsigned_zcp3.obr", ["-zbin"], "unsigned-zcp3", 0, "unsigned-zcp3.zbin");
+  const z = compile("unsigned_zcp3.obr", [], "unsigned-zcp3", 0, "unsigned-zcp3.zbin");
   assert.equal(executeZcp3(z.output), 0n, "ZCP3 unsigned high-bit and pointer strides");
-  const z2 = compile("unsigned_zcp3.obr", ["-zbin", "-debug"], "unsigned-zcp3-debug", 0, "unsigned-zcp3-debug.zbin");
+  const z2 = compile("unsigned_zcp3.obr", ["-debug"], "unsigned-zcp3-debug", 0, "unsigned-zcp3-debug.zbin");
   assert.deepEqual(fs.readFileSync(z.output), fs.readFileSync(z2.output), "unsigned ZBIN deterministic");
   assert.ok(fs.existsSync(`${z2.output}.debug`), "-debug writes sidecar");
   assert.match(fs.readFileSync(`${z2.output}.debug`, "utf8"), /^obr-zbin-debug 1/);
-
-  /* Legacy must reject the 64-bit unsigned operations it cannot encode
-     without silently computing signed results. */
-  for (const item of legacyRejections) {
-    compileNegative(item.name, item.source, item.pattern, ["--legacy"]);
-  }
 
   /* Located negative diagnostics. */
   for (const item of negatives) {
@@ -472,7 +403,7 @@ try {
   }
 
   console.log(
-    `obr-type-integers: both-backend fixture, ZCP3 high-bit/pointer fixture, ${legacyRejections.length} legacy -rejections and ${negatives.length} diagnostics ok`,
+    `obr-type-integers: common fixture, ZCP3 high-bit/pointer fixture, ${negatives.length} diagnostics ok`,
   );
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
